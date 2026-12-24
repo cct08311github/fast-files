@@ -36,7 +36,7 @@
 | 關閉視窗後預設留在背景，可關掉；不登入自動啟動 | 有些電腦啟動程式本身就慢；使用者同意 |
 | 不做 NTFS 快速索引、FTP、外掛、自動更新、Windows 預覽元件 | 安全 |
 | 不照抄 Total Commander，常用快速鍵沿用，Ctrl+Z 是復原 | 使用者要求以實用為準 |
-| 裝了 FastHub 時讓出 Ctrl+Alt+空白鍵；Office 比對歸本工具，文字與 CSV 歸 FastEdit，PDF 歸 FastPdf | 一件事只有一個負責的工具 |
+| 裝了啟動中心時讓出 Ctrl+Alt+空白鍵；Office 比對歸本工具，文字與 CSV 歸 FastEdit，PDF 歸 FastPdf | 一件事只有一個負責的工具 |
 
 ## 未解決與待確認
 
