@@ -97,7 +97,7 @@ What each part achieves:
 - **The ancestor chain:** NTFS refuses to rename a directory with anything open beneath it. Holding the final folder therefore protects every real ancestor, whatever its share flags. [D: [rename](https://learn.microsoft.com/openspecs/windows_protocols/ms-fsa/87f86c9b-6c2a-4803-84b7-131a74a434fa), notes 185/186] This is NTFS behaviour; ReFS, Samba and NAS need [T].
 - **A junction in the path** can still be retargeted. The handle stays on the original folder, and paths come from the handle (2.3), not from the user's text.
 - **`FILE_SHARE_WRITE` must stay.** A rename into the folder opens it with FILE_WRITE_DATA. [D]
-- **Remaining gap:** an empty folder can be turned into a junction by anyone with write access, even while held. [D: the folder must be empty, write or write-attributes access is enough] A source folder is never empty. For a target, a file (`.hold`, deleted when closed) keeps the folder from being empty during a copy or move, and the held handle is read again after it was made and at the end. That file shares reading and writing, not deleting, so nobody can move it away. On a server this rests on the server keeping to the rules of sharing (decision 11).
+- **Remaining gap:** an empty folder can be turned into a junction by anyone with write access, even while held. [D: the folder must be empty, write or write-attributes access is enough] A source folder is never empty. For a target, a file (`.hold`, deleted when closed) keeps the folder from being empty during a copy or move, and the held handle is read again after it was made and at the end. One such file and one handle for each folder serve the whole run; on a server the file is looked for by its name before every further item and made again when it is gone. A folder that takes no files refuses the operation and says so. That file shares reading and writing, not deleting, so nobody can move it away. On a server this rests on the server keeping to the rules of sharing (decision 11).
 - **Second line:** when the first stream starts, the real path of the destination handle must lie directly in the held folder; otherwise the copy is cancelled and the place is told. Only that first stream has to be readable; handles of named streams may not allow it.
 
 ### 2.2 Children
@@ -185,7 +185,7 @@ A link inside a tree being moved across volumes is not copied, so its source fol
 ## 3. Move to another volume
 
 1. Before copying, open the source once with DELETE to check the right, then close it.
-2. Do 2.4 steps 1 to 6. The source must be opened without write sharing, with no fallback, and a file that somebody has open for writing is refused (`MayRemoveSourceAfterCopy`). A source on a server is compared as in 3.1.
+2. Do 2.4 steps 1 to 6. The source must be opened without write sharing, with no fallback, and a file that somebody has open for writing is refused (`MayRemoveSourceAfterCopy`). The source is compared as in 3.1.
 3. Rename, then `FlushFileBuffers` again on the same handle. Without this, the source removal could reach its disk before the target's rename reaches the other.
 4. Close and reopen the target by name. Check ID, size, streams and time. Write `Committed`.
 5. Remove the source through the handle that was held since before the copy (3.1). [T; if `CopyFile2` cannot read the file while a handle with the right to delete is open: close and reopen it with `DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES`, share READ, and say so here.]
@@ -196,12 +196,12 @@ A link inside a tree being moved across volumes is not copied, so its source fol
 - **Source changed during a copy:** delete the temp, `Failed(SourceChanged)`, the target stays untouched.
 - **Cleanup rule for stage B:** never delete a temp automatically if its source is missing or its journal reached `TempComplete`. It may be the only copy.
 
-### 3.1 Comparing the contents (source on a server)
+### 3.1 Comparing the contents
 
-Used before a source on a server is removed, and before a copy from a server replaces a file.
+Used before **any** source is removed after a copy, and before a copy from a server replaces a file. For a source on this computer it is one switch (`LocalSourcesMustBeCompared`), which stays on unless Windows is shown to refuse a writer that has only a mapping left (F44).
 
 1. The handle of the source stays open from before the copy until the end. It has the right to delete, so that the source is removed through this same handle and never by its name. [T: whether `CopyFile2` can read the file meanwhile]
-2. After the flush both files are read and compared byte by byte, named streams too. The source is read past the cache of this computer (`FILE_NO_INTERMEDIATE_BUFFERING`); reading it from the cache would only compare the first reading with itself.
+2. After the flush both files are read and compared byte by byte, named streams too. The source is read past the cache of this computer (`FILE_NO_INTERMEDIATE_BUFFERING`); reading it from the cache would only compare the first reading with itself. A source on this computer is read through the cache, which shows the same pages as a mapping. The copy is read through the cache too: the comparison proves what was written, the flush brings it to the disk.
 3. Then identity, size and times are compared again, and only then the source is removed or the file replaced.
 4. If reading past the cache is not possible, reading fails, a byte differs or the user cancels, the source and the existing file stay.
 5. The window says "正在核對", and the bytes of the comparison count in the progress.
@@ -242,7 +242,7 @@ Everything else is refused for recycling and offered as permanent delete, which 
 | Cross-volume move | Move back per file by section 3 | Same, against the result stamp |
 
 - The attributes Archive and Normal are not compared: Windows may set Archive on a rename.
-- A new folder is removed only when its times of creation and change are as they were left.
+- A new folder is removed only when its times of creation and change are as they were left and it is empty. Either difference gives the same answer: it was used since, so it stays. Windows may show the new time a moment later, so which of the two is seen first is chance.
 - For renamed and moved folders only the ID and parent are compared. Their time changes with their content, and renaming back loses nothing.
 - **Refused:** unknown file ID, changed item, occupied old name, missing folder, anything that replaced a file, permanent delete, copy (decision 5). Recycled items are restored from the Windows bin.
 - A changed record fails because every field is compared with the opened handle. The journal is never trusted for a path alone.
@@ -250,9 +250,11 @@ Everything else is refused for recycling and offered as permanent delete, which 
 ## 6. Warning about permissions
 A same-volume move keeps the old permissions. [D: [KB 310316](https://learn.microsoft.com/troubleshoot/windows-client/windows-security/permissions-on-copying-moving-files)]
 
-- Warn when the item, or for a folder also what it passes on to files or folders, allows an account a right that the inheritable entries of the target folder would not give a new item, or lacks one of their denies. CREATOR OWNER is read as the current user.
-- Warn when the owner of the item is not the current user, or when the item has an allow entry of its own together with an inherited deny.
+- Warn when the item, or for a folder also what it passes on to files or folders, allows an account a right that the inheritable entries of the target folder would not give a new item, or lacks one of their denies. CREATOR OWNER is read as the owner that a new item would get, which for an elevated program is the group of administrators.
+- Warn when the owner of the item is neither the current user nor that owner, unless the target gives this owner full control anyway and refuses nothing.
+- Warn when an allow stands before a deny in the item's list, because Windows goes by the order. Lists inherited over several levels can have that too; then the warning is one too many.
 - Warn when a list or the current user cannot be read, or a list has an entry other than allow or deny.
+- The list of the target is read again before **every** item, because it can change during a long run. When a warning became due that was not asked about, that item stays where it is. At the end the result says when the list changed.
 - On a NAS where files belong to other accounts this warns on every move. The window therefore asks once for the whole batch, never file by file.
 - Not covered: nested groups, share permissions, deeper items with their own DACL. The text must say "may".
 
@@ -275,6 +277,7 @@ Power loss is covered only as far as the flushes reach. CI cannot prove it.
 **What remains and cannot be excluded**
 - A program that writes through a mapping after closing its handle, or on the NAS itself past the share, is not seen. The end check of size, times and identity still applies.
 - Whether a server enforces sharing cannot be asked from here. A first version opened the file a second time and expected a refusal. The network layer of Windows very likely refuses that by itself when the file is already open on this computer, so the server is never asked. This is taken from the code of ReactOS, which rewrote that layer; it is not confirmed for Windows, and a share of the same computer cannot show it.
+- Windows gives a file the old time of creation when a file of the same name was removed or renamed away shortly before, also by a rename onto that name. The time of creation is therefore never the only proof of anything.
 - Between the end of the comparison (3.1) and the removal of the source somebody can still write, if the server lets them in spite of the open handle.
 - If a path was diverted in spite of the anchor, an empty file can exist elsewhere for a moment before the check cancels the copy.
 - A folder deleted and made again within about 15 seconds can get its old time of creation from Windows. This matters for deleting: before that is built, the listing needs the file number or the user must confirm the folder that was really opened.
@@ -342,7 +345,7 @@ Decided by the coordinator of the project on 2026-12-24. They are defaults, not 
 6. **Links inside copied folders:** skipped and listed.
 7. **Files that are only online:** not handled yet; the reason is shown.
 8. **Every copied file is flushed to the disk.** Many small files are compared with robocopy; a large difference is reported, not removed by relaxing this.
-9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. When the source is on a server, and also before a copy from a server replaces a file, the source is read a second time past the cache and compared with the copy byte by byte (section 3.1).
+9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. When the source is on a server, the source is read a second time past the cache and compared with the copy byte by byte; so it is before a copy from a server replaces a file. A source on this computer is compared as well, until a test shows that this is not needed (section 3.1).
 10. **Items too large for the recycle bin:** rely on the question of Windows if the tests prove that it always appears; otherwise do not recycle above a fixed size and ask for a permanent delete.
 11. **The target folder must not be exchanged during a copy:** the anchor and the checks after it are always used. On a server it cannot be proven that they hold, which is said in the manual. The risk that remains needs somebody who may already write in that target folder, and a server that does not keep to the rules of sharing: then a temporary file with a random name can land elsewhere. The folder is read again after the copy, and on any difference the operation stops and gives no final name.
 
@@ -382,4 +385,4 @@ Second run (2aea69d), with the expectations changed to the behaviour above: 372 
 - **Archive is set late.** After a rename of a file without that attribute the open handle still shows it missing, and a new handle shows it set. Undo no longer compares it.
 - **Time says nothing about a mapping.** Writing through a mapping during a copy left the times of writing and change as they were, on the disk even after closing. The copy held the new content and was marked as made while the file was open.
 - **The anchor holds** against moving, deleting and deleting with POSIX semantics, on the disk and on the share of the same computer. For real servers this proves nothing (decision 11).
-- Still open after the second run: a warning about permissions between two like folders, and different reasons on disk and share when a new folder that is not empty is not removed.
+- Still open after the second run: a warning about permissions between two like folders, and different reasons when a new folder that is not empty is not removed. The next run (51588912062, e9b7c86) showed that the second is chance and has nothing to do with the share.
