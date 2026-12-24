@@ -2,7 +2,7 @@
 
 Status: second draft after a security review; nothing is built. [D] documented by Microsoft or seen in the source, [T] must be proven on Windows before anything relies on it.
 
-First version: plain text, `docx`, `xlsx`, `pptx`, and comparing them. **PDF pages and pictures get a design of their own** once the gate in section 8 holds: they bring foreign native code, fonts and paging. Until then PDF opens in FastPdf.
+First version: plain text, `docx`, `xlsx`, `pptx`, and comparing them. **PDF pages and pictures get a design of their own** once the gate in section 8 holds: they bring foreign native code, fonts and paging. They are **postponed, not dropped**: they belong to the complete version that the user gets for testing, after text and Office and after the restricted process is proven. Until then PDF opens in FastPdf.
 
 ## 1. What it does
 - F3 shows text and tables without Office and without locking the file. Ctrl+Q keeps a view beside the list that follows the cursor: after 300 ms of rest, one process at a time, the old one ended at once. On servers it does not follow; there a key asks for each file.
@@ -84,6 +84,6 @@ Untrusted as well. Blocks with type, length and content; sums that cannot overfl
 
 ## 8. Order of work
 1. The launcher for all starts, the restricted process and the tests of what it cannot do. **A gate**, run with the published NativeAOT program at its real place, not from the build folder. If it does not hold, nothing after it is built.
-2. Text. 3. docx, xlsx, pptx. 4. Comparing. 5. Separate design for PDF and pictures.
+2. Text. 3. docx, xlsx, pptx. 4. Comparing. 5. PDF pages and pictures, with a design and review of their own, still before the version for testing.
 
 Open until the office PC: whether its security software allows an unsigned program to use a container, and whether files are encrypted for programs it does not know.
