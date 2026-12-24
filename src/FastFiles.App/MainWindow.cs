@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -25,14 +26,16 @@ internal sealed partial class MainWindow : Window
         Text = "Tab 換窗格　Enter 開啟　Backspace 上一層　Insert 選取　Ctrl A 全選　Ctrl R 重新讀取　Ctrl K 前往或找檔案　速度試作版，不會改動任何檔案",
     };
     private readonly Button _bench = new() { Content = "測量這個資料夾", Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center, FontSize = 13, Focusable = false };
+    private readonly TaskCompletionSource<(int Count, double Milliseconds)> _drives = new();
     private PaneView _active;
+    private int _placeClicks;
     private (PointerPressedEventArgs Press, Point At, PaneView Pane)? _drag;
 
     public MainWindow(StartOptions options)
     {
         _options = options;
         _active = _left;
-        Title = "FastFiles 速度試作";
+        Title = $"FastFiles {Program.Version} 速度試作";
         var (width, height) = (1280.0, 760.0);
         if (Screens.Primary is { } screen)
         {
@@ -72,7 +75,8 @@ internal sealed partial class MainWindow : Window
         ActualThemeVariantChanged += (_, _) => UseLook();
         AddPlaces();
         UseLook();
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        // Not verified: a folder on a server must not hold up the window.
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify);
         var folders = options.Folders;
         Timing.WindowBuilt = Timing.SinceProcessStart;
         if (options.BenchFile is null)
@@ -86,15 +90,20 @@ internal sealed partial class MainWindow : Window
     public PaneView ActivePane => _active;
     public PaneView LeftPane => _left;
 
+    /// <summary>Ends when the drives are in the side bar, with their number and how long Windows took to list them.</summary>
+    public Task<(int Count, double Milliseconds)> Drives => _drives.Task;
+
     private async Task ShowFirst(string left, string right)
     {
         var opened = new TaskCompletionSource();
         Opened += (_, _) => opened.SetResult();
-        var reading = _left.Go(left);
+        var reading = FirstContent(_left.Go(left));
         await opened.Task;
         Timing.WindowOpened = Timing.SinceProcessStart;
         Activate(_left);
         _left.Filter.Focus();
+        // Not awaited, and before the first folder is read: a server that is gone must not leave the side bar without drives.
+        _ = AddDrives();
         await reading;
         await Bench.Rendered(this);
         Timing.FirstFolder = Timing.SinceProcessStart;
@@ -114,6 +123,12 @@ internal sealed partial class MainWindow : Window
             await WriteNew(file, $"FAILED {e}");
         }
         if (Environment.GetEnvironmentVariable("FASTFILES_KEEP_OPEN") is null || failed) Close();
+    }
+
+    private static async Task FirstContent(Task reading)
+    {
+        await reading;
+        Timing.FirstContent = Timing.SinceProcessStart;
     }
 
     /// <summary>Never replaces a file that exists, whatever the command line says.</summary>
@@ -151,6 +166,7 @@ internal sealed partial class MainWindow : Window
         Background = look.Back;
         Foreground = look.Ink;
         _keys.Foreground = look.Muted;
+        foreach (var title in _side.Children.OfType<TextBlock>()) title.Foreground = look.Muted;
         _left.UseLook(look);
         _right.UseLook(look);
         _command.UseLook(look);
@@ -163,33 +179,82 @@ internal sealed partial class MainWindow : Window
         _right.Active = pane == _right;
     }
 
+    /// <summary>
+    /// The fixed places. Their paths are looked up only on a click, and elsewhere, because Windows may have to ask a server.
+    /// </summary>
     private void AddPlaces()
     {
-        var look = Look.For(ActualThemeVariant);
-        void Title(string text) => _side.Children.Add(new TextBlock { Text = text, FontSize = 12, Foreground = look.Muted, Margin = new Thickness(10, 12, 0, 4) });
-        void Place(string text, string folder)
-        {
-            if (folder.Length == 0) return;
-            var button = new Button
-            {
-                Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent, FontSize = 14,
-                Padding = new Thickness(10, 6), Focusable = false,
-            };
-            button.Click += (_, _) => GoTo(folder);
-            _side.Children.Add(button);
-        }
-        Title("常用");
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        Place("桌面", Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
-        Place("文件", Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
-        Place("下載", Path.Combine(home, "Downloads"));
-        Place("使用者資料夾", home);
-        if (!OperatingSystem.IsWindows()) return;
-        Title("磁碟機");
-        // Only the letter and the kind: asking for more makes Windows wait for servers that are gone.
-        foreach (var drive in DriveInfo.GetDrives())
-            Place(drive.DriveType == DriveType.Network ? $"網路磁碟 {drive.Name[..2]}" : $"磁碟 {drive.Name[..2]}", drive.Name);
+        static string Special(Environment.SpecialFolder folder) => Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
+        AddTitle("常用");
+        AddPlace("桌面", () => _ = GoWhenFound(() => Special(Environment.SpecialFolder.DesktopDirectory)));
+        AddPlace("文件", () => _ = GoWhenFound(() => Special(Environment.SpecialFolder.MyDocuments)));
+        AddPlace("下載", () => _ = GoWhenFound(() => Special(Environment.SpecialFolder.UserProfile) is { Length: > 0 } home ? Path.Combine(home, "Downloads") : ""));
+        AddPlace("使用者資料夾", () => _ = GoWhenFound(() => Special(Environment.SpecialFolder.UserProfile)));
     }
+
+    private void AddTitle(string text) =>
+        _side.Children.Add(new TextBlock { Text = text, FontSize = 12, Foreground = Look.For(ActualThemeVariant).Muted, Margin = new Thickness(10, 12, 0, 4) });
+
+    private void AddPlace(string text, Action go)
+    {
+        var button = new Button
+        {
+            Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent, FontSize = 14,
+            Padding = new Thickness(10, 6), Focusable = false,
+        };
+        button.Click += (_, _) =>
+        {
+            // The last click wins, also over a folder that is still being looked for.
+            _placeClicks++;
+            go();
+        };
+        _side.Children.Add(button);
+    }
+
+    /// <summary>Only finds the path; going there checks it and tells what is wrong with the folder.</summary>
+    private async Task GoWhenFound(Func<string> find)
+    {
+        var (click, pane, before) = (_placeClicks, _active, _active.Folder);
+        var folder = await Elsewhere(find);
+        // A late answer must not pull the user away from where they went in the meantime.
+        if (click != _placeClicks || pane != _active || pane.Folder != before) return;
+        if (folder.Length == 0) _active.Note = "找不到這個資料夾。";
+        else GoTo(folder);
+    }
+
+    /// <summary>
+    /// Added once the window has been drawn, without waiting for the first folder, at the end of the side bar, so that
+    /// nothing else moves.
+    /// </summary>
+    private async Task AddDrives()
+    {
+        await Bench.Rendered(this);
+        var (drives, milliseconds) = await Elsewhere(ListDrives);
+        if (drives.Count > 0) AddTitle("磁碟機");
+        foreach (var (name, network) in drives)
+            AddPlace(network ? $"網路磁碟 {name[..2]}" : $"磁碟 {name[..2]}", () => GoTo(name));
+        _drives.SetResult((drives.Count, milliseconds));
+    }
+
+    private static (List<(string Name, bool Network)> Drives, double Milliseconds) ListDrives()
+    {
+        var start = Stopwatch.GetTimestamp();
+        var drives = new List<(string, bool)>();
+        if (OperatingSystem.IsWindows())
+        {
+            // Only the letter and the kind: asking for more makes Windows wait for servers that are gone.
+            try
+            {
+                foreach (var drive in DriveInfo.GetDrives()) drives.Add((drive.Name, drive.DriveType == DriveType.Network));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return (drives, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+    }
+
+    /// <summary>A thread of its own, because a server that is gone can hold it for a minute.</summary>
+    private static Task<T> Elsewhere<T>(Func<T> work) =>
+        Task.Factory.StartNew(work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     public void GoTo(string folder, string? current = null)
     {

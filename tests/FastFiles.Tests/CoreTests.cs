@@ -88,7 +88,9 @@ public sealed class CoreTests : IDisposable
     public void ReadsPathsLongerThan260()
     {
         var deep = _folder;
-        for (var i = 0; i < 8; i++) deep = Path.Combine(deep, new string('長', 40));
+        // No deeper than needed: macOS allows 1024 bytes, and each of these characters takes three.
+        while (deep.Length <= 260) deep = Path.Combine(deep, new string('長', 40));
+        Assert.True(deep.Length > 260);
         Directory.CreateDirectory(deep);
         File.WriteAllText(Path.Combine(deep, "a.txt"), "");
         Assert.Equal(1, FolderReader.Read(deep, ByName, null, default).Count);

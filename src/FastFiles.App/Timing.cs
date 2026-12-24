@@ -23,8 +23,14 @@ internal static partial class Timing
     /// <summary>How long Windows took before the first line of this program ran.</summary>
     public static double BeforeMain => _beforeMain;
 
-    /// <summary>When the window was put together, when Windows opened it, and when the first folder was on the screen.</summary>
+    /// <summary>
+    /// The stages of the start, to see on another computer where the time goes: the drawing system was ready, the window
+    /// was begun, put together and opened by Windows, the first lines were read, and the first folder was on the screen.
+    /// </summary>
+    public static double FrameworkReady { get; set; }
+    public static double WindowStarted { get; set; }
     public static double WindowBuilt { get; set; }
+    public static double FirstContent { get; set; }
     public static double WindowOpened { get; set; }
     public static double? FirstFolder { get; set; }
 

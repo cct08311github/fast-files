@@ -22,6 +22,8 @@ internal static partial class Program
     /// <summary>How this window is drawn.</summary>
     public static string Drawing { get; private set; } = "";
 
+    public static string Version { get; } = typeof(Program).Assembly.GetName().Version!.ToString(3);
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -89,7 +91,12 @@ internal sealed class FastFilesApp(StartOptions options) : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) desktop.MainWindow = new MainWindow(options);
+        Timing.FrameworkReady = Timing.SinceProcessStart;
+        if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            Timing.WindowStarted = Timing.SinceProcessStart;
+            desktop.MainWindow = new MainWindow(options);
+        }
         base.OnFrameworkInitializationCompleted();
     }
 }

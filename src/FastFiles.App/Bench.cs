@@ -28,12 +28,19 @@ internal static class Bench
         var pane = window.ActivePane;
         var text = new StringBuilder();
         void Line(FormattableString line) => text.AppendLine(line.ToString(CultureInfo.InvariantCulture));
-        var version = typeof(Bench).Assembly.GetName().Version;
-        Line($"FastFiles {version?.ToString(3)}，{Environment.OSVersion.VersionString}，{Environment.ProcessorCount} 個處理器核心");
+        Line($"FastFiles {Program.Version}，{Environment.OSVersion.VersionString}，{Environment.ProcessorCount} 個處理器核心");
         Line($"單位是毫秒，每項 {Rounds} 次。「多數」是第 95 百分位，也就是 100 次有 95 次比它快。");
         var screen = window.Screens.ScreenFromWindow(window);
         Line($"螢幕 {screen?.Bounds.Width}×{screen?.Bounds.Height}，縮放 {screen?.Scaling * 100:F0}%，視窗 {window.ClientSize.Width * window.RenderScaling:F0}×{window.ClientSize.Height * window.RenderScaling:F0}，繪圖方式 {Program.Drawing}");
         Line($"啟動到看見第一個資料夾：{Timing.FirstFolder ?? 0:F0}（Windows 載入程式 {Timing.BeforeMain:F0}，準備好視窗 {Timing.WindowBuilt:F0}，視窗開啟 {Timing.WindowOpened:F0}）");
+        var drives = "超過 5 秒";
+        try
+        {
+            var (number, milliseconds) = await window.Drives.WaitAsync(TimeSpan.FromSeconds(5));
+            drives = string.Create(CultureInfo.InvariantCulture, $"花 {milliseconds:F0}（{number} 個）");
+        }
+        catch (TimeoutException) { }
+        Line($"啟動各階段：Main 開始 {Timing.BeforeMain:F0}，畫面系統準備好 {Timing.FrameworkReady:F0}，開始建立視窗 {Timing.WindowStarted:F0}，視窗建好 {Timing.WindowBuilt:F0}，視窗開啟 {Timing.WindowOpened:F0}，讀到第一批內容 {Timing.FirstContent:F0}，畫好第一個資料夾 {Timing.FirstFolder ?? 0:F0}；磁碟機清單{drives}");
         foreach (var folder in folders)
         {
             var first = new List<double>();
