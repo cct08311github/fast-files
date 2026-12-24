@@ -12,6 +12,12 @@ internal enum Fault
     Refused, InUse, DiskFull, Lost,
     /// <summary>The call is done, and the answer is lost with the connection.</summary>
     LostAfter,
+    /// <summary>From this call on the connection is gone: nothing is done any more, nothing can be asked.</summary>
+    LostFrom,
+    /// <summary>On a server: the call is done, and the answer is an error that says nothing about it.</summary>
+    OtherAfter,
+    /// <summary>On a server: the call is done, sent again, and then finds the name taken.</summary>
+    TakenAfter,
 }
 
 /// <summary>Counts every call to the files and the journal, and breaks one of them.</summary>
@@ -19,6 +25,9 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     : IFileSystem, IOperationJournal
 {
     private bool _crashed;
+
+    /// <summary>The program ended, also if somebody caught that on the way out.</summary>
+    public bool Crashed => _crashed;
 
     public int Calls { get; private set; }
     public List<string> Names { get; } = [];
@@ -31,12 +40,15 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         Names.Add(name);
         Calls++; // Not inside the call below: without a listener that argument is not even counted.
         Meanwhile?.Invoke(Calls);
+        if (fault == Fault.LostFrom && at > 0 && Calls >= at) return new(FsKind.ConnectionLost, 59);
         if (Calls != at) return call();
         switch (fault)
         {
             case Fault.CrashBefore: _crashed = true; throw new Crash();
             case Fault.CrashAfter: call(); _crashed = true; throw new Crash();
             case Fault.LostAfter: call(); return new(FsKind.ConnectionLost, 59);
+            case Fault.OtherAfter: call(); return new(FsKind.Other, 1167);
+            case Fault.TakenAfter: call(); return new(FsKind.NameTaken, 183);
             case Fault.Refused: return new(FsKind.AccessDenied, 5);
             case Fault.InUse: return new(FsKind.InUse, 32);
             case Fault.DiskFull: return new(FsKind.DiskFull, 112);
@@ -117,13 +129,26 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         return error.Ok ? got : null;
     }
 
+    public Account? CurrentUser()
+    {
+        Account? got = null;
+        var error = Do(nameof(CurrentUser), () =>
+        {
+            got = files.CurrentUser();
+            return default;
+        });
+        return error.Ok ? got : null;
+    }
+
     public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor) =>
         Do(nameof(CreateAnchor), () => (files.CreateAnchor(folder, name, out var h), h), out anchor);
 
     // Every report of a running copy counts as a call too, so that the program can end in the middle of one.
     private sealed class Watched(Faulty owner, ICopyWatch watch) : ICopyWatch
     {
-        public bool Started(ItemStamp source, ItemStamp copy) => Ask("Copy started", () => watch.Started(source, copy));
+        public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath) =>
+            Ask("Copy started", () => watch.Started(source, copy, copyPath, folderPath));
+        public bool StreamStarted(ItemStamp? source) => Ask("Copy stream", () => watch.StreamStarted(source));
         public bool Progress(long bytes) => Ask("Copy progress", () => watch.Progress(bytes));
 
         private bool Ask(string name, Func<bool> ask)
@@ -140,6 +165,30 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
 
     public FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch) =>
         Do(nameof(Copy), () => files.Copy(sourceFolder, sourceName, targetFolder, targetName, new Watched(this, watch)));
+
+    // Every read counts as a call too.
+    private sealed class Reading(Faulty owner, IContent content) : IContent
+    {
+        public FsError Read(Span<byte> into, out int read)
+        {
+            // The buffer of the caller is read into, so that its place in memory is what the files see.
+            var error = content.Read(into, out var got);
+            var answer = owner.Do("Read", () => error);
+            read = answer.Ok ? got : 0;
+            return answer;
+        }
+
+        public void Dispose() => content.Dispose();
+    }
+
+    public FsError OpenContent(IHeld file, string stream, bool pastCache, out IContent? content)
+    {
+        IContent? got = null;
+        var error = Do(pastCache ? "OpenContent past cache" : "OpenContent", () => files.OpenContent(file, stream, pastCache, out got));
+        if (!error.Ok) got?.Dispose();
+        content = error.Ok && got is not null ? new Reading(this, got) : null;
+        return error;
+    }
 
     public FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams)
     {

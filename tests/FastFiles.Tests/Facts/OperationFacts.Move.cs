@@ -23,6 +23,19 @@ public sealed partial class OperationFacts
         var (fromSeen, toSeen) = (Path.Combine(seen, "來源"), Path.Combine(seen, "目的"));
 
         var plan = Plan(Moving(fromSeen, toSeen, "a.txt", "資料夾"));
+        // What the warning is judged by, so that a false alarm shows its reason.
+        var files = new WindowsFileSystem();
+        var maker = files.CurrentUser();
+        Note("who moves", $"{maker}");
+        foreach (var (what, path) in new[] { ("target", toSeen), ("file", Path.Combine(fromSeen, "a.txt")), ("folder", Path.Combine(fromSeen, "資料夾")) })
+        {
+            var status = WindowsFiles.LookAt(path, Native.ReadControl, out var handle, Native.OpenReparsePoint);
+            using (handle)
+            {
+                var list = NtStatus.Ok(status) ? WindowsFiles.ReadAccess(handle) : null;
+                Note($"access list of the {what}", list is null ? $"not read, {Status(status)}" : $"owner {list.Owner}: {string.Join(" ", list.Aces)}");
+            }
+        }
         // Both folders were made the same way, so nothing would be kept that a new item there would not get.
         Expect("warnings between two like folders", "0", $"{plan.Warnings.Count}", plan.Warnings.Count == 0);
         var result = Operations.Execute(plan, new(new Dictionary<int, ConflictChoice>(), Confirmed.KeepsOldPermissions), null, default);

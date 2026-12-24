@@ -50,6 +50,19 @@ public sealed class RenameOperationTests
         Assert.Equal(before, disk.Snapshot());
     }
 
+    [Theory]
+    [InlineData(FileAttributes.ReadOnly)]
+    [InlineData(FileAttributes.Normal)]
+    public void TheMarkForBackupThatARenameSetsDoesNotStopItsUndo(FileAttributes attributes)
+    {
+        var disk = Disk();
+        disk.Find(Work + @"\a.txt")!.Attributes = attributes;
+        var operations = Over(disk);
+        var undo = Assert.Single(Do(operations, Renaming(disk, "a.txt", "b.txt")).Items).Undo!;
+        Assert.True(disk.Find(Work + @"\b.txt")!.Attributes.HasFlag(FileAttributes.Archive));
+        Assert.Equal(Outcome.Done, operations.Undo(undo, default).Items[0].Outcome);
+    }
+
     [Fact]
     public void ATakenNameIsRefusedAndNothingChanges()
     {
@@ -65,8 +78,7 @@ public sealed class RenameOperationTests
     public void AnotherNameOfTheSameFileIsNotRenamedOnto()
     {
         var disk = Disk();
-        var link = disk.AddFile(Work, "link.txt", "mine");
-        link.Id = disk.Find(Work + @"\a.txt")!.Id;
+        disk.HardLink(Work, "link.txt", disk.Find(Work + @"\a.txt")!);
         Assert.Equal(Reason.SameFile, ReasonOf(Do(Over(disk), Renaming(disk, "a.txt", "link.txt"))));
         Assert.NotNull(disk.Find(Work + @"\a.txt"));
     }
@@ -139,11 +151,58 @@ public sealed class RenameOperationTests
         var disk = Disk();
         var operations = Over(disk);
         var undo = Assert.Single(Do(operations, Creating("新資料夾")).Items).Undo!;
+        var folder = disk.Find(Work + @"\新資料夾")!;
+        var (changed, modified) = (folder.Changed, folder.Modified);
         var file = disk.AddFile(Work + @"\新資料夾", "late.txt");
-        Assert.Equal(Reason.TargetChanged, ReasonOf(operations.Undo(undo, default)));
+        // Should its times not tell, Windows still refuses a folder with something in it.
+        (folder.Changed, folder.Modified) = (changed, modified);
+        Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(undo, default)));
         FakeFiles.Remove(file);
         Assert.Equal(Outcome.Done, operations.Undo(undo, default).Items[0].Outcome);
         Assert.Null(disk.Find(Work + @"\新資料夾"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ANewFolderThatSomethingHappenedToIsKept(bool madeAnew)
+    {
+        var disk = Disk();
+        var operations = Over(disk);
+        var undo = Assert.Single(Do(operations, Creating("new")).Items).Undo!;
+        var folder = disk.Find(Work + @"\new")!;
+        if (madeAnew) folder.Created++;
+        else
+        {
+            var file = disk.AddFile(Work + @"\new", "late.txt");
+            FakeFiles.Remove(file);
+        }
+        Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(undo, default)));
+        Assert.NotNull(disk.Find(Work + @"\new"));
+    }
+
+    [Fact]
+    public void AnotherFolderUnderTheNameIsSeenByWhenItWasMade()
+    {
+        var disk = Disk();
+        var request = Renaming(disk, "dir", "renamed");
+        FakeFiles.Remove(disk.Find(Work + @"\dir")!);
+        disk.AddFolder(Work, "dir");
+        Assert.Equal(Reason.SourceChanged, ReasonOf(Do(Over(disk), request)));
+    }
+
+    [Theory]
+    [InlineData(OperationKind.Rename)]
+    [InlineData(OperationKind.Move)]
+    [InlineData(OperationKind.Copy)]
+    public void AMissingSourceFolderIsAChangedSource(OperationKind kind)
+    {
+        var disk = Disk();
+        disk.AddFolder(@"C:\", "to");
+        var request = new OperationRequest(kind, disk.Choose(Work + @"\dir", "inside.txt"), @"C:\to",
+            kind == OperationKind.Rename ? "x" : null);
+        FakeFiles.Remove(disk.Find(Work + @"\dir")!);
+        Assert.Equal(Reason.SourceChanged, ReasonOf(Do(Over(disk), request)));
     }
 
     [Theory]
@@ -192,6 +251,30 @@ public sealed class RenameOperationTests
         var item = Assert.Single(Do(Over(disk), Renaming(disk, "a.txt", "b.txt")).Items);
         Assert.Equal(Outcome.Done, item.Outcome);
         Assert.Null(item.Undo);
+    }
+
+    [Theory]
+    [InlineData(false, "b.txt", Outcome.Done)]
+    [InlineData(true, "b.txt", Outcome.Done)]
+    [InlineData(false, "A.TXT", Outcome.Unknown)] // Under either spelling the file is found.
+    public void AServerThatAnswersWronglyAfterARenameIsNotBelieved(bool taken, string to, Outcome outcome)
+    {
+        var counting = Server(out var first);
+        Do(new FileOperations(counting, counting), Renaming(first, "a.txt", to));
+        var rename = counting.Names.IndexOf("Rename") + 1;
+        var disk = Disk();
+        disk.MakeServer();
+        var faulty = new Faulty(disk, new MemoryJournal(), rename, taken ? Fault.TakenAfter : Fault.OtherAfter);
+        var item = Assert.Single(Do(new FileOperations(faulty, faulty), Renaming(disk, "a.txt", to)).Items);
+        Assert.Equal(outcome, item.Outcome);
+        Assert.NotNull(disk.Find(Work + @"\" + to));
+
+        static Faulty Server(out FakeFiles files)
+        {
+            files = Disk();
+            files.MakeServer();
+            return new Faulty(files, new MemoryJournal());
+        }
     }
 
     // The rename itself is the only call that changes anything, so afterwards the file has one name or the other.
@@ -259,10 +342,10 @@ public sealed class RenameOperationTests
     [Fact]
     public void AFileReplacedAtAnyMomentIsNeverRenamed()
     {
-        var counting = new Faulty(Disk(), new MemoryJournal());
         var first = Disk();
-        counting = new Faulty(first, new MemoryJournal());
+        var counting = new Faulty(first, new MemoryJournal());
         Do(new FileOperations(counting, counting), Renaming(first, "a.txt", "b.txt"));
+        var happened = 0;
         for (var at = 1; at <= counting.Calls; at++)
         {
             var disk = Disk();
@@ -280,8 +363,11 @@ public sealed class RenameOperationTests
             };
             Do(new FileOperations(faulty, faulty), request);
             // The newcomer keeps its name, whenever it came.
-            if (replaced) Assert.Equal("newer content", disk.Text(disk.Find(Work + @"\a.txt")!));
+            if (!replaced) continue;
+            Assert.Equal("newer content", disk.Text(disk.Find(Work + @"\a.txt")!));
+            happened++;
         }
+        Assert.True(happened > 0);
     }
 
     [Fact]
@@ -306,5 +392,54 @@ public sealed class RenameOperationTests
         var before = disk.Snapshot();
         Assert.Equal(Outcome.Cancelled, operations.Execute(plan, Nothing, null, new CancellationToken(true)).Items[0].Outcome);
         Assert.Equal(before, disk.Snapshot());
+    }
+
+    [Fact]
+    public void ANewFolderThatMayBeElsewhereIsNeverRecordedAsDone()
+    {
+        var disk = new FakeFiles();
+        disk.AddFolder(@"C:\", "to");
+        disk.AddFolder(@"C:\", "elsewhere");
+        var journal = new MemoryJournal();
+        var faulty = new Faulty(disk, journal);
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(new(OperationKind.CreateFolder, null, @"C:\to", "new"), default);
+        var made = false;
+        faulty.Meanwhile = call =>
+        {
+            // The look after the new folder finds a junction, and removing it fails.
+            if (made && faulty.Names[call - 1] == "Stamp") disk.MakeJunction(disk.Find(@"C:\to")!, disk.Find(@"C:\elsewhere")!);
+            if (faulty.Names[call - 1] == "CreateFolder") made = true;
+            if (faulty.Names[call - 1] == "Delete") disk.AddFile(@"C:\to\new", "inside");
+        };
+        var item = operations.Execute(plan, new(new Dictionary<int, ConflictChoice>()), null, default).Items[0];
+        Assert.Equal(Outcome.Unknown, item.Outcome);
+        Assert.Equal([JournalStep.Intended], journal.Records.Select(r => r.Step));
+    }
+
+    // The time of a folder may or may not have moved by the time of the undo, so both ways are forced here.
+    [Theory]
+    [InlineData(true, false)] // the time differs, the folder is empty
+    [InlineData(true, true)] // both
+    [InlineData(false, true)] // the time is as it was, the folder is not empty
+    public void ANewFolderThatWasChangedIsRefusedForOneReasonHoweverThatIsSeen(bool timeMoved, bool hasAFile)
+    {
+        var disk = new FakeFiles();
+        disk.AddFolder(@"C:\", "to");
+        var journal = new MemoryJournal();
+        var faulty = new Faulty(disk, journal);
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(new(OperationKind.CreateFolder, null, @"C:\to", "new"), default);
+        var undo = operations.Execute(plan, new(new Dictionary<int, ConflictChoice>()), null, default).Items[0].Undo!;
+        var made = disk.Find(@"C:\to\new")!;
+        var (modified, changed) = (made.Modified, made.Changed);
+        if (hasAFile) disk.AddFile(@"C:\to\new", "inside");
+        (made.Modified, made.Changed) = timeMoved ? (modified + 1, changed + 1) : (modified, changed);
+        var mark = faulty.Calls;
+        var item = operations.Undo(undo, default).Items[0];
+        Assert.Equal((Outcome.Refused, Reason.SourceChanged), (item.Outcome, item.Reason));
+        // With the time as it was only Windows notices, when it is asked to delete.
+        Assert.Equal(!timeMoved, faulty.Names.Skip(mark).Contains("Delete"));
+        Assert.NotNull(disk.Find(@"C:\to\new"));
     }
 }

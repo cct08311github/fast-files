@@ -130,8 +130,38 @@ internal static unsafe class WindowsFiles
         }
     }
 
-    /// <summary>Opens an item by its path only to see it: shares everything, and follows links.</summary>
-    public static uint LookAt(string path, uint access, out SafeFileHandle item)
+    /// <summary>
+    /// Opens a held file, or a stream of it, once more relative to its handle, so that no name is looked up. Past the
+    /// cache every read takes a buffer, a place and a length in multiples of the sector size.
+    /// </summary>
+    public static uint OpenContent(SafeFileHandle file, string stream, bool pastCache, out SafeFileHandle content)
+    {
+        if (stream.Length > 0 && (stream[0] != ':' || stream.AsSpan().ContainsAny('\\', '/')))
+            throw new ArgumentException("Not the name of a stream.", nameof(stream));
+        RequireOpen(file);
+        var options = Native.NonDirectoryFile | Native.SequentialOnly | (pastCache ? Native.NoIntermediateBuffering : 0);
+        return Create(file, stream, Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
+            Native.ShareRead | Native.ShareWrite | Native.ShareDelete, Native.FileOpen, options,
+            Native.ObjectCaseInsensitive, out content);
+    }
+
+    /// <summary>Reads on from where the handle stands. Returns a Windows error, 0 for success and at the end.</summary>
+    public static int Read(SafeFileHandle content, Span<byte> into, out int read)
+    {
+        uint got = 0;
+        bool done;
+        fixed (byte* start = into) done = Native.ReadFile(content, start, (uint)into.Length, &got, null);
+        read = (int)got;
+        if (done) return 0;
+        var error = Marshal.GetLastPInvokeError();
+        return error == 38 ? 0 : error; // 38: the end of the file.
+    }
+
+    /// <summary>
+    /// Opens an item by its path only to see it: shares everything, and follows links unless
+    /// <paramref name="options"/> says to open the link itself.
+    /// </summary>
+    public static uint LookAt(string path, uint access, out SafeFileHandle item, uint options = 0)
     {
         var name = SafeNames.NtPath(path);
         if (name is null)
@@ -140,7 +170,7 @@ internal static unsafe class WindowsFiles
             return NtStatus.ObjectNameInvalid;
         }
         return Create(null, name, access | Native.Synchronize, Native.ShareRead | Native.ShareWrite | Native.ShareDelete,
-            Native.FileOpen, 0, Native.ObjectCaseInsensitive, out item);
+            Native.FileOpen, options, Native.ObjectCaseInsensitive, out item);
     }
 
     /// <summary>The owner and the access list of the open item, which needs READ_CONTROL. Null when not known.</summary>
@@ -168,9 +198,13 @@ internal static unsafe class WindowsFiles
     /// What the open item is like. Returns a Windows error, 0 for success. A system that gives no file id leaves it
     /// unknown.
     /// </summary>
-    public static int ReadStamp(SafeFileHandle item, out ItemStamp? stamp)
+    public static int ReadStamp(SafeFileHandle item, out ItemStamp? stamp) => ReadStamp(item, out stamp, out _);
+
+    /// <summary>As the one before, and names the call that failed.</summary>
+    internal static int ReadStamp(SafeFileHandle item, out ItemStamp? stamp, out string failed)
     {
         stamp = null;
+        failed = "basic or standard information";
         Native.BasicInfo basic;
         Native.StandardInfo standard;
         Native.IdInfo id;
@@ -178,21 +212,20 @@ internal static unsafe class WindowsFiles
         if (!Native.GetFileInformationByHandleEx(item, Native.FileBasicInfo, &basic, (uint)sizeof(Native.BasicInfo))
             || !Native.GetFileInformationByHandleEx(item, Native.FileStandardInfo, &standard, (uint)sizeof(Native.StandardInfo)))
             return Marshal.GetLastPInvokeError();
+        failed = "attribute tag information";
         if ((basic.FileAttributes & (uint)FileAttributes.ReparsePoint) != 0
             && !Native.GetFileInformationByHandleEx(item, Native.FileAttributeTagInfo, &tag, (uint)sizeof(Native.AttributeTagInfo)))
             return Marshal.GetLastPInvokeError();
         var identity = Native.GetFileInformationByHandleEx(item, Native.FileIdInfo, &id, (uint)sizeof(Native.IdInfo))
             ? new FileIdentity(id.VolumeSerialNumber, new UInt128(id.FileIdHigh, id.FileIdLow))
             : default;
-        // Only a file of this computer answers "invalid parameter" here; any other answer is taken as a server.
+        // Asked of the open handle, so that a mapped drive is the server that it is.
         var remote = stackalloc byte[Native.RemoteProtocolInfoSize];
-        identity = identity with
-        {
-            OnServer = Native.GetFileInformationByHandleEx(item, Native.FileRemoteProtocolInfo, remote, Native.RemoteProtocolInfoSize)
-                || Marshal.GetLastPInvokeError() != 87,
-        };
-        stamp = new ItemStamp(identity, standard.Directory != 0 ? 0 : standard.EndOfFile, basic.LastWriteTime + FileTimeToTicks,
-            basic.ChangeTime + FileTimeToTicks, (FileAttributes)basic.FileAttributes, tag.ReparseTag, standard.NumberOfLinks);
+        var answered = Native.GetFileInformationByHandleEx(item, Native.FileRemoteProtocolInfo, remote, Native.RemoteProtocolInfoSize);
+        identity = identity with { OnServer = FileIdentity.IsServerAnswer(answered, answered ? 0 : Marshal.GetLastPInvokeError()) };
+        stamp = new ItemStamp(identity, standard.Directory != 0 ? 0 : standard.EndOfFile, ItemStamp.Ticks(basic.LastWriteTime),
+            ItemStamp.Ticks(basic.ChangeTime), (FileAttributes)basic.FileAttributes, tag.ReparseTag, standard.NumberOfLinks)
+        { Created = ItemStamp.Ticks(basic.CreationTime) };
         return 0;
     }
 
@@ -270,15 +303,20 @@ internal static unsafe class WindowsFiles
     {
         var error = 0;
         // Servers can refuse to give the normalised name, then the name as it was opened has to do.
-        foreach (var name in (ReadOnlySpan<uint>)[0, Native.FileNameOpened])
-            foreach (var volume in (ReadOnlySpan<uint>)[Native.VolumeNameGuid, Native.VolumeNameDos])
-            {
-                error = FinalPath(item, name | volume, out path);
-                if (error == 0) return 0;
-            }
+        foreach (var flags in PathFlags)
+        {
+            error = FinalPath(item, flags, out path);
+            if (error == 0) return 0;
+        }
         path = "";
         return error;
     }
+
+    private static readonly uint[] PathFlags =
+    [
+        Native.VolumeNameGuid, Native.VolumeNameDos, Native.FileNameOpened | Native.VolumeNameGuid,
+        Native.FileNameOpened | Native.VolumeNameDos,
+    ];
 
     internal static int FinalPath(SafeFileHandle item, uint flags, out string path)
     {
@@ -314,13 +352,8 @@ internal static unsafe class WindowsFiles
             {
                 if (Native.GetFileInformationByHandleEx(item, Native.FileStreamInfo, start, (uint)buffer.Length * 8))
                 {
-                    // Offset of the next entry and length of the name (4 bytes each), size and allocated size, name.
-                    for (var at = (byte*)start; ; at += *(uint*)at)
-                    {
-                        var name = new string((char*)(at + 24), 0, *(int*)(at + 4) / 2);
-                        if (name != "::$DATA") found.Add(new NamedStream(name, *(long*)(at + 8)));
-                        if (*(uint*)at == 0) return 0;
-                    }
+                    const int invalidData = 13;
+                    return StreamList.Read(new ReadOnlySpan<byte>(start, buffer.Length * 8), found) ? 0 : invalidData;
                 }
             }
             var error = Marshal.GetLastPInvokeError();
@@ -349,19 +382,35 @@ internal static unsafe class WindowsFiles
 
     public static int Flush(SafeFileHandle item) => Native.FlushFileBuffers(item) ? 0 : Marshal.GetLastPInvokeError();
 
-    private sealed class Copying(ICopyWatch watch)
+    private sealed class Copying(ICopyWatch watch, SafeFileHandle targetFolder)
     {
         public ICopyWatch Watch { get; } = watch;
+        public SafeFileHandle TargetFolder { get; } = targetFolder;
         public Exception? Failed;
+        public bool Started;
+        /// <summary>The Windows error with which the first stream could not be read, or 0.</summary>
+        public int Unread;
+    }
+
+    /// <summary>For the fact tests: told which call on a handle of a running copy failed. Null otherwise.</summary>
+    internal static Action<string>? CopyTrace;
+
+    /// <summary>For the fact tests: shown the destination handle of a running copy at its start. Null otherwise.</summary>
+    internal static Action<SafeFileHandle>? CopyHandle;
+
+    private static bool Told(int stream, string handle, string call, int error)
+    {
+        if (error != 0) CopyTrace?.Invoke($"stream {stream}, {handle} handle, {call}: error {error}");
+        return error == 0;
     }
 
     /// <summary>
     /// CopyFile2 that never replaces a file. It copies all streams, attributes and the time of the last write, not the
     /// permissions. Gives the HRESULT; a copy that the watch stops is removed by Windows.
     /// </summary>
-    public static int Copy(string from, string to, ICopyWatch watch)
+    public static int Copy(string from, string to, ICopyWatch watch, SafeFileHandle targetFolder)
     {
-        var state = new Copying(watch);
+        var state = new Copying(watch, targetFolder);
         var held = GCHandle.Alloc(state);
         try
         {
@@ -374,7 +423,8 @@ internal static unsafe class WindowsFiles
             };
             var result = Native.CopyFile2(from, to, &parameters);
             if (state.Failed is { } failed) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failed);
-            return result;
+            // What could not be read at the start is the error, not the cancelling that followed from it.
+            return state.Unread == 0 ? result : unchecked((int)0x8007_0000) | state.Unread;
         }
         finally
         {
@@ -394,10 +444,42 @@ internal static unsafe class WindowsFiles
             switch (*(int*)message)
             {
                 case streamStarted:
+                    // The stream number lies at 8. The first stream says which files the two are; a handle of a later,
+                    // named one need not let that be read.
+                    var stream = *(int*)(message + 8);
                     using (var source = new SafeFileHandle(*(nint*)(message + 16), false))
                     using (var copy = new SafeFileHandle(*(nint*)(message + 24), false))
-                        return ReadStamp(source, out var was) == 0 && ReadStamp(copy, out var made) == 0
-                            && state.Watch.Started(was!, made!) ? goOn : cancel;
+                    {
+                        var error = ReadStamp(source, out var was, out var call);
+                        var read = Told(stream, "source", call, error);
+                        if (state.Started)
+                        {
+                            // Only to learn what such a handle allows; nothing is decided by it.
+                            if (CopyTrace is not null) Told(stream, "copy", "stamp", ReadStamp(copy, out _, out var tried) is var no && no != 0 ? no : 0);
+                            return state.Watch.StreamStarted(read ? was : null) ? goOn : cancel;
+                        }
+                        state.Started = true;
+                        CopyHandle?.Invoke(copy);
+                        ItemStamp? made = null;
+                        var (path, folder) = ("", "");
+                        if (read)
+                        {
+                            error = ReadStamp(copy, out made, out call);
+                            read = Told(stream, "copy", call, error);
+                        }
+                        if (read)
+                        {
+                            error = FinalPaths.Alike(state.TargetFolder, copy, PathFlags,
+                                static (item, flags) => (FinalPath(item, flags, out var found), found), out folder, out path);
+                            read = Told(stream, "copy", "final path", error);
+                        }
+                        if (!read)
+                        {
+                            state.Unread = error;
+                            return cancel;
+                        }
+                        return state.Watch.Started(was!, made!, path, folder) ? goOn : cancel;
+                    }
                 case chunkFinished:
                     return state.Watch.Progress(*(long*)(message + 72)) ? goOn : cancel;
                 case streamFinished:

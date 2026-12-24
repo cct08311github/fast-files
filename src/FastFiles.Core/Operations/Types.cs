@@ -28,6 +28,12 @@ public readonly record struct FileIdentity(ulong Volume, UInt128 File)
 
     public override int GetHashCode() => HashCode.Combine(Volume, File);
 
+    /// <summary>
+    /// What the answer to "how is this file reached" means. Only a file of this computer answers "invalid parameter";
+    /// an answer, and any other error, is a server, because that is the careful side.
+    /// </summary>
+    internal static bool IsServerAnswer(bool answered, int error) => answered || error != 87;
+
     /// <summary>True only when both are known, because two unknown files are not one file.</summary>
     public bool IsSameAs(FileIdentity other) => IsKnown && other.IsKnown && Equals(other);
 
@@ -48,7 +54,17 @@ public readonly record struct FileIdentity(ulong Volume, UInt128 File)
 public sealed record ItemStamp(FileIdentity Id, long Size, long Modified, long Changed,
     FileAttributes Attributes, uint ReparseTag, uint Links)
 {
+    /// <summary>When it was made, or 0 when not known. A folder's other times change with what is in it.</summary>
+    public long Created { get; init; }
+
     public bool IsFolder => (Attributes & FileAttributes.Directory) != 0;
+
+    /// <summary>
+    /// A time of Windows (100 ns since 1601) as ticks, or 0 for a number that is no date, which a listing gives as 0
+    /// too, so that both say the same of the same file.
+    /// </summary>
+    internal static long Ticks(long fileTime) =>
+        fileTime >= 0 && fileTime <= 2_650_467_743_999_999_999 ? fileTime + 504_911_232_000_000_000 : 0;
 
     /// <summary>A junction, symbolic link or mount point. Cloud and deduplicated files are not links.</summary>
     public bool IsLink => (ReparseTag & 0x2000_0000) != 0;
@@ -75,10 +91,23 @@ public enum Reason
     JournalFailed,
     /// <summary>Not built yet.</summary>
     NotSupported,
+    /// <summary>
+    /// With <see cref="Outcome.Done"/>: the copy was made while another program had the file open. No change was seen,
+    /// which does not prove that there was none, so it may be half old and half new.
+    /// </summary>
+    CopiedWhileOpen,
+    /// <summary>The target folder lets folders but no files be made, and a file is needed to keep it from being exchanged.</summary>
+    TargetTakesNoFiles,
+    /// <summary>The copy was read back against its source and was not found equal.</summary>
+    ContentsDiffer,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
-public sealed record SelectedItem(string Name, long Size, long Modified, FileAttributes Attributes, bool HasCaseTwin);
+public sealed record SelectedItem(string Name, long Size, long Modified, FileAttributes Attributes, bool HasCaseTwin)
+{
+    /// <summary>When it was made, or 0 when the listing did not say.</summary>
+    public long Created { get; init; }
+}
 
 /// <summary>
 /// The only way to name existing items: from a listing that is complete and current. Content of an earlier visit
@@ -118,7 +147,7 @@ public sealed class Selection
                 why = Reason.InvalidName;
                 return null;
             }
-            items[i] = new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1);
+            items[i] = new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1) { Created = entry.Created };
         }
         return new Selection(folder!, items);
     }
@@ -126,7 +155,7 @@ public sealed class Selection
 
 public sealed record OperationRequest(OperationKind Kind, Selection? Items, string? TargetFolder, string? NewName);
 
-public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped }
+public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped, OpenElsewhere }
 
 public sealed record Warning(WarningKind Kind, int Number);
 
@@ -164,14 +193,39 @@ public enum Outcome { Unknown = 0, Done, Skipped, Refused, Failed, Cancelled, Co
 
 public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo)
 {
-    /// <summary>The name of a temporary file in the target folder that could not be removed, or null.</summary>
+    /// <summary>
+    /// The name of a temporary file in the target folder that could not be removed, or null. When the copy was seen
+    /// going somewhere else than the target folder, its full path there.
+    /// </summary>
     public string? TempLeft { get; init; }
+
+    /// <summary>The change was made but the journal could not be written. <see cref="Reason"/> may say something graver.</summary>
+    public bool NotRecorded { get; init; }
 }
 
-public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items);
+public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)
+{
+    /// <summary>
+    /// Files were copied from a server, where nothing can prove that others did not change them at the same time. Said
+    /// once for the batch: a mark on every file would only teach the user to overlook marks.
+    /// </summary>
+    public bool ServerChangesNotExcluded { get; init; }
+
+    /// <summary>
+    /// The access list of the target folder was not the same after a move as before it, so what was asked about kept
+    /// permissions may not hold for what was moved.
+    /// </summary>
+    public bool TargetRightsChanged { get; init; }
+}
 
 /// <summary>Holds no names, so that it can be shown and kept anywhere.</summary>
-public readonly record struct OperationProgress(long Bytes, long Files, int Number);
+public readonly record struct OperationProgress(long Bytes, long Files, int Number)
+{
+    public OperationPhase Phase { get; init; }
+}
+
+/// <summary>What is being done. While contents are compared the window says "正在核對".</summary>
+public enum OperationPhase { Working, Comparing }
 
 /// <summary>A folder by the path Windows gives for its handle, and by which folder it is.</summary>
 public sealed record FolderRef(string FinalPath, FileIdentity Id);

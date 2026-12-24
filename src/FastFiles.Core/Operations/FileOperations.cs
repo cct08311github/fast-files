@@ -38,9 +38,36 @@ public sealed partial class FileOperations
         public void Dispose() => Held.Dispose();
     }
 
-    /// <summary>What is common to the items of one run.</summary>
-    private sealed class Run(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
+    /// <summary>How far one item came with what has to be told or written down however it ends.</summary>
+    private sealed class Step
     {
+        /// <summary>The record of a step that is on the journal as intended and has no end there yet.</summary>
+        public JournalRecord? Unfinished;
+        /// <summary>True from just before a call that changes what is under a name that the user sees.</summary>
+        public bool Changing;
+    }
+
+    /// <summary>What is common to the items of one run, and what is held and looked up only once for all of them.</summary>
+    private sealed class Run(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
+        : IDisposable
+    {
+        /// <summary>The folders, held from the first item that needs them to the end of the run.</summary>
+        public Folder? Source, Target;
+        /// <summary>The file that keeps the target folder from being empty, and its name.</summary>
+        public IHeld? Anchor;
+        public string AnchorName = "";
+        /// <summary>Whether the target keeps streams; null inside when the volume cannot say.</summary>
+        public (bool? Known, bool Asked) Streams;
+        /// <summary>The access list of the target and who moves, as they were when the first item was moved.</summary>
+        public (AccessList? Target, Account? Me, bool Asked) Rights;
+
+        public void Dispose()
+        {
+            Anchor?.Dispose();
+            Target?.Dispose();
+            Source?.Dispose();
+        }
+
         public OperationPlan Plan { get; } = plan;
         public Answers Answers { get; } = answers;
         public IProgress<OperationProgress>? Progress { get; } = progress;
@@ -49,6 +76,20 @@ public sealed partial class FileOperations
         public long Bytes, Files;
         /// <summary>Why nothing more is started: the server is gone, or the journal cannot be written.</summary>
         public Reason Broken;
+        /// <summary>Set when a file was copied from a server.</summary>
+        public bool FromServer;
+        /// <summary>The items whose move was asked about, looked up once for each item.</summary>
+        public HashSet<int> KeptPermissions { get; } =
+            [.. plan.Warnings.Where(w => w.Kind == WarningKind.KeepsOldPermissions).Select(w => w.Number)];
+        /// <summary>The item that is running.</summary>
+        public Step Now = new();
+
+        /// <summary>Tells the window how far the run is. What it does with that can never harm the run.</summary>
+        public void Report(long bytes, int number)
+        {
+            try { Progress?.Report(new OperationProgress(bytes, Files, number)); }
+            catch (Exception) { }
+        }
     }
 
     public OperationPlan Prepare(OperationRequest request, CancellationToken stop)
@@ -83,7 +124,7 @@ public sealed partial class FileOperations
 
     public OperationResult Execute(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
     {
-        var run = new Run(plan, answers, progress, stop);
+        using var run = new Run(plan, answers, progress, stop);
         var results = new List<ItemResult>(plan.Items.Count);
         foreach (var item in plan.Items)
         {
@@ -93,6 +134,7 @@ public sealed partial class FileOperations
             else if (run.Broken != Reason.None) result = new(item.Number, Outcome.Failed, run.Broken, 0, null);
             else
             {
+                run.Now = new Step();
                 try
                 {
                     result = plan.Request.Kind switch
@@ -108,11 +150,45 @@ public sealed partial class FileOperations
                 {
                     result = new(item.Number, halt.Outcome, halt.Reason, halt.Code, null);
                 }
+                // Anything else is a fault of the program or of the system. It ends this item, not what came before.
+                catch (Exception e) { result = Faulted(run.Now, item.Number, e); }
+                End(run.Now, result.Outcome);
             }
             if (result.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = result.Reason;
+            else if (result.NotRecorded) run.Broken = Reason.JournalFailed;
             results.Add(result);
+            run.Report(run.Bytes, item.Number);
         }
-        return new OperationResult(plan.Id, results);
+        return new OperationResult(plan.Id, results)
+        {
+            ServerChangesNotExcluded = run.FromServer, TargetRightsChanged = RightsChanged(run),
+        };
+    }
+
+    private Folder SourceOf(Run run) =>
+        run.Source ??= HoldSource(run.Plan.Request.Items!.Folder, run.Plan.SourceFolder);
+
+    private Folder TargetOf(Run run) => run.Target ??= Hold(run.Plan.Request.TargetFolder, run.Plan.TargetFolder);
+
+    // Read once more when the run is over: a change on the way could not be asked about, so at least it is told.
+    private bool RightsChanged(Run run)
+    {
+        if (!run.Rights.Asked) return false;
+        try
+        {
+            var now = _files.ReadAccess(run.Target!.Held);
+            return !(now is null ? run.Rights.Target is null : now.SameAs(run.Rights.Target));
+        }
+        catch (Exception) { return true; }
+    }
+
+    private static ItemResult Faulted(Step at, int number, Exception e) =>
+        new(number, at.Changing ? Outcome.Unknown : Outcome.Failed, Reason.SystemError, e.HResult, null);
+
+    // Every way out after "intended" has an end on the journal, except the one where nothing is known.
+    private void End(Step at, Outcome outcome)
+    {
+        if (at.Unfinished is { } record && outcome != Outcome.Unknown) TryLog(at, record, JournalStep.Failed);
     }
 
     // Errors as reasons. A server of Windows keeps the names of devices to itself, which is its answer "access denied".
@@ -135,18 +211,21 @@ public sealed partial class FileOperations
     private static Halt Fail(FsError error, string name, bool onServer, Reason gone = Reason.SourceChanged) =>
         new(error.Kind == FsKind.InUse ? Outcome.Refused : Outcome.Failed, Why(error, name, onServer, gone), error.Code);
 
-    private Folder Hold(string? path, FolderRef? expected = null)
+    // A missing or different folder of the items is a changed source, not a changed target.
+    private Folder HoldSource(string? path, FolderRef? expected = null) => Hold(path, expected, Reason.SourceChanged);
+
+    private Folder Hold(string? path, FolderRef? expected = null, Reason gone = Reason.TargetChanged)
     {
         if (path is null || !SafeNames.IsExactFolder(path)) throw Refuse(Reason.InvalidPath);
         var error = _files.HoldFolder(path, out var held);
-        if (!error.Ok) throw Fail(error, "", false, Reason.TargetChanged);
+        if (!error.Ok) throw Fail(error, "", false, gone);
         try
         {
             var stamp = Read(held!, "", false);
             var failed = _files.FinalPath(held!, out var final);
-            if (!failed.Ok) throw Fail(failed, "", stamp.Id.OnServer, Reason.TargetChanged);
-            if (!stamp.IsFolder) throw Refuse(Reason.TargetChanged);
-            if (expected is not null && !SameFolder(expected, stamp.Id, final)) throw Refuse(Reason.TargetChanged);
+            if (!failed.Ok) throw Fail(failed, "", stamp.Id.OnServer, gone);
+            if (!stamp.IsFolder) throw Refuse(gone);
+            if (expected is not null && !SameFolder(expected, stamp.Id, final)) throw Refuse(gone);
             return new Folder(held!, new FolderRef(final, stamp.Id));
         }
         catch
@@ -163,16 +242,16 @@ public sealed partial class FileOperations
 
     // A held folder that is empty can still be turned into a junction, so its tag is read again before it is used, and
     // on a server, where a lost session holds nothing, that it is still the same one.
-    private void StillThatFolder(Folder folder)
+    private void StillThatFolder(Folder folder, Reason gone = Reason.TargetChanged)
     {
-        var stamp = Read(folder.Held, "", folder.OnServer, Reason.TargetChanged);
+        var stamp = Read(folder.Held, "", folder.OnServer, gone);
         var path = folder.Ref.FinalPath;
         if (!stamp.Id.IsKnown)
         {
             var asked = _files.FinalPath(folder.Held, out path);
-            if (!asked.Ok) throw Fail(asked, "", folder.OnServer, Reason.TargetChanged);
+            if (!asked.Ok) throw Fail(asked, "", folder.OnServer, gone);
         }
-        if (!stamp.IsFolder || !stamp.IsOrdinary || !SameFolder(folder.Ref, stamp.Id, path)) throw Refuse(Reason.TargetChanged);
+        if (!stamp.IsFolder || !stamp.IsOrdinary || !SameFolder(folder.Ref, stamp.Id, path)) throw Refuse(gone);
     }
 
     private ItemStamp Read(IHeld item, string name, bool onServer, Reason gone = Reason.SourceChanged)
@@ -181,17 +260,18 @@ public sealed partial class FileOperations
         return error.Ok ? stamp! : throw Fail(error, name, onServer, gone);
     }
 
-    // A folder's size and time change with what is in it, and the listing of its parent may be behind. So the time of a
-    // folder is compared only when nothing else tells which folder it is.
+    // A folder's size and time change with what is in it, and the listing of its parent may be behind. So the time of
+    // its last change is compared only when nothing else tells which folder it is. When it was made does not change, and
+    // so shows another folder under the name, except one that Windows gave the old time because it came so soon after.
     private static bool AsListed(ItemStamp now, SelectedItem listed) =>
         now.IsFolder == ((listed.Attributes & FileAttributes.Directory) != 0)
         && (now.ReparseTag != 0) == ((listed.Attributes & FileAttributes.ReparsePoint) != 0)
         && (now.IsFolder
-            ? now.Id.IsKnown || now.Modified == listed.Modified
+            ? (listed.Created == 0 || now.Created == listed.Created) && (now.Id.IsKnown || now.Modified == listed.Modified)
             : now.Size == listed.Size && now.Modified == listed.Modified);
 
     // Without a complete identity the size and both times decide, for folders too.
-    private static bool Unchanged(ItemStamp now, ItemStamp before) =>
+    internal static bool Unchanged(ItemStamp now, ItemStamp before) =>
         now.Id.Equals(before.Id) && now.IsFolder == before.IsFolder && now.ReparseTag == before.ReparseTag
         && (now.IsFolder && now.Id.IsKnown || now.Size == before.Size && now.Modified == before.Modified)
         && (now.Id.IsKnown || now.Changed == before.Changed);
@@ -241,43 +321,80 @@ public sealed partial class FileOperations
             || source.Ref.Id.Volume != 0 && source.Ref.Id.Volume == target.Ref.Id.Volume);
 
     /// <summary>Writes the step. When that fails nothing more is done.</summary>
-    private bool TryLog(JournalRecord record, JournalStep step)
+    private bool TryLog(Step at, JournalRecord record, JournalStep step)
     {
+        // Whether or not an end can be written, it is written only once.
+        if (step is JournalStep.Committed or JournalStep.Finished or JournalStep.Failed) at.Unfinished = null;
         try
         {
             _journal.Write(record with { Step = step, Utc = DateTime.UtcNow });
+            if (step == JournalStep.Intended) at.Unfinished = record;
             return true;
         }
         catch (Exception) { return false; } // Whatever the journal throws, the step is not safely written.
     }
 
-    private void Log(JournalRecord record, JournalStep step)
+    private void Log(Step at, JournalRecord record, JournalStep step)
     {
-        if (!TryLog(record, step)) throw new Halt(Outcome.Failed, Reason.JournalFailed);
+        if (!TryLog(at, record, step)) throw new Halt(Outcome.Failed, Reason.JournalFailed);
     }
 
     /// <summary>
-    /// The rename that changes the disk, without replacing. When the connection is lost during it, whether it happened
-    /// is not known and nothing is claimed.
+    /// Whether a change that was answered with this error may have been made all the same. On this computer only a lost
+    /// connection leaves that open. A server can answer anything after it has done its work, so there only a clear
+    /// refusal means that nothing was done.
     /// </summary>
-    private void Commit(JournalRecord record, IHeld item, Folder? into, string name, bool onServer)
+    private static bool MayHaveHappened(FsError error, bool onServer) =>
+        error.Kind == FsKind.ConnectionLost
+        || onServer && error.Kind is not (FsKind.NameTaken or FsKind.InUse or FsKind.AccessDenied or FsKind.NameInvalid
+            or FsKind.OtherVolume or FsKind.NotEmpty or FsKind.DiskFull);
+
+    /// <summary>
+    /// The rename that changes the disk, without replacing: within the folder, or into it when <paramref name="move"/>.
+    /// When it may have happened although an error came back, the name is looked at once, and only the file itself
+    /// under it makes it done. Else nothing is claimed.
+    /// </summary>
+    private void Commit(Step at, JournalRecord record, IHeld item, Folder into, bool move, string name, FileIdentity ours)
     {
-        var error = _files.Rename(item, into?.Held, name);
+        at.Changing = true;
+        var error = _files.Rename(item, move ? into.Held : null, name);
         if (error.Ok) return;
-        if (error.Kind == FsKind.ConnectionLost) throw new Halt(Outcome.Unknown, Reason.ConnectionLost, error.Code);
-        TryLog(record, JournalStep.Failed);
-        throw Fail(error, name, onServer);
+        var unknown = MayHaveHappened(error, into.OnServer);
+        // A request that was sent again can find the name taken by what it did itself the first time.
+        if (unknown || error.Kind == FsKind.NameTaken && into.OnServer)
+        {
+            // Under a name that differs only in case the file is found whether it was renamed or not.
+            var telling = move || !OnlyCase(record.TempName ?? record.SourceName, record.TargetName);
+            if (telling && LookedAt(into, name) is { } there && there.Id.IsSameAs(ours))
+            {
+                // Another name of the same file would look like this too, so then it stays open.
+                if (there.Links <= 1) return;
+                unknown = true;
+            }
+        }
+        if (unknown) throw new Halt(Outcome.Unknown, Why(error, name, into.OnServer), error.Code);
+        throw Fail(error, name, into.OnServer);
+    }
+
+    private ItemStamp? LookedAt(Folder folder, string name)
+    {
+        try { return Taken(folder, name); }
+        catch (Halt) { return null; }
     }
 
     /// <summary>After the change: it is done whatever the journal says, and can be undone when the file has a number.</summary>
-    private ItemResult Done(int number, JournalRecord record, OperationKind kind, IHeld item)
+    private ItemResult Done(Step at, int number, JournalRecord record, OperationKind kind, IHeld item, Reason doubt = Reason.None)
     {
-        var after = _files.Stamp(item, out var stamp).Ok ? stamp : null;
+        ItemStamp? after = null;
+        // The change is made, so nothing here may turn the item into anything but done.
+        try { if (_files.Stamp(item, out var stamp).Ok) after = stamp; }
+        catch (Exception) { }
         var written = record with { Result = after };
-        var reason = TryLog(written, JournalStep.Committed) && TryLog(written, JournalStep.Finished) ? Reason.None : Reason.JournalFailed;
+        var recorded = TryLog(at, written, JournalStep.Committed) && TryLog(at, written, JournalStep.Finished);
+        var reason = doubt != Reason.None ? doubt : recorded ? Reason.None : Reason.JournalFailed;
         var undo = after is { Id.IsKnown: true } && record.SourceFolder.Id.IsKnown && record.TargetFolder.Id.IsKnown
             ? new UndoRecord(kind, record.SourceFolder, record.TargetFolder, record.SourceName, record.TargetName, after)
             : null;
-        return new ItemResult(number, Outcome.Done, reason, 0, undo);
+        return new ItemResult(number, Outcome.Done, reason, 0, undo) { NotRecorded = !recorded };
     }
 }

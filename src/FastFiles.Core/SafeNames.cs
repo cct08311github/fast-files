@@ -39,7 +39,7 @@ public static class SafeNames
     public static bool KeepsEnding(string ending) => ending.Length is > 0 and <= 16 || Programs.Contains(ending);
 
     /// <summary>True for a file that can do something by itself when it is opened.</summary>
-    public static bool IsProgram(string name) => Programs.Contains(EndingOf(name));
+    public static bool IsProgram(string name) => Programs.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Path.GetExtension(name.AsSpan()));
 
     /// <summary>
     /// False for names that Windows changes on the way: "a.txt." would open "a.txt", and "nul" is a device.
@@ -54,7 +54,11 @@ public static class SafeNames
     /// <summary>A name that Windows paths read as a device, such as "NUL" or "com1.txt".</summary>
     public static bool IsDevice(string name)
     {
-        var stem = name.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
+        var dot = name.IndexOf('.');
+        var first = name.AsSpan(0, dot < 0 ? name.Length : dot).TrimEnd(' ');
+        // No device name is longer, and most names are.
+        if (first.Length is < 3 or > 7) return false;
+        var stem = first.ToString().ToUpperInvariant();
         return stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$"
             || stem.Length == 4 && stem[..3] is ("COM" or "LPT") && "0123456789\u00B9\u00B2\u00B3".Contains(stem[3]);
     }

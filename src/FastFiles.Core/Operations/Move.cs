@@ -53,20 +53,23 @@ public sealed partial class FileOperations
         if (source.Ref.Id.IsSameAs(target.Ref.Id)
             || source.Ref.FinalPath.Equals(target.Ref.FinalPath, StringComparison.OrdinalIgnoreCase))
             throw Refuse(Reason.SameFile);
+        // A move across volumes, when it is built, copies and then removes: see MayRemoveSourceAfterCopy before it opens a source.
         if (SurelyApart(source, target)) throw Refuse(Reason.OtherVolume);
     }
 
-    private bool KeepsOldPermissions(IHeld item, ItemStamp stamp, Folder target) =>
-        AccessList.MayKeepMore(_files.ReadAccess(item), _files.ReadAccess(target.Held), stamp.IsFolder);
+    private bool KeepsOldPermissions(IHeld item, ItemStamp stamp, AccessList? target, Account? me) =>
+        AccessList.MayKeepMore(_files.ReadAccess(item), target, stamp.IsFolder, me);
 
     private void PlanMove(OperationRequest request, List<PlannedItem> items, List<Warning> warnings, ref FolderRef? sourceRef,
         ref FolderRef? targetRef, CancellationToken stop)
     {
         var chosen = request.Items?.Items ?? throw Refuse(Reason.NothingSelected);
-        using var source = Hold(request.Items.Folder);
+        using var source = HoldSource(request.Items.Folder);
         using var target = Hold(request.TargetFolder);
         (sourceRef, targetRef) = (source.Ref, target.Ref);
         Movable(source, target);
+        // Once for all items, which may be very many.
+        var (there, me) = (_files.ReadAccess(target.Held), _files.CurrentUser());
         for (var number = 0; number < chosen.Count; number++)
         {
             stop.ThrowIfCancellationRequested();
@@ -78,7 +81,7 @@ public sealed partial class FileOperations
                 {
                     if (IntoItself(item, stamp, target)) throw Refuse(Reason.IntoItself);
                     var conflict = InTheWay(target, listed.Name, stamp);
-                    if (KeepsOldPermissions(item, stamp, target)) warnings.Add(new(WarningKind.KeepsOldPermissions, number));
+                    if (KeepsOldPermissions(item, stamp, there, me)) warnings.Add(new(WarningKind.KeepsOldPermissions, number));
                     items.Add(new PlannedItem(number, listed.Name, stamp, conflict, Reason.None));
                 }
             }
@@ -91,25 +94,32 @@ public sealed partial class FileOperations
         if (planned.Conflict is not null) return Answered(run, planned);
         var request = run.Plan.Request;
         var listed = Listed(request, planned);
-        using var source = Hold(request.Items!.Folder, run.Plan.SourceFolder);
-        using var target = Hold(request.TargetFolder, run.Plan.TargetFolder);
+        var source = SourceOf(run);
+        var target = TargetOf(run);
         Movable(source, target);
         var (item, stamp) = Chosen(source, listed, ToChange(listed), planned.Source);
         using (item)
         {
             if (IntoItself(item, stamp, target)) throw Refuse(Reason.IntoItself);
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
-            // Looked at again, so that a warning that became due since the question is not passed over.
-            var warned = run.Plan.Warnings.Any(w => w.Kind == WarningKind.KeepsOldPermissions && w.Number == planned.Number);
-            if ((warned || KeepsOldPermissions(item, stamp, target)) && !run.Answers.Confirms(Confirmed.KeepsOldPermissions))
+            // Looked at again, so that a warning that became due since the question is not passed over. The list of the
+            // target once for the run, which may be very long.
+            if (!run.KeptPermissions.Contains(planned.Number) && !run.Rights.Asked)
+                run.Rights = (_files.ReadAccess(target.Held), _files.CurrentUser(), true);
+            if ((run.KeptPermissions.Contains(planned.Number)
+                    || KeepsOldPermissions(item, stamp, run.Rights.Target, run.Rights.Me))
+                && !run.Answers.Confirms(Confirmed.KeepsOldPermissions))
                 throw Refuse(Reason.NotConfirmed);
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp);
-            Log(record, JournalStep.Intended);
+            // The anchor keeps the empty target from becoming a junction between the look at it and the rename.
+            Anchored(run, target);
+            Log(run.Now, record, JournalStep.Intended);
             StillThatFolder(target);
             if (!Unchanged(Read(item, listed.Name, source.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
             if (run.Stop.IsCancellationRequested) return new(planned.Number, Outcome.Cancelled, Reason.Cancelled, 0, null);
-            Commit(record, item, target, listed.Name, target.OnServer);
-            return Done(planned.Number, record, OperationKind.Move, item);
+            Commit(run.Now, record, item, target, true, listed.Name, stamp.Id);
+            MovedThere(target);
+            return Done(run.Now, planned.Number, record, OperationKind.Move, item);
         }
     }
 }

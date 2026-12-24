@@ -20,6 +20,7 @@ internal static unsafe partial class Native
     public const uint FileOpen = 1, FileCreate = 2;
     public const uint DirectoryFile = 0x1, WriteThrough = 0x2, SynchronousIoNonAlert = 0x20, NonDirectoryFile = 0x40,
         OpenReparsePoint = 0x0020_0000;
+    public const uint NoIntermediateBuffering = 0x8, SequentialOnly = 0x4;
     public const uint ObjectCaseInsensitive = 0x40, ObjectDontReparse = 0x1000;
 
     /// <summary>FILE_REMOTE_PROTOCOL_INFO: the query works only for files on a server.</summary>
@@ -58,6 +59,10 @@ internal static unsafe partial class Native
     [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool FlushFileBuffers(SafeFileHandle handle);
+
+    [LibraryImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool ReadFile(SafeFileHandle handle, byte* buffer, uint length, uint* read, void* overlapped);
     public const uint FileNameOpened = 0x8, VolumeNameDos = 0x0, VolumeNameGuid = 0x1;
 
     [StructLayout(LayoutKind.Sequential)]

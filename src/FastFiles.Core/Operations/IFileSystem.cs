@@ -1,6 +1,28 @@
 namespace FastFiles.Core.Operations;
 
 /// <summary>What went wrong, as far as the operations tell it apart.</summary>
+internal static class FinalPaths
+{
+    /// <summary>
+    /// The paths of two handles, both read with the same flags, so that they can be compared: a server may refuse the
+    /// normalised name for one of the two only. Each set of flags is tried in turn. Returns an error, 0 for success.
+    /// </summary>
+    public static int Alike<T>(T first, T second, ReadOnlySpan<uint> flags, Func<T, uint, (int Error, string Path)> read,
+        out string one, out string other)
+    {
+        var error = 0;
+        foreach (var way in flags)
+        {
+            (error, one) = read(first, way);
+            if (error != 0) { other = ""; continue; }
+            (error, other) = read(second, way);
+            if (error == 0) return 0;
+        }
+        one = other = "";
+        return error;
+    }
+}
+
 internal enum FsKind
 {
     None, NotFound, NameTaken, InUse, AccessDenied, DiskFull, ConnectionLost, OtherVolume, NameInvalid, NotEmpty,
@@ -10,6 +32,44 @@ internal enum FsKind
 /// <summary>The kind of an error with the number of Windows, which the result keeps.</summary>
 internal readonly record struct FsError(FsKind Kind, int Code = 0)
 {
+    /// <summary>What a status of NtCreateFile and NtSetInformationFile means.</summary>
+    public static FsError OfStatus(uint status) => new(status switch
+    {
+        _ when NtStatus.Ok(status) => FsKind.None,
+        NtStatus.ObjectNameNotFound or 0xC000_003A or NtStatus.DeletePending => FsKind.NotFound, // 3A: path not found
+        NtStatus.ObjectNameCollision => FsKind.NameTaken,
+        NtStatus.SharingViolation => FsKind.InUse,
+        NtStatus.AccessDenied or NtStatus.CannotDelete => FsKind.AccessDenied,
+        NtStatus.NotSameDevice => FsKind.OtherVolume,
+        NtStatus.ObjectNameInvalid => FsKind.NameInvalid,
+        NtStatus.DirectoryNotEmpty => FsKind.NotEmpty,
+        0xC000_007F => FsKind.DiskFull,
+        // The server or the way to it is gone: time-out, network error, name deleted, session ended or expired,
+        // connection reset, aborted or disconnected, path, name, network or host not reachable.
+        0xC000_00B5 or 0xC000_00C4 or 0xC000_00C9 or 0xC000_009D or 0xC000_0203 or 0xC000_020C or 0xC000_023C
+            or 0xC000_035C or 0xC000_020D or 0xC000_0241 or 0xC000_013B or 0xC000_013C or 0xC000_00BE
+            or 0xC000_00CC or 0xC000_023D or 0xC000_023E or 0xC000_023F or 0xC000_0236 => FsKind.ConnectionLost,
+        _ => FsKind.Other,
+    }, unchecked((int)status));
+
+    /// <summary>What an error of Windows means.</summary>
+    public static FsError OfWin32(int error) => new(error switch
+    {
+        0 => FsKind.None,
+        2 or 3 => FsKind.NotFound,
+        80 or 183 => FsKind.NameTaken,
+        32 or 33 => FsKind.InUse,
+        5 => FsKind.AccessDenied,
+        39 or 112 => FsKind.DiskFull,
+        51 or 53 or 54 or 55 or 59 or 64 or 67 or 121 or 1167 or 1225 or 1229 or 1231 or 1232 or 1233 or 1234
+            or 1236 => FsKind.ConnectionLost,
+        17 => FsKind.OtherVolume,
+        123 => FsKind.NameInvalid,
+        145 => FsKind.NotEmpty,
+        1235 => FsKind.Cancelled,
+        _ => FsKind.Other,
+    }, error);
+
     public bool Ok => Kind == FsKind.None;
 }
 
@@ -38,14 +98,30 @@ internal readonly record struct NamedStream(string Name, long Size);
 /// <summary>Told what a running copy does. False stops the copy, and what it made is removed.</summary>
 internal interface ICopyWatch
 {
-    /// <summary>Both files are open and nothing is copied yet: what the source is, and which file the new one is.</summary>
-    bool Started(ItemStamp source, ItemStamp copy);
+    /// <summary>
+    /// Both files are open and nothing is copied yet: what the source is, which file the new one is, and where it and the
+    /// held target folder are by the paths of their handles, both read the same way. Told once, for the first stream.
+    /// </summary>
+    bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath);
+
+    /// <summary>
+    /// A further stream starts. Its handles need not let anything be read, so the source is null when it did not say;
+    /// it is compared again at the end.
+    /// </summary>
+    bool StreamStarted(ItemStamp? source);
 
     bool Progress(long bytes);
 }
 
 /// <summary>An open item. It stays that item, whatever happens to its name.</summary>
 internal interface IHeld : IDisposable;
+
+/// <summary>The content of a file or of one of its streams, read from first to last.</summary>
+internal interface IContent : IDisposable
+{
+    /// <summary>Reads on. 0 bytes at the end.</summary>
+    FsError Read(Span<byte> into, out int read);
+}
 
 /// <summary>
 /// Everything the operations do to files, by held folders and single names. A link is always opened itself. Nothing
@@ -78,6 +154,9 @@ internal interface IFileSystem
     /// <summary>Who may do what with the held item. Null when it cannot be read or not all of it is understood.</summary>
     AccessList? ReadAccess(IHeld item);
 
+    /// <summary>Who makes new items, as the SIDs in an access list are written. Null when not known.</summary>
+    Account? CurrentUser();
+
     /// <summary>
     /// Makes an empty file that goes away when it is closed, also when the program ends. While it is there the folder
     /// is not empty, so nobody can turn it into a junction.
@@ -86,6 +165,13 @@ internal interface IFileSystem
 
     /// <summary>Copies a file of a held folder to a new name in another. Never takes a name that is there.</summary>
     FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch);
+
+    /// <summary>
+    /// Opens a held file once more, by its handle and not by a name, to read its content ("") or one of its streams
+    /// (":name:$DATA"). Past the cache the bytes come from where the file is, and every buffer that is read into must
+    /// begin and be long in multiples of the sector size.
+    /// </summary>
+    FsError OpenContent(IHeld file, string stream, bool pastCache, out IContent? content);
 
     FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams);
 
