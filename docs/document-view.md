@@ -4,6 +4,8 @@ Status: reviewed twice and ready to be built after the file operations (`reviews
 
 First step: plain text, `docx`, `xlsx`, `pptx`, and comparing them. **PDF pages and pictures get a design of their own** once the gate in section 8 holds: they bring foreign native code, fonts and paging. They are **postponed, not dropped**: they belong to the complete version that the user gets for testing. Until then PDF opens in FastPdf.
 
+**Who builds what** (decided 2026-12-24). The restricted reader, its container, its gate and the reading of ZIP and OOXML (sections 2 to 5) are built once for all tools in the public repository `fast-common`, under the name FastRead, **following this document**. FastFiles does not build a reader or a container of its own. FastFiles builds the byte comparison (section 1), comparing (section 6) and the window; its input is the answer of FastRead (section 5), which stays untrusted. FastFiles also builds one small launcher in C# for its own starts, the shell helper first: an explicit list of handles, put into the job while it is created, every result checked. No restriction beyond that.
+
 ## 1. What it does
 - F3 shows text and tables without Office and without locking the file. Ctrl+Q keeps a view beside the list that follows the cursor: after 300 ms of rest, one process at a time, the old one ended at once. On servers it does not follow; there a key asks for each file. The manual says that following reads every file the cursor rests on, which a company's auditing may record.
 - It shows **the content, not the look**, and says so.
@@ -104,7 +106,7 @@ Text is only text. Control and direction characters are replaced for showing onl
 | The main program parses after all | Check at build time: the App project refers neither to the reader nor to `System.IO.Compression` or `System.Xml`. A list of loaded modules proves nothing with NativeAOT (S7) |
 
 ## 8. Order of work
-1. The launcher for all starts, the restricted process and the first five rows of section 7. **A gate**, run with the published NativeAOT program at its real place. Order of trying: win32k off with LPAC, win32k off with an ordinary container. If neither holds, nothing after it is built. Measured here as well: a container without a profile, memory limits, and the time to start; if that is long, one reader may be started ahead and wait for its single document.
+1. In `fast-common`: the restricted process and the first five rows of section 7. **A gate**, run with the published NativeAOT program at its real place. Order of trying: win32k off with LPAC, win32k off with an ordinary container. If neither holds, nothing after it is built. Measured here as well: a container without a profile, memory limits, and the time to start; if that is long, one reader may be started ahead and wait for its single document.
 2. Text. 3. docx, xlsx, pptx. 4. Comparing. 5. PDF pages and pictures, with a design and review of their own, still before the version for testing.
 
 Open until the office PC: whether its security software allows an unsigned program to use a container, and whether files are encrypted for programs it does not know.
