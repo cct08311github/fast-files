@@ -1,0 +1,218 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using FastFiles.Core;
+using Xunit;
+
+namespace FastFiles.Tests;
+
+public sealed class VersionTests
+{
+    private static readonly string SharedFile = Path.Combine(AppContext.BaseDirectory, "shared", "version-names.json");
+
+    public static TheoryData<string, string, string, string> Cases()
+    {
+        using var json = JsonDocument.Parse(File.ReadAllBytes(SharedFile));
+        var cases = new TheoryData<string, string, string, string>();
+        foreach (var c in json.RootElement.GetProperty("cases").EnumerateArray())
+            cases.Add(c.GetProperty("id").GetString()!, c.GetProperty("a").GetString()!, c.GetProperty("b").GetString()!, c.GetProperty("expect").GetString()!);
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void SharedCases(string id, string a, string b, string expect)
+    {
+        var expected = Enum.Parse<VersionVerdict>(expect, true);
+        Assert.Equal((id, expected, expected), (id, Versions.Judge(a, b), Versions.Judge(b, a)));
+    }
+
+    [Fact]
+    public void TheSharedFileIsTheOneThatWasRead() =>
+        Assert.Equal("3716a7483c68ba4ed9164febf4bfee657cfc9e0027d8de6d711952c248d458ec",
+            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(SharedFile))));
+
+    private static Listing Files(params (string Name, long Time)[] files) =>
+        Listing.Create([.. files.Select(f => new FileEntry(f.Name, 1, f.Time, FileAttributes.Normal))], default);
+
+    private static Listing Files(params string[] names) => Files([.. names.Select(n => (n, 0L))]);
+
+    // Stacks as their names, and suggestions as their names, in an order that does not depend on the input.
+    private static (string Stacks, string Suggestions) Found(Listing listing)
+    {
+        var found = Versions.Find(listing);
+        string Join(IEnumerable<IEnumerable<int>> groups) => string.Join(" | ",
+            groups.Select(g => string.Join(", ", g.Select(i => listing[i].Name).Order(StringComparer.Ordinal))).Order(StringComparer.Ordinal));
+        return (Join(found.Stacks.Select(s => s.Files.Select(f => f.Index))), Join(found.Suggestions));
+    }
+
+    [Fact]
+    public void FarNumbersAreJoinedThroughTheFilesInBetween()
+    {
+        string[] names = [.. new[] { 8, 12, 17, 22 }.Select(n => $"對帳程序_{n}.sql")];
+        Assert.Equal(VersionVerdict.Possible, Versions.Judge(names[0], names[^1]));
+        Assert.Equal((string.Join(", ", names.Order(StringComparer.Ordinal)), ""), Found(Files(names)));
+        var apart = new[] { "對帳程序_8.sql", "對帳程序_9.sql", "對帳程序_80.sql", "對帳程序_81.sql" };
+        var found = Found(Files(apart));
+        Assert.Equal("對帳程序_8.sql, 對帳程序_9.sql | 對帳程序_80.sql, 對帳程序_81.sql", found.Stacks);
+        Assert.Equal(string.Join(", ", apart.Order(StringComparer.Ordinal)), found.Suggestions);
+    }
+
+    [Fact]
+    public void PossibleNeverJoins()
+    {
+        var found = Found(Files("月報_202601.csv", "月報_202602.csv", "api_v1_client.sql", "api_v2_client.sql", "報表.docx", "報表.pdf"));
+        Assert.Equal("", found.Stacks);
+        Assert.Equal("api_v1_client.sql, api_v2_client.sql | 報表.docx, 報表.pdf | 月報_202601.csv, 月報_202602.csv", found.Suggestions);
+    }
+
+    [Theory]
+    [InlineData("合約A.docx", "合約B.docx")]
+    [InlineData("第1章.txt", "第2章.txt")]
+    [InlineData("12月.xlsx", "11月.xlsx")]
+    [InlineData("IMG_0001.jpg", "IMG_0002.jpg")]
+    [InlineData("旅遊_1.jpg", "旅遊_2.jpg")]
+    [InlineData("旅遊 (1).jpg", "旅遊 (2).jpg")]
+    [InlineData("發票_001.pdf", "發票_002.pdf")]
+    [InlineData("發票_1.pdf", "發票_2.pdf")]
+    [InlineData("附件_1.docx", "附件_2.docx")]
+    [InlineData("日報_1224.docx", "日報_1225.docx")]
+    [InlineData("setup_v1.exe", "setup_v2.exe")]
+    [InlineData("捷徑.lnk", "捷徑 - 複製.lnk")]
+    [InlineData("~$報告.docx", "~$報告_v2.docx")]
+    [InlineData("photocopy.docx", "photo.docx")]
+    [InlineData("報告\u202E_v1.docx", "報告\u202E_v2.docx")]
+    [InlineData("報告_v1.docx.", "報告_v2.docx.")]
+    public void NamesThatMustNotBeStacked(string a, string b) => Assert.Equal("", Found(Files(a, b)).Stacks);
+
+    [Fact]
+    public void FoldersProgramsAndScriptsAreNeverInAStack()
+    {
+        var listing = Listing.Create(
+        [
+            new FileEntry("專案_v1", 0, 0, FileAttributes.Directory), new FileEntry("專案_v2", 0, 0, FileAttributes.Directory),
+            new FileEntry("轉檔_v1.ps1", 1, 0, default), new FileEntry("轉檔_v2.ps1", 1, 0, default),
+        ], default);
+        var found = Versions.Find(listing);
+        Assert.Empty(found.Stacks);
+        Assert.Empty(found.Suggestions);
+    }
+
+    [Fact]
+    public void TheHighestNumberIsShownAndPartsAreMarked()
+    {
+        var listing = Files(("月結報告.docx", 1), ("月結報告 v1.10.docx", 3), ("月結報告 v1.9.docx", 2));
+        var stack = Assert.Single(Versions.Find(listing).Stacks);
+        Assert.False(stack.UnclearOrder);
+        Assert.Equal("月結報告 v1.10.docx", listing[stack.Shown].Name);
+        var marked = stack.Files.Select(f => listing[f.Index].Name.Substring(f.PartStart, f.PartLength));
+        Assert.Equal(["v1.10", "v1.9", ""], marked);
+    }
+
+    [Fact]
+    public void ANumberThatDisagreesWithTheTimeIsUnclearAndTheNewestIsShown()
+    {
+        var listing = Files(("合約_v2.docx", 9), ("合約_v3.docx", 5));
+        var stack = Assert.Single(Versions.Find(listing).Stacks);
+        Assert.True(stack.UnclearOrder);
+        Assert.Equal("合約_v2.docx", listing[stack.Shown].Name);
+    }
+
+    [Fact]
+    public void WithoutNumbersTheNewestIsShownAndACopyOrBackupIsNotPreferred()
+    {
+        var listing = Files(("需求 - 複製.docx", 5), ("需求.docx", 5), ("需求.docx.bak", 9));
+        var stack = Assert.Single(Versions.Find(listing).Stacks);
+        Assert.Equal("需求.docx", listing[stack.Shown].Name);
+        Assert.Equal("需求.docx.bak", listing[stack.Files[^1].Index].Name);
+    }
+
+    private static readonly string[] Many =
+    [
+        "帳務_v1.sql", "帐务_v2.sql", "帳務.sql", "帳務.sql.bak", "帳務_8.sql", "帳務_9.sql", "帳務_80.sql", "帳務 - 複製.sql", "帳務(PROD).sql",
+        "帳務(甲).sql", "帳務_20260105.sql", "帳務_20260105.csv", "帳務_20260106.csv", "帳務.csv", "帳務_2026.csv", "帳務.txt", "api_v1_x.sql",
+        "api_x.sql", "api_v2_x.sql", "照片.jpg", "照片 (1).jpg", "照片 (2).jpg", "其他_v1.docx", "其他_v2.pdf", "其他_final.docx",
+    ];
+
+    [Fact]
+    public void StacksAreWhatTheJudgementJoinsInAnyOrder()
+    {
+        // The same answer the slow way: compare every pair and follow the links.
+        var group = Many.ToDictionary(n => n, n => n);
+        for (var round = 0; round < Many.Length; round++)
+            foreach (var a in Many)
+                foreach (var b in Many)
+                    if (Versions.Judge(a, b) == VersionVerdict.Same && string.CompareOrdinal(group[b], group[a]) < 0) group[a] = group[b];
+        var expected = string.Join(" | ", group.GroupBy(p => p.Value).Where(g => g.Count() > 1)
+            .Select(g => string.Join(", ", g.Select(p => p.Key).Order(StringComparer.Ordinal))).Order(StringComparer.Ordinal));
+        var random = new Random(7);
+        var first = Found(Files(Many));
+        Assert.Equal(expected, first.Stacks);
+        for (var i = 0; i < 20; i++) Assert.Equal(first, Found(Files([.. Many.OrderBy(_ => random.Next())])));
+    }
+
+    [Fact]
+    public void TooLargeAGroupIsLeftApart()
+    {
+        static string[] Series(int count) => [.. Enumerable.Range(1, count).Select(i => $"紀錄_v{i}.docx")];
+        Assert.Single(Versions.Find(Files(Series(Versions.MostInAStack))).Stacks);
+        var found = Versions.Find(Files(Series(Versions.MostInAStack + 1)));
+        Assert.Empty(found.Stacks);
+        Assert.Empty(found.Suggestions);
+    }
+
+    [Fact]
+    public void HostileNamesDoNotFail()
+    {
+        string[] names =
+        [
+            new string('9', 250) + ".txt", "報告_v" + new string('9', 200) + ".docx", "報告_" + new string('1', 200), new string('(', 250),
+            new string(')', 250), new string('_', 250), "v", ".", "..", "", " ", "第版", "第十十十版", "a\u0000b_v1", "\uD800_v1.txt", "x" + new string('版', 250),
+            string.Concat(Enumerable.Repeat("_v1", 80)), string.Concat(Enumerable.Repeat(" - 複製", 30)) + ".docx", new string('長', 300),
+        ];
+        Versions.Find(Files(names));
+        foreach (var a in names)
+        {
+            var next = Versions.NextVersion(a, names);
+            Assert.True(next is null || SafeNames.IsNewName(next) && !names.Contains(next, StringComparer.OrdinalIgnoreCase));
+            foreach (var b in names) Versions.Judge(a, b);
+        }
+    }
+
+    [Fact]
+    public void ACancelledSearchStops() =>
+        Assert.ThrowsAny<OperationCanceledException>(() => Versions.Find(Files("甲乙_v1", "甲乙_v2"), new CancellationToken(true)));
+
+    [Theory]
+    [InlineData("報告 v1.3.docx", "報告 v1.4.docx")]
+    [InlineData("報告_v2.docx", "報告_v3.docx")]
+    [InlineData("報告_V09.docx", "報告_V10.docx")]
+    [InlineData("報告 第二版.docx", "報告 第三版.docx")]
+    [InlineData("手冊第19版.pdf", "手冊第20版.pdf")]
+    [InlineData("規格版本2", "規格版本3")]
+    [InlineData("對帳程序_8.sql", "對帳程序_9.sql")]
+    [InlineData("報告.docx", "報告_v2.docx")]
+    [InlineData("報告 - 複製.docx", "報告_v2.docx")]
+    [InlineData("報告_v2 - Copy (3).docx", "報告_v3.docx")]
+    [InlineData("合約副本.docx", "合約副本_v2.docx")]
+    [InlineData("附件(2).docx", "附件(2)_v2.docx")]
+    [InlineData("日報_20261224.docx", "日報_20261224_v2.docx")]
+    [InlineData("報告_v2_final.docx", "報告_v3_final.docx")]
+    [InlineData("腳本.sql.bak", "腳本_v2.sql.bak")]
+    [InlineData(".gitignore", ".gitignore_v2")]
+    [InlineData("報告(v2).docx", "報告(v3).docx")]
+    [InlineData("甲_v1.txt", "甲_v2.txt")]
+    [InlineData("v2.sql", "v3.sql")]
+    [InlineData("setup_v1.exe", "setup_v2.exe")]
+    [InlineData("報告_v9999.docx", null)]
+    public void TheNextVersion(string name, string? next) => Assert.Equal(next, Versions.NextVersion(name, []));
+
+    [Fact]
+    public void TheNextVersionStepsOverNamesThatExist()
+    {
+        Assert.Equal("報告_v4.docx", Versions.NextVersion("報告_v1.docx", ["報告_V2.DOCX", "報告_v3.docx"]));
+        // Another writing is another file, so it does not take the name.
+        Assert.Equal("报告_v2.docx", Versions.NextVersion("报告.docx", ["報告_v2.docx"]));
+        Assert.Null(Versions.NextVersion(new string('長', 250) + ".docx", []));
+    }
+}
