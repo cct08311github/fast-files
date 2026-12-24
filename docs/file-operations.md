@@ -386,3 +386,9 @@ Second run (2aea69d), with the expectations changed to the behaviour above: 372 
 - **Time says nothing about a mapping.** Writing through a mapping during a copy left the times of writing and change as they were, on the disk even after closing. The copy held the new content and was marked as made while the file was open.
 - **The anchor holds** against moving, deleting and deleting with POSIX semantics, on the disk and on the share of the same computer. For real servers this proves nothing (decision 11).
 - Still open after the second run: a warning about permissions between two like folders, and different reasons when a new folder that is not empty is not removed. The next run (51588912062, e9b7c86) showed that the second is chance and has nothing to do with the share.
+
+**51588912062 (e9b7c86), 840 tests, 4 failed; 51590348630 (3e120cb), 913 tests, 1 failed.** The operations were changed only for the second.
+- **The false warnings had the cause that was guessed:** what an elevated program makes belongs to the group of administrators. They are gone.
+- **A writer with only a mapping left** (F44): on the disk and on the share of the same computer, a file cannot be opened sharing only reading while such a writer exists (error 32). It therefore counts as in use. FAT and exFAT were not tried.
+- **Step 5 of section 3 works** (F50): a source held with the right to delete can be copied, read again and removed through the same handle.
+- **A copy inside one server** is done by the server itself. 5 MB came in a single step, so progress is coarse and cancelling may take effect late. How coarse is being measured (F53). The window must therefore say "仍在進行" when there has been no news for a second, and "正在取消" until the copy has really stopped.
