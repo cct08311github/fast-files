@@ -198,6 +198,11 @@ public sealed class MoveOperationTests
                 new("x", [Allow("users", read, both)]), true, plain),
             ("made elevated, creator owner there", false,
                 new("admins", [Allow("admins", full, inherited), Allow("users", read, inherited)]), creator, false, elevated),
+            ("elevated, the user's own file into a folder for administrators only", true,
+                new("me", [Allow("admins", full, inherited)]), new("x", [Allow("admins", full, both)]), false, elevated),
+            ("elevated, the user's own file into a folder of the user's own", false,
+                new("me", [Allow("admins", full, inherited), Allow("me", full, inherited)]),
+                new("x", [Allow("admins", full, both), Allow("me", full, both)]), false, elevated),
             ("another owner", true, new("them", same), target, false, plain),
             ("owner who may only read there", true, new("users", same), target, false, plain),
             ("owner with full control but also a refusal there", true, new("admins", same),
@@ -417,6 +422,21 @@ public sealed class MoveOperationTests
     }
 
     [Fact]
+    public void ARightThatCannotBeReadAtTheEndIsNotCalledAChange()
+    {
+        var disk = Disk();
+        var faulty = new Faulty(disk, new MemoryJournal());
+        faulty.Meanwhile = call =>
+        {
+            if (faulty.Names[call - 1] == "Rename") disk.Find(To)!.Access = null;
+        };
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(Moving(disk, To, "a.txt"), default);
+        var result = operations.Execute(plan, Nothing, null, default);
+        Assert.Equal((false, true), (result.TargetRightsChanged, result.TargetRightsUnread));
+    }
+
+    [Fact]
     public void ARightThatChangesDuringAMoveIsToldAtTheEnd()
     {
         foreach (var changes in new[] { false, true })
@@ -431,6 +451,7 @@ public sealed class MoveOperationTests
             var plan = operations.Prepare(Moving(disk, To, "a.txt"), default);
             var result = operations.Execute(plan, Nothing, null, default);
             Assert.Equal((Outcome.Done, changes), (result.Items[0].Outcome, result.TargetRightsChanged));
+            Assert.False(result.TargetRightsUnread);
         }
     }
 }

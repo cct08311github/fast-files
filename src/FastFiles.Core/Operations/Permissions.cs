@@ -67,8 +67,9 @@ internal sealed record AccessList(string Owner, IReadOnlyList<Ace> Aces)
         if (item is null || folder is null || me is not { } maker) return true;
         var itself = isFolder ? ContainerInherit : ObjectInherit;
         var given = folder.Aces.Where(a => (a.Flags & itself) != 0).ToList();
-        // The owner can always change the list, which adds nothing for one who gets full control there anyway.
-        if (item.Owner != maker.User && item.Owner != maker.Owner
+        // The owner can always change the list, which adds nothing for one who gets full control there anyway. An elevated
+        // program makes things owned by the administrators, so there the user as owner counts like anybody else.
+        if (item.Owner != maker.Owner
             && (Sum(given, false, maker.Owner).GetValueOrDefault(item.Owner) != FullControl
                 || given.Any(a => a.Deny && a.Sid == item.Owner))) return true;
         // Windows goes down the list in its order, so an allow can get there before a refusal that a new item would
