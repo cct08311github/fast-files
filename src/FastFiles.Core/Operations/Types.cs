@@ -6,6 +6,11 @@ namespace FastFiles.Core.Operations;
 public enum OperationKind { Copy, Move, Rename, CreateFolder, Delete }
 
 /// <summary>Which file something is, whatever it is called. All zero when the system cannot say.</summary>
+/// <remarks>
+/// Equality is the two numbers only, however the file was reached, also inside <see cref="ItemStamp"/> and
+/// <see cref="FolderRef"/>. It says that two unknown files are equal, so to decide about files use
+/// <see cref="IsSameAs"/> and <see cref="MayBeSameAs"/>.
+/// </remarks>
 public readonly record struct FileIdentity(ulong Volume, UInt128 File)
 {
     /// <summary>True for a file that is reached over a server, also one of this computer.</summary>
@@ -13,8 +18,12 @@ public readonly record struct FileIdentity(ulong Volume, UInt128 File)
 
     public bool IsKnown => File != 0 && File != UInt128.MaxValue;
 
+    public bool Equals(FileIdentity other) => Volume == other.Volume && File == other.File;
+
+    public override int GetHashCode() => HashCode.Combine(Volume, File);
+
     /// <summary>True only when both are known, because two unknown files are not one file.</summary>
-    public bool IsSameAs(FileIdentity other) => IsKnown && Volume == other.Volume && File == other.File;
+    public bool IsSameAs(FileIdentity other) => IsKnown && Equals(other);
 
     /// <summary>
     /// False only when the two are surely different; use this before anything that replaces a file. A server can give

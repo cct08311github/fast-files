@@ -25,7 +25,9 @@ public static class SafeNames
 
     /// <summary>Characters that cannot be seen or that turn the direction of the text, and so can make a name look like another.</summary>
     private static bool IsHidden(char c) =>
-        char.IsControl(c) || c is >= '\u2028' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F' or '\u061C';
+        char.IsControl(c) || c is >= '\u2028' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F' or '\u061C'
+            // Zero width. Not U+200D, which joins the parts of many emoji.
+            or '\u200B' or '\u2060' or '\uFEFF';
 
     /// <summary>The ending with its dot, as Windows sees it.</summary>
     public static string EndingOf(string name) => Path.GetExtension(name);
@@ -107,21 +109,21 @@ public static class SafeNames
     public static bool IsExactFolder(string path)
     {
         if (NtPath(path) is null) return false;
-        var text = path.Replace('/', '\\');
-        return text.StartsWith(@"\\?\", StringComparison.Ordinal)
-            || text.Split('\\', StringSplitOptions.RemoveEmptyEntries).All(IsExact);
+        return path.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || path.Replace('/', '\\').Split('\\', StringSplitOptions.RemoveEmptyEntries).All(IsExact);
     }
 
     /// <summary>
     /// The path for NtCreateFile, without the changes that Windows paths go through, which would turn "a." into "a".
     /// Null for paths that are not absolute or lead to a device or a web server. After "\\?\" only a drive, a volume
-    /// id and a server's share are taken, so that no other object of the system can be named.
+    /// id and a server's share are taken, so that no other object of the system can be named. Only backslashes make that
+    /// prefix: Windows changes the names after "//?/", so that spelling is refused.
     /// </summary>
     public static string? NtPath(string path)
     {
         var text = path.Replace('/', '\\');
         string rest;
-        if (text.StartsWith(@"\\?\", StringComparison.Ordinal))
+        if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
         {
             rest = text[4..];
             if (rest.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase))

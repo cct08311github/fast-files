@@ -36,6 +36,9 @@ public sealed class OperationTests
     [InlineData(@"\\server\share\a.\b")]
     [InlineData(@"\\server\DavWWWRoot")]
     [InlineData(@"\\?\GLOBALROOT\Device")]
+    [InlineData("//?/C:/x/a.")]
+    [InlineData("//?/C:/x")]
+    [InlineData(@"\/?\C:\x\a.")]
     public void AFolderThatCannotBeNamedExactlyGivesNothing(string? folder)
     {
         Assert.Null(Selection.From(Read(folder, true, "x"), [0], out var why));
@@ -63,6 +66,10 @@ public sealed class OperationTests
         Assert.Null(Selection.From(Listing.Empty, [0], out var why));
         Assert.Equal(Reason.InvalidPath, why);
     }
+
+    [Fact]
+    public void HiddenCharactersAreShownAsBoxes() =>
+        Assert.Equal("a\u25A1b\u25A1c\u25A1\u200D", SafeNames.Shown("a\u200Bb\u2060c\uFEFF\u200D"));
 
     [Theory]
     [InlineData(-1)]
@@ -125,6 +132,7 @@ public sealed class OperationTests
     [InlineData("COM10")]
     [InlineData("console.log")]
     [InlineData("𠮷野家")]
+    [InlineData("👨\u200D👩")]
     public void OrdinaryNewNamesAreTaken(string name) => Assert.True(SafeNames.IsNewName(name));
 
     [Theory]
@@ -161,6 +169,9 @@ public sealed class OperationTests
     [InlineData("\u200Ea")]
     [InlineData("a\u200F")]
     [InlineData("a\u061C")]
+    [InlineData("a\u200Bb")]
+    [InlineData("a\u2060b")]
+    [InlineData("\uFEFFa")]
     public void NamesThatWindowsRefusesOrChangesAreNotGiven(string name) => Assert.False(SafeNames.IsNewName(name));
 
     [Fact]
@@ -202,6 +213,21 @@ public sealed class OperationTests
         Assert.False(known.IsSameAs(served));
         Assert.False(served.MayBeSameAs(new FileIdentity(2, 3) { OnServer = true }));
         Assert.True(known.IsSameAs(new FileIdentity(1, 2) { OnServer = true }));
+    }
+
+    [Fact]
+    public void HowAFileWasReachedDoesNotMakeItAnother()
+    {
+        var here = new FileIdentity(1, 2);
+        var served = here with { OnServer = true };
+        Assert.Equal(here, served);
+        Assert.Equal(here.GetHashCode(), served.GetHashCode());
+        Assert.Equal(new ItemStamp(here, 1, 2, 3, 0, 0, 1), new ItemStamp(served, 1, 2, 3, 0, 0, 1));
+        Assert.Equal(new FolderRef(@"C:\a", here), new FolderRef(@"C:\a", served));
+        // Equality says nothing about unknown files; these two do.
+        Assert.Equal(default(FileIdentity), default);
+        Assert.False(default(FileIdentity).IsSameAs(default));
+        Assert.True(default(FileIdentity).MayBeSameAs(default));
     }
 
     [Theory]

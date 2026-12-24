@@ -54,11 +54,16 @@ internal static unsafe class WindowsFiles
     /// Holds a folder inside a held folder. A link, or any reparse point that is not known to be an ordinary folder, is
     /// refused and never entered.
     /// </summary>
-    public static uint HoldChild(SafeFileHandle parent, string name, out SafeFileHandle folder)
+    public static uint HoldChild(SafeFileHandle parent, string name, out SafeFileHandle folder) =>
+        HoldChild(parent, name, Native.ObjectCaseInsensitive | Native.ObjectDontReparse, out folder);
+
+    // A link is refused twice: by OBJ_DONT_REPARSE and by the tag read from the handle. The attributes are a parameter
+    // only so that a test can leave out the first and see that the second refuses alone.
+    internal static uint HoldChild(SafeFileHandle parent, string name, uint attributes, out SafeFileHandle folder)
     {
         RequireOpen(parent);
         var status = Create(parent, OneName(name), HoldAccess, HoldShare, Native.FileOpen,
-            Native.DirectoryFile | Native.OpenReparsePoint, Native.ObjectCaseInsensitive | Native.ObjectDontReparse, out folder);
+            Native.DirectoryFile | Native.OpenReparsePoint, attributes, out folder);
         if (!NtStatus.Ok(status)) return status;
         var error = ReadStamp(folder, out var stamp);
         if (error == 0 && stamp!.IsOrdinary) return status;

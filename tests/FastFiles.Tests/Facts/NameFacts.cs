@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
 using FastFiles.Core.Operations;
+using Microsoft.Win32.SafeHandles;
 using Xunit;
 
 namespace FastFiles.Tests.Facts;
@@ -53,34 +54,85 @@ public sealed class NameFacts : WindowsFacts
         var work = Box.Folder("work");
         var real = Box.Folder("work", "real");
         var inner = Box.File(real, "file.txt");
-        Other.Junction(Path.Combine(work, "junction"), real);
+        var junction = Path.Combine(work, "junction");
+        Other.Junction(junction, real);
+        var link = Path.Combine(work, "link");
+        Directory.CreateSymbolicLink(link, real);
         var held = Hold(work);
+        var subst = Keep(new Subst(work));
 
-        // The drive letter is itself a link of the object manager, so the flag cannot be used on whole paths.
-        var whole = OpenWhole(@"\??\" + inner);
-        ExpectStatus("whole drive path with OBJ_DONT_REPARSE", NtStatus.ReparsePointEncountered, whole);
+        FileIdentity file, folder;
+        using (var opened = Child(held, "real", Native.FileReadAttributes)) folder = Stamp(opened).Id;
+        using (var opened = Child(held, "real", Native.FileReadAttributes))
+        using (var item = Child(opened, "file.txt", Native.FileReadAttributes))
+            file = Stamp(item).Id;
+
+        // What OBJ_DONT_REPARSE refuses by itself, always next to the same open without it.
+        (uint Status, string Reached) Raw(string path, SafeFileHandle? root, bool flag, bool itself)
+        {
+            var status = OpenRaw(path, root, flag, itself, out var handle);
+            using (handle)
+            {
+                if (!NtStatus.Ok(status)) return (status, "nothing");
+                var stamp = Stamp(handle);
+                return (status, stamp.IsLink ? "the link itself"
+                    : stamp.Id.IsSameAs(file) ? "the file in the target"
+                    : stamp.Id.IsSameAs(folder) ? "the target folder" : "another item");
+            }
+        }
+
+        void Measure(string what, string path, SafeFileHandle? root, uint? expected, bool itself = false)
+        {
+            var (status, reached) = Raw(path, root, false, itself);
+            Expect($"{what}, without the flag", Status(NtStatus.Success), $"{Status(status)}, reached {reached}", NtStatus.Ok(status));
+            (status, reached) = Raw(path, root, true, itself);
+            var observed = $"{Status(status)}, reached {reached}";
+            if (expected is { } wanted) Expect($"{what}, with OBJ_DONT_REPARSE", Status(wanted), observed, status == wanted);
+            else Note($"{what}, with OBJ_DONT_REPARSE", observed);
+        }
+
+        // Measured on the first run: the drive letter, a link of the object manager, does not make the flag refuse.
+        Measure("a) whole path, ordinary folders only", @"\??\" + inner, null, NtStatus.Success);
+        Measure("b) whole path, junction in the middle", @"\??\" + Path.Combine(junction, "file.txt"), null,
+            NtStatus.ReparsePointEncountered);
+        Measure("c) whole path, folder symlink in the middle", @"\??\" + Path.Combine(link, "file.txt"), null,
+            NtStatus.ReparsePointEncountered);
+        Measure("d) whole path, junction last, followed", @"\??\" + junction, null, null);
+        Measure("d) whole path, junction last, opened itself", @"\??\" + junction, null, null, itself: true);
+        Measure("e) below a held folder, junction last, followed", "junction", held, null);
+        Measure("e) below a held folder, junction last, opened itself", "junction", held, null, itself: true);
+        Measure("e) below a held folder, junction in the middle", @"junction\file.txt", held, NtStatus.ReparsePointEncountered);
+        Measure("f) whole path through a subst drive", @"\??\" + subst.Drive + @"\real\file.txt", null, null);
 
         var status = WindowsFiles.HoldChild(held, "real", out var child);
         child.Dispose();
         ExpectStatus("holding an ordinary subfolder", NtStatus.Success, status);
-        status = WindowsFiles.HoldChild(held, "junction", out child);
-        child.Dispose();
-        ExpectStatus("holding a subfolder that is a junction", NtStatus.ReparsePointEncountered, status);
+        foreach (var name in new[] { "junction", "link" })
+        {
+            status = WindowsFiles.HoldChild(held, name, out child);
+            child.Dispose();
+            ExpectStatus($"holding \"{name}\"", NtStatus.ReparsePointEncountered, status);
+            // Without the flag the open itself succeeds, so this refusal is the tag check of the program alone.
+            status = WindowsFiles.HoldChild(held, name, Native.ObjectCaseInsensitive, out child);
+            child.Dispose();
+            ExpectStatus($"holding \"{name}\" without OBJ_DONT_REPARSE", NtStatus.ReparsePointEncountered, status);
+        }
 
-        status = WindowsFiles.Open(held, "junction", Native.FileReadAttributes, Other.All, out var link);
-        using (link)
+        status = WindowsFiles.Open(held, "junction", Native.FileReadAttributes, Other.All, out var itemItself);
+        using (itemItself)
         {
             ExpectStatus("opening the junction itself", NtStatus.Success, status);
             if (NtStatus.Ok(status))
             {
-                var stamp = Stamp(link);
+                var stamp = Stamp(itemItself);
                 Expect("its tag", "0xA0000003, a link", $"{Status(stamp.ReparseTag)}, link: {stamp.IsLink}",
                     stamp.ReparseTag == 0xA000_0003 && stamp.IsLink);
             }
         }
     }
 
-    private static unsafe uint OpenWhole(string path)
+    /// <summary>An open with nothing of the program in between: by a whole path, or by a path below a folder.</summary>
+    private static unsafe uint OpenRaw(string path, SafeFileHandle? root, bool dontReparse, bool itself, out SafeFileHandle handle)
     {
         fixed (char* text = path)
         {
@@ -88,12 +140,13 @@ public sealed class NameFacts : WindowsFacts
             var about = new Native.ObjectAttributes
             {
                 Length = (uint)sizeof(Native.ObjectAttributes), ObjectName = &name,
-                Attributes = Native.ObjectCaseInsensitive | Native.ObjectDontReparse,
+                RootDirectory = root?.DangerousGetHandle() ?? 0,
+                Attributes = Native.ObjectCaseInsensitive | (dontReparse ? Native.ObjectDontReparse : 0),
             };
             Native.IoStatusBlock io;
-            var status = Native.NtCreateFile(out var handle, Native.FileReadAttributes | Native.Synchronize, &about, &io, null, 0,
-                Other.All, Native.FileOpen, Native.SynchronousIoNonAlert, null, 0);
-            handle.Dispose();
+            var status = Native.NtCreateFile(out handle, Native.FileReadAttributes | Native.Synchronize, &about, &io, null, 0,
+                Other.All, Native.FileOpen, Native.SynchronousIoNonAlert | (itself ? Native.OpenReparsePoint : 0), null, 0);
+            GC.KeepAlive(root);
             return status;
         }
     }

@@ -42,7 +42,7 @@ internal sealed class SmbShare : IDisposable
     public SmbShare(string folder, bool changeOnly)
     {
         var right = changeOnly ? "-ChangeAccess" : "-FullAccess";
-        Run.PowerShell($"New-SmbShare -Name $env:FF_SHARE -Path $env:FF_PATH {right} -Temporary " +
+        Run.PowerShell($"New-SmbShare -Name $env:FF_SHARE -Path $env:FF_PATH -Temporary {right} " +
             "([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) | Out-Null", ("FF_SHARE", _name), ("FF_PATH", folder));
         Local = folder;
         Unc = @"\\localhost\" + _name;

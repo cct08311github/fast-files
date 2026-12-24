@@ -100,7 +100,7 @@ What each part achieves:
 ### 2.2 Children
 `NtCreateFile` with `RootDirectory` = folder handle, `ObjectName` = the exact listed name, `OBJ_CASE_INSENSITIVE`, and `FILE_OPEN_REPARSE_POINT`.
 
-- `FILE_OPEN_REPARSE_POINT` opens the link itself, so its tag can be read. `OBJ_DONT_REPARSE` fails on any reparse. [D] It is used in addition when descending into subfolders that must be ordinary. It is not used on full `\??\C:\...` paths, because the drive letter is itself an object-manager link [A].
+- `FILE_OPEN_REPARSE_POINT` opens the link itself, so its tag can be read. The tag read back from the handle is the protection that counts. `OBJ_DONT_REPARSE` is documented to fail on any reparse [D] and is used in addition when descending into subfolders that must be ordinary; which links it really refuses is measured in F08. The folder the user is in is opened by its full path without the flag, because links above it are followed on purpose; from then on only the handle counts (2.1).
 - Names are one component. Refuse `\`, `/`, `:`, control characters, `.` and `..`.
 - `a.txt.` and `NUL` stay literal, because DOS name rules belong to the Win32 path layer. [A for NTFS; T for NTFS and SMB]
 - Refuse items whose folder also holds a name differing only by case.
@@ -320,4 +320,16 @@ Decided by the coordinator of the project on 2026-12-24. They are defaults, not 
 
 ## 11. What the tests on Windows showed
 
-Not run yet.
+GitHub's Windows runner, NTFS, first run (e0454a4). 24 of 32 facts ran on the local disk; everything that needs a share did not run because of a mistake in the test script, so **nothing about servers is proven yet** (F09, F10, F19-F21, F23, F31, F32 and the share half of the others).
+
+Holds on the local disk:
+- A held folder and its parents cannot be renamed or removed (F01); a retargeted junction above does not move the handle (F04).
+- An empty held folder can become a junction, and the tag read again on the handle shows it (F05). A temporary file inside prevents it (F06). Creating a file through the held handle afterwards failed with 0xC0000280 instead of landing in the junction's target, but the final path still looked unchanged. So a path must never be derived from an empty target folder: temporary file first, then the tag, as in 2.1.
+- Odd names stay separate files (F07), also through derived paths (F26). Rename, move and delete act on the link itself (F14).
+- With the guard open nobody can write to the target, the classic replace is refused and the POSIX replace succeeds (F16). The guard is refused while another program uses the file (F17). Without a guard a POSIX replace takes a file that is open with delete sharing (F18), so the guard is required.
+- Permissions set on the temporary file survive the replace (F22). A copy takes the target folder's permissions (F27) and compression (F28).
+- `CopyFile2` keeps the internet mark, other streams, the modified time and the hidden attribute, also beyond 260 characters (F25).
+- Another volume is refused with 0xC00000D4 and the source stays (F29). A full disk fails with 0x80070070, leaves other files alone and left no partial file (F30).
+
+Differs:
+- F08: a full drive path opened with `OBJ_DONT_REPARSE` succeeded, where this document had assumed a refusal because of the drive letter. No step relied on that refusal. The test could not tell the flag from the program's own tag check, so more cases were added that measure each alone.

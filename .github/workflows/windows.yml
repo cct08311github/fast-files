@@ -38,16 +38,23 @@ jobs:
         run: |
           dotnet test --project tests/FastFiles.Tests
           $failed = $LASTEXITCODE
-          $expected = 32  # Fact tests under tests/FastFiles.Tests/Facts; raise it when one is added.
+          $source = Get-Content tests/FastFiles.Tests/Facts/FactCount.cs -Raw
+          if ($source -notmatch 'Tests = (\d+), Cases = (\d+);') { Write-Host '::error::FactCount.cs has no counts.'; exit 1 }
+          $tests = [int]$Matches[1]
+          $cases = [int]$Matches[2]
           $lines = @()
           if (Test-Path $env:FASTFILES_FACTS) { $lines = @(Get-Content $env:FASTFILES_FACTS -Encoding utf8) }
           $lines
-          $names = @($lines | ForEach-Object { if ($_ -match '^FACT [^|]*?\.(F\d\d)_') { $Matches[1] } } | Sort-Object -Unique)
+          # A test that says it did not run has shown nothing.
+          $ran = @($lines | Where-Object { $_ -notmatch '^FACT [^|]*\| not run \|' })
+          $names = @($ran | ForEach-Object { if ($_ -match '^FACT [^|]*?\.(F\d\d)_') { $Matches[1] } } | Sort-Object -Unique)
+          $shown = @($ran | ForEach-Object { if ($_ -match '^FACT ([^|]+?) \|') { $Matches[1] } } | Sort-Object -Unique -CaseSensitive)
           $different = @($lines | Where-Object { $_ -match '\| DIFFERS$' })
-          "Facts: $($names.Count) of $expected tests wrote lines; $($lines.Count) lines, $($different.Count) DIFFERS, tests exit $failed."
+          "Facts: $($names.Count) of $tests tests and $($shown.Count) of $cases cases ran; $($lines.Count) lines, $($different.Count) DIFFERS, tests exit $failed."
           $different
           if ($lines.Count -eq 0) { Write-Host '::error::facts.txt is missing or empty.'; exit 1 }
-          if ($names.Count -lt $expected) { Write-Host "::error::Only $($names.Count) of $expected fact tests wrote lines."; exit 1 }
+          if ($names.Count -lt $tests) { Write-Host "::error::Only $($names.Count) of $tests fact tests ran."; exit 1 }
+          if ($shown.Count -lt $cases) { Write-Host "::error::Only $($shown.Count) of $cases fact test cases ran."; exit 1 }
           if ($different.Count -gt 0) { Write-Host "::error::$($different.Count) facts differ from the design."; exit 1 }
           exit $failed
       - name: Build the program folder and the download
