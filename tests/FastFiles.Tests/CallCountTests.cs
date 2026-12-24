@@ -5,16 +5,17 @@ using Xunit;
 namespace FastFiles.Tests;
 
 /// <summary>
-/// What one more file costs, in calls to the files: on a server each is at least one round trip. Somebody who adds
-/// calls has to raise these numbers, and so has to mean it.
+/// What one more file costs, in calls to <see cref="IFileSystem"/>. These are not round trips to a server: one call
+/// can be several of them, and the client answers some itself. Somebody who adds calls has to raise these numbers, and
+/// so has to mean it.
 /// </summary>
 public sealed class CallCountTests
 {
     [Theory]
     [InlineData(OperationKind.Copy, false, 3, 19)]
-    [InlineData(OperationKind.Copy, true, 3, 21)]
+    [InlineData(OperationKind.Copy, true, 3, 20)]
     [InlineData(OperationKind.Move, false, 4, 10)]
-    [InlineData(OperationKind.Move, true, 4, 12)]
+    [InlineData(OperationKind.Move, true, 4, 11)]
     public void OneMoreFileCostsNoMoreThanThis(OperationKind kind, bool server, int planned, int run)
     {
         (int Plan, int Run) Count(int files)

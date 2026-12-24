@@ -31,7 +31,6 @@ internal sealed partial class FakeFiles : IFileSystem
         public uint Tag, Links = 1;
         public byte[] Data = [];
         public readonly Dictionary<string, byte[]> Streams = new(StringComparer.OrdinalIgnoreCase);
-        public bool DeleteOnClose;
         public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
         public long Created, Modified, Changed;
         public readonly List<Handle> Open = [];
@@ -52,7 +51,6 @@ internal sealed partial class FakeFiles : IFileSystem
         public byte[] Data { get => Body.Data; set => Body.Data = value; }
         /// <summary>Named streams, such as ":Zone.Identifier:$DATA".</summary>
         public Dictionary<string, byte[]> Streams => Body.Streams;
-        public bool DeleteOnClose { get => Body.DeleteOnClose; set => Body.DeleteOnClose = value; }
         /// <summary>Who may do what. The usual one lets everyone, and passes that on.</summary>
         public AccessList? Access { get => Body.Access; set => Body.Access = value; }
         public long Created { get => Body.Created; set => Body.Created = value; }
@@ -76,11 +74,13 @@ internal sealed partial class FakeFiles : IFileSystem
         /// <summary>What it was opened for, when the operations opened it.</summary>
         public Use? Use { get; }
         public Action? OnClose;
+        /// <summary>Set for the handle that asked for its file to go when it is closed; no other handle does that.</summary>
+        public bool DeletesOnClose;
         public void Dispose()
         {
             if (!Node.Open.Remove(this)) return;
             OnClose?.Invoke();
-            if (Node.DeleteOnClose) Remove(Node);
+            if (DeletesOnClose) Remove(Node);
         }
     }
 
@@ -288,8 +288,9 @@ internal sealed partial class FakeFiles : IFileSystem
         if (NoFiles == parent) return Error(FsKind.AccessDenied);
         if (Child(parent, name) is not null) return Error(FsKind.NameTaken);
         var node = AddFile(parent.Path, name, "");
-        node.DeleteOnClose = true;
-        return Take(node, Right.Delete, Right.Read | Right.Write, out anchor);
+        var taken = Take(node, Right.Delete, Right.Read | Right.Write, out anchor);
+        ((Handle)anchor!).DeletesOnClose = true;
+        return taken;
     }
 
     /// <summary>

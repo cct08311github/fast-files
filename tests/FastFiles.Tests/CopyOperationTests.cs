@@ -526,6 +526,29 @@ public sealed class CopyOperationTests
         Assert.Equal(["other.txt"], In(disk, To));
     }
 
+    [Theory]
+    [InlineData(OperationKind.Copy)]
+    [InlineData(OperationKind.Move)]
+    public void OnAServerTheAnchorIsThereForEveryItemOfARun(OperationKind kind)
+    {
+        var disk = Disk();
+        disk.AddFile(From, "c.txt", "three");
+        disk.MakeServer();
+        var faulty = new Faulty(disk, new MemoryJournal());
+        var seen = new List<bool>();
+        faulty.Meanwhile = call =>
+        {
+            if (faulty.Names[call - 1] == (kind == OperationKind.Copy ? "Copy" : "Rename"))
+                seen.Add(disk.Find(To)!.Children.Count(c => c.Name.EndsWith(".hold", StringComparison.Ordinal)) == 1);
+        };
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(new(kind, disk.Choose(From, "a.txt", "b.txt", "c.txt"), To, null), default);
+        Assert.All(operations.Execute(plan, Nothing, null, default).Items, i => Assert.Equal(Outcome.Done, i.Outcome));
+        Assert.Equal([true, true, true], seen);
+        Assert.Equal(1, faulty.Names.Count(n => n == "CreateAnchor"));
+        Assert.DoesNotContain(In(disk, To), n => n.EndsWith(".hold", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void AnAnchorThatAServerDroppedIsMadeAnew()
     {
