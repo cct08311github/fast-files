@@ -1,6 +1,6 @@
 # Showing and comparing documents
 
-Status: third draft, after a security review and an independent review (`reviews/2026-12-24-document-view-programs.md`; M and S below are its numbers). Nothing is built. [D] documented by Microsoft or seen in the source, [T] must be proven on Windows before anything relies on it.
+Status: reviewed twice and ready to be built after the file operations (`reviews/2026-12-24-document-view-programs.md`; M and S below are its numbers, N those of the second look). Nothing is built. [D] documented by Microsoft or seen in the source, [T] must be proven on Windows before anything relies on it.
 
 First step: plain text, `docx`, `xlsx`, `pptx`, and comparing them. **PDF pages and pictures get a design of their own** once the gate in section 8 holds: they bring foreign native code, fonts and paging. They are **postponed, not dropped**: they belong to the complete version that the user gets for testing. Until then PDF opens in FastPdf.
 
@@ -34,7 +34,7 @@ A document is untrusted. The main program never parses it.
 - Handles that can be inherited also go to any other program started at the same moment. So **all** starts of FastFiles, the shell helper and those in `Bench.cs` included, go through one launcher with a handle list. It replaces the present way in `Helper.cs` (start first, job afterwards, results ignored).
 - No error reports with content: `WerSetFlags` without heap in both programs. Dumps set up by the company, the page file and hibernation can still hold content; the manual says so.
 
-**Self-check on each computer** (S8). Company software may replace the part of Windows that keeps the network away from a container. So the reader has a check that tries everything in the first row of section 7 and expects each to fail. It runs before the first preview on a computer and again for each new version of FastFiles or Windows. If anything succeeds there is no preview.
+**Self-check on each computer** (S8). Company software may replace the part of Windows that keeps the network away from a container. So the reader has a check that tries what the first row of section 7 lists and expects each to fail. **It never leaves the computer** (N1): the only targets are a listener on this computer and a file made for the purpose, both by the main program, and creating a socket. Names, the intranet, the internet and shares are tried only at the gate and in the automatic checks, never on the user's computer. It runs before the first preview on a computer and again for each new version of FastFiles or Windows. If anything succeeds there is no preview.
 
 **Profile.** Measured at the gate: whether the container works with only its derived identity, without a profile. Then nothing is written to the computer. Otherwise the profile leaves a folder in `%LOCALAPPDATA%\Packages` and an entry in the user's registry, both writable by the container; they are emptied before each start, the manual names them, and a command removes them. The reader's program lies in a folder of its own, on which the container gets read and execute rights and nothing more. From a network drive or a FAT disk there is no preview.
 
@@ -44,7 +44,7 @@ A document is untrusted. The main program never parses it.
 No package.
 
 **ZIP** (M2). The built-in `ZipArchive` is **not used to read entries**: `Open()` stops at the claimed size, so nothing around it can see what follows; it also does not check CRC-32, accepts entries marked as encrypted and keeps equal names [D]. The bytes are in memory, so we read the central directory and local headers ourselves and unpack with `DeflateStream` up to the natural end of the data. CRC-32 is our own small function.
-Refused: an encryption mark; methods other than stored and deflate; name, size or method that differ between local header and central directory (sizes given after the data are allowed and checked); more than one possible end record; overlapping entries; equal names ignoring case; real size or CRC-32 that differ from the claim. The message is "檔案損壞，無法比對".
+Refused: an encryption mark; methods other than stored and deflate; name, size or method that differ between local header and central directory (Zip64 fields and sizes given after the data are allowed and checked; for stored data with sizes after it, the size in the central directory counts, and the record after the data and the CRC must agree with it, otherwise refused) (N2); more than one possible end record; overlapping entries; equal names ignoring case; real size or CRC-32 that differ from the claim. The message is "檔案損壞，無法比對". `DeflateStream` does not say how many packed bytes it used, so extra bytes between the end of the data and the end of its section are **not** noticed; no test claims that. They never reach the view, and the byte comparison sees them.
 
 **XML**: `XmlReader` with `DtdProcessing.Prohibit`, no resolver, `MaxCharactersInDocument` set, read as a stream, no recursion, our own depth count.
 
@@ -95,7 +95,7 @@ Text is only text. Control and direction characters are replaced for showing onl
 | A handle leaks | Shell helper and reader started at the same time; the helper's handles are listed |
 | The start fails half way | Container, rights, job, win32k, each made to fail: no process without limits runs. Once more with FastFiles inside a job |
 | A link sends a sign-in | Links to a file, a folder and a server in a local folder; the cursor rests on each; nothing is opened |
-| External content is fetched | The parser **without** the container, with external entities, `xml-stylesheet`, `schemaLocation`, relationships to `file://` and to a share, against a silent listener. The published reader holds no `System.Net` |
+| External content is fetched | The parser **without** the container, with external entities, `xml-stylesheet`, `schemaLocation`, relationships to `file://` and to a share, against a silent listener. What counts: no resolver is set and none of the samples reaches the listener. The published reader should hold no `System.Net`; if parts of it cannot be trimmed away, the remaining types are listed and looked at by a person (N3) |
 | ZIP | Claimed size too small, wrong CRC, equal names, names differing by case, local and central header differ, encryption mark, two end records, overlap, too many entries, Zip64, bomb |
 | Wrong trust | Formula changed and value not, link target, picture, header, tracked deletion, field code, unknown element, invalid Big5, only line ends: never "完全相同". Two files above 200 MB that differ in the last byte |
 | Cut answer | The reader ended at every kind of block: an error, no statement |
