@@ -30,7 +30,7 @@ public static class FolderReader
                 stop.ThrowIfCancellationRequested();
                 entries.Add(entry);
                 if (soFar is null || watch.Elapsed < next) continue;
-                soFar(Listing.Create(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entries), order, false));
+                soFar(Listing.Create(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entries), order, false, folder: folder));
                 next = watch.Elapsed * 2;
             }
         }
@@ -38,6 +38,6 @@ public static class FolderReader
         {
             problem = Problems.Explain(e);
         }
-        return Listing.Create(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entries), order, problem is null, problem);
+        return Listing.Create(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entries), order, problem is null, problem, folder);
     }
 }

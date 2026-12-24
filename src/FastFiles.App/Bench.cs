@@ -219,7 +219,7 @@ internal static class Bench
         var (back, memory) = await Summons(window, 10);
         var entries = new FileEntry[100_000];
         for (var i = 0; i < entries.Length; i++) entries[i] = new FileEntry($"專案計畫{i}.pdf", i * 1000L, 638_000_000_000_000_000 + i * 10_000_000L, FileAttributes.Normal);
-        pane.ShowSample(Listing.Create(entries, default, true, null));
+        pane.ShowSample(Listing.Create(entries, default));
         await Rendered(pane);
         var (slow, _) = await Scrolling(pane, false, 120);
         var (fast, _) = await Scrolling(pane, true, 120);

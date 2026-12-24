@@ -30,8 +30,26 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet restore FastFiles.slnx --locked-mode
-      - name: Test reading, sorting and searching
-        run: dotnet test --project tests/FastFiles.Tests
+      - name: Test reading, sorting, searching and what Windows does with files
+        shell: pwsh
+        env:
+          FASTFILES_SYSTEM_TESTS: 1
+          FASTFILES_FACTS: ${{ github.workspace }}/artifacts/results/facts.txt
+        run: |
+          dotnet test --project tests/FastFiles.Tests
+          $failed = $LASTEXITCODE
+          $expected = 32  # Fact tests under tests/FastFiles.Tests/Facts; raise it when one is added.
+          $lines = @()
+          if (Test-Path $env:FASTFILES_FACTS) { $lines = @(Get-Content $env:FASTFILES_FACTS -Encoding utf8) }
+          $lines
+          $names = @($lines | ForEach-Object { if ($_ -match '^FACT [^|]*?\.(F\d\d)_') { $Matches[1] } } | Sort-Object -Unique)
+          $different = @($lines | Where-Object { $_ -match '\| DIFFERS$' })
+          "Facts: $($names.Count) of $expected tests wrote lines; $($lines.Count) lines, $($different.Count) DIFFERS, tests exit $failed."
+          $different
+          if ($lines.Count -eq 0) { Write-Host '::error::facts.txt is missing or empty.'; exit 1 }
+          if ($names.Count -lt $expected) { Write-Host "::error::Only $($names.Count) of $expected fact tests wrote lines."; exit 1 }
+          if ($different.Count -gt 0) { Write-Host "::error::$($different.Count) facts differ from the design."; exit 1 }
+          exit $failed
       - name: Build the program folder and the download
         shell: pwsh
         run: ./tools/pack.ps1

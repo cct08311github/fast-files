@@ -5,16 +5,19 @@ namespace FastFiles.Core;
 /// </summary>
 public sealed class Listing
 {
-    public static readonly Listing Empty = new([], [], new SortOrder(SortColumn.Name, false), true, null);
+    public static readonly Listing Empty = new([], [], new SortOrder(SortColumn.Name, false), true, null, null);
 
     private readonly FileEntry[] _entries;
     // Made once per folder and kept when the order changes.
     private readonly byte[]?[] _keys;
 
-    private Listing(FileEntry[] entries, byte[]?[] keys, SortOrder order, bool complete, string? problem)
+    private Listing(FileEntry[] entries, byte[]?[] keys, SortOrder order, bool complete, string? problem, string? folder)
     {
-        (_entries, _keys, Order, Complete, Problem) = (entries, keys, order, complete, problem);
+        (_entries, _keys, Order, Complete, Problem, Folder) = (entries, keys, order, complete, problem, folder);
     }
+
+    /// <summary>The folder that this content was read from. Null for content that is not from a folder.</summary>
+    public string? Folder { get; }
 
     public SortOrder Order { get; }
 
@@ -30,15 +33,20 @@ public sealed class Listing
 
     public ReadOnlySpan<FileEntry> Entries => _entries;
 
-    public static Listing Create(ReadOnlySpan<FileEntry> entries, SortOrder order, bool complete, string? problem = null) =>
-        Sorted(entries.ToArray(), new byte[entries.Length][], order, complete, problem);
+    /// <summary>Content that is from no folder. It is never complete, so nothing in it can be chosen for a change.</summary>
+    public static Listing Create(ReadOnlySpan<FileEntry> entries, SortOrder order) => Create(entries, order, false);
 
-    public Listing SortBy(SortOrder order) => Sorted([.. _entries], [.. _keys], order, Complete, Problem);
+    // Internal, so that only the reader of folders can say that content is complete and where it is from.
+    internal static Listing Create(ReadOnlySpan<FileEntry> entries, SortOrder order, bool complete, string? problem = null,
+        string? folder = null) => Sorted(entries.ToArray(), new byte[entries.Length][], order, complete, problem, folder);
+
+    public Listing SortBy(SortOrder order) => Sorted([.. _entries], [.. _keys], order, Complete, Problem, Folder);
 
     /// <summary>The same content, marked as possibly out of date.</summary>
-    public Listing AsEarlier() => new(_entries, _keys, Order, false, null);
+    public Listing AsEarlier() => new(_entries, _keys, Order, false, null, Folder);
 
-    private static Listing Sorted(FileEntry[] entries, byte[]?[] keys, SortOrder order, bool complete, string? problem)
+    private static Listing Sorted(FileEntry[] entries, byte[]?[] keys, SortOrder order, bool complete, string? problem,
+        string? folder)
     {
         if (entries.Length > 2000)
             Parallel.For(0, entries.Length, i => keys[i] ??= NameOrder.KeyOf(entries[i].Name));
@@ -66,6 +74,6 @@ public sealed class Listing
             // Equal sizes and times stay in the order of names, also when the largest comes first.
             return order.Column == SortColumn.Name ? result * sign : result;
         });
-        return new Listing(Array.ConvertAll(places, i => entries[i]), Array.ConvertAll(places, i => keys[i]), order, complete, problem);
+        return new Listing(Array.ConvertAll(places, i => entries[i]), Array.ConvertAll(places, i => keys[i]), order, complete, problem, folder);
     }
 }

@@ -21,9 +21,11 @@ public static class SafeNames
         foreach (var c in name)
             if (IsHidden(c)) return string.Concat(name.Select(x => IsHidden(x) ? '\u25A1' : x));
         return name;
-        static bool IsHidden(char c) =>
-            char.IsControl(c) || c is >= '\u2028' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F' or '\u061C';
     }
+
+    /// <summary>Characters that cannot be seen or that turn the direction of the text, and so can make a name look like another.</summary>
+    private static bool IsHidden(char c) =>
+        char.IsControl(c) || c is >= '\u2028' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F' or '\u061C';
 
     /// <summary>The ending with its dot, as Windows sees it.</summary>
     public static string EndingOf(string name) => Path.GetExtension(name);
@@ -50,14 +52,101 @@ public static class SafeNames
     }
 
     /// <summary>
-    /// False for paths to devices, and for servers with a port ("\\name@80\"): those are web servers, which would get a
-    /// sign-in from Windows.
+    /// True when the name can stand for exactly one item of a folder and nothing else. Odd names that exist, such as
+    /// "a.txt." or "NUL", pass: they must stay reachable.
+    /// </summary>
+    public static bool IsOneName(string name)
+    {
+        if (name is "" or "." or "..") return false;
+        foreach (var c in name)
+            if (c is '\\' or '/' or ':' || char.IsControl(c)) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// The strict rule for a name that this program gives to something: nothing that Windows refuses, changes on the
+    /// way or reads as a path, a stream or a device.
+    /// </summary>
+    public static bool IsNewName(string name)
+    {
+        if (name.Length > 255 || !IsOneName(name) || !IsExact(name) || name.AsSpan().IndexOfAny("*?\"<>|") >= 0) return false;
+        foreach (var c in name)
+            if (IsHidden(c)) return false;
+        // Half of a character pair cannot be shown or written elsewhere.
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (!char.IsSurrogate(name[i])) continue;
+            if (i + 1 == name.Length || !char.IsSurrogatePair(name[i], name[i + 1])) return false;
+            i++;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// False for paths to devices, and for web servers: a port or "@SSL" after the server's name, or the share
+    /// "DavWWWRoot". Windows would send them a sign-in.
     /// </summary>
     public static bool IsOrdinaryPath(string path)
     {
         var text = path.Replace('/', '\\');
         if (!text.StartsWith(@"\\", StringComparison.Ordinal)) return true;
-        var server = text[2..].Split('\\')[0];
-        return server.Length > 0 && server is not ("." or "?") && !server.Contains('@');
+        var parts = text[2..].Split('\\');
+        var share = parts.Skip(1).FirstOrDefault(p => p.Length > 0) ?? "";
+        return IsServer(parts[0]) && !IsWebShare(share);
     }
+
+    private static bool IsServer(string name) => name.Length > 0 && name is not ("." or "?") && !name.Contains('@');
+
+    // Windows drops dots and spaces at the end of a name, so those spellings are the same share.
+    private static bool IsWebShare(string name) => name.TrimEnd('.', ' ').Equals("DavWWWRoot", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when Windows reads the folder by exactly these names: an absolute path that <see cref="NtPath"/> takes, and,
+    /// unless it starts with "\\?\", no part that would be changed on the way.
+    /// </summary>
+    public static bool IsExactFolder(string path)
+    {
+        if (NtPath(path) is null) return false;
+        var text = path.Replace('/', '\\');
+        return text.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || text.Split('\\', StringSplitOptions.RemoveEmptyEntries).All(IsExact);
+    }
+
+    /// <summary>
+    /// The path for NtCreateFile, without the changes that Windows paths go through, which would turn "a." into "a".
+    /// Null for paths that are not absolute or lead to a device or a web server. After "\\?\" only a drive, a volume
+    /// id and a server's share are taken, so that no other object of the system can be named.
+    /// </summary>
+    public static string? NtPath(string path)
+    {
+        var text = path.Replace('/', '\\');
+        string rest;
+        if (text.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            rest = text[4..];
+            if (rest.StartsWith(@"UNC\", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = rest[4..].Split('\\');
+                if (parts.Length < 2 || !IsServer(parts[0]) || parts[1].Length == 0 || IsWebShare(parts[1])) return null;
+            }
+            else if (!IsDrivePath(rest) && !IsVolumePath(rest)) return null;
+        }
+        else if (!IsOrdinaryPath(text)) return null;
+        else if (text.StartsWith(@"\\", StringComparison.Ordinal)) rest = @"UNC\" + text[2..];
+        else if (IsDrivePath(text)) rest = text;
+        else return null;
+        // The root of a volume needs its last separator, other folders must not have one.
+        var trimmed = rest.TrimEnd('\\');
+        var root = trimmed is [_, ':'] || trimmed.Length == VolumeNameLength && IsVolumePath(trimmed + '\\');
+        return @"\??\" + (root ? trimmed + '\\' : trimmed);
+    }
+
+    private static bool IsDrivePath(string text) =>
+        text.Length >= 3 && char.IsAsciiLetter(text[0]) && text[1] == ':' && text[2] == '\\';
+
+    private const int VolumeNameLength = 44; // "Volume{", 36 characters of a GUID, "}".
+
+    private static bool IsVolumePath(string text) =>
+        text.Length > VolumeNameLength && text.StartsWith("Volume{", StringComparison.OrdinalIgnoreCase)
+        && text[VolumeNameLength - 1] == '}' && text[VolumeNameLength] == '\\' && Guid.TryParseExact(text.AsSpan(7, 36), "D", out _);
 }
