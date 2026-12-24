@@ -24,6 +24,7 @@ internal sealed class PaneView : Border
     private int _visit;
     private bool _reading;
     private string _applied = "";
+    private string? _confirming;
     private Look _look = Look.For(null);
 
     public PaneView()
@@ -57,7 +58,7 @@ internal sealed class PaneView : Border
     public string Folder { get; private set; } = "";
 
     /// <summary>Text for the user that is not about the folder, until the next key.</summary>
-    public string? Note { get; set { field = value; ShowState(); } }
+    public string? Note { get; set { field = value; _confirming = null; ShowState(); } }
 
     public bool Active
     {
@@ -87,6 +88,11 @@ internal sealed class PaneView : Border
     /// </summary>
     public async Task Go(string folder, string? current = null, bool fresh = false, bool remember = true)
     {
+        if (!SafeNames.IsOrdinaryPath(folder))
+        {
+            Note = "不能開啟這種路徑。";
+            return;
+        }
         var newFolder = folder != Folder;
         if (newFolder && remember && Folder.Length > 0) _back.Push(Folder);
         var visit = ++_visit;
@@ -144,19 +150,29 @@ internal sealed class PaneView : Border
         if (_back.TryPop(out var folder)) _ = Go(folder, Path.GetFileName(Folder), remember: false);
     }
 
-    public void OpenCurrent()
+    public async void OpenCurrent()
     {
         if (List.CurrentEntry is not { } entry) return;
-        var path = Path.Combine(Folder, entry.Name);
-        if (entry.IsFolder) { _ = Go(path); return; }
-        // Windows wants a thread of this kind for it, and a slow server must not hold the window.
-        var thread = new Thread(() =>
+        if (!SafeNames.IsExact(entry.Name))
         {
-            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) })?.Dispose(); }
-            catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException) { Dispatcher.UIThread.Post(() => Note = "無法開啟這個檔案。"); }
-        }) { IsBackground = true };
-        if (OperatingSystem.IsWindows()) thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
+            Note = "Windows 會把這個名稱當成另一個檔案，所以不開啟。";
+            return;
+        }
+        if (entry.IsFolder)
+        {
+            _ = Go(Path.Combine(Folder, entry.Name));
+            return;
+        }
+        var path = Path.Combine(Folder, entry.Name);
+        if (SafeNames.IsProgram(entry.Name) && _confirming != path)
+        {
+            Note = $"{SafeNames.EndingOf(entry.Name)} 檔可以執行程式。確定要開啟，請再按一次 Enter。";
+            _confirming = path;
+            return;
+        }
+        Note = null;
+        var problem = await Helper.Open(Folder, entry.Name);
+        if (problem is not null) Note = problem;
     }
 
     public async void SortBy(SortColumn column)

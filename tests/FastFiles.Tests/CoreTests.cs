@@ -113,4 +113,34 @@ public sealed class CoreTests : IDisposable
         for (var i = 0; i < 20_000; i++) index.Add($"檔案名稱{i}.txt", -1);
         for (var i = 0; i < 20_000; i += 371) Assert.Equal($"檔案名稱{i}.txt", index.NameOf(i));
     }
+
+    [Theory]
+    [InlineData("報告.docx", true)]
+    [InlineData("COM10.txt", true)]
+    [InlineData("console.log", true)]
+    [InlineData(".gitignore", true)]
+    [InlineData("a.txt.", false)]
+    [InlineData("a.txt ", false)]
+    [InlineData("nul", false)]
+    [InlineData("Con.txt", false)]
+    [InlineData("com1.tar.gz", false)]
+    [InlineData("lpt\u00B2", false)]
+    public void KnowsNamesThatWindowsWouldChange(string name, bool exact) => Assert.Equal(exact, SafeNames.IsExact(name));
+
+    [Theory]
+    [InlineData(@"C:\Users", true)]
+    [InlineData(@"\\server\share\a@b", true)]
+    [InlineData(@"\\server@80\share", false)]
+    [InlineData(@"\\server@SSL\share", false)]
+    [InlineData(@"\\.\PhysicalDrive0", false)]
+    [InlineData(@"\\?\GLOBALROOT\Device", false)]
+    [InlineData(@"//./pipe", false)]
+    [InlineData(@"\\", false)]
+    public void OpensNoDevicesAndNoWebServers(string path, bool ordinary) => Assert.Equal(ordinary, SafeNames.IsOrdinaryPath(path));
+
+    [Theory]
+    [InlineData("報價單.pdf                    .EXE", true)]
+    [InlineData("連結.lnk", true)]
+    [InlineData("報價單.pdf", false)]
+    public void KnowsProgramsByTheirRealEnding(string name, bool program) => Assert.Equal(program, SafeNames.IsProgram(name));
 }

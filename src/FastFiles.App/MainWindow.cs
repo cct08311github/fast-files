@@ -86,13 +86,20 @@ internal sealed partial class MainWindow : Window
         if (!_options.OnlyStart) await _right.Go(right);
         if (_options.BenchFile is not { } file) return;
         var failed = false;
-        try { await File.WriteAllTextAsync(file, _options.OnlyStart ? $"{Timing.FirstFolder:F0}" : await Bench.Run(this, _options.Folders)); }
+        try { await WriteNew(file, _options.OnlyStart ? $"{Timing.FirstFolder:F0}" : await Bench.Run(this, _options.Folders)); }
         catch (Exception e)
         {
             failed = true;
-            await File.WriteAllTextAsync(file, $"FAILED {e}");
+            await WriteNew(file, $"FAILED {e}");
         }
         if (Environment.GetEnvironmentVariable("FASTFILES_KEEP_OPEN") is null || failed) Close();
+    }
+
+    /// <summary>Never replaces a file that exists, whatever the command line says.</summary>
+    private static async Task WriteNew(string file, string text)
+    {
+        await using var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write);
+        await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(text));
     }
 
     private async Task MeasureActive()
@@ -186,7 +193,7 @@ internal sealed partial class MainWindow : Window
         var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         var control = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         var empty = string.IsNullOrEmpty(_active.Filter.Text);
-        if (_active.Note is not null && e.Key != Key.LeftCtrl) _active.Note = null;
+        if (_active.Note is not null && e.Key is not (Key.LeftCtrl or Key.Enter)) _active.Note = null;
         e.Handled = true;
         switch (e.Key)
         {
@@ -229,6 +236,8 @@ internal sealed partial class MainWindow : Window
         var data = new DataTransfer();
         foreach (var name in drag.Pane.List.Chosen())
         {
+            // Windows would give the other program a different file.
+            if (!SafeNames.IsExact(name)) continue;
             var path = Path.Combine(drag.Pane.Folder, name);
             IStorageItem? item = await StorageProvider.TryGetFileFromPathAsync(path);
             item ??= await StorageProvider.TryGetFolderFromPathAsync(path);
@@ -249,6 +258,6 @@ internal sealed partial class MainWindow : Window
         var names = pane.List.Chosen();
         if (names.Length == 0) return;
         var screen = pane.List.PointToScreen(at);
-        pane.Note = await ShellMenu.Show(pane.Folder, names, screen.X, screen.Y);
+        pane.Note = await Helper.ShowMenu(pane.Folder, names, screen.X, screen.Y);
     }
 }

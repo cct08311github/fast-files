@@ -1,0 +1,114 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
+
+namespace FastFiles.App;
+
+/// <summary>
+/// Everything that makes Windows load parts of other companies happens in a small program of its own: the menu for
+/// files, and opening a file. When one of them hangs or crashes, this window goes on.
+/// </summary>
+internal static partial class Helper
+{
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(8);
+    private static Process? _menu;
+    private static nint _job;
+
+    /// <summary>Shows the menu. Returns a text for the user, or null when it was closed without a choice.</summary>
+    public static async Task<string?> ShowMenu(string folder, string[] names, int x, int y)
+    {
+        // Only one menu at a time, also when the last one hangs.
+        End(_menu);
+        Process? process = null;
+        try
+        {
+            process = _menu = await Start(["menu", $"{x}", $"{y}"], folder, names, true);
+            using var waiting = new CancellationTokenSource(Patience);
+            var answer = await process.StandardOutput.ReadLineAsync(waiting.Token);
+            if (answer != "shown") return process == _menu ? "這個項目沒有右鍵選單。" : null;
+            // From here on the user decides how long it takes.
+            var chosen = await process.StandardOutput.ReadLineAsync();
+            if (process != _menu) return null;
+            if (chosen is null) return "右鍵選單的小程式異常結束，主程式不受影響。";
+            return chosen.Length == 0 ? null : $"你選了「{chosen}」。試作版只顯示選單，不會執行。";
+        }
+        catch (OperationCanceledException) { return "右鍵選單太久沒有回應，已經關掉。"; }
+        catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException) { return "右鍵選單無法開啟。"; }
+        finally
+        {
+            End(process);
+            if (process == _menu) _menu = null;
+        }
+    }
+
+    /// <summary>Opens a file with its usual program. Windows may ask first. Returns a text for the user when it failed.</summary>
+    public static async Task<string?> Open(string folder, string name)
+    {
+        try
+        {
+            using var process = await Start(["open"], folder, [name], false);
+            await process.WaitForExitAsync();
+            return process.ExitCode is 0 or Cancelled ? null : "無法開啟這個檔案。";
+        }
+        catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException) { return "無法開啟這個檔案。"; }
+    }
+
+    private const int Cancelled = 20;
+
+    private static async Task<Process> Start(string[] arguments, string folder, string[] names, bool endWithWindow)
+    {
+        if (!OperatingSystem.IsWindows()) throw new InvalidOperationException();
+        var process = new Process
+        {
+            StartInfo = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "FastFiles.Shell.exe"), arguments)
+            {
+                RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true,
+                StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = AppContext.BaseDirectory,
+            },
+        };
+        // An antivirus program can take its time before it lets a program start.
+        await Task.Run(process.Start);
+        if (endWithWindow) TieToThisProcess(process);
+        // Without this, Windows does not let the menu close when somebody clicks elsewhere.
+        _ = AllowSetForegroundWindow(process.Id);
+        await process.StandardInput.WriteLineAsync(folder);
+        foreach (var name in names) await process.StandardInput.WriteLineAsync(name);
+        process.StandardInput.Close();
+        return process;
+    }
+
+    private static void End(Process? process)
+    {
+        try { process?.Kill(); }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }
+    }
+
+    /// <summary>Windows ends the menu when this program ends, however that happens.</summary>
+    [SupportedOSPlatform("windows")]
+    private static unsafe void TieToThisProcess(Process process)
+    {
+        const int extendedLimits = 9;
+        const uint endWithJob = 0x2000;
+        if (_job == 0)
+        {
+            var limits = new JobLimits { Flags = endWithJob };
+            _job = CreateJobObjectW(0, 0);
+            _ = SetInformationJobObject(_job, extendedLimits, &limits, (uint)sizeof(JobLimits));
+        }
+        _ = AssignProcessToJobObject(_job, process.Handle);
+    }
+
+    /// <summary>JOBOBJECT_EXTENDED_LIMIT_INFORMATION on 64-bit Windows, 144 bytes.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 144)]
+    private struct JobLimits
+    {
+        [FieldOffset(16)] public uint Flags;
+    }
+
+    [LibraryImport("user32")] private static partial int AllowSetForegroundWindow(int process);
+    [LibraryImport("kernel32")] private static partial nint CreateJobObjectW(nint security, nint name);
+    [LibraryImport("kernel32")] private static unsafe partial int SetInformationJobObject(nint job, int kind, void* value, uint size);
+    [LibraryImport("kernel32")] private static partial int AssignProcessToJobObject(nint job, nint process);
+}

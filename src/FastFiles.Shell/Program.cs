@@ -4,9 +4,9 @@ using System.Text;
 namespace FastFiles.Shell;
 
 /// <summary>
-/// Shows the Windows menu for files at a place on the screen and says which command was chosen. It never runs the
-/// command. The first line of the input is the folder, each further line is a name in it. The output is "shown" when
-/// the menu can be seen, and then the text of the chosen command, or an empty line.
+/// "menu x y" shows the Windows menu for files at a place on the screen and says which command was chosen. It never runs
+/// the command. The output is "shown" when the menu can be seen, and then the text of the chosen command, or an empty line.
+/// "open" opens one file with its usual program. The first line of the input is the folder, each further line is a name.
 /// </summary>
 internal static unsafe partial class Program
 {
@@ -18,22 +18,25 @@ internal static unsafe partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (!OperatingSystem.IsWindows() || args.Length != 2 || !int.TryParse(args[0], out var x) || !int.TryParse(args[1], out var y)) return 2;
+        if (!OperatingSystem.IsWindows()) return 2;
+        int x = 0, y = 0;
+        var open = args is ["open"];
+        if (!open && !(args is ["menu", var left, var top] && int.TryParse(left, out x) && int.TryParse(top, out y))) return 2;
         _output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
         using var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
         var folder = input.ReadLine();
         var names = new List<string>();
         while (input.ReadLine() is { } name) names.Add(name);
         if (folder is null || names.Count == 0) return 2;
-        var result = Run(folder, names, x, y);
+        if (OleInitialize(0) < 0) return 3;
+        var result = !open ? ShowMenu(folder, names, x, y) : names.Count == 1 ? Open(folder, names[0]) : 2;
         // Parts of other companies can hang while a process ends in the usual way.
         TerminateProcess(-1, (uint)result);
         return result;
     }
 
-    private static int Run(string folder, List<string> names, int x, int y)
+    private static int ShowMenu(string folder, List<string> names, int x, int y)
     {
-        if (OleInitialize(0) < 0) return 3;
         nint folderId, shellFolder, contextMenu;
         fixed (char* path = folder) if (SHParseDisplayName(path, 0, &folderId, 0, null) < 0) return 4;
         var shellFolderId = new Guid("000214E6-0000-0000-C000-000000000046");
@@ -68,6 +71,19 @@ internal static unsafe partial class Program
         if (!_shown) return 10;
         _output.WriteLine(chosen == 0 ? "" : TextOf(menu, (uint)chosen));
         return 0;
+    }
+
+    /// <summary>Windows keeps its own questions, such as the one for programs that came from the internet.</summary>
+    private static int Open(string folder, string name)
+    {
+        const uint wait = 0x100;
+        const int normal = 1, cancelledError = 1223, cancelled = 20;
+        fixed (char* path = Path.Combine(folder, name), place = folder)
+        {
+            var request = new ExecuteInfo { Size = (uint)sizeof(ExecuteInfo), Mask = wait, Window = CreateOwner(), File = path, Folder = place, Show = normal };
+            if (ShellExecuteExW(&request) != 0) return 0;
+            return Marshal.GetLastPInvokeError() == cancelledError ? cancelled : 21;
+        }
     }
 
     private static string TextOf(nint menu, uint command)
@@ -139,6 +155,21 @@ internal static unsafe partial class Program
         public nint SmallIcon;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExecuteInfo
+    {
+        public uint Size, Mask;
+        public nint Window;
+        public char* Verb, File, Parameters, Folder;
+        public int Show;
+        public nint Instance, Id;
+        public char* Class;
+        public nint ClassKey;
+        public uint HotKey;
+        public nint Icon, Process;
+    }
+
+    [LibraryImport("shell32", SetLastError = true)] private static partial int ShellExecuteExW(ExecuteInfo* request);
     [LibraryImport("ole32")] private static partial int OleInitialize(nint reserved);
     [LibraryImport("shell32")] private static partial int SHParseDisplayName(char* name, nint context, nint* id, uint ask, uint* attributes);
     [LibraryImport("shell32")] private static partial int SHBindToObject(nint parent, nint id, nint context, Guid* kind, nint* found);

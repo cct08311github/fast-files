@@ -103,7 +103,7 @@ internal sealed class CommandBox : Panel
         var root = _window.ActivePane.Folder;
         if (text.Length == 0 || IsPath(text) || text.StartsWith('\\')) { _popup.IsOpen = false; return; }
         _popup.IsOpen = true;
-        if (IsOnServer(root))
+        if (Program.IsOnServer(root))
         {
             // Reading everything below a folder loads a server, so that needs a setting and a word with the IT people first.
             _results.ItemsSource = null;
@@ -138,12 +138,5 @@ internal sealed class CommandBox : Panel
                 + (index.Skipped > 0 ? $"；有 {index.Skipped:N0} 個資料夾無法讀取" : "");
         }
         catch (OperationCanceledException) { }
-    }
-
-    private static bool IsOnServer(string folder)
-    {
-        if (!OperatingSystem.IsWindows()) return false;
-        if (folder.StartsWith(@"\\", StringComparison.Ordinal)) return true;
-        return Path.GetPathRoot(folder) is { Length: > 0 } root && new DriveInfo(root).DriveType == DriveType.Network;
     }
 }

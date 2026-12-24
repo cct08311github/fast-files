@@ -9,4 +9,8 @@
     <OptimizationPreference>Size</OptimizationPreference>
     <ControlFlowGuard>Guard</ControlFlowGuard>
   </PropertyGroup>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <!-- Windows loads this program's own dependencies from System32 only, even before Main runs. -->
+    <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
+  </ItemGroup>
 </Project>

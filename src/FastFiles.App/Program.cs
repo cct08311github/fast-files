@@ -24,7 +24,16 @@ internal static partial class Program
     public static int Main(string[] args)
     {
         Timing.MarkStart();
-        if (OperatingSystem.IsWindows()) ProcessHardening.Apply();
+        if (OperatingSystem.IsWindows())
+        {
+            // From a server, others could replace parts of the program, and the protection against that stops it anyway.
+            if (IsOnServer(AppContext.BaseDirectory))
+            {
+                _ = MessageBoxW(0, "請先把整個資料夾複製到本機磁碟，再執行 FastFiles。", "FastFiles", 0x30);
+                return 1;
+            }
+            ProcessHardening.Apply();
+        }
         var options = StartOptions.Parse(args);
         return AppBuilder.Configure(() => new FastFilesApp(options))
             .UsePlatformDetect()
@@ -50,8 +59,18 @@ internal static partial class Program
             : new Win32PlatformOptions { CompositionMode = [Win32CompositionMode.RedirectionSurface] };
     }
 
+    public static bool IsOnServer(string folder)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        if (folder.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+        return Path.GetPathRoot(folder) is { Length: > 0 } root && new DriveInfo(root).DriveType == DriveType.Network;
+    }
+
     [LibraryImport("user32")]
     private static partial int GetSystemMetrics(int index);
+
+    [LibraryImport("user32", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int MessageBoxW(nint window, string text, string title, uint kind);
 }
 
 internal sealed class FastFilesApp(StartOptions options) : Application

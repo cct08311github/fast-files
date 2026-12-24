@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.TextFormatting;
 using FastFiles.Core;
 
 namespace FastFiles.App;
@@ -19,7 +20,7 @@ internal sealed class FileList : Control
 
     private readonly ScrollBar _bar;
     private readonly HashSet<string> _marked = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string Text, double Width, int Brush), FormattedText> _texts = [];
+    private readonly Dictionary<(string Text, double Width, int Brush), TextLayout> _texts = [];
     private Listing _listing = Listing.Empty;
     private int[]? _shown;
     private double _offset;
@@ -168,7 +169,7 @@ internal sealed class FileList : Control
     protected override void OnSizeChanged(SizeChangedEventArgs e)
     {
         base.OnSizeChanged(e);
-        _texts.Clear();
+        ForgetTexts();
         Resize();
         Reveal();
     }
@@ -203,7 +204,7 @@ internal sealed class FileList : Control
     public void UseLook(Look look)
     {
         _look = look;
-        _texts.Clear();
+        ForgetTexts();
         InvalidateVisual();
     }
 
@@ -227,7 +228,7 @@ internal sealed class FileList : Control
                 if (_marked.Contains(entry.Name)) context.FillRectangle(_look.Selected, new Rect(0, top, width, RowHeight));
                 if (row == Current && Active) context.DrawRectangle(new Pen(_look.Accent, 1.5), new Rect(1, top + 1, width - 2, RowHeight - 2), 3);
                 DrawIcon(context, entry, Margins, top + (RowHeight - 18) / 2);
-                Draw(context, entry.Name, nameWidth, 0, Margins + IconWidth, top, false);
+                DrawName(context, entry.Name, nameWidth, Margins + IconWidth, top);
                 if (!entry.IsFolder) Draw(context, ShowSize(entry.Size), SizeWidth, 1, sizeRight, top, true);
                 Draw(context, ShowTime(entry.Modified), TimeWidth, 1, timeRight, top, true);
             }
@@ -240,17 +241,42 @@ internal sealed class FileList : Control
         Draw(context, Title("名稱", SortColumn.Name), nameWidth, 1, Margins, lift, false);
         Draw(context, Title("大小", SortColumn.Size), SizeWidth, 1, sizeRight, lift, true);
         Draw(context, Title("修改時間", SortColumn.Modified), TimeWidth, 1, timeRight, lift, true);
-        if (_texts.Count > 4000) _texts.Clear();
+        if (_texts.Count > 4000) ForgetTexts();
+    }
+
+    /// <summary>
+    /// A name that is too long is cut before its ending, never in it: "report.pdf          .exe" must show the ".exe".
+    /// </summary>
+    private void DrawName(DrawingContext context, string name, double width, double x, double top)
+    {
+        var ending = SafeNames.EndingOf(name);
+        var whole = Text(name, width, 0);
+        if (ending.Length is 0 or > 16 || !whole.TextLines.Any(line => line.HasCollapsed))
+        {
+            Place(context, whole, x, top);
+            return;
+        }
+        var end = Text(ending, width, 0);
+        var start = Text(name[..^ending.Length], Math.Max(20, width - end.Width), 0);
+        Place(context, start, x, top);
+        Place(context, end, x + start.Width, top);
     }
 
     private void Draw(DrawingContext context, string text, double width, int brush, double x, double top, bool right)
     {
-        if (!_texts.TryGetValue((text, width, brush), out var formatted))
-            _texts[(text, width, brush)] = formatted = new FormattedText(SafeName(text), CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face, FontSize, brush == 0 ? _look.Ink : _look.Muted)
-            {
-                MaxTextWidth = width, MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis,
-            };
-        context.DrawText(formatted, new Point(right ? x - formatted.Width : x, Math.Round(top + (RowHeight - formatted.Height) / 2)));
+        var layout = Text(text, width, brush);
+        Place(context, layout, right ? x - layout.Width : x, top);
+    }
+
+    private static void Place(DrawingContext context, TextLayout text, double x, double top) =>
+        text.Draw(context, new Point(x, Math.Round(top + (RowHeight - text.Height) / 2)));
+
+    private TextLayout Text(string text, double width, int brush)
+    {
+        if (!_texts.TryGetValue((text, width, brush), out var layout))
+            _texts[(text, width, brush)] = layout = new TextLayout(SafeName(text), Face, FontSize, brush == 0 ? _look.Ink : _look.Muted,
+                textTrimming: TextTrimming.CharacterEllipsis, maxWidth: width, maxLines: 1);
+        return layout;
     }
 
     /// <summary>
@@ -262,6 +288,12 @@ internal sealed class FileList : Control
             if (IsHidden(c)) return string.Concat(text.Select(x => IsHidden(x) ? '\u25A1' : x));
         return text;
         static bool IsHidden(char c) => char.IsControl(c) || c is >= '\u202A' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F' or '\u061C';
+    }
+
+    private void ForgetTexts()
+    {
+        foreach (var text in _texts.Values) text.Dispose();
+        _texts.Clear();
     }
 
     private void DrawIcon(DrawingContext context, FileEntry entry, double x, double y)

@@ -6,7 +6,7 @@ Windows 用的快速雙窗格檔案管理程式，開發中。
 
 - `src/FastFiles.Core`：讀資料夾、排序、篩選、檔名索引，不含畫面
 - `src/FastFiles.App`：畫面
-- `src/FastFiles.Shell`：另外執行的小程式，只顯示 Windows 的右鍵選單；其他公司的元件當掉時，主程式不受影響
+- `src/FastFiles.Shell`：另外執行的小程式，負責 Windows 的右鍵選單與開啟檔案；其他公司的元件當掉時，主程式不受影響
 - `tools/pack.ps1`：在 Windows 建置可下載的壓縮檔
 - `tools/check-windows.ps1`：在 Windows 執行並測速
 

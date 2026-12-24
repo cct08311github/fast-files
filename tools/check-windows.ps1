@@ -19,6 +19,7 @@ function Save-Screen([string]$Name) {
 }
 
 function Invoke-Program([string]$Mode, [string]$File, [string[]]$Folders, [int]$Seconds) {
+    Remove-Item $File -ErrorAction SilentlyContinue
     $run = Start-Process $Program -PassThru -ArgumentList (@($Mode, "`"$File`"") + @($Folders | ForEach-Object { "`"$_`"" }))
     if (-not $run.WaitForExit($Seconds * 1000)) { $run.Kill(); throw "$Mode did not finish." }
     $text = Get-Content $File -Raw -Encoding utf8
@@ -57,7 +58,7 @@ finally { Remove-SmbShare -Name $share -Force }
 
 # The menu program alone: how long until the menu can be seen.
 $times = foreach ($n in 1..$Starts) {
-    $start = [System.Diagnostics.ProcessStartInfo]::new($menuProgram, '300 300')
+    $start = [System.Diagnostics.ProcessStartInfo]::new($menuProgram, 'menu 300 300')
     $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
     $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
