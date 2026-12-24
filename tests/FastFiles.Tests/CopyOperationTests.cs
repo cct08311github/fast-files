@@ -46,7 +46,8 @@ public sealed class CopyOperationTests
         Assert.Equal((Outcome.Done, Reason.None), (item.Outcome, item.Reason));
         Assert.Null(item.Undo);
         var copy = disk.Find(To + @"\a.txt")!;
-        Assert.Equal((disk.Text(source), source.Modified, source.Attributes), (disk.Text(copy), copy.Modified, copy.Attributes));
+        // The rename to its name marks the copy for backup, as it does on NTFS.
+        Assert.Equal((disk.Text(source), source.Modified, source.Attributes | FileAttributes.Archive), (disk.Text(copy), copy.Modified, copy.Attributes));
         Assert.Equal(source.Streams[Mark], copy.Streams[Mark]);
         Assert.Equal(["a.txt", "other.txt"], In(disk, To));
         Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed, JournalStep.Finished],

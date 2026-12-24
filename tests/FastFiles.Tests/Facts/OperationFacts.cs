@@ -48,6 +48,13 @@ public sealed partial class OperationFacts : WindowsFacts
     private void ExpectUndo(string what, ItemResult done)
     {
         Expect($"{what}: undo offered", "yes", done.Undo is null ? "no" : "yes", done.Undo is not null);
+        if (done.Undo is { } found)
+        {
+            // Both stamps, so that a refusal shows which part of the item changed since the operation.
+            var error = new WindowsFileSystem().LookAt(WindowsFiles.Join(found.TargetFolder.FinalPath, found.TargetName), out var now);
+            Note($"{what}: stamp in the undo record", $"{found.Result}");
+            Note($"{what}: stamp before taking back", error.Ok ? $"{now}" : $"error {error.Code}");
+        }
         if (done.Undo is { } undo) ExpectItem($"{what}: taken back", Outcome.Done, Reason.None, Operations.Undo(undo, default));
     }
 

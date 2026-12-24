@@ -50,6 +50,19 @@ public sealed class RenameOperationTests
         Assert.Equal(before, disk.Snapshot());
     }
 
+    [Theory]
+    [InlineData(FileAttributes.ReadOnly)]
+    [InlineData(FileAttributes.Normal)]
+    public void TheMarkForBackupThatARenameSetsDoesNotStopItsUndo(FileAttributes attributes)
+    {
+        var disk = Disk();
+        disk.Find(Work + @"\a.txt")!.Attributes = attributes;
+        var operations = Over(disk);
+        var undo = Assert.Single(Do(operations, Renaming(disk, "a.txt", "b.txt")).Items).Undo!;
+        Assert.True(disk.Find(Work + @"\b.txt")!.Attributes.HasFlag(FileAttributes.Archive));
+        Assert.Equal(Outcome.Done, operations.Undo(undo, default).Items[0].Outcome);
+    }
+
     [Fact]
     public void ATakenNameIsRefusedAndNothingChanges()
     {

@@ -332,6 +332,12 @@ internal sealed partial class FakeFiles : IFileSystem
         node.Parent!.Children.Remove(node);
         (node.Parent, node.Name, node.Changed) = (into, name, Now());
         into.Children.Add(node);
+        // As observed on NTFS: a renamed file is marked for backup, which shows once the handle is closed.
+        if (!node.IsFolder)
+        {
+            var handle = (Handle)item;
+            handle.OnClose += () => node.Attributes = node.Attributes & ~FileAttributes.Normal | FileAttributes.Archive;
+        }
         return default;
     }
 

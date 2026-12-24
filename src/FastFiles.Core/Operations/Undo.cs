@@ -18,11 +18,15 @@ public sealed partial class FileOperations
         return new OperationResult(id, [result]);
     }
 
+    // Windows marks a renamed file for backup, which can show only after the handle that renamed it is closed, so that
+    // bit says nothing here. "Normal" only stands for no attribute at all.
+    private const FileAttributes SetByRenaming = FileAttributes.Archive | FileAttributes.Normal;
+
     // For a folder only which one it is: its size and time change with what is in it, and going back loses nothing.
     private static bool AsLeft(ItemStamp now, ItemStamp left) =>
         now.Id.IsSameAs(left.Id) && now.IsFolder == left.IsFolder && now.ReparseTag == left.ReparseTag
-        && (now.IsFolder || now.Size == left.Size && now.Modified == left.Modified && now.Attributes == left.Attributes
-            && now.Links == left.Links);
+        && (now.IsFolder || now.Size == left.Size && now.Modified == left.Modified
+            && (now.Attributes & ~SetByRenaming) == (left.Attributes & ~SetByRenaming) && now.Links == left.Links);
 
     private ItemResult TakeBack(Guid id, UndoRecord undo)
     {
