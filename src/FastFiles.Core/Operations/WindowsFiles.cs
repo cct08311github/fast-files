@@ -192,13 +192,10 @@ internal static unsafe class WindowsFiles
         var identity = Native.GetFileInformationByHandleEx(item, Native.FileIdInfo, &id, (uint)sizeof(Native.IdInfo))
             ? new FileIdentity(id.VolumeSerialNumber, new UInt128(id.FileIdHigh, id.FileIdLow))
             : default;
-        // Only a file of this computer answers "invalid parameter" here; any other answer is taken as a server.
+        // Asked of the open handle, so that a mapped drive is the server that it is.
         var remote = stackalloc byte[Native.RemoteProtocolInfoSize];
-        identity = identity with
-        {
-            OnServer = Native.GetFileInformationByHandleEx(item, Native.FileRemoteProtocolInfo, remote, Native.RemoteProtocolInfoSize)
-                || Marshal.GetLastPInvokeError() != 87,
-        };
+        var answered = Native.GetFileInformationByHandleEx(item, Native.FileRemoteProtocolInfo, remote, Native.RemoteProtocolInfoSize);
+        identity = identity with { OnServer = FileIdentity.IsServerAnswer(answered, answered ? 0 : Marshal.GetLastPInvokeError()) };
         stamp = new ItemStamp(identity, standard.Directory != 0 ? 0 : standard.EndOfFile, basic.LastWriteTime + FileTimeToTicks,
             basic.ChangeTime + FileTimeToTicks, (FileAttributes)basic.FileAttributes, tag.ReparseTag, standard.NumberOfLinks)
         { Created = basic.CreationTime + FileTimeToTicks };

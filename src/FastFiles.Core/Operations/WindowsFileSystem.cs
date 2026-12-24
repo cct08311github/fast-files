@@ -48,8 +48,6 @@ internal sealed partial class WindowsFileSystem : IFileSystem
             Use.Attributes => (Native.FileReadAttributes | Native.FileWriteAttributes, all, 0u),
             Use.Finish => (Native.FileWriteData | Native.FileWriteAttributes | Native.FileReadAttributes | Native.Delete,
                 Native.ShareRead, Native.WriteThrough),
-            Use.ProbeRead => (Native.FileReadData, Native.ShareNone, 0u),
-            Use.ProbeDelete => (Native.Delete | Native.FileReadAttributes, all, 0u),
             _ => (Native.FileReadAttributes, all, 0u),
         };
         var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options);

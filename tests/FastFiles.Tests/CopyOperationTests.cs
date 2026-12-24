@@ -181,55 +181,40 @@ public sealed class CopyOperationTests
         Assert.Equal((Outcome.Done, Reason.CopiedWhileOpen), (item.Outcome, item.Reason));
     }
 
-    private static FakeFiles OnAServer(bool enforces)
+    private static FakeFiles OnAServer()
     {
         var disk = Disk();
         var server = disk.AddVolume(@"S:\", 9).Volume;
-        (server.OnServer, server.EnforcesSharing) = (true, enforces);
+        server.OnServer = true;
         disk.AddFolder(@"S:\", "from");
         disk.AddFile(@"S:\from", "a.txt", "one");
         disk.AddFile(@"S:\from", "b.txt", "two");
         return disk;
     }
 
-    [Theory]
-    [InlineData(true, Reason.None)]
-    [InlineData(false, Reason.WriterUnknown)]
-    public void AServerHasToShowOnceThatItEnforcesSharing(bool enforces, Reason expected)
+    [Fact]
+    public void ACopyFromAServerIsDoneAndSaysOnceForTheBatchThatChangesCannotBeExcluded()
     {
-        var disk = OnAServer(enforces);
-        var faulty = new Faulty(disk, new MemoryJournal());
-        var operations = new FileOperations(faulty, faulty);
+        var disk = OnAServer();
         var request = new OperationRequest(OperationKind.Copy, disk.Choose(@"S:\from", "a.txt", "b.txt"), To, null);
-        var plan = operations.Prepare(request, default);
-        Assert.Equal(enforces ? 0 : 2, plan.Warnings.Count(w => w.Kind == WarningKind.WriterUnknown));
-        var before = faulty.Names.Count(n => n == "Open ProbeRead");
-        var items = operations.Execute(plan, Nothing, null, default).Items;
-        Assert.All(items, i => Assert.Equal((Outcome.Done, expected), (i.Outcome, i.Reason)));
-        Assert.Equal((1, 2), (before, faulty.Names.Count(n => n == "Open ProbeRead")));
+        var result = Do(Over(disk), request);
+        Assert.All(result.Items, i => Assert.Equal((Outcome.Done, Reason.None), (i.Outcome, i.Reason)));
+        Assert.True(result.ServerChangesNotExcluded);
+        var local = Disk();
+        Assert.False(Do(Over(local), Copying(local, "a.txt")).ServerChangesNotExcluded);
     }
 
-    [Fact]
-    public void AnyOtherAnswerToTheProbeIsUnknownToo()
-    {
-        var disk = OnAServer(true);
-        var request = new OperationRequest(OperationKind.Copy, disk.Choose(@"S:\from", "a.txt"), To, null);
-        // The number of the probe of the run, found on a disk of its own.
-        var first = OnAServer(true);
-        var counting = new Faulty(first, new MemoryJournal());
-        var probing = new FileOperations(counting, counting);
-        var planned = probing.Prepare(request with { Items = first.Choose(@"S:\from", "a.txt") }, default);
-        var mark = counting.Calls;
-        probing.Execute(planned, Nothing, null, default);
-        var probe = counting.Names.FindIndex(mark, n => n == "Open ProbeRead") + 1;
-        var faulty = new Faulty(disk, new MemoryJournal(), probe, Fault.Refused);
-        var item = Do(new FileOperations(faulty, faulty), request).Items[0];
-        Assert.Equal((Outcome.Done, Reason.WriterUnknown), (item.Outcome, item.Reason));
-    }
+    [Theory]
+    [InlineData(true, 0, true)]
+    [InlineData(false, 87, false)]
+    [InlineData(false, 50, true)]
+    [InlineData(false, 1, true)]
+    [InlineData(false, 0, true)]
+    public void OnlyAClearAnswerMakesAFileOneOfThisComputer(bool answered, int error, bool server) =>
+        Assert.Equal(server, FileIdentity.IsServerAnswer(answered, error));
 
     [Theory]
     [InlineData(Reason.CopiedWhileOpen)]
-    [InlineData(Reason.WriterUnknown)]
     public void ACopyInDoubtReplacesNothingAndIsNoMove(Reason doubt)
     {
         Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, doubt));
@@ -366,18 +351,6 @@ public sealed class CopyOperationTests
         };
         Assert.Equal(Outcome.Done, Do(Over(disk), Copying(disk, "a.txt")).Items[0].Outcome);
         Assert.Equal(1, resisted);
-    }
-
-    [Theory]
-    [InlineData(true, Outcome.Done, Reason.None)]
-    [InlineData(false, Outcome.Refused, Reason.CannotHoldTarget)]
-    public void AServerWhoseAnchorDoesNotResistGetsNothing(bool enforces, Outcome outcome, Reason reason)
-    {
-        var disk = OnAServer(enforces);
-        disk.AddFile(From, "c.txt", "new");
-        var item = Do(Over(disk), Copying(disk, "c.txt") with { TargetFolder = @"S:\from" }).Items[0];
-        Assert.Equal((outcome, reason, (string?)null), (item.Outcome, item.Reason, item.TempLeft));
-        Assert.Equal(enforces ? ["a.txt", "b.txt", "c.txt"] : ["a.txt", "b.txt"], In(disk, @"S:\from"));
     }
 
     [Fact]

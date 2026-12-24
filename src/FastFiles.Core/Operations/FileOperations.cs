@@ -58,8 +58,8 @@ public sealed partial class FileOperations
         public long Bytes, Files;
         /// <summary>Why nothing more is started: the server is gone, or the journal cannot be written.</summary>
         public Reason Broken;
-        /// <summary>Whether the server of the source folder enforces sharing, once it has shown it.</summary>
-        public bool? SharingEnforced;
+        /// <summary>Set when a file was copied from a server.</summary>
+        public bool FromServer;
         /// <summary>The items whose move was asked about, looked up once for each item.</summary>
         public HashSet<int> KeptPermissions { get; } =
             [.. plan.Warnings.Where(w => w.Kind == WarningKind.KeepsOldPermissions).Select(w => w.Number)];
@@ -141,7 +141,7 @@ public sealed partial class FileOperations
             results.Add(result);
             run.Report(run.Bytes, item.Number);
         }
-        return new OperationResult(plan.Id, results);
+        return new OperationResult(plan.Id, results) { ServerChangesNotExcluded = run.FromServer };
     }
 
     private static ItemResult Faulted(Step at, int number, Exception e) =>

@@ -43,7 +43,6 @@ public sealed partial class FileOperations
         (sourceRef, targetRef) = (source.Ref, target.Ref);
         CopyPlaces(source, target);
         var keeps = KeepsStreams(target);
-        bool? enforced = null;
         for (var number = 0; number < chosen.Count; number++)
         {
             stop.ThrowIfCancellationRequested();
@@ -64,9 +63,7 @@ public sealed partial class FileOperations
                     if (stamp.Links > 1) warnings.Add(new(WarningKind.HardLinked, number));
                     if (keeps != true && StreamsOf(item, listed.Name, source.OnServer).Count > 0)
                         warnings.Add(new(WarningKind.LosesStreams, number));
-                    var seen = SeenWriting(source, listed.Name, ref enforced);
-                    if (seen == Reason.CopiedWhileOpen) warnings.Add(new(WarningKind.OpenElsewhere, number));
-                    if (seen == Reason.WriterUnknown) warnings.Add(new(WarningKind.WriterUnknown, number));
+                    if (OpenElsewhere(source, listed.Name)) warnings.Add(new(WarningKind.OpenElsewhere, number));
                     items.Add(new PlannedItem(number, listed.Name, stamp, conflict, Reason.None));
                 }
             }
@@ -74,33 +71,12 @@ public sealed partial class FileOperations
         }
     }
 
-    // What can be said of writers before a copy, for the warning. A file that cannot be opened says nothing here.
-    private Reason SeenWriting(Folder source, string name, ref bool? enforced)
+    // For the warning before a copy. A file that cannot be opened for another reason says nothing here.
+    private bool OpenElsewhere(Folder source, string name)
     {
         var error = _files.Open(source.Held, name, Use.Read, out var item);
-        using (item)
-        {
-            if (error.Kind == FsKind.InUse) return Reason.CopiedWhileOpen;
-            return error.Ok ? Writer(source, name, ref enforced) : Reason.None;
-        }
-    }
-
-    /// <summary>
-    /// For a file that is held sharing only reading: whether anybody can be writing it. On this computer that sharing
-    /// keeps writers out. A server has to show once that it enforces it, by refusing a second open that shares nothing;
-    /// nothing is opened for writing to find out. Programs that write on the server past the share are not seen.
-    /// </summary>
-    private Reason Writer(Folder source, string name, ref bool? enforced)
-    {
-        if (!source.OnServer) return Reason.None;
-        if (enforced is null)
-        {
-            var error = _files.Open(source.Held, name, Use.ProbeRead, out var second);
-            second?.Dispose();
-            if (error.Kind == FsKind.InUse) enforced = true;
-            else if (error.Ok) enforced = false;
-        }
-        return enforced == true ? Reason.None : Reason.WriterUnknown;
+        item?.Dispose();
+        return error.Kind == FsKind.InUse;
     }
 
     /// <summary>
@@ -195,7 +171,6 @@ public sealed partial class FileOperations
         }
         using (item)
         {
-            if (doubt == Reason.None) doubt = Writer(source, listed.Name, ref run.SharingEnforced);
             if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
             StillLocal(stamp);
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
@@ -216,6 +191,7 @@ public sealed partial class FileOperations
                 Commit(run.Now, record, temp.Held!, target, false, listed.Name, temp.Made!.Id);
                 run.Bytes += stamp.Size;
                 run.Files++;
+                run.FromServer |= source.OnServer || stamp.Id.OnServer;
                 // A copy is not offered to be taken back.
                 return Done(run.Now, planned.Number, record, OperationKind.Copy, temp.Held!, doubt) with { Undo = null };
             }
@@ -240,20 +216,7 @@ public sealed partial class FileOperations
         var name = $"~ff-{Guid.NewGuid():N}.hold";
         var made = _files.CreateAnchor(target.Held, name, out var anchor);
         if (!made.Ok) throw Fail(made, name, target.OnServer, Reason.TargetChanged);
-        try
-        {
-            if (!target.OnServer) return anchor!;
-            // A server has to show that the anchor resists: a second handle that asks to delete it must be refused.
-            var probe = _files.Open(target.Held, name, Use.ProbeDelete, out var second);
-            second?.Dispose();
-            if (probe.Kind == FsKind.InUse) return anchor!;
-            throw probe.Kind == FsKind.ConnectionLost ? Fail(probe, name, true) : Refuse(Reason.CannotHoldTarget);
-        }
-        catch
-        {
-            anchor!.Dispose();
-            throw;
-        }
+        return anchor!;
     }
 
     // After a change through a held folder: it must still be that folder, or where the item went is not known.

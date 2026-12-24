@@ -17,8 +17,6 @@ internal sealed partial class FakeFiles : IFileSystem
         public readonly string Root = root;
         public readonly ulong Serial = serial;
         public bool OnServer, GivesIds = true, KeepsStreams = true;
-        /// <summary>False for a server that lets in whatever the sharing of others says.</summary>
-        public bool EnforcesSharing = true;
         public long Free = long.MaxValue;
         /// <summary>Names that this server refuses with "access denied".</summary>
         public string[] Refused = [];
@@ -205,7 +203,7 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         held = null;
         // Opens that ask for neither data nor delete are not checked by Windows.
-        if (access != Right.None && node.Volume.EnforcesSharing && node.Open.Any(h => h.Access != Right.None && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
+        if (access != Right.None && node.Open.Any(h => h.Access != Right.None && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
             return Error(FsKind.InUse);
         held = new Handle(node, access, share, use);
         return default;
@@ -256,8 +254,6 @@ internal sealed partial class FakeFiles : IFileSystem
         Use.Read => (Right.Read, Right.Read),
         Use.ReadShared => (Right.Read, Right.All),
         Use.Finish => (Right.Write | Right.Delete, Right.Read),
-        Use.ProbeRead => (Right.Read, Right.None),
-        Use.ProbeDelete => (Right.Delete, Right.All),
         _ => (Right.None, Right.All),
     };
 

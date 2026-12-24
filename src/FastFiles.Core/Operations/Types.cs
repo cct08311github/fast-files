@@ -28,6 +28,12 @@ public readonly record struct FileIdentity(ulong Volume, UInt128 File)
 
     public override int GetHashCode() => HashCode.Combine(Volume, File);
 
+    /// <summary>
+    /// What the answer to "how is this file reached" means. Only a file of this computer answers "invalid parameter";
+    /// an answer, and any other error, is a server, because that is the careful side.
+    /// </summary>
+    internal static bool IsServerAnswer(bool answered, int error) => answered || error != 87;
+
     /// <summary>True only when both are known, because two unknown files are not one file.</summary>
     public bool IsSameAs(FileIdentity other) => IsKnown && other.IsKnown && Equals(other);
 
@@ -83,10 +89,8 @@ public enum Reason
     /// which does not prove that there was none, so it may be half old and half new.
     /// </summary>
     CopiedWhileOpen,
-    /// <summary>As the one before, but whether anybody was writing could not be found out ("無法確認").</summary>
-    WriterUnknown,
-    /// <summary>A server lets the target folder be changed under a copy, so nothing is copied into it.</summary>
-    CannotHoldTarget,
+    /// <summary>The copy was read back against its source and was not found equal.</summary>
+    ContentsDiffer,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -142,7 +146,7 @@ public sealed class Selection
 
 public sealed record OperationRequest(OperationKind Kind, Selection? Items, string? TargetFolder, string? NewName);
 
-public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped, OpenElsewhere, WriterUnknown }
+public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped, OpenElsewhere }
 
 public sealed record Warning(WarningKind Kind, int Number);
 
@@ -190,7 +194,14 @@ public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int 
     public bool NotRecorded { get; init; }
 }
 
-public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items);
+public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)
+{
+    /// <summary>
+    /// Files were copied from a server, where nothing can prove that others did not change them at the same time. Said
+    /// once for the batch: a mark on every file would only teach the user to overlook marks.
+    /// </summary>
+    public bool ServerChangesNotExcluded { get; init; }
+}
 
 /// <summary>Holds no names, so that it can be shown and kept anywhere.</summary>
 public readonly record struct OperationProgress(long Bytes, long Files, int Number);
