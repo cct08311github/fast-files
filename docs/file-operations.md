@@ -373,3 +373,13 @@ Second run (2aea69d), with the expectations changed to the behaviour above: 372 
 - F31: the older 64-bit file index is no way out for FAT32 and exFAT. It is there, but a rename changes it (FAT32 400020 to 4000A0, exFAT 54060 to 540C0), so it cannot tell whether a file is still the same one.
 - F31: the final path of one file was the same for another case, an 8.3 name and a `subst` drive. That is noted only; nothing relies on it. Mapped drives and server names were not part of it.
 - A volume serial number of 0 also means that there is no identity.
+
+### Runs of the operations themselves
+
+**51580885142 (33bd0a1), 400 tests, 6 failed; 51585938197 (551affe), 461 tests, 3 failed.** Each on the disk and on a share of the same computer. No file was lost or replaced.
+
+- **The internet mark stopped a copy.** In the callback of `CopyFile2` the destination handle of every named stream refuses to be read (error 5); the handle of the first stream can be read. Every downloaded file was therefore refused. Now only the first stream has to be readable, and files with a mark, read-only files, both, and files with two streams are copied whole.
+- **Archive is set late.** After a rename of a file without that attribute the open handle still shows it missing, and a new handle shows it set. Undo no longer compares it.
+- **Time says nothing about a mapping.** Writing through a mapping during a copy left the times of writing and change as they were, on the disk even after closing. The copy held the new content and was marked as made while the file was open.
+- **The anchor holds** against moving, deleting and deleting with POSIX semantics, on the disk and on the share of the same computer. For real servers this proves nothing (decision 11).
+- Still open after the second run: a warning about permissions between two like folders, and different reasons on disk and share when a new folder that is not empty is not removed.
