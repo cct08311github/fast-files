@@ -52,7 +52,7 @@ Added and removed also differ by a sign, selected rows also by a mark at the edg
 - The mark of the row shows the edges of the sheets below, and the number stands beside it. Nothing else changes, so a list with stacks is as calm as one without.
 - Right arrow opens it, left arrow closes it, a click on the number does either. Opened versions are indented by one step, newest first.
 - A closed stack stands for **the one file that is shown**. Selecting or deleting it never touches the others. "全部版本" is a command of its own and shows every name first.
-- Formats of the same version (docx and pdf) stand side by side in the ending column of the row.
+- Only files with the same ending form a stack. A docx and the pdf made from it are offered as belonging together, never joined by themselves: their names alone do not prove that they hold the same version.
 - In doubt files stay apart.
 
 ## Movement and words
