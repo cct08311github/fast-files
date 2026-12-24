@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>FastFiles.Shell</AssemblyName>
+    <RootNamespace>FastFiles.Shell</RootNamespace>
+    <ApplicationManifest>../FastFiles.App/app.manifest</ApplicationManifest>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <ControlFlowGuard>Guard</ControlFlowGuard>
+  </PropertyGroup>
+</Project>
