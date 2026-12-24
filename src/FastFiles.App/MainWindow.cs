@@ -33,7 +33,15 @@ internal sealed partial class MainWindow : Window
         _options = options;
         _active = _left;
         Title = "FastFiles 速度試作";
-        (Width, Height, MinWidth, MinHeight) = (1280, 760, 760, 420);
+        var (width, height) = (1280.0, 760.0);
+        if (Screens.Primary is { } screen)
+        {
+            // Leaves room for the title bar.
+            width = Math.Min(width, screen.WorkingArea.Width / screen.Scaling);
+            height = Math.Min(height, screen.WorkingArea.Height / screen.Scaling - 40);
+        }
+        (Width, Height, MinWidth, MinHeight) = (width, height, Math.Min(760, width), Math.Min(420, height));
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = Look.Font;
         _command = new CommandBox(this);
 

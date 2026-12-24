@@ -84,22 +84,25 @@ internal static class Bench
             Line($"  篩選，只算比對：{Show(search)}");
             Line($"  篩選，到畫面更新：{Show(drawn)}");
 
-            if (pane.List.MaxOffset > 0)
+            foreach (var fast in (bool[])[false, true])
             {
+                if (pane.List.MaxOffset <= 0) break;
+                // Slow is three lines for each picture, like a mouse wheel that turns without a pause.
+                var step = fast ? Math.Max(FileList.RowHeight * 20, pane.List.MaxOffset / 300) : FileList.RowHeight * 3;
                 var frames = new List<double>();
                 pane.List.Offset = 0;
                 await Rendered(pane);
                 var last = Stopwatch.GetTimestamp();
                 for (var i = 0; i < 300; i++)
                 {
-                    pane.List.Offset += Math.Max(97, pane.List.MaxOffset / 300);
+                    pane.List.Offset += step;
                     if (pane.List.Offset >= pane.List.MaxOffset) pane.List.Offset = 0;
                     await Rendered(pane);
                     var now = Stopwatch.GetTimestamp();
                     frames.Add(Stopwatch.GetElapsedTime(last, now).TotalMilliseconds);
                     last = now;
                 }
-                Line($"  快速捲動，每格畫面：{Show(frames)}");
+                Line($"  {(fast ? "拖動捲軸" : "滾輪捲動")}，每格畫面：{Show(frames)}");
             }
         }
         Line($"");

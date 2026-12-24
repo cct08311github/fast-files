@@ -143,4 +143,24 @@ public sealed class CoreTests : IDisposable
     [InlineData("連結.lnk", true)]
     [InlineData("報價單.pdf", false)]
     public void KnowsProgramsByTheirRealEnding(string name, bool program) => Assert.Equal(program, SafeNames.IsProgram(name));
+
+    [Fact]
+    public void FindsTheSameInAnIndexAsNameByName()
+    {
+        string[] parts = ["報告", "計畫", "Report", "a", "b", "é", "É", " ", ".pdf", "1", "ß", "K"];
+        var random = new Random(7);
+        var index = new NameIndex("");
+        var names = new List<string>();
+        for (var i = 0; i < 60_000; i++)
+        {
+            var name = string.Concat(Enumerable.Range(0, random.Next(1, 7)).Select(_ => parts[random.Next(parts.Length)]));
+            names.Add(name);
+            index.Add(name, -1);
+        }
+        foreach (var text in (string[])["a", "report", "報告 計畫", "É", "ab", "pdfa", "b REPORT 1", "k", "沒有", "計畫報告.PDF", "計畫", "1", "。", ".pdf1"])
+        {
+            var filter = new NameFilter(text);
+            Assert.Equal(Enumerable.Range(0, names.Count).Where(i => filter.Matches(names[i])), index.Search(filter));
+        }
+    }
 }

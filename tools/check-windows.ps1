@@ -32,6 +32,7 @@ foreach ($name in '合約', '會議紀錄', '簡報') { New-Item -ItemType Direc
 foreach ($file in @(@('專案計畫書_v3.docx', 2400000), @('預算彙整表.xlsx', 684000), @('供應商報價單.pdf', 1100000), @('系統架構圖.png', 3200000), @('檔案10.txt', 900), @('檔案2.txt', 12))) {
     [IO.File]::WriteAllBytes("$demo/$($file[0])", [byte[]]::new($file[1]))
 }
+[IO.File]::WriteAllText("$demo/報價單.pdf$(' ' * 80).cmd", "@echo ran> `"$work\ran.txt`"")
 New-Item -ItemType Directory -Force "$work/ten", "$work/hundred" | Out-Null
 $endings = 'pdf', 'xlsx', 'txt'
 foreach ($i in 0..9999) { [IO.File]::Create("$work/ten/會議紀錄_$i.docx").Dispose() }
@@ -99,6 +100,15 @@ Save-Screen 'menu-chosen'
 [System.Windows.Forms.SendKeys]::SendWait('{ESC}1')
 Start-Sleep -Milliseconds 500
 Save-Screen 'filtered'
+# A program that is dressed up as a document says so first, and runs only when Enter is pressed again.
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}cmd{ENTER}')
+Start-Sleep -Seconds 2
+Save-Screen 'program'
+if (Test-Path "$work/ran.txt") { throw 'A program ran without a question.' }
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+for ($i = 0; $i -lt 20 -and -not (Test-Path "$work/ran.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+if (-not (Test-Path "$work/ran.txt")) { Save-Screen 'program-failed'; throw 'Opening a file did not work.' }
+'Programs ask first, and opening works.' | Tee-Object "$Results/startup.txt" -Append
 $memory = [Math]::Round((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
 "Memory in use: $memory MB" | Tee-Object "$Results/startup.txt" -Append
 $app.CloseMainWindow() | Out-Null

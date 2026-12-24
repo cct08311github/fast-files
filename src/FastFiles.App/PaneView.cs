@@ -112,6 +112,12 @@ internal sealed class PaneView : Border
             Accept(earlier is null || earlier.Order == _order ? earlier ?? Listing.Empty : earlier.SortBy(_order), current, true);
             if (earlier is not null) first.SetResult();
         }
+        if (first.Task.IsCompleted)
+        {
+            // Draws what was there before, and only then uses the processor for reading.
+            await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
+            if (visit != _visit) return;
+        }
         var order = _order;
         // A thread of its own, because a server that is gone can hold it for a minute.
         var whole = Task.Factory.StartNew(() => FolderReader.Read(folder, order,

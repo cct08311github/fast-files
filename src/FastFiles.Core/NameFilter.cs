@@ -9,6 +9,10 @@ public sealed class NameFilter
 
     public bool IsEmpty => _words.Length == 0;
 
+    internal bool IsOneWord => _words.Length == 1;
+
+    internal string? LongestWord => _words.Length == 0 ? null : _words.MaxBy(w => w.Length);
+
     public bool Matches(ReadOnlySpan<char> name)
     {
         foreach (var word in _words)
@@ -20,7 +24,7 @@ public sealed class NameFilter
     public int[]? Apply(Listing listing)
     {
         if (IsEmpty) return null;
-        return Collect(listing.Count, (from, to, found) =>
+        return Collect(listing.Count, 8192, (from, to, found) =>
         {
             var entries = listing.Entries;
             for (var i = from; i < to; i++) if (Matches(entries[i].Name)) found.Add(i);
@@ -28,9 +32,8 @@ public sealed class NameFilter
     }
 
     /// <summary>Splits a range over the processors and puts what they find together in order.</summary>
-    internal static int[] Collect(int count, Action<int, int, List<int>> search)
+    internal static int[] Collect(int count, int smallest, Action<int, int, List<int>> search)
     {
-        const int smallest = 8192;
         var parts = Math.Clamp(count / smallest, 1, Environment.ProcessorCount);
         var found = new List<int>[parts];
         if (parts == 1) search(0, count, found[0] = []);
