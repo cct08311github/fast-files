@@ -309,7 +309,7 @@ Decided by the coordinator of the project on 2026-12-24. They are defaults, not 
 
 1. **Old permissions cannot be kept when overwriting:** do not overwrite; offer to keep both.
 2. **Overwriting on a server:** one rename. Directly before it the identity, size and time of the target are compared again with what the user was shown; if they differ, stop and ask again. A file that someone has open for writing is not overwritten. A very short gap remains and is stated in the manual.
-3. **A file that is open elsewhere:** may be copied; if it changes meanwhile the copy is discarded and listed. Moving it is refused.
+3. **A file that is open elsewhere:** may be copied; if its size, times or identity change meanwhile the copy is discarded and listed. Windows updates the time of change only surely when the writing handle is closed, so "no change seen" proves nothing: a copy made while somebody had the file open for writing is marked "複製時檔案正在使用，內容可能不一致" and never counts as simply done. Where it cannot be told whether somebody writes, as on servers that do not enforce sharing, it is marked "無法確認". Such a copy never replaces an existing file; both are kept. Moving to another volume refuses both cases.
 4. **The target cannot store the internet mark or other streams:** ask once for the whole batch before copying; refuse a move and say why.
 5. **Undo of a copy:** not offered; the window says why.
 6. **Links inside copied folders:** skipped and listed.
@@ -317,6 +317,7 @@ Decided by the coordinator of the project on 2026-12-24. They are defaults, not 
 8. **Every copied file is flushed to the disk.** Many small files are compared with robocopy; a large difference is reported, not removed by relaxing this.
 9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. The content is not read a second time.
 10. **Items too large for the recycle bin:** rely on the question of Windows if the tests prove that it always appears; otherwise do not recycle above a fixed size and ask for a permanent delete.
+11. **The target folder must not be exchanged during a copy:** if a server does not protect the file that keeps the folder in place, nothing is copied there; a warning alone is not enough.
 
 ## 11. What the tests on Windows showed
 
