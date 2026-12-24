@@ -129,7 +129,7 @@ internal sealed class CommandBox : Panel
             var (count, results) = await Task.Run(() =>
             {
                 var found = index.Search(new NameFilter(text));
-                return (found.Length, found.Take(MostResults).Select(index.PathOf).Select(p => new Result(p, Path.GetRelativePath(root, p))).ToArray());
+                return (found.Length, found.Take(MostResults).Select(index.PathOf).Select(p => new Result(p, SafeNames.Shown(Path.GetRelativePath(root, p)))).ToArray());
             }, stop);
             if (stop.IsCancellationRequested) return;
             _results.ItemsSource = results;

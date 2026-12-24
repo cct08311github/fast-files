@@ -104,7 +104,7 @@ internal sealed class PaneView : Border
         _stop = new CancellationTokenSource();
         var stop = _stop.Token;
         Folder = folder;
-        _path.Text = folder;
+        _path.Text = SafeNames.Shown(folder);
         _reading = true;
         if (newFolder) Filter.Text = "";
         Note = null;

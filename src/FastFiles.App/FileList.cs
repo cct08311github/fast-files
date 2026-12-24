@@ -252,14 +252,14 @@ internal sealed class FileList : Control
     }
 
     /// <summary>
-    /// A name that is too long is cut before its last letters, never in its ending: "report.pdf          .exe" must show
-    /// the ".exe", and numbers at the end tell files apart.
+    /// A name that is too long is cut before its last letters, so that "report.pdf          .exe" shows the ".exe" and
+    /// numbers at the end still tell files apart. A very narrow pane can cut the ending too.
     /// </summary>
     private void DrawName(DrawingContext context, string name, double width, double x, double top)
     {
         var ending = SafeNames.EndingOf(name);
         var whole = Text(name, width, 0);
-        if (ending.Length is 0 or > 16 || !whole.TextLines.Any(line => line.HasCollapsed))
+        if (!SafeNames.KeepsEnding(ending) || !whole.TextLines.Any(line => line.HasCollapsed))
         {
             Place(context, whole, x, top);
             return;

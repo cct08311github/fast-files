@@ -159,6 +159,19 @@ public sealed class CoreTests : IDisposable
     public void KnowsProgramsByTheirRealEnding(string name, bool program) => Assert.Equal(program, SafeNames.IsProgram(name));
 
     [Fact]
+    public void EveryProgramEndingIsKeptWhenANameIsCut()
+    {
+        Assert.Contains(".settingcontent-ms", SafeNames.ProgramEndings);
+        Assert.All(SafeNames.ProgramEndings, ending => Assert.True(SafeNames.KeepsEnding(SafeNames.EndingOf("a" + ending.ToUpperInvariant())), ending));
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData(".abcdefghijklmno", true)]
+    [InlineData(".abcdefghijklmnop", false)]
+    public void KeepsOnlyShortEndingsOfOtherFiles(string ending, bool kept) => Assert.Equal(kept, SafeNames.KeepsEnding(ending));
+
+    [Fact]
     public void FindsTheSameInAnIndexAsNameByName()
     {
         string[] parts = ["報告", "計畫", "Report", "a", "b", "é", "É", " ", ".pdf", "1", "ß", "K"];

@@ -10,6 +10,8 @@ public static class SafeNames
         ".pyw", ".rdp", ".reg", ".scf", ".scr", ".search-ms", ".settingcontent-ms", ".sh", ".url", ".vb", ".vbe", ".vbs", ".vhd", ".vhdx", ".wsf", ".wsh",
     };
 
+    internal static IEnumerable<string> ProgramEndings => Programs;
+
     /// <summary>
     /// A name as it may be drawn. Marks that turn the direction of text can make a program look like a document ("exe.pdf"),
     /// and marks that start a new line cut off what follows them, the ending too. They are shown as a box.
@@ -25,6 +27,12 @@ public static class SafeNames
 
     /// <summary>The ending with its dot, as Windows sees it.</summary>
     public static string EndingOf(string name) => Path.GetExtension(name);
+
+    /// <summary>
+    /// True for an ending that a cut name keeps whole where there is room for it. A long one is usually only words after
+    /// a dot, but one that can run a program counts however long it is.
+    /// </summary>
+    public static bool KeepsEnding(string ending) => ending.Length is > 0 and <= 16 || Programs.Contains(ending);
 
     /// <summary>True for a file that can do something by itself when it is opened.</summary>
     public static bool IsProgram(string name) => Programs.Contains(EndingOf(name));
