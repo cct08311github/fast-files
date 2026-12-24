@@ -76,7 +76,7 @@ public sealed partial class FileOperations
 
             if (back is not null || !OnlyCase(undo.TargetName, undo.SourceName)) MustBeFree(back ?? now, undo.SourceName, stamp);
             Log(at, record, JournalStep.Intended);
-            using var anchor = back is null ? null : Anchor(back);
+            using var anchor = back is null ? null : Anchor(back, out _);
             if (back is not null) StillThatFolder(back);
             if (!AsLeft(Read(item!, undo.TargetName, now.OnServer), undo.Result)) throw Refuse(Reason.SourceChanged);
             Commit(at, record, item!, back ?? now, back is not null, undo.SourceName, stamp.Id);

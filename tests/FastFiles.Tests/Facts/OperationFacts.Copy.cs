@@ -69,9 +69,17 @@ public sealed partial class OperationFacts
         var alone = Directory.CreateDirectory(Path.Combine(local, "alone")).FullName;
         Operations.Execute(Plan(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "alone"), "large.bin")), Nothing,
             new Collecting(reported), default);
-        var fits = reported.Count > 1 && reported.All(b => b >= 0 && b <= large.Length) && reported[^2] == large.Length;
-        Expect("last reported bytes of the running copy", $"{large.Length}",
-            reported.Count > 1 ? $"{reported[^2]}, greatest {reported.Max()}" : $"{reported.Count} reports", fits);
+        // A wrong offset in the message of the callback would give numbers that do not run up to the length.
+        var runs = reported.Count > 2 && reported[0] < large.Length && reported.Distinct().Count() > 2
+            && reported.Zip(reported.Skip(1)).All(p => p.First <= p.Second) && reported[0] >= 0 && reported[^1] == large.Length;
+        Expect("bytes reported of the running copy", $"rising in several steps to {large.Length}",
+            $"{reported.Count} reports: {string.Join(" ", reported.Take(8))} ... {string.Join(" ", reported.TakeLast(2))}", runs);
+
+        // An empty file has a callback too, without which no copy is taken.
+        var empty = new Silent();
+        var copied = Files.Copy(HeldFolder(Path.Combine(seen, "from")), "empty.txt", HeldFolder(Path.Combine(seen, "alone")), "empty.txt", empty);
+        Expect("the callback of an empty file", "done, called", $"{(copied.Ok ? "done" : $"error {copied.Code}")}, {(empty.Called ? "called" : "not called")}",
+            copied.Ok && empty.Called);
 
         ExpectItem("again, onto what is there", Outcome.Skipped, Reason.NoAnswer,
             Do(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "目的"), "中文.txt")));
@@ -245,6 +253,9 @@ public sealed partial class OperationFacts
             var copy = Path.Combine(to, "a.bin");
             var holds = !File.Exists(copy) ? "no copy"
                 : Same(file, copy) ? "the new content" : File.ReadAllBytes(copy).AsSpan().SequenceEqual(content) ? "the old content" : "a mixture";
+            Expect($"the write during the copy happened ({how})", "yes", during == "not reached" ? "no" : "yes", during != "not reached");
+            var changed = !File.ReadAllBytes(file).AsSpan().SequenceEqual(content);
+            Expect($"and changed the source ({how})", "yes", changed ? "yes" : "no", changed);
             var observed = $"{item.Outcome}, {item.Reason}, {holds}";
             // Nothing keeps a mapping without a handle out of the sharing that is asked for, so that case is only noted.
             if (mapped) Note($"copy while written through {how}", observed);
@@ -289,6 +300,60 @@ public sealed partial class OperationFacts
         Expect("the copy", "Done, None", $"{item.Outcome}, {item.Reason}, error {item.WindowsError}, left {item.TempLeft}",
             item is { Outcome: Outcome.Done, Reason: Reason.None });
         ExpectNames("in the target", to, "a.bin");
+    }
+
+    // Before anything of the item is there, the anchor is all that keeps the empty target from becoming a junction.
+    private sealed class AtTheStart(Action action) : IOperationJournal
+    {
+        private bool _done;
+
+        public void Write(JournalRecord record)
+        {
+            if (_done || record.Step != JournalStep.Intended) return;
+            _done = true;
+            action();
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void F52_ATargetThatHoldsOnlyTheAnchorStaysWhatItIs(bool share, bool move)
+    {
+        var (local, seen) = Place(share);
+        var from = Directory.CreateDirectory(Path.Combine(local, "from")).FullName;
+        var to = Directory.CreateDirectory(Path.Combine(local, "to")).FullName;
+        var elsewhere = Box.Folder("elsewhere");
+        Box.File(from, "a.txt");
+        var tried = 0;
+        var journal = new AtTheStart(() =>
+        {
+            foreach (var folder in new[] { Path.Combine(seen, "to"), to }.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var there = Directory.GetFileSystemEntries(folder);
+                Expect($"only the anchor in {folder}", "yes", string.Join(" ", there.Select(Path.GetFileName)),
+                    there.Length == 1 && there[0].EndsWith(".hold", StringComparison.Ordinal));
+                if (there.Length != 1) continue;
+                tried++;
+                void Refused(string what, int error) =>
+                    Expect($"{what} by {folder}", "refused", error == 0 ? "done" : $"error {error}", error != 0);
+                Refused("move the anchor away", Other.Move(there[0], Path.Combine(elsewhere, "anchor")));
+                Refused("delete the anchor", Other.DeleteFile(there[0]));
+                Refused("delete the anchor with POSIX semantics", Other.DeletePosix(there[0]));
+                Refused("turn the target folder into a junction", Other.MakeJunction(folder, elsewhere));
+            }
+        });
+        var operations = FileOperations.ForWindows(journal);
+        var request = move ? Moving(Path.Combine(seen, "from"), Path.Combine(seen, "to"), "a.txt")
+            : Copying(Path.Combine(seen, "from"), Path.Combine(seen, "to"), "a.txt");
+        var item = operations.Execute(operations.Prepare(request, default), new(new Dictionary<int, ConflictChoice>(), Confirmed.KeepsOldPermissions), null, default).Items[0];
+        Expect("acted before the change", "yes", tried > 0 ? "yes" : "no", tried > 0);
+        Expect("the operation", "Done, None", $"{item.Outcome}, {item.Reason}, error {item.WindowsError}",
+            item is { Outcome: Outcome.Done, Reason: Reason.None });
+        ExpectNames("nothing outside the held folder", elsewhere);
+        ExpectNames("in the target", to, "a.txt");
     }
 
     private sealed class Once(Action action) : IProgress<OperationProgress>

@@ -94,23 +94,26 @@ public sealed partial class FileOperations
         if (planned.Conflict is not null) return Answered(run, planned);
         var request = run.Plan.Request;
         var listed = Listed(request, planned);
-        using var source = HoldSource(request.Items!.Folder, run.Plan.SourceFolder);
-        using var target = Hold(request.TargetFolder, run.Plan.TargetFolder);
+        var source = SourceOf(run);
+        var target = TargetOf(run);
         Movable(source, target);
         var (item, stamp) = Chosen(source, listed, ToChange(listed), planned.Source);
         using (item)
         {
             if (IntoItself(item, stamp, target)) throw Refuse(Reason.IntoItself);
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
-            // Looked at again, so that a warning that became due since the question is not passed over.
+            // Looked at again, so that a warning that became due since the question is not passed over. The list of the
+            // target once for the run, which may be very long.
+            if (!run.KeptPermissions.Contains(planned.Number) && !run.Rights.Asked)
+                run.Rights = (_files.ReadAccess(target.Held), _files.CurrentUser(), true);
             if ((run.KeptPermissions.Contains(planned.Number)
-                    || KeepsOldPermissions(item, stamp, _files.ReadAccess(target.Held), _files.CurrentUser()))
+                    || KeepsOldPermissions(item, stamp, run.Rights.Target, run.Rights.Me))
                 && !run.Answers.Confirms(Confirmed.KeepsOldPermissions))
                 throw Refuse(Reason.NotConfirmed);
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp);
-            Log(run.Now, record, JournalStep.Intended);
             // The anchor keeps the empty target from becoming a junction between the look at it and the rename.
-            using var anchor = Anchor(target);
+            Anchored(run, target);
+            Log(run.Now, record, JournalStep.Intended);
             StillThatFolder(target);
             if (!Unchanged(Read(item, listed.Name, source.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
             if (run.Stop.IsCancellationRequested) return new(planned.Number, Outcome.Cancelled, Reason.Cancelled, 0, null);

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using FastFiles.Core;
 using FastFiles.Core.Operations;
 using Microsoft.Win32.SafeHandles;
 using Xunit;
@@ -134,7 +135,8 @@ public sealed partial class OperationFacts
 
     private sealed class Silent : ICopyWatch
     {
-        public bool Started(ItemStamp source, ItemStamp copy, string copyPath) => true;
+        public bool Called;
+        public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath) => Called = true;
         public bool StreamStarted(ItemStamp? source) => true;
         public bool Progress(long bytes) => true;
     }
@@ -191,6 +193,25 @@ public sealed partial class OperationFacts
         held.Dispose();
         ExpectNames("source afterwards", from);
         ExpectNames("target afterwards", to, "b.txt");
+    }
+
+    [Fact]
+    public unsafe void F51_ATimeThatIsNoDateDoesNotSpoilAListing()
+    {
+        var local = Box.Folder("times");
+        Box.File(local, "broken.txt");
+        Box.File(local, "whole.txt");
+        using (var file = Child(Hold(local), "broken.txt", Native.FileWriteAttributes))
+        {
+            var basic = new Native.BasicInfo { CreationTime = long.MaxValue - 1000, LastWriteTime = long.MaxValue - 1000 };
+            var set = Native.SetFileInformationByHandle(file, Native.FileBasicInfo, &basic, (uint)sizeof(Native.BasicInfo));
+            Expect("setting a time that is no date", "done", set ? "done" : $"error {Marshal.GetLastPInvokeError()}", set);
+        }
+        var listing = FolderReader.Read(local, new SortOrder(SortColumn.Name, false), null, default);
+        var entries = Enumerable.Range(0, listing.Count).Select(i => listing[i]).ToList();
+        var seen = string.Join(" ", entries.Select(e => $"{e.Name}: written {e.Modified}, created {e.Created}."));
+        Expect("the folder", "complete, 2 entries", $"{(listing.Complete ? "complete" : listing.Problem)}, {listing.Count} entries: {seen}",
+            listing.Complete && listing.Count == 2 && entries.Single(e => e.Name == "broken.txt") is { Modified: 0, Created: 0 });
     }
 
     [LibraryImport("kernel32", SetLastError = true)]

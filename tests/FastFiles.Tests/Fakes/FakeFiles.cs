@@ -285,6 +285,7 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         anchor = null;
         var parent = Of(folder);
+        if (NoFiles == parent) return Error(FsKind.AccessDenied);
         if (Child(parent, name) is not null) return Error(FsKind.NameTaken);
         var node = AddFile(parent.Path, name, "");
         node.DeleteOnClose = true;
@@ -306,6 +307,10 @@ internal sealed partial class FakeFiles : IFileSystem
 
     /// <summary>The folder that the path of the target leads to by now, when that is not the held one.</summary>
     public Node? Diverted;
+    /// <summary>A folder that lets folders be made in it and no files.</summary>
+    public Node? NoFiles;
+    /// <summary>True for a copy that succeeds without ever calling back.</summary>
+    public bool Silent;
     /// <summary>True when the handles of named streams let nothing be read.</summary>
     public bool NamedStreamsUnreadable;
 
@@ -327,7 +332,7 @@ internal sealed partial class FakeFiles : IFileSystem
             Remove(copy);
             return Error(kind);
         }
-        if (!watch.Started(was!, made!, copy.Path)) return Gone(FsKind.Cancelled);
+        if (!Silent && !watch.Started(was!, made!, copy.Path, Of(targetFolder).Path)) return Gone(FsKind.Cancelled);
         // Windows reports each stream, with handles of the stream, whose size is its own.
         if (into.Volume.KeepsStreams)
             foreach (var bytes in source.Streams.Values)
@@ -423,7 +428,13 @@ internal sealed partial class FakeFiles : IFileSystem
         if (into.Volume != node.Volume) return Error(FsKind.OtherVolume);
         for (var at = into; at is not null; at = at.Parent)
             if (at == node) return Error(FsKind.Other);
-        if (Child(into, name) is { } other && other != node) return Error(FsKind.NameTaken);
+        if (Child(into, name) is { } other && other != node)
+        {
+            if (other.Body != node.Body) return Error(FsKind.NameTaken);
+            // As Windows does it for another name of the same file: success, and one name is gone.
+            Remove(node);
+            return default;
+        }
         if (node.IsFolder && Busy(node)) return Error(FsKind.InUse);
         node.Parent!.Children.Remove(node);
         (node.Parent, node.Name, node.Changed) = (into, name, Now());

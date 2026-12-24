@@ -71,6 +71,79 @@ public sealed class SafetyTests
         Assert.True(made > 0);
     }
 
+    // The look right before the change: without it the run would go on into what the folder became.
+    [Theory]
+    [InlineData(OperationKind.CreateFolder, false)]
+    [InlineData(OperationKind.Move, false)]
+    [InlineData(OperationKind.Copy, false)]
+    [InlineData(OperationKind.Move, true)]
+    public void AJunctionSeenBeforeTheChangeStopsItBeforeItIsAsked(OperationKind kind, bool back)
+    {
+        var disk = Disk();
+        var faulty = new Faulty(disk, new MemoryJournal());
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(Request(disk, kind, "a.txt"), default);
+        var undo = back ? operations.Execute(plan, Nothing, null, default).Items[0].Undo! : null;
+        var (from, turnedAt) = (faulty.Calls, 0);
+        faulty.Meanwhile = call =>
+        {
+            if (faulty.Names[call - 1] != "Journal Intended") return;
+            disk.MakeJunction(disk.Find(back ? From : To)!, disk.Find(@"C:\elsewhere")!);
+            turnedAt = call;
+        };
+        var item = (back ? operations.Undo(undo!, default) : operations.Execute(plan, Nothing, null, default)).Items[0];
+        Assert.True(turnedAt > from);
+        Assert.NotEqual(Outcome.Done, item.Outcome);
+        Assert.DoesNotContain(faulty.Names.Skip(turnedAt), n => n is "CreateFolder" or "Rename" or "Copy");
+    }
+
+    [Theory]
+    [InlineData(0xC000_00B5u)]
+    [InlineData(0xC000_00BEu)]
+    [InlineData(0xC000_00C4u)]
+    [InlineData(0xC000_00CCu)]
+    [InlineData(0xC000_013Bu)]
+    [InlineData(0xC000_013Cu)]
+    [InlineData(0xC000_020Cu)]
+    [InlineData(0xC000_020Du)]
+    [InlineData(0xC000_023Du)]
+    [InlineData(0xC000_0241u)]
+    public void AStatusOfALostConnectionIsKnownAsOne(uint status) =>
+        Assert.Equal(FsKind.ConnectionLost, FsError.OfStatus(status).Kind);
+
+    [Theory]
+    [InlineData(53)]
+    [InlineData(55)]
+    [InlineData(59)]
+    [InlineData(64)]
+    [InlineData(121)]
+    [InlineData(1167)]
+    [InlineData(1231)]
+    [InlineData(1232)]
+    [InlineData(1236)]
+    public void AnErrorOfALostConnectionIsKnownAsOne(int error) =>
+        Assert.Equal(FsKind.ConnectionLost, FsError.OfWin32(error).Kind);
+
+    [Fact]
+    public void BothPathsAreReadTheSameWay()
+    {
+        // As a server that gives the normalised name of the folder and refuses that of the new file.
+        static (int, string) Read(string item, uint flags) =>
+            item == "file" && flags < 8 ? (5, "") : (0, $"{flags}:{item}");
+        Assert.Equal(0, FinalPaths.Alike("folder", "file", [0, 1, 8, 9], Read, out var folder, out var file));
+        Assert.Equal(("8:folder", "8:file"), (folder, file));
+        Assert.Equal(5, FinalPaths.Alike("folder", "file", [0, 1], Read, out folder, out file));
+        Assert.Equal(("", ""), (folder, file));
+    }
+
+    [Fact]
+    public void ATimeThatIsNoDateIsNoTime()
+    {
+        Assert.Equal(new DateTime(1601, 1, 1).Ticks, ItemStamp.Ticks(0));
+        Assert.Equal(DateTime.MaxValue.Ticks, ItemStamp.Ticks(DateTime.MaxValue.Ticks - new DateTime(1601, 1, 1).Ticks));
+        Assert.Equal((0L, 0L), (ItemStamp.Ticks(long.MaxValue), ItemStamp.Ticks(-5)));
+    }
+
     private static void Link(FakeFiles.Node node, uint tag)
     {
         node.Tag = tag;
@@ -179,6 +252,19 @@ public sealed class SafetyTests
         var onto = new OperationRequest(OperationKind.Rename, disk.Choose(From, "a.txt"), null, "other name");
         Assert.Equal(Reason.SameFile, Do(operations, onto).Items[0].Reason);
         Assert.NotNull(disk.Find(From + @"\a.txt"));
+    }
+
+    [Fact]
+    public void TheFakeLosesANameWhenOneIsRenamedOntoAnotherOfTheSameFile()
+    {
+        var disk = Disk();
+        disk.HardLink(From, "b.txt", disk.Find(From + @"\a.txt")!);
+        disk.HoldFolder(From, out var folder);
+        using var held = folder!;
+        disk.Open(held, "a.txt", Use.ChangeFile, out var item);
+        using (item) Assert.True(disk.Rename(item!, null, "b.txt").Ok);
+        Assert.Null(disk.Find(From + @"\a.txt"));
+        Assert.Equal(1u, disk.Find(From + @"\b.txt")!.Links);
     }
 
     // What the tests above rest on: the fake asks of a handle what Windows asks.

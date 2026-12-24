@@ -121,7 +121,12 @@ public sealed partial class OperationFacts : WindowsFacts
                 {
                     var (seen, expected) = (files.ReadAccess(link!), files.ReadAccess(own!));
                     var text = (AccessList? list) => list is null ? "none" : string.Join(" ", list.Aces);
-                    Expect("list read through a handle without the right to read it", text(expected), text(seen), text(seen) == text(expected));
+                    Expect("list read through a handle without the right to read it", text(expected), text(seen),
+                        seen is not null && expected is not null && text(seen) == text(expected));
+                    using var held = new WindowsFileSystem.Held(Hold(target));
+                    var pointed = files.ReadAccess(held);
+                    Expect("and it is not that of the folder it points at", "both read, different", $"{text(seen)} / {text(pointed)}",
+                        seen is not null && pointed is not null && text(seen) != text(pointed));
                 }
             }
         }

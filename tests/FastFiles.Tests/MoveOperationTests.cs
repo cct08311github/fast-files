@@ -382,4 +382,34 @@ public sealed class MoveOperationTests
         }
         Assert.True(happened > 0);
     }
+
+    [Fact]
+    public void AFolderThatTakesNoFilesIsSaidSo()
+    {
+        var disk = Disk();
+        disk.NoFiles = disk.Find(To);
+        var operations = Over(disk);
+        var plan = operations.Prepare(Moving(disk, To, "a.txt"), default);
+        var item = operations.Execute(plan, new(new Dictionary<int, ConflictChoice>(), Confirmed.KeepsOldPermissions), null, default).Items[0];
+        Assert.Equal((Outcome.Refused, Reason.TargetTakesNoFiles), (item.Outcome, item.Reason));
+        Assert.NotNull(disk.Find(From + @"\a.txt"));
+    }
+
+    [Fact]
+    public void ARightThatChangesDuringAMoveIsToldAtTheEnd()
+    {
+        foreach (var changes in new[] { false, true })
+        {
+            var disk = Disk();
+            var faulty = new Faulty(disk, new MemoryJournal());
+            faulty.Meanwhile = call =>
+            {
+                if (changes && faulty.Names[call - 1] == "Rename") disk.Find(To)!.Access = FakeFiles.Everyone(0);
+            };
+            var operations = new FileOperations(faulty, faulty);
+            var plan = operations.Prepare(Moving(disk, To, "a.txt"), default);
+            var result = operations.Execute(plan, Nothing, null, default);
+            Assert.Equal((Outcome.Done, changes), (result.Items[0].Outcome, result.TargetRightsChanged));
+        }
+    }
 }

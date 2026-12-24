@@ -47,9 +47,27 @@ public sealed partial class FileOperations
         public bool Changing;
     }
 
-    /// <summary>What is common to the items of one run.</summary>
+    /// <summary>What is common to the items of one run, and what is held and looked up only once for all of them.</summary>
     private sealed class Run(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
+        : IDisposable
     {
+        /// <summary>The folders, held from the first item that needs them to the end of the run.</summary>
+        public Folder? Source, Target;
+        /// <summary>The file that keeps the target folder from being empty, and its name.</summary>
+        public IHeld? Anchor;
+        public string AnchorName = "";
+        /// <summary>Whether the target keeps streams; null inside when the volume cannot say.</summary>
+        public (bool? Known, bool Asked) Streams;
+        /// <summary>The access list of the target and who moves, as they were when the first item was moved.</summary>
+        public (AccessList? Target, Account? Me, bool Asked) Rights;
+
+        public void Dispose()
+        {
+            Anchor?.Dispose();
+            Target?.Dispose();
+            Source?.Dispose();
+        }
+
         public OperationPlan Plan { get; } = plan;
         public Answers Answers { get; } = answers;
         public IProgress<OperationProgress>? Progress { get; } = progress;
@@ -106,7 +124,7 @@ public sealed partial class FileOperations
 
     public OperationResult Execute(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
     {
-        var run = new Run(plan, answers, progress, stop);
+        using var run = new Run(plan, answers, progress, stop);
         var results = new List<ItemResult>(plan.Items.Count);
         foreach (var item in plan.Items)
         {
@@ -141,7 +159,27 @@ public sealed partial class FileOperations
             results.Add(result);
             run.Report(run.Bytes, item.Number);
         }
-        return new OperationResult(plan.Id, results) { ServerChangesNotExcluded = run.FromServer };
+        return new OperationResult(plan.Id, results)
+        {
+            ServerChangesNotExcluded = run.FromServer, TargetRightsChanged = RightsChanged(run),
+        };
+    }
+
+    private Folder SourceOf(Run run) =>
+        run.Source ??= HoldSource(run.Plan.Request.Items!.Folder, run.Plan.SourceFolder);
+
+    private Folder TargetOf(Run run) => run.Target ??= Hold(run.Plan.Request.TargetFolder, run.Plan.TargetFolder);
+
+    // Read once more when the run is over: a change on the way could not be asked about, so at least it is told.
+    private bool RightsChanged(Run run)
+    {
+        if (!run.Rights.Asked) return false;
+        try
+        {
+            var now = _files.ReadAccess(run.Target!.Held);
+            return !(now is null ? run.Rights.Target is null : now.SameAs(run.Rights.Target));
+        }
+        catch (Exception) { return true; }
     }
 
     private static ItemResult Faulted(Step at, int number, Exception e) =>
@@ -204,16 +242,16 @@ public sealed partial class FileOperations
 
     // A held folder that is empty can still be turned into a junction, so its tag is read again before it is used, and
     // on a server, where a lost session holds nothing, that it is still the same one.
-    private void StillThatFolder(Folder folder)
+    private void StillThatFolder(Folder folder, Reason gone = Reason.TargetChanged)
     {
-        var stamp = Read(folder.Held, "", folder.OnServer, Reason.TargetChanged);
+        var stamp = Read(folder.Held, "", folder.OnServer, gone);
         var path = folder.Ref.FinalPath;
         if (!stamp.Id.IsKnown)
         {
             var asked = _files.FinalPath(folder.Held, out path);
-            if (!asked.Ok) throw Fail(asked, "", folder.OnServer, Reason.TargetChanged);
+            if (!asked.Ok) throw Fail(asked, "", folder.OnServer, gone);
         }
-        if (!stamp.IsFolder || !stamp.IsOrdinary || !SameFolder(folder.Ref, stamp.Id, path)) throw Refuse(Reason.TargetChanged);
+        if (!stamp.IsFolder || !stamp.IsOrdinary || !SameFolder(folder.Ref, stamp.Id, path)) throw Refuse(gone);
     }
 
     private ItemStamp Read(IHeld item, string name, bool onServer, Reason gone = Reason.SourceChanged)

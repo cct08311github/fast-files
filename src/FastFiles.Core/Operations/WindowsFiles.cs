@@ -223,9 +223,9 @@ internal static unsafe class WindowsFiles
         var remote = stackalloc byte[Native.RemoteProtocolInfoSize];
         var answered = Native.GetFileInformationByHandleEx(item, Native.FileRemoteProtocolInfo, remote, Native.RemoteProtocolInfoSize);
         identity = identity with { OnServer = FileIdentity.IsServerAnswer(answered, answered ? 0 : Marshal.GetLastPInvokeError()) };
-        stamp = new ItemStamp(identity, standard.Directory != 0 ? 0 : standard.EndOfFile, basic.LastWriteTime + FileTimeToTicks,
-            basic.ChangeTime + FileTimeToTicks, (FileAttributes)basic.FileAttributes, tag.ReparseTag, standard.NumberOfLinks)
-        { Created = basic.CreationTime + FileTimeToTicks };
+        stamp = new ItemStamp(identity, standard.Directory != 0 ? 0 : standard.EndOfFile, ItemStamp.Ticks(basic.LastWriteTime),
+            ItemStamp.Ticks(basic.ChangeTime), (FileAttributes)basic.FileAttributes, tag.ReparseTag, standard.NumberOfLinks)
+        { Created = ItemStamp.Ticks(basic.CreationTime) };
         return 0;
     }
 
@@ -303,15 +303,20 @@ internal static unsafe class WindowsFiles
     {
         var error = 0;
         // Servers can refuse to give the normalised name, then the name as it was opened has to do.
-        foreach (var name in (ReadOnlySpan<uint>)[0, Native.FileNameOpened])
-            foreach (var volume in (ReadOnlySpan<uint>)[Native.VolumeNameGuid, Native.VolumeNameDos])
-            {
-                error = FinalPath(item, name | volume, out path);
-                if (error == 0) return 0;
-            }
+        foreach (var flags in PathFlags)
+        {
+            error = FinalPath(item, flags, out path);
+            if (error == 0) return 0;
+        }
         path = "";
         return error;
     }
+
+    private static readonly uint[] PathFlags =
+    [
+        Native.VolumeNameGuid, Native.VolumeNameDos, Native.FileNameOpened | Native.VolumeNameGuid,
+        Native.FileNameOpened | Native.VolumeNameDos,
+    ];
 
     internal static int FinalPath(SafeFileHandle item, uint flags, out string path)
     {
@@ -377,9 +382,10 @@ internal static unsafe class WindowsFiles
 
     public static int Flush(SafeFileHandle item) => Native.FlushFileBuffers(item) ? 0 : Marshal.GetLastPInvokeError();
 
-    private sealed class Copying(ICopyWatch watch)
+    private sealed class Copying(ICopyWatch watch, SafeFileHandle targetFolder)
     {
         public ICopyWatch Watch { get; } = watch;
+        public SafeFileHandle TargetFolder { get; } = targetFolder;
         public Exception? Failed;
         public bool Started;
         /// <summary>The Windows error with which the first stream could not be read, or 0.</summary>
@@ -402,9 +408,9 @@ internal static unsafe class WindowsFiles
     /// CopyFile2 that never replaces a file. It copies all streams, attributes and the time of the last write, not the
     /// permissions. Gives the HRESULT; a copy that the watch stops is removed by Windows.
     /// </summary>
-    public static int Copy(string from, string to, ICopyWatch watch)
+    public static int Copy(string from, string to, ICopyWatch watch, SafeFileHandle targetFolder)
     {
-        var state = new Copying(watch);
+        var state = new Copying(watch, targetFolder);
         var held = GCHandle.Alloc(state);
         try
         {
@@ -455,7 +461,7 @@ internal static unsafe class WindowsFiles
                         state.Started = true;
                         CopyHandle?.Invoke(copy);
                         ItemStamp? made = null;
-                        var path = "";
+                        var (path, folder) = ("", "");
                         if (read)
                         {
                             error = ReadStamp(copy, out made, out call);
@@ -463,7 +469,8 @@ internal static unsafe class WindowsFiles
                         }
                         if (read)
                         {
-                            error = FinalPath(copy, out path);
+                            error = FinalPaths.Alike(state.TargetFolder, copy, PathFlags,
+                                static (item, flags) => (FinalPath(item, flags, out var found), found), out folder, out path);
                             read = Told(stream, "copy", "final path", error);
                         }
                         if (!read)
@@ -471,7 +478,7 @@ internal static unsafe class WindowsFiles
                             state.Unread = error;
                             return cancel;
                         }
-                        return state.Watch.Started(was!, made!, path) ? goOn : cancel;
+                        return state.Watch.Started(was!, made!, path, folder) ? goOn : cancel;
                     }
                 case chunkFinished:
                     return state.Watch.Progress(*(long*)(message + 72)) ? goOn : cancel;

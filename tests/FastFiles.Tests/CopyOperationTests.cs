@@ -487,4 +487,65 @@ public sealed class CopyOperationTests
             finally { writer!.Dispose(); }
         }, run => SourceWholeAndNoPartUnderTheName(run, before));
     }
+
+    [Fact]
+    public void ACopyThatNeverCalledBackIsNotTakenAndWhatIsThereIsTold()
+    {
+        var disk = Disk();
+        disk.Silent = true;
+        var item = Do(Over(disk), Copying(disk, "a.txt")).Items[0];
+        Assert.Equal((Outcome.Failed, Reason.SystemError), (item.Outcome, item.Reason));
+        Assert.Equal([item.TempLeft!, "other.txt"], In(disk, To).OrderByDescending(n => n == item.TempLeft));
+    }
+
+    [Fact]
+    public void AReadOnlyTemporaryFileIsStillRemoved()
+    {
+        var first = Disk();
+        first.Find(From + @"\a.txt")!.Attributes = FileAttributes.ReadOnly;
+        var counting = new Faulty(first, new MemoryJournal());
+        Do(new FileOperations(counting, counting), Copying(first, "a.txt"));
+        // The flush comes after the attributes of the source, read-only among them, are on the temporary file.
+        var disk = Disk();
+        disk.Find(From + @"\a.txt")!.Attributes = FileAttributes.ReadOnly;
+        var faulty = new Faulty(disk, new MemoryJournal(), counting.Names.IndexOf("Flush") + 1, Fault.Refused);
+        var item = Do(new FileOperations(faulty, faulty), Copying(disk, "a.txt")).Items[0];
+        Assert.Equal((Outcome.Failed, (string?)null), (item.Outcome, item.TempLeft));
+        Assert.Equal(["other.txt"], In(disk, To));
+    }
+
+    [Fact]
+    public void AFileThatGoesOfflineAfterThePlanIsNotRead()
+    {
+        var disk = Disk();
+        var operations = Over(disk);
+        var plan = operations.Prepare(Copying(disk, "a.txt"), default);
+        disk.Find(From + @"\a.txt")!.Attributes |= FileAttributes.Offline;
+        var item = operations.Execute(plan, Nothing, null, default).Items[0];
+        Assert.Equal((Outcome.Refused, Reason.OnlineOnly), (item.Outcome, item.Reason));
+        Assert.Equal(["other.txt"], In(disk, To));
+    }
+
+    [Fact]
+    public void AnAnchorThatAServerDroppedIsMadeAnew()
+    {
+        var disk = Disk();
+        disk.MakeServer();
+        var faulty = new Faulty(disk, new MemoryJournal());
+        var dropped = false;
+        faulty.Meanwhile = call =>
+        {
+            // Before the second item looks for the anchor of the first, as after a session that was lost.
+            if (dropped || faulty.Names[call - 1] != "Open Look" || !faulty.Names.Contains("Rename")) return;
+            var anchor = disk.Find(To)!.Children.SingleOrDefault(c => c.Name.EndsWith(".hold", StringComparison.Ordinal));
+            if (anchor is null) return;
+            FakeFiles.Remove(anchor);
+            dropped = true;
+        };
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(new(OperationKind.Copy, disk.Choose(From, "a.txt", "b.txt"), To, null), default);
+        Assert.All(operations.Execute(plan, Nothing, null, default).Items, i => Assert.Equal(Outcome.Done, i.Outcome));
+        Assert.Equal((true, 2), (dropped, faulty.Names.Count(n => n == "CreateAnchor")));
+        Assert.Equal(["a.txt", "b.txt", "other.txt"], In(disk, To));
+    }
 }

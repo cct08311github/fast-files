@@ -146,8 +146,8 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     // Every report of a running copy counts as a call too, so that the program can end in the middle of one.
     private sealed class Watched(Faulty owner, ICopyWatch watch) : ICopyWatch
     {
-        public bool Started(ItemStamp source, ItemStamp copy, string copyPath) =>
-            Ask("Copy started", () => watch.Started(source, copy, copyPath));
+        public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath) =>
+            Ask("Copy started", () => watch.Started(source, copy, copyPath, folderPath));
         public bool StreamStarted(ItemStamp? source) => Ask("Copy stream", () => watch.StreamStarted(source));
         public bool Progress(long bytes) => Ask("Copy progress", () => watch.Progress(bytes));
 

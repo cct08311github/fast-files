@@ -59,6 +59,13 @@ public sealed record ItemStamp(FileIdentity Id, long Size, long Modified, long C
 
     public bool IsFolder => (Attributes & FileAttributes.Directory) != 0;
 
+    /// <summary>
+    /// A time of Windows (100 ns since 1601) as ticks, or 0 for a number that is no date, which a listing gives as 0
+    /// too, so that both say the same of the same file.
+    /// </summary>
+    internal static long Ticks(long fileTime) =>
+        fileTime >= 0 && fileTime <= 2_650_467_743_999_999_999 ? fileTime + 504_911_232_000_000_000 : 0;
+
     /// <summary>A junction, symbolic link or mount point. Cloud and deduplicated files are not links.</summary>
     public bool IsLink => (ReparseTag & 0x2000_0000) != 0;
 
@@ -89,6 +96,8 @@ public enum Reason
     /// which does not prove that there was none, so it may be half old and half new.
     /// </summary>
     CopiedWhileOpen,
+    /// <summary>The target folder lets folders but no files be made, and a file is needed to keep it from being exchanged.</summary>
+    TargetTakesNoFiles,
     /// <summary>The copy was read back against its source and was not found equal.</summary>
     ContentsDiffer,
 }
@@ -201,6 +210,12 @@ public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)
     /// once for the batch: a mark on every file would only teach the user to overlook marks.
     /// </summary>
     public bool ServerChangesNotExcluded { get; init; }
+
+    /// <summary>
+    /// The access list of the target folder was not the same after a move as before it, so what was asked about kept
+    /// permissions may not hold for what was moved.
+    /// </summary>
+    public bool TargetRightsChanged { get; init; }
 }
 
 /// <summary>Holds no names, so that it can be shown and kept anywhere.</summary>

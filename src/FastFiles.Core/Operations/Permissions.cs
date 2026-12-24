@@ -14,6 +14,9 @@ internal readonly record struct Account(string User, string Owner);
 /// <summary>The owner and access list of a file or folder, as far as the warning about a move needs them.</summary>
 internal sealed record AccessList(string Owner, IReadOnlyList<Ace> Aces)
 {
+    /// <summary>The same owner and the same lines in the same order.</summary>
+    public bool SameAs(AccessList? other) => other is not null && Owner == other.Owner && Aces.SequenceEqual(other.Aces);
+
     public const byte ObjectInherit = 0x1, ContainerInherit = 0x2, NoPropagate = 0x4, InheritOnly = 0x8, Inherited = 0x10;
     /// <summary>S-1-3-0, which in an inherited line stands for whoever owns the item.</summary>
     public static readonly string CreatorOwner = Convert.ToHexString([1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0]);
