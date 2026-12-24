@@ -40,8 +40,11 @@ One JSON object in UTF-8, at most 1 MB, the same text and the same reader for bo
 | `moved` | FastEdit | `from`, `to`, and volume serial number and file id of both, if known. FastEdit checks with what it noted when it opened the file: on the same volume the id of `to` is the one it noted; across volumes size and time agree; with an unknown id (FAT, exFAT) the tab never follows. No hash (S11). When the check fails it keeps the tab and says so. After a move across volumes FastEdit compares the content by itself and does not overwrite directly before it matches |
 | `reveal` | FastFiles | show the folder with the file selected |
 | `collect` | FastFiles | add to the collecting basket; no file is touched |
+| `search` | FastFiles | words and a limit in; at most 20 hits out, each with number, name and kind, and if known the name of the last folder and the time of change. Never a full path |
+| `open_item` | FastFiles | the number of a hit; shows and selects it, opens no file |
+| `find` | FastPdf, FastEdit | opens the search window with the words filled in; the user starts the search. In FastPdf this was called `search` before |
 
-No action saves, deletes, moves, runs or answers a question.
+No action saves, deletes, moves, runs or answers a question for the user.
 
 ## Rules
 - **A path must mean the same file on both sides** (M4). FastFiles can list and handle names such as `a.txt.`, `a.txt ` and `NUL`, which other programs silently turn into another file. So the sender sends no path that Windows would change (a dot or space at the end of a part, `.` and `..`, reserved device names, also with an ending such as `NUL.txt` and with superscript digits such as `COM¹` or `LPT³`) and none with invalid UTF-16; it says "這個名稱無法交給其他程式". The receiver checks the same and answers with an error; it never corrects a path. In a `status` before an operation such a file counts as `unknown`. The cases are shared.
@@ -66,6 +69,8 @@ No action saves, deletes, moves, runs or answers a question.
 | Raised and normal windows | Never talk to each other | Test |
 | Length lies, input is slow, cut, nested, huge | Limit before memory, time limits, depth 8, limited counts, few connections, off the window's thread | Hostile samples |
 | A request is carried out twice | Never sent again after the first byte | Server that reads and stays silent |
+| `search` tells names to another program of the same user | No paths, last folder only, a switch | An answer never holds a path; switched off it is not offered |
+| `search` is asked without end | Limits on questions and on kept numbers | Memory stays level under a flood; the window stays quick |
 | The answer lies | `status` only adds a warning; the file rules stay the last defence | Lying and silent server |
 | A path signs in to a foreign server | Question first, decided without touching it | Unknown server, disconnected drive; links as the known limit |
 | The other program was replaced | A changed file is asked about again. Whoever can write there could change FastFiles too; said in the manual | Test |
@@ -82,11 +87,12 @@ FastEdit does not lock the file it shows. Before FastFiles overwrites, moves, re
 5. The list of old and new names is shown. After the user confirms, the ordinary batch rename does it, with its checks and undo. Each file is compared again with its identity from the time the list was made.
 6. The text file is removed after the renaming, on 取消, at the end of FastFiles and at the next start after a crash. The manual says that names lie on the disk for that time.
 
-## FastHub (later, details open, not to be built yet)
-A resident search program of the same family. It will ask FastFiles with `search`: words in, at most 20 hits out, each with a number, a name and a kind.
-- Only what is in memory already: the listings of open tabs. No index, no reading of a disk or server for it. So the listings must stay searchable from outside the window's thread, as unchanging snapshots with their folded names.
-- To be settled before building: it is the first action that gives out **names** to any program of the same user, so it needs a threat list of its own and a way to switch it off.
+## FastHub
+A resident search program of the same family. Format settled on 2026-12-24, built together with the step for the three programs and not before.
+- `search` looks only at what is in memory: the listings of open tabs and of folders opened in this run that are still held, the favourites and the basket. No index, no reading of a disk or server for it. The listings are unchanging snapshots, so it never waits for the window's thread.
+- `open_item` shows and selects, and opens nothing. An item on a server follows the rule for `reveal`. A number is random, 128 bits, and valid only in this run; an old one is answered with "not found".
 - When FastHub is installed FastFiles leaves Ctrl+Alt+Space to it; without it nothing changes.
+- **It gives out names**, unlike every other action. Any program of the same user can ask. So no full path, only the last folder; the number of kept numbers is limited (the oldest go first), and so is the number of questions in a time; and a setting switches it off, which also takes it out of the capabilities. The manual says so.
 
 ## Shared data
 `shared/` holds, independent of any programming language, the classes of Traditional and Simplified characters (version, SHA-256, licence, description, test cases) and the rules for version names. FastEdit writes `version-names.json` with the test cases; FastFiles takes it as it is and writes none of its own. Two names are `same`, `possible` or `different`: only `same` forms a stack, `possible` is offered as a suggestion. Every program tests itself against the same files.
