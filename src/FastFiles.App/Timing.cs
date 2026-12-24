@@ -1,12 +1,14 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace FastFiles.App;
 
 /// <summary>Knows how long the program has been running, also before Main.</summary>
-internal static class Timing
+internal static partial class Timing
 {
     private static double _beforeMain;
     private static long _mainAt;
+    private static bool _exact;
 
     public static void MarkStart()
     {
@@ -18,6 +20,25 @@ internal static class Timing
     /// <summary>Milliseconds since Windows created this process.</summary>
     public static double SinceProcessStart => _beforeMain + Stopwatch.GetElapsedTime(_mainAt).TotalMilliseconds;
 
-    /// <summary>When the first folder was on the screen.</summary>
+    /// <summary>How long Windows took before the first line of this program ran.</summary>
+    public static double BeforeMain => _beforeMain;
+
+    /// <summary>When the window was put together, when Windows opened it, and when the first folder was on the screen.</summary>
+    public static double WindowBuilt { get; set; }
+    public static double WindowOpened { get; set; }
     public static double? FirstFolder { get; set; }
+
+    /// <summary>
+    /// Windows normally wakes a program in steps of 15.6 ms. Pictures are due every 16.7 ms, so many of them would come
+    /// a whole step late. Exact steps need a little more power, so they are on only while the window is in use.
+    /// </summary>
+    public static void UseExactSteps(bool exact)
+    {
+        if (!OperatingSystem.IsWindows() || exact == _exact || Environment.GetEnvironmentVariable("FASTFILES_STEPS") == "coarse") return;
+        _exact = exact;
+        _ = exact ? timeBeginPeriod(1) : timeEndPeriod(1);
+    }
+
+    [LibraryImport("winmm")] private static partial uint timeBeginPeriod(uint milliseconds);
+    [LibraryImport("winmm")] private static partial uint timeEndPeriod(uint milliseconds);
 }

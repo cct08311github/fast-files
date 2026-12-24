@@ -74,6 +74,12 @@ internal sealed partial class MainWindow : Window
         UseLook();
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var folders = options.Folders;
+        Timing.WindowBuilt = Timing.SinceProcessStart;
+        if (options.BenchFile is null)
+        {
+            Activated += (_, _) => Timing.UseExactSteps(true);
+            Deactivated += (_, _) => Timing.UseExactSteps(false);
+        }
         _ = ShowFirst(folders.Length > 0 ? folders[0] : home, folders.Length > 1 ? folders[1] : home);
     }
 
@@ -86,15 +92,22 @@ internal sealed partial class MainWindow : Window
         Opened += (_, _) => opened.SetResult();
         var reading = _left.Go(left);
         await opened.Task;
+        Timing.WindowOpened = Timing.SinceProcessStart;
         Activate(_left);
         _left.Filter.Focus();
         await reading;
         await Bench.Rendered(this);
         Timing.FirstFolder = Timing.SinceProcessStart;
-        if (!_options.OnlyStart) await _right.Go(right);
+        if (_options.Mode is "" or "--bench") await _right.Go(right);
         if (_options.BenchFile is not { } file) return;
         var failed = false;
-        try { await WriteNew(file, _options.OnlyStart ? $"{Timing.FirstFolder:F0}" : await Bench.Run(this, _options.Folders)); }
+        try { await WriteNew(file, _options.Mode switch
+        {
+            "--time-start" => $"{Timing.FirstFolder:F0}",
+            "--drawing" => await Bench.Drawing(this),
+            "--compare" => await Bench.CompareDrawing(),
+            _ => await Bench.Run(this, _options.Folders),
+        }); }
         catch (Exception e)
         {
             failed = true;
@@ -116,8 +129,8 @@ internal sealed partial class MainWindow : Window
         _bench.IsEnabled = false;
         try
         {
-            _active.Note = "測量中，請先不要操作。";
-            var text = await Bench.Run(this, [folder]);
+            _active.Note = "測量中，約兩分鐘。視窗會自動開關幾次，請先不要操作。";
+            var text = await Bench.Run(this, [folder]) + await Bench.CompareDrawing();
             var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastFiles", "測速結果.txt");
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             await File.WriteAllTextAsync(file, text);
@@ -127,6 +140,7 @@ internal sealed partial class MainWindow : Window
         finally
         {
             _bench.IsEnabled = true;
+            if (_active.Folder != folder) _ = _active.Go(folder, remember: false);
             _active.Filter.Focus();
         }
     }

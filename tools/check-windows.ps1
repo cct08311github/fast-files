@@ -20,7 +20,7 @@ function Save-Screen([string]$Name) {
 
 function Invoke-Program([string]$Mode, [string]$File, [string[]]$Folders, [int]$Seconds) {
     Remove-Item $File -ErrorAction SilentlyContinue
-    $run = Start-Process $Program -PassThru -ArgumentList (@($Mode, "`"$File`"") + @($Folders | ForEach-Object { "`"$_`"" }))
+    $run = Start-Process $Program -PassThru -ArgumentList (@($Mode, "`"$File`"") + @($Folders | Where-Object { $_ } | ForEach-Object { "`"$_`"" }))
     if (-not $run.WaitForExit($Seconds * 1000)) { $run.Kill(); throw "$Mode did not finish." }
     $text = Get-Content $File -Raw -Encoding utf8
     if ($text -match '^FAILED') { throw $text }
@@ -38,15 +38,16 @@ $endings = 'pdf', 'xlsx', 'txt'
 foreach ($i in 0..9999) { [IO.File]::Create("$work/ten/會議紀錄_$i.docx").Dispose() }
 foreach ($i in 0..99999) { [IO.File]::Create("$work/hundred/專案計畫$i.$($endings[$i % 3])").Dispose() }
 
-foreach ($drawing in 'software', 'graphics') {
+foreach ($drawing in 'software', 'graphics', 'composition') {
     $env:FASTFILES_DRAWING = $drawing
     $times = foreach ($n in 1..$Starts) { [int](Invoke-Program '--time-start' "$Results/start.txt" @("$work/ten") 30) }
     $sorted = @($times | Sort-Object)
     "$drawing drawing, start to first folder over $Starts starts: first $($times[0]) ms, median $($sorted[[int]($Starts / 2) - 1]), 95% $($sorted[[int][Math]::Ceiling($Starts * 0.95) - 1]), highest $($sorted[-1])" |
         Tee-Object "$Results/startup.txt" -Append
-    Invoke-Program '--bench' "$Results/bench-$drawing.txt" @("$work/ten", "$work/hundred") 300
 }
 $env:FASTFILES_DRAWING = ''
+Invoke-Program '--bench' "$Results/bench.txt" @("$work/ten", "$work/hundred") 300
+Invoke-Program '--compare' "$Results/compare.txt" @() 500
 
 # Not a real network, but the same way through Windows as one.
 $share = "fastfiles$PID"

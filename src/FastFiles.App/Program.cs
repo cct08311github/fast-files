@@ -8,18 +8,20 @@ using Avalonia.Themes.Fluent;
 namespace FastFiles.App;
 
 /// <summary>What the command line asked for: up to two folders, and maybe a file for measured times.</summary>
-internal sealed record StartOptions(string[] Folders, string? BenchFile, bool OnlyStart)
+internal sealed record StartOptions(string[] Folders, string? BenchFile, string Mode)
 {
     public static StartOptions Parse(string[] args)
     {
-        var onlyStart = args.Length >= 2 && args[0] == "--time-start";
-        var bench = onlyStart || args.Length >= 2 && args[0] == "--bench" ? Path.GetFullPath(args[1]) : null;
-        return new StartOptions([.. (bench is null ? args : args[2..]).Select(Path.GetFullPath)], bench, onlyStart);
+        var bench = args.Length >= 2 && args[0] is ("--bench" or "--time-start" or "--drawing" or "--compare") ? Path.GetFullPath(args[1]) : null;
+        return new StartOptions([.. (bench is null ? args : args[2..]).Select(Path.GetFullPath)], bench, bench is null ? "" : args[0]);
     }
 }
 
 internal static partial class Program
 {
+    /// <summary>How this window is drawn.</summary>
+    public static string Drawing { get; private set; } = "";
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -35,6 +37,7 @@ internal static partial class Program
             ProcessHardening.Apply();
         }
         var options = StartOptions.Parse(args);
+        Timing.UseExactSteps(true);
         return AppBuilder.Configure(() => new FastFilesApp(options))
             .UsePlatformDetect()
             .With(WindowsDrawing())
@@ -43,20 +46,23 @@ internal static partial class Program
 
     /// <summary>
     /// Drawing without the graphics card starts faster on ordinary screens; very large ones need the card.
-    /// FASTFILES_DRAWING ("software" or "graphics") overrides the choice, to compare both on one computer.
+    /// FASTFILES_DRAWING ("software", "graphics" or "composition") overrides the choice, to compare both on one computer.
     /// </summary>
     private static Win32PlatformOptions WindowsDrawing()
     {
         const long largeScreen = 5_000_000;
-        var software = Environment.GetEnvironmentVariable("FASTFILES_DRAWING") switch
+        var wanted = Environment.GetEnvironmentVariable("FASTFILES_DRAWING");
+        Drawing = wanted switch
         {
-            "software" => true,
-            "graphics" => false,
-            _ => OperatingSystem.IsWindows() && (long)GetSystemMetrics(0) * GetSystemMetrics(1) < largeScreen,
+            "software" or "graphics" or "composition" => wanted,
+            _ => OperatingSystem.IsWindows() && (long)GetSystemMetrics(0) * GetSystemMetrics(1) < largeScreen ? "software" : "graphics",
         };
-        return software
-            ? new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] }
-            : new Win32PlatformOptions { CompositionMode = [Win32CompositionMode.RedirectionSurface] };
+        return Drawing switch
+        {
+            "software" => new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.Software] },
+            "graphics" => new Win32PlatformOptions { CompositionMode = [Win32CompositionMode.RedirectionSurface] },
+            _ => new Win32PlatformOptions(),
+        };
     }
 
     public static bool IsOnServer(string folder)

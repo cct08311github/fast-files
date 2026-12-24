@@ -23,6 +23,7 @@ internal sealed class PaneView : Border
     private Listing _listing = Listing.Empty;
     private SortOrder _order = new(SortColumn.Name, false);
     private int _visit;
+    private Task _settled = Task.CompletedTask;
     private bool _reading;
     private string _applied = "";
     private string? _confirming;
@@ -86,7 +87,7 @@ internal sealed class PaneView : Border
     }
 
     /// <summary>
-    /// Shows a folder. The task ends when its first content is shown, or with fresh = true when all of it is.
+    /// Shows a folder. The task ends when its first content is shown; with fresh = true that is content from the disk.
     /// The window never waits: content from an earlier visit comes first, and reading goes on elsewhere.
     /// </summary>
     public async Task Go(string folder, string? current = null, bool fresh = false, bool remember = true)
@@ -123,7 +124,7 @@ internal sealed class PaneView : Border
         }
         var order = _order;
         // A thread of its own, because a server that is gone can hold it for a minute.
-        var whole = Task.Factory.StartNew(() => FolderReader.Read(folder, order,
+        _settled = Task.Factory.StartNew(() => FolderReader.Read(folder, order,
                 soFar => Dispatcher.UIThread.Post(() =>
                 {
                     // Content from an earlier visit is more complete than the first part of the new one.
@@ -143,8 +144,20 @@ internal sealed class PaneView : Border
                 first.TrySetResult();
             }), TaskScheduler.Default);
         await first.Task;
-        if (fresh) while (_reading && visit == _visit) await Task.Delay(1);
-        _ = whole;
+    }
+
+    /// <summary>Ends when everything in the folder is shown.</summary>
+    public Task Settled => _settled;
+
+    /// <summary>Shows made-up files that are not on any disk, to measure drawing.</summary>
+    public void ShowSample(Listing listing)
+    {
+        ++_visit;
+        _stop.Cancel();
+        _reading = false;
+        Filter.Text = "";
+        (Folder, _path.Text) = ("", "測量中");
+        Accept(listing.SortBy(_order), null, true);
     }
 
     public Task Refresh() => Folder.Length > 0 ? Go(Folder) : Task.CompletedTask;

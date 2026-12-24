@@ -31,7 +31,9 @@ internal static class Bench
         var version = typeof(Bench).Assembly.GetName().Version;
         Line($"FastFiles {version?.ToString(3)}，{Environment.OSVersion.VersionString}，{Environment.ProcessorCount} 個處理器核心");
         Line($"單位是毫秒，每項 {Rounds} 次。「多數」是第 95 百分位，也就是 100 次有 95 次比它快。");
-        Line($"啟動到看見第一個資料夾：{Timing.FirstFolder ?? 0:F0}");
+        var screen = window.Screens.ScreenFromWindow(window);
+        Line($"螢幕 {screen?.Bounds.Width}×{screen?.Bounds.Height}，縮放 {screen?.Scaling * 100:F0}%，視窗 {window.ClientSize.Width * window.RenderScaling:F0}×{window.ClientSize.Height * window.RenderScaling:F0}，繪圖方式 {Program.Drawing}");
+        Line($"啟動到看見第一個資料夾：{Timing.FirstFolder ?? 0:F0}（Windows 載入程式 {Timing.BeforeMain:F0}，準備好視窗 {Timing.WindowBuilt:F0}，視窗開啟 {Timing.WindowOpened:F0}）");
         foreach (var folder in folders)
         {
             var first = new List<double>();
@@ -42,11 +44,10 @@ internal static class Bench
                 await Rendered(pane);
                 var start = Stopwatch.GetTimestamp();
                 // The lines that were kept in memory are not used, so that the disk is measured.
-                var all = pane.Go(folder, fresh: true, remember: false);
-                while (pane.List.Count == 0 && !all.IsCompleted) await Task.Delay(1);
+                await pane.Go(folder, fresh: true, remember: false);
                 await Rendered(pane);
                 first.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-                await all;
+                await pane.Settled;
                 await Rendered(pane);
                 whole.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             }
@@ -69,40 +70,15 @@ internal static class Bench
             }
             Line($"  先顯示上次的內容：{Show(again)}");
             await pane.Go(folder, fresh: true, remember: false);
+            await pane.Settled;
 
-            var (search, drawn) = (new List<double>(), new List<double>());
-            foreach (var word in Words())
-            {
-                pane.FilterBy("");
-                await Rendered(pane);
-                var start = Stopwatch.GetTimestamp();
-                search.Add(pane.FilterBy(word).TotalMilliseconds);
-                await Rendered(pane);
-                drawn.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-            }
-            pane.FilterBy("");
+            var (search, drawn) = await Filtering(pane);
             Line($"  篩選，只算比對：{Show(search)}");
             Line($"  篩選，到畫面更新：{Show(drawn)}");
-
             foreach (var fast in (bool[])[false, true])
             {
                 if (pane.List.MaxOffset <= 0) break;
-                // Slow is three lines for each picture, like a mouse wheel that turns without a pause.
-                var step = fast ? Math.Max(FileList.RowHeight * 20, pane.List.MaxOffset / 300) : FileList.RowHeight * 3;
-                var (frames, drawings) = (new List<double>(), new List<double>());
-                pane.List.Offset = 0;
-                await Rendered(pane);
-                var last = Stopwatch.GetTimestamp();
-                for (var i = 0; i < 300; i++)
-                {
-                    pane.List.Offset += step;
-                    if (pane.List.Offset >= pane.List.MaxOffset) pane.List.Offset = 0;
-                    await Rendered(pane);
-                    var now = Stopwatch.GetTimestamp();
-                    frames.Add(Stopwatch.GetElapsedTime(last, now).TotalMilliseconds);
-                    drawings.Add(pane.List.LastDrawing.TotalMilliseconds);
-                    last = now;
-                }
+                var (frames, drawings) = await Scrolling(pane, fast, 300);
                 Line($"  {(fast ? "拖動捲軸" : "滾輪捲動")}，每格畫面：{Show(frames)}（其中程式計算：{Show(drawings)}）");
             }
         }
@@ -110,6 +86,100 @@ internal static class Bench
         Line($"{await Task.Run(SearchMillion)}");
         return text.ToString();
     }
+
+    private static async Task<(List<double> Search, List<double> Drawn)> Filtering(PaneView pane)
+    {
+        var (search, drawn) = (new List<double>(), new List<double>());
+        foreach (var word in Words())
+        {
+            pane.FilterBy("");
+            await Rendered(pane);
+            var start = Stopwatch.GetTimestamp();
+            search.Add(pane.FilterBy(word).TotalMilliseconds);
+            await Rendered(pane);
+            drawn.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        }
+        pane.FilterBy("");
+        return (search, drawn);
+    }
+
+    private static async Task<(List<double> Frames, List<double> Drawings)> Scrolling(PaneView pane, bool fast, int count)
+    {
+        // Slow is three lines for each picture, like a mouse wheel that turns without a pause.
+        var step = fast ? Math.Max(FileList.RowHeight * 20, pane.List.MaxOffset / count) : FileList.RowHeight * 3;
+        var (frames, drawings) = (new List<double>(), new List<double>());
+        pane.List.Offset = 0;
+        await Rendered(pane);
+        var last = Stopwatch.GetTimestamp();
+        for (var i = 0; i < count; i++)
+        {
+            pane.List.Offset += step;
+            if (pane.List.Offset >= pane.List.MaxOffset) pane.List.Offset = 0;
+            await Rendered(pane);
+            var now = Stopwatch.GetTimestamp();
+            frames.Add(Stopwatch.GetElapsedTime(last, now).TotalMilliseconds);
+            drawings.Add(pane.List.LastDrawing.TotalMilliseconds);
+            last = now;
+        }
+        return (frames, drawings);
+    }
+
+    /// <summary>Numbers for one way of drawing, which <see cref="CompareDrawing"/> puts together.</summary>
+    public static async Task<string> Drawing(MainWindow window)
+    {
+        var pane = window.ActivePane;
+        var entries = new FileEntry[100_000];
+        for (var i = 0; i < entries.Length; i++) entries[i] = new FileEntry($"專案計畫{i}.pdf", i * 1000L, 638_000_000_000_000_000 + i * 10_000_000L, FileAttributes.Normal);
+        pane.ShowSample(Listing.Create(entries, default, true, null));
+        await Rendered(pane);
+        var (slow, _) = await Scrolling(pane, false, 120);
+        var (fast, _) = await Scrolling(pane, true, 120);
+        var (_, filter) = await Filtering(pane);
+        double[] numbers = [Timing.BeforeMain, Timing.WindowBuilt, Timing.WindowOpened, Timing.FirstFolder ?? 0, At(slow, 0.5), At(slow, 0.95), slow.Max(), At(fast, 0.95), At(filter, 0.95)];
+        return string.Join(' ', numbers.Select(n => n.ToString("F1", CultureInfo.InvariantCulture)));
+    }
+
+    /// <summary>Starts this program again with each way of drawing, because it can only be chosen at the start.</summary>
+    public static async Task<string> CompareDrawing()
+    {
+        const int runs = 3;
+        var text = new StringBuilder("\n比較繪圖方式，10 萬個虛構檔案，每種啟動 3 次取中間值：\n");
+        foreach (var (name, drawing, steps) in ((string, string, string)[])[("軟體，舊計時", "software", "coarse"), ("軟體", "software", ""), ("顯示卡", "graphics", ""), ("顯示卡，桌面合成", "composition", "")])
+        {
+            var results = new List<double[]>();
+            for (var i = 0; i < runs; i++)
+            {
+                var file = Path.Combine(Path.GetTempPath(), $"fastfiles-{Guid.NewGuid():N}.txt");
+                var start = new ProcessStartInfo(Environment.ProcessPath!, ["--drawing", file]) { UseShellExecute = false };
+                start.Environment["FASTFILES_DRAWING"] = drawing;
+                start.Environment["FASTFILES_STEPS"] = steps;
+                using var process = Process.Start(start)!;
+                using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+                try
+                {
+                    await process.WaitForExitAsync(patience.Token);
+                    var numbers = (await File.ReadAllTextAsync(file)).Split(' ');
+                    if (numbers.Length == 9) results.Add([.. numbers.Select(n => double.Parse(n, CultureInfo.InvariantCulture))]);
+                }
+                catch (Exception e) when (e is OperationCanceledException or IOException or FormatException)
+                {
+                    if (!process.HasExited) process.Kill();
+                }
+                try { File.Delete(file); }
+                catch (IOException) { }
+            }
+            if (results.Count == 0)
+            {
+                text.AppendLine($"  {name}：無法量測");
+                continue;
+            }
+            double Middle(int column) => At([.. results.Select(r => r[column])], 0.5);
+            text.AppendLine(CultureInfo.InvariantCulture, $"  {name}：啟動 {Middle(3):F0}（載入 {Middle(0):F0}，準備 {Middle(1):F0}，開啟 {Middle(2):F0}）；滾輪每格 {Middle(4):F1}，多數 {Middle(5):F1}，最久 {Middle(6):F1}；拖動多數 {Middle(7):F1}；篩選多數 {Middle(8):F1}");
+        }
+        return text.ToString();
+    }
+
+    private static double At(IReadOnlyList<double> times, double part) => times.Order().ElementAt((int)Math.Ceiling(part * times.Count) - 1);
 
     private static IEnumerable<string> Words()
     {
@@ -135,10 +205,6 @@ internal static class Bench
         return $"在 100 萬個虛構檔名中搜尋：{Show(times)}";
     }
 
-    private static string Show(IReadOnlyList<double> times)
-    {
-        var sorted = times.Order().ToArray();
-        double At(double part) => sorted[(int)Math.Ceiling(part * sorted.Length) - 1];
-        return string.Create(CultureInfo.InvariantCulture, $"中間值 {At(0.5):F1}，多數 {At(0.95):F1}，最久 {sorted[^1]:F1}");
-    }
+    private static string Show(IReadOnlyList<double> times) =>
+        string.Create(CultureInfo.InvariantCulture, $"中間值 {At(times, 0.5):F1}，多數 {At(times, 0.95):F1}，最久 {times.Max():F1}");
 }
