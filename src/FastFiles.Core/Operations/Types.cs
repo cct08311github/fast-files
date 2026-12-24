@@ -54,7 +54,16 @@ public enum Reason
 {
     None, IncompleteListing, NothingSelected, InvalidPath, InvalidName, NoAnswer, NotConfirmed, TargetChanged,
     SourceChanged, NameTaken, InUse, SameFile, IntoItself, CaseTwin, ReadOnlyTarget, LinkConflict, UnsupportedLink,
-    OnlineOnly, CannotKeepPermissions, CannotKeepStreams, UnknownIdentity, ConnectionLost, Cancelled, SystemError,
+    OnlineOnly, CannotKeepPermissions, CannotKeepStreams,
+    /// <summary>The drive or server gives files no identity, so two cannot be told apart and nothing is overwritten.</summary>
+    UnknownIdentity,
+    ConnectionLost, Cancelled, SystemError,
+    DiskFull, OtherVolume,
+    /// <summary>The server does not take this name, such as that of a device. No other name is tried.</summary>
+    NameRefusedByServer,
+    JournalFailed,
+    /// <summary>Not built yet.</summary>
+    NotSupported,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -111,7 +120,12 @@ public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, Ha
 public sealed record Warning(WarningKind Kind, int Number);
 
 public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyList<PlannedItem> Items,
-    long Files, long Bytes, IReadOnlyList<Warning> Warnings);
+    long Files, long Bytes, IReadOnlyList<Warning> Warnings)
+{
+    /// <summary>Which folders were looked at; a run refuses when the paths lead elsewhere by then.</summary>
+    public FolderRef? SourceFolder { get; init; }
+    public FolderRef? TargetFolder { get; init; }
+}
 
 public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Source, Conflict? Conflict, Reason Refused);
 

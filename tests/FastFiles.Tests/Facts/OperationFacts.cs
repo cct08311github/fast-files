@@ -1,0 +1,141 @@
+using System.Runtime.Versioning;
+using FastFiles.Core;
+using FastFiles.Core.Operations;
+using Xunit;
+
+namespace FastFiles.Tests.Facts;
+
+/// <summary>The operations themselves on NTFS and through a share, from the listing to the result.</summary>
+[SupportedOSPlatform("windows")]
+public sealed partial class OperationFacts : WindowsFacts
+{
+    private static readonly Answers Nothing = new(new Dictionary<int, ConflictChoice>());
+    private readonly MemoryJournal _journal = new();
+    private FileOperations? _operations;
+    private FileOperations Operations => _operations ??= FileOperations.ForWindows(_journal);
+
+    private static Selection Choose(string folder, params string[] names)
+    {
+        var listing = FolderReader.Read(folder, new SortOrder(SortColumn.Name, false), null, default);
+        var indexes = names.Select(n => Enumerable.Range(0, listing.Count).First(i => listing[i].Name == n));
+        var selection = Selection.From(listing, indexes, out var why);
+        Assert.True(selection is not null, $"Nothing selected in {folder}: {why}, {listing.Problem}");
+        return selection!;
+    }
+
+    private OperationPlan Plan(OperationRequest request) => Operations.Prepare(request, default);
+
+    private OperationResult Do(OperationRequest request, Answers? answers = null) =>
+        Operations.Execute(Plan(request), answers ?? Nothing, null, default);
+
+    private static OperationRequest Renaming(string folder, string from, string to) =>
+        new(OperationKind.Rename, Choose(folder, from), null, to);
+
+    private ItemResult ExpectItem(string what, Outcome outcome, Reason reason, OperationResult result)
+    {
+        var item = result.Items[0];
+        Expect(what, $"{outcome}, {reason}", $"{item.Outcome}, {item.Reason}, error {item.WindowsError}",
+            item.Outcome == outcome && item.Reason == reason);
+        return item;
+    }
+
+    private void ExpectNames(string what, string folder, params string[] names)
+    {
+        var expected = "[" + string.Join("][", names.Order(StringComparer.Ordinal)) + "]";
+        Expect(what, expected, Names(folder), Names(folder) == expected);
+    }
+
+    private void ExpectUndo(string what, ItemResult done)
+    {
+        Expect($"{what}: undo offered", "yes", done.Undo is null ? "no" : "yes", done.Undo is not null);
+        if (done.Undo is { } undo) ExpectItem($"{what}: taken back", Outcome.Done, Reason.None, Operations.Undo(undo, default));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F33_RenameAndUndo(bool share)
+    {
+        var (local, seen) = Place(share);
+        Box.File(local, "a.txt", "content");
+        Box.File(local, "中文 名稱.txt", "中文");
+        Directory.CreateDirectory(Path.Combine(local, "dir"));
+        Box.File(Path.Combine(local, "dir"), "inside.txt");
+        File.SetAttributes(Box.File(local, "locked.txt"), FileAttributes.ReadOnly);
+        string[] all = ["a.txt", "中文 名稱.txt", "dir", "locked.txt"];
+
+        foreach (var (from, to) in new[] { ("a.txt", "b.txt"), ("a.txt", "A.TXT"), ("中文 名稱.txt", "新名稱.txt"), ("dir", "目錄"), ("locked.txt", "still locked.txt") })
+        {
+            var done = ExpectItem($"rename {from} to {to}", Outcome.Done, Reason.None, Do(Renaming(seen, from, to)));
+            ExpectNames($"after {from} to {to}", local, [.. all.Select(n => n == from ? to : n)]);
+            ExpectUndo($"{from} to {to}", done);
+            ExpectNames($"after taking back {to}", local, all);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F34_ANewFolderAndItsUndo(bool share)
+    {
+        var (local, seen) = Place(share);
+        var request = new OperationRequest(OperationKind.CreateFolder, null, seen, "新資料夾");
+        var made = ExpectItem("new folder", Outcome.Done, Reason.None, Do(request));
+        ExpectNames("after it", local, "新資料夾");
+        ExpectItem("the same name again", Outcome.Refused, Reason.NameTaken, Do(request));
+        var file = Box.File(Path.Combine(local, "新資料夾"), "late.txt");
+        ExpectItem("undo of a folder that got a file", Outcome.Failed, Reason.TargetChanged, Operations.Undo(made.Undo!, default));
+        File.Delete(file);
+        ExpectUndo("new folder", made);
+        ExpectNames("after the undo", local);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F35_RenameRefusesWhatIsNotAsSeen(bool share)
+    {
+        var (local, seen) = Place(share);
+        var file = Box.File(local, "a.txt", "first");
+        var plan = Plan(Renaming(seen, "a.txt", "b.txt"));
+        File.Delete(file);
+        Box.File(local, "a.txt", "another, longer");
+        ExpectItem("a file replaced after the listing", Outcome.Failed, Reason.SourceChanged, Operations.Execute(plan, Nothing, null, default));
+        ExpectNames("nothing renamed", local, "a.txt");
+
+        var request = Renaming(seen, "a.txt", "b.txt");
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            ExpectItem("a file that is open for writing", Outcome.Refused, Reason.InUse, Do(request));
+        ExpectNames("still not renamed", local, "a.txt");
+
+        var held = Hold(seen);
+        Make(held, "taken.txt", "x");
+        ExpectItem("onto a name that is taken", Outcome.Refused, Reason.NameTaken, Do(Renaming(seen, "a.txt", "taken.txt")));
+
+        var deep = Box.Root;
+        for (var i = 0; i < 6; i++) deep = Path.Combine(deep, new string('長', 50) + i);
+        Directory.CreateDirectory(deep);
+        Box.File(deep, "深.txt");
+        var deepSeen = share ? Share(Box.Root).Of(deep) : deep;
+        var done = ExpectItem("rename below a path of over 260 characters", Outcome.Done, Reason.None, Do(Renaming(deepSeen, "深.txt", "深2.txt")));
+        ExpectNames("after it", deep, "深2.txt");
+        ExpectUndo("deep", done);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F36_AFolderSwappedForAJunctionGetsNothing(bool share)
+    {
+        var (local, seen) = Place(share);
+        var elsewhere = Box.Folder("elsewhere");
+        var target = Directory.CreateDirectory(Path.Combine(local, "empty")).FullName;
+        var plan = Plan(new(OperationKind.CreateFolder, null, Path.Combine(seen, "empty"), "new"));
+        Directory.Delete(target);
+        Other.Junction(target, elsewhere);
+        var result = Operations.Execute(plan, Nothing, null, default).Items[0];
+        // A server resolves the junction itself; either way nothing may be made elsewhere.
+        Expect("new folder in a folder swapped for a junction", "not done", $"{result.Outcome}, {result.Reason}", result.Outcome != Outcome.Done);
+        ExpectNames("the junction's target", elsewhere);
+    }
+}

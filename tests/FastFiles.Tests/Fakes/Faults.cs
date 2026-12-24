@@ -1,0 +1,110 @@
+using FastFiles.Core.Operations;
+
+namespace FastFiles.Tests.Fakes;
+
+/// <summary>The program ends here: every later call fails the same way, so that nothing can be tidied up.</summary>
+internal sealed class Crash : Exception;
+
+internal enum Fault
+{
+    CrashBefore, CrashAfter,
+    /// <summary>The call is refused and does nothing.</summary>
+    Refused, InUse, DiskFull, Lost,
+    /// <summary>The call is done, and the answer is lost with the connection.</summary>
+    LostAfter,
+}
+
+/// <summary>Counts every call to the files and the journal, and breaks one of them.</summary>
+internal sealed partial class Faulty(IFileSystem files, IOperationJournal journal, int at = 0, Fault fault = default)
+    : IFileSystem, IOperationJournal
+{
+    private bool _crashed;
+
+    public int Calls { get; private set; }
+    public List<string> Names { get; } = [];
+    /// <summary>Runs before the call of that number, as another program would at that moment.</summary>
+    public Action<int>? Meanwhile;
+
+    private FsError Do(string name, Func<FsError> call)
+    {
+        if (_crashed) throw new Crash();
+        Names.Add(name);
+        Calls++; // Not inside the call below: without a listener that argument is not even counted.
+        Meanwhile?.Invoke(Calls);
+        if (Calls != at) return call();
+        switch (fault)
+        {
+            case Fault.CrashBefore: _crashed = true; throw new Crash();
+            case Fault.CrashAfter: call(); _crashed = true; throw new Crash();
+            case Fault.LostAfter: call(); return new(FsKind.ConnectionLost, 59);
+            case Fault.Refused: return new(FsKind.AccessDenied, 5);
+            case Fault.InUse: return new(FsKind.InUse, 32);
+            case Fault.DiskFull: return new(FsKind.DiskFull, 112);
+            default: return new(FsKind.ConnectionLost, 59);
+        }
+    }
+
+    // A handle that the caller never gets must not stay open.
+    private FsError Do(string name, Func<(FsError, IHeld?)> call, out IHeld? held)
+    {
+        IHeld? got = null;
+        var error = default(FsError);
+        try
+        {
+            error = Do(name, () =>
+            {
+                var (failed, item) = call();
+                got = item;
+                return failed;
+            });
+        }
+        catch
+        {
+            got?.Dispose();
+            throw;
+        }
+        if (!error.Ok) got?.Dispose();
+        held = error.Ok ? got : null;
+        return error;
+    }
+
+    public FsError HoldFolder(string path, out IHeld? folder) =>
+        Do(nameof(HoldFolder), () => (files.HoldFolder(path, out var h), h), out folder);
+
+    public FsError Open(IHeld folder, string name, Use use, out IHeld? item) =>
+        Do($"Open {use}", () => (files.Open(folder, name, use, out var h), h), out item);
+
+    public FsError CreateFolder(IHeld folder, string name, out IHeld? made) =>
+        Do(nameof(CreateFolder), () => (files.CreateFolder(folder, name, out var h), h), out made);
+
+    public FsError Stamp(IHeld item, out ItemStamp? stamp)
+    {
+        ItemStamp? got = null;
+        var error = Do(nameof(Stamp), () => files.Stamp(item, out got));
+        stamp = error.Ok ? got : null;
+        return error;
+    }
+
+    public FsError FinalPath(IHeld item, out string path)
+    {
+        var got = "";
+        var error = Do(nameof(FinalPath), () => files.FinalPath(item, out got));
+        path = got;
+        return error;
+    }
+
+    public FsError Rename(IHeld item, IHeld? targetFolder, string name) =>
+        Do(nameof(Rename), () => files.Rename(item, targetFolder, name));
+
+    public FsError Delete(IHeld item) => Do(nameof(Delete), () => files.Delete(item));
+
+    public void Write(JournalRecord record)
+    {
+        var error = Do($"Journal {record.Step}", () =>
+        {
+            journal.Write(record);
+            return default;
+        });
+        if (!error.Ok) throw new IOException("The journal could not be written.");
+    }
+}
