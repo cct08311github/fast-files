@@ -198,15 +198,25 @@ A link inside a tree being moved across volumes is not copied, so its source fol
 
 ### 3.1 Comparing the contents
 
-Used before **any** source is removed after a copy, and before a copy from a server replaces a file. For a source on this computer it is one switch (`LocalSourcesMustBeCompared`), which stays on unless Windows is shown to refuse a writer that has only a mapping left (F44).
+What decides is whether the last good copy of something could be lost (decided on 2026-12-24):
+
+| Operation | Compared |
+|---|---|
+| Move to another volume, any source | Always, before the source is removed. There is no switch |
+| Copy that replaces a file, source on local NTFS | No: the source stays and the copy can be made again. Holding, size, time, streams and successful writing are checked, and the old file is replaced only by a finished one |
+| Copy that replaces a file, source on a server, FAT, exFAT or unclear | Before it replaces |
+| Plain copy | No |
+| Move or rename on one volume | Nothing is copied |
+
+**When a move compares:** the copy gets its final name first and can be used from then on; then it is compared, then the source is removed. The window shows the three steps "複製", "核對", "移除來源". Cancelling while it compares keeps both files and says so. When the copy was changed by somebody meanwhile, the source stays. A move that **replaces** a file compares before the replacing rename instead, so that the old file is still there if they differ; the handles stay open from there until the source is removed.
 
 1. The handle of the source stays open from before the copy until the end. It has the right to delete, so that the source is removed through this same handle and never by its name. [T: whether `CopyFile2` can read the file meanwhile]
-2. After the flush both files are read and compared byte by byte, named streams too. The source is read past the cache of this computer (`FILE_NO_INTERMEDIATE_BUFFERING`); reading it from the cache would only compare the first reading with itself. A source on this computer is read through the cache, which shows the same pages as a mapping. The copy is read through the cache too: the comparison proves what was written, the flush brings it to the disk.
+2. After the flush both files are read and compared byte by byte, named streams too. The source is read past the cache of this computer (`FILE_NO_INTERMEDIATE_BUFFERING`); reading it from the cache would only compare the first reading with itself. A source on this computer is read through the cache, which shows the same pages as a mapping. A copy on a server is read past the cache as well, because the cache only knows what was sent. A copy on this computer is read through the cache: that proves what was written, and the flush brings it to the disk.
 3. Then identity, size and times are compared again, and only then the source is removed or the file replaced.
 4. If reading past the cache is not possible, reading fails, a byte differs or the user cancels, the source and the existing file stay.
 5. The window says "正在核對", and the bytes of the comparison count in the progress.
 
-**From this computer to a server:** before the source is removed the flush and the closing must have succeeded, and the file is opened again by its final name and compared by identity, size, times and list of streams. Whether its contents are read back too is decided by a measurement; until then the manual says that only size and the result of writing are checked.
+**From this computer to a server:** before the source is removed the flush and the closing must have succeeded, and the file is opened again by its final name and compared by identity, size, times and list of streams. Its contents are read back from the server. How long that takes on a slow server is measured; it is not left out without a decision.
 
 **What is a server:** mapped drives and UNC paths alike, asked from the open handle and not from the path. When that gives no clear answer it is taken as a server.
 
@@ -345,7 +355,7 @@ Decided by the coordinator of the project on 2026-12-24. They are defaults, not 
 6. **Links inside copied folders:** skipped and listed.
 7. **Files that are only online:** not handled yet; the reason is shown.
 8. **Every copied file is flushed to the disk.** Many small files are compared with robocopy; a large difference is reported, not removed by relaxing this.
-9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. When the source is on a server, the source is read a second time past the cache and compared with the copy byte by byte; so it is before a copy from a server replaces a file. A source on this computer is compared as well, until a test shows that this is not needed (section 3.1).
+9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. When the source is on a server, the contents are compared byte by byte, for every source. Replacing a file by a copy compares only when the source is not on local NTFS (table in 3.1).
 10. **Items too large for the recycle bin:** rely on the question of Windows if the tests prove that it always appears; otherwise do not recycle above a fixed size and ask for a permanent delete.
 11. **The target folder must not be exchanged during a copy:** the anchor and the checks after it are always used. On a server it cannot be proven that they hold, which is said in the manual. The risk that remains needs somebody who may already write in that target folder, and a server that does not keep to the rules of sharing: then a temporary file with a random name can land elsewhere. The folder is read again after the copy, and on any difference the operation stops and gives no final name.
 
