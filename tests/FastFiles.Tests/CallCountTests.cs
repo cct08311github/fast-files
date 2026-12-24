@@ -13,8 +13,8 @@ public sealed class CallCountTests
     [Theory]
     [InlineData(OperationKind.Copy, false, 3, 19)]
     [InlineData(OperationKind.Copy, true, 3, 21)]
-    [InlineData(OperationKind.Move, false, 4, 9)]
-    [InlineData(OperationKind.Move, true, 4, 11)]
+    [InlineData(OperationKind.Move, false, 4, 10)]
+    [InlineData(OperationKind.Move, true, 4, 12)]
     public void OneMoreFileCostsNoMoreThanThis(OperationKind kind, bool server, int planned, int run)
     {
         (int Plan, int Run) Count(int files)

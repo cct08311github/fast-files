@@ -60,6 +60,8 @@ public sealed partial class FileOperations
         public (bool? Known, bool Asked) Streams;
         /// <summary>The access list of the target and who moves, as they were when the first item was moved.</summary>
         public (AccessList? Target, Account? Me, bool Asked) Rights;
+        /// <summary>The last two lists that were judged, and what came of it.</summary>
+        public (AccessList Target, AccessList Item, bool IsFolder, bool More)? Judged;
 
         public void Dispose()
         {

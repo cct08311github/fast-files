@@ -60,6 +60,17 @@ public sealed partial class FileOperations
     private bool KeepsOldPermissions(IHeld item, ItemStamp stamp, AccessList? target, Account? me) =>
         AccessList.MayKeepMore(_files.ReadAccess(item), target, stamp.IsFolder, me);
 
+    // Many items inherit the same list, so two lists that were just judged are not judged again.
+    private bool DueNow(Run run, IHeld item, ItemStamp stamp, AccessList? target)
+    {
+        var own = _files.ReadAccess(item);
+        if (run.Judged is { } last && last.IsFolder == stamp.IsFolder && last.Target.SameAs(target) && last.Item.SameAs(own))
+            return last.More;
+        var more = AccessList.MayKeepMore(own, target, stamp.IsFolder, run.Rights.Me);
+        if (own is not null && target is not null) run.Judged = (target, own, stamp.IsFolder, more);
+        return more;
+    }
+
     private void PlanMove(OperationRequest request, List<PlannedItem> items, List<Warning> warnings, ref FolderRef? sourceRef,
         ref FolderRef? targetRef, CancellationToken stop)
     {
@@ -102,12 +113,11 @@ public sealed partial class FileOperations
         {
             if (IntoItself(item, stamp, target)) throw Refuse(Reason.IntoItself);
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
-            // Looked at again, so that a warning that became due since the question is not passed over. The list of the
-            // target once for the run, which may be very long.
-            if (!run.KeptPermissions.Contains(planned.Number) && !run.Rights.Asked)
-                run.Rights = (_files.ReadAccess(target.Held), _files.CurrentUser(), true);
-            if ((run.KeptPermissions.Contains(planned.Number)
-                    || KeepsOldPermissions(item, stamp, run.Rights.Target, run.Rights.Me))
+            // Looked at again, so that a warning that became due since the question is not passed over: the list of the
+            // target before every item, because it can change while a long run goes on.
+            var there = _files.ReadAccess(target.Held);
+            if (!run.Rights.Asked) run.Rights = (there, _files.CurrentUser(), true);
+            if ((run.KeptPermissions.Contains(planned.Number) || DueNow(run, item, stamp, there))
                 && !run.Answers.Confirms(Confirmed.KeepsOldPermissions))
                 throw Refuse(Reason.NotConfirmed);
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp);
