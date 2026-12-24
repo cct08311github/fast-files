@@ -105,6 +105,11 @@ public sealed partial class OperationFacts
         var time = Stopwatch.StartNew();
         var (back, not) = PastCache(held);
         Note("reading 64 MB back past the cache", back is null ? $"error {not}" : $"{time.ElapsedMilliseconds} ms");
+        // The control: when it gives the same as above, equal content is no proof that the flag reads past the cache.
+        time.Restart();
+        var through = File.ReadAllBytes(Path.Combine(seen, "large.bin"));
+        Note("control, the same 64 MB read through the cache at the same moment",
+            $"{(through.AsSpan().SequenceEqual(large) ? "equal as well" : "other bytes")}, {time.ElapsedMilliseconds} ms");
     }
 
     [Theory]
@@ -127,6 +132,11 @@ public sealed partial class OperationFacts
         }
         var now = File.ReadAllBytes(file);
         var (again, error) = PastCache(held);
+        var cached = File.ReadAllBytes(Path.Combine(seen, "a.bin"));
+        // When the control sees the new content as well, what follows is no proof that the flag reads past the cache.
+        Note("control, a reading through the cache at the same moment",
+            cached.AsSpan().SequenceEqual(now) ? "the new content as well, so the next line proves nothing about the flag"
+                : cached.AsSpan().SequenceEqual(content) ? "still the old content" : "other content");
         Expect("the first reading was of the old content", "yes", first.AsSpan().SequenceEqual(content) ? "yes" : "no", first.AsSpan().SequenceEqual(content));
         Expect("the second reading past the cache", "the new content",
             again is null ? $"error {error}" : again.AsSpan().SequenceEqual(now) ? "the new content" : "other content",

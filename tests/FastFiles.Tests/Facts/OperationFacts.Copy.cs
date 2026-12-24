@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using FastFiles.Core.Operations;
 using Xunit;
 
@@ -35,6 +36,9 @@ public sealed partial class OperationFacts
         var streams = Box.File(from, "streams.txt");
         File.WriteAllText(streams + ":one", "1");
         File.WriteAllText(streams + ":two", "22");
+        var third = new byte[70_000];
+        new Random(3).NextBytes(third);
+        File.WriteAllBytes(streams + ":three", third);
         string[] names = ["empty.txt", "large.bin", "locked.txt", "mark.txt", "readonly.txt", "streams.txt", "中文.txt"];
 
         var failed = new List<string>();
@@ -58,22 +62,35 @@ public sealed partial class OperationFacts
             var kept = File.Exists(Path.Combine(to, stream));
             Expect($"stream {stream}", "there", kept ? "there" : "lost", kept);
         }
+        // Every named stream, by name, size and bytes, and not only that one is there.
+        foreach (var name in names)
+        {
+            var (a, b) = (NamedStreams(from, name), NamedStreams(to, name));
+            Expect($"named streams of {name}", a, b, a == b);
+        }
         foreach (var name in new[] { "readonly.txt", "locked.txt" })
         {
             var readOnly = File.Exists(Path.Combine(to, name)) && File.GetAttributes(Path.Combine(to, name)).HasFlag(FileAttributes.ReadOnly);
             Expect($"read-only {name}", "kept", readOnly ? "kept" : "lost", readOnly);
         }
 
-        // The bytes that Windows reports while it copies, which lie at an offset of its message.
+        // The bytes that Windows reports while it copies, which lie at an offset of its message. Inside one share the
+        // server copies by itself and 5 MB came in one step, so there the file is larger (see F53 for the steps).
+        var length = share ? 64 << 20 : 5 << 20;
+        var steps = new byte[length];
+        new Random(5).NextBytes(steps);
+        File.WriteAllBytes(Path.Combine(from, "steps.bin"), steps);
         var reported = new List<long>();
         var alone = Directory.CreateDirectory(Path.Combine(local, "alone")).FullName;
-        Operations.Execute(Plan(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "alone"), "large.bin")), Nothing,
-            new Collecting(reported), default);
-        // A wrong offset in the message of the callback would give numbers that do not run up to the length.
-        var runs = reported.Count > 2 && reported[0] < large.Length && reported.Distinct().Count() > 2
-            && reported.Zip(reported.Skip(1)).All(p => p.First <= p.Second) && reported[0] >= 0 && reported[^1] == large.Length;
-        Expect("bytes reported of the running copy", $"rising in several steps to {large.Length}",
-            $"{reported.Count} reports: {string.Join(" ", reported.Take(8))} ... {string.Join(" ", reported.TakeLast(2))}", runs);
+        Operations.Execute(Plan(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "alone"), "steps.bin")), Nothing,
+            new Heard(p => { if (p.Phase == OperationPhase.Copying) reported.Add(p.Bytes); }), default);
+        // A wrong offset in the message of the callback would give numbers that do not run up to the length. The first
+        // numbers are those of the start, before any byte.
+        var rising = reported.Distinct().ToList();
+        var runs = rising.Count > 2 && rising[0] == 0 && rising[1] >= 4096 && rising[1] < length
+            && reported.Zip(reported.Skip(1)).All(p => p.First <= p.Second) && reported[^1] == length;
+        Expect("bytes reported of the running copy", $"rising in several steps to {length}",
+            $"{reported.Count} reports: {string.Join(" ", rising.Take(8))} ... {string.Join(" ", rising.TakeLast(2))}", runs);
 
         // An empty file has a callback too, without which no copy is taken.
         var empty = new Silent();
@@ -192,9 +209,19 @@ public sealed partial class OperationFacts
             others.Count == 0 || item.TempLeft is not null);
     }
 
-    private sealed class Collecting(List<long> bytes) : IProgress<OperationProgress>
+    private sealed class Heard(Action<OperationProgress> then) : IProgress<OperationProgress>
     {
-        public void Report(OperationProgress value) => bytes.Add(value.Bytes);
+        public void Report(OperationProgress value) => then(value);
+    }
+
+    // Each named stream of a file with its size and a digest of its bytes, in the order of the names.
+    private string NamedStreams(string folder, string name)
+    {
+        var item = Item(HeldFolder(folder), name, Use.Look);
+        var error = Files.Streams(item, out var streams);
+        if (!error.Ok) return $"error {error.Code}";
+        return string.Join(" ", streams.OrderBy(s => s.Name, StringComparer.Ordinal).Select(s =>
+            $"{s.Name}={s.Size}/{Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(folder, name) + s.Name)))[..16]}"));
     }
 
     private static string Times(string path)
@@ -229,7 +256,7 @@ public sealed partial class OperationFacts
             {
                 // Whether such a writer is refused decides whether a source on this computer must be compared.
                 var alone = Other.TryOpen(path, Native.FileReadData, Native.ShareRead);
-                Note("opening it sharing only reading while only a view writes", alone == 0 ? "let in" : $"error {alone}");
+                ExpectError("opening it sharing only reading while only a view writes", 32, alone);
             }
             var (before, during) = (Times(file), "not reached");
             var once = new Once(() =>
@@ -261,6 +288,20 @@ public sealed partial class OperationFacts
             if (mapped) Note($"copy while written through {how}", observed);
             else Expect($"never plainly done with {how}", "not plainly done", observed, item is not { Outcome: Outcome.Done, Reason: Reason.None });
         }
+
+        // The other order: the source of a copy is held first, then somebody tries to get to write.
+        File.WriteAllBytes(file, content);
+        var there = Path.Combine(seen, "from", "a.bin");
+        Item(HeldFolder(Path.Combine(seen, "from")), "a.bin", Use.Read);
+        ExpectError("opening a held source to write to it", 32, Other.TryOpen(there, Native.FileWriteData));
+        string mapping;
+        try
+        {
+            using var view = new Mapping(there);
+            mapping = "made";
+        }
+        catch (IOException) { mapping = "refused"; }
+        Expect("a writable mapping of a held source", "refused", mapping, mapping == "refused");
     }
 
     [Theory]
@@ -362,7 +403,8 @@ public sealed partial class OperationFacts
 
         public void Report(OperationProgress value)
         {
-            if (_done) return;
+            // The start of a copy is told before any byte; this waits for one that the copy itself reports.
+            if (_done || value.Bytes == 0) return;
             _done = true;
             action();
         }
