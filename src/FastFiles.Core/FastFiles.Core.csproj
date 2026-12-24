@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 </Project>
