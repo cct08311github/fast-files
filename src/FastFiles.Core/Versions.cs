@@ -13,10 +13,15 @@ public enum VersionVerdict
 }
 
 /// <summary>A file of a stack: its place in the listing and the characters of its name that differ from the others.</summary>
-public readonly record struct VersionFile(int Index, int PartStart, int PartLength);
+/// <param name="StemStart">Where the stem starts in its name, for <see cref="VersionStack.Unlike"/>.</param>
+public readonly record struct VersionFile(int Index, int PartStart, int PartLength, int StemStart);
 
 /// <summary>Versions of one document, the newest first. The first one is the file that a closed stack shows.</summary>
-public sealed record VersionStack(IReadOnlyList<VersionFile> Files, bool UnclearOrder)
+/// <param name="Unlike">
+/// Places, counted from each file's stem start, where the stems are written differently and only folding makes them one,
+/// such as 乾料 and 幹料. Empty when the stems are the same ignoring case; otherwise the stack is to be marked.
+/// </param>
+public sealed record VersionStack(IReadOnlyList<VersionFile> Files, bool UnclearOrder, IReadOnlyList<int> Unlike)
 {
     public int Shown => Files[0].Index;
 }
@@ -40,7 +45,7 @@ public static class Versions
         if (!a.Eligible || !b.Eligible) return VersionVerdict.Different;
         if ((a.IsBackup || b.IsBackup) && a.Core == b.Core) return VersionVerdict.Same;
         if (a.Stem != b.Stem) return a.LooseStem == b.LooseStem ? VersionVerdict.Possible : VersionVerdict.Different;
-        var same = a.Ending == b.Ending && a.Notes == b.Notes && a.Period == b.Period && (a.Date == b.Date || a.DateIsVersion)
+        var same = a.Ending == b.Ending && a.Notes == b.Notes && a.Period == b.Period && a.Numbered == b.Numbered && (a.Date == b.Date || a.DateIsVersion)
             && !(a.Series is { } x && b.Series is { } y && Math.Abs(x - y) > a.SeriesGap);
         return same ? VersionVerdict.Same : VersionVerdict.Possible;
     }
@@ -139,6 +144,7 @@ public static class Versions
         if (result == 0) result = string.CompareOrdinal(a.Ending, b.Ending);
         if (result == 0) result = string.CompareOrdinal(a.Notes, b.Notes);
         if (result == 0) result = string.CompareOrdinal(a.Period, b.Period);
+        if (result == 0) result = string.CompareOrdinal(a.Numbered, b.Numbered);
         return result != 0 || a.DateIsVersion ? result : string.CompareOrdinal(a.Date, b.Date);
     }
 
@@ -168,6 +174,7 @@ public static class Versions
             }
             (newestBelow, from) = (newest, to);
         }
+        unclear |= WordsDisagree(listing, read, group) || BackupIsAhead(listing, read, group);
         var byNumber = !unclear && group.All(i => read[i]!.Number is not null || read[i]!.IsBackup);
 
         group.Sort((a, b) =>
@@ -182,7 +189,46 @@ public static class Versions
             if (result == 0) result = x.Copies.CompareTo(y.Copies);
             return result != 0 ? result : string.CompareOrdinal(listing[a].Name, listing[b].Name);
         });
-        return new VersionStack([.. group.Select(i => new VersionFile(i, read[i]!.Differs.Start, read[i]!.Differs.Length))], unclear);
+        return new VersionStack([.. group.Select(i => new VersionFile(i, read[i]!.Differs.Start, read[i]!.Differs.Length, read[i]!.StemStart))],
+            unclear, Unlike(listing, read, group));
+    }
+
+    // "old" newer than "new", "final" newer than "final2": between files of one number the words order them too.
+    private static bool WordsDisagree(Listing listing, NameParts?[] read, List<int> group)
+    {
+        var worded = group.Where(i => read[i]!.Stage is not null && !read[i]!.IsBackup).ToList();
+        foreach (var a in worded)
+            foreach (var b in worded)
+                if (read[a]!.Stage!.Value.CompareTo(read[b]!.Stage!.Value) < 0 && listing[a].Modified > listing[b].Modified
+                    && CompareNumbers(read[a]!.Number, read[b]!.Number) == 0)
+                    return true;
+        return false;
+    }
+
+    // A backup joins a stack only beside the file it was made from, so it cannot have a higher number than all files:
+    // what can be wrong is its time.
+    private static bool BackupIsAhead(Listing listing, NameParts?[] read, List<int> group)
+    {
+        var newest = group.Where(i => !read[i]!.IsBackup).Select(i => listing[i].Modified).DefaultIfEmpty(long.MaxValue).Max();
+        return group.Exists(i => read[i]!.IsBackup && listing[i].Modified > newest);
+    }
+
+    // The stems of a stack fold to the same, so they are of one length.
+    private static IReadOnlyList<int> Unlike(Listing listing, NameParts?[] read, List<int> group)
+    {
+        List<int>? unlike = null;
+        var first = read[group[0]]!;
+        for (var at = 0; at < first.Stem.Length; at++)
+        {
+            var c = char.ToUpperInvariant(listing[group[0]].Name[first.StemStart + at]);
+            foreach (var i in group)
+                if (char.ToUpperInvariant(listing[i].Name[read[i]!.StemStart + at]) != c)
+                {
+                    (unlike ??= []).Add(at);
+                    break;
+                }
+        }
+        return unlike ?? (IReadOnlyList<int>)[];
     }
 
     /// <summary>Version by version part, "1.10" above "1.9"; no number is below every number.</summary>

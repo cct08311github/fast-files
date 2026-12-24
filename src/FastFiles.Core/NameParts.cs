@@ -48,6 +48,15 @@ internal sealed class NameParts
 
     public int Copies { get; private set; }
 
+    /// <summary>Numbers in brackets that no copy word stands before. Names that differ in them are never the same.</summary>
+    public string Numbered { get; private set; } = "";
+
+    /// <summary>Where the stem starts in the name, behind "Copy of ".</summary>
+    public int StemStart { get; private set; }
+
+    /// <summary>How far the words of the name say the document is, and their count. Null when no word says it.</summary>
+    public (int Stage, int Count)? Stage { get; private set; }
+
     /// <summary>The part of the name that tells it from its stem, for drawing.</summary>
     public (int Start, int Length) Differs { get; private set; }
 
@@ -64,9 +73,14 @@ internal sealed class NameParts
 
     private static readonly string[] CopyWords = Folds("複製", "副本", "拷貝", "copy");
 
-    private static readonly string[] Words = Folds(
-        "最終版", "最終", "定稿", "定版", "final", "修正版", "修訂版", "修正", "修訂", "初稿", "草稿", "draft", "重跑", "rerun", "old", "new");
+    // "old" comes before "new"; drafts before revisions, and revisions before the final one.
+    private static readonly (int Stage, string[] Words)[] Staged =
+    [
+        (0, Folds("old")), (1, Folds("初稿", "草稿", "draft")), (2, Folds("new", "修正版", "修訂版", "修正", "修訂", "重跑", "rerun")),
+        (3, Folds("最終版", "最終", "定稿", "定版", "final")),
+    ];
 
+    private static readonly string[] Words = [.. Staged.SelectMany(s => s.Words).OrderByDescending(w => w.Length)];
     private static readonly string[] Prefixes = Folds("copy of ", "副本 ", "複製 ");
 
     private static readonly string[] BackupEndings = Folds(".bak", ".backup", ".orig", ".old");
@@ -86,8 +100,11 @@ internal sealed class NameParts
 
     private static readonly HashSet<string> Documents = Set(".doc", ".docx", ".odt", ".rtf", ".ppt", ".pptx", ".odp");
 
-    private static readonly HashSet<string> Media = Set(".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".webp", ".raw",
-        ".mp3", ".wav", ".m4a", ".mp4", ".mov", ".avi", ".mkv");
+    private static readonly HashSet<string> Media = Set(
+        ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".webp", ".svg", ".ico", ".psd",
+        ".raw", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf",
+        ".mp3", ".wav", ".m4a", ".flac", ".aac", ".ogg", ".opus", ".wma", ".aif", ".aiff", ".amr", ".mid",
+        ".mp4", ".m4v", ".mov", ".avi", ".mkv", ".wmv", ".webm", ".flv", ".mpg", ".mpeg", ".3gp", ".mts", ".m2ts");
 
     private static readonly HashSet<string> Programs = Set([.. SafeNames.ProgramEndings]);
 
@@ -161,24 +178,32 @@ internal sealed class NameParts
             at = parts[^1].Start;
         }
         parts.Reverse();
-        // A bare month and day counts only next to a mark that is clearly one of a version.
-        var strong = parts.Any(p => p.Kind is Kind.Version or Kind.Word or Kind.Copy);
-        while (!strong && parts.Count > 0 && parts[0] is { Kind: Kind.Date, Value.Length: 4 }) parts.RemoveAt(0);
+        // A bare month and day counts only next to a mark that is clearly one of a version. Where it does not, it is
+        // part of the stem, and so is all that stands before it.
+        if (!parts.Any(p => p.Kind is Kind.Version or Kind.Word or Kind.Copy))
+            parts.RemoveRange(0, parts.FindLastIndex(p => p is { Kind: Kind.Date, Value.Length: 4 }) + 1);
 
         var stemEnd = Trim(name, prefix, parts.Count > 0 ? parts[0].Start : ending);
         Stem = name[prefix..stemEnd];
+        StemStart = prefix;
         var characters = 0;
         foreach (var c in Stem)
             if (!char.IsLowSurrogate(c)) characters++;
         LooseStem = WithoutInnerVersions(Stem);
 
         List<string>? notes = null;
-        foreach (var part in parts)
+        for (var i = 0; i < parts.Count; i++)
         {
+            var part = parts[i];
             switch (part.Kind)
             {
+                case Kind.Word:
+                    var written = name.AsSpan(part.Start + part.Value.Length, part.End - part.Start - part.Value.Length);
+                    var word = (StageOf(part.Value), written.IsEmpty ? 1 : Digits(written));
+                    if (Stage is null || word.CompareTo(Stage.Value) > 0) Stage = word;
+                    break;
                 case Kind.Version:
-                    Number = [.. part.Value.Split('.').Select(int.Parse)];
+                    Number = Numbers(part.Value);
                     NumberAt = (part.NumberStart, part.NumberEnd, part.Chinese);
                     break;
                 case Kind.Bare:
@@ -189,14 +214,15 @@ internal sealed class NameParts
                     break;
                 case Kind.CopyNumber:
                     Copies++;
-                    // Pictures that were renamed together are numbered like this and are all different.
-                    if (Media.Contains(plain)) (Series, SeriesGap) = (int.Parse(part.Value), 0);
+                    // The rule for "(n)", here alone: the number of a copy only behind a word that says so. A download
+                    // of the same name, or pictures renamed together, are numbered too and may be different files.
+                    if (prefix == 0 && (i == 0 || parts[i - 1].Kind != Kind.Copy)) Numbered = And(Numbered, part.Value);
                     break;
                 case Kind.Date:
-                    Date += part.Value + ";";
+                    Date = And(Date, part.Value);
                     break;
                 case Kind.Period:
-                    Period += part.Value + ";";
+                    Period = And(Period, part.Value);
                     break;
                 case Kind.Note:
                     (notes ??= []).Add(part.Value);
@@ -219,6 +245,24 @@ internal sealed class NameParts
         else Differs = IsBackup ? (end, name.Length - end) : (stemEnd, 0);
         // The marks are read in any case, for the next version; these two only keep a name out of pairs.
         Eligible = characters >= 2 && (Code.Contains(plain) || !Programs.Contains(plain));
+    }
+
+    private static string And(string before, string value) => before.Length == 0 ? value : before + ";" + value;
+
+    private static int StageOf(string word)
+    {
+        foreach (var (stage, words) in Staged)
+            if (Array.IndexOf(words, word) >= 0) return stage;
+        return 0;
+    }
+
+    // "1.10" as its parts.
+    private static int[] Numbers(string value)
+    {
+        var numbers = new int[value.AsSpan().Count('.') + 1];
+        var i = 0;
+        foreach (var range in value.AsSpan().Split('.')) numbers[i++] = int.Parse(value.AsSpan(range), System.Globalization.CultureInfo.InvariantCulture);
+        return numbers;
     }
 
     private static bool IsLetters(ReadOnlySpan<char> text)
@@ -248,7 +292,7 @@ internal sealed class NameParts
             parts.Add(new Part(Kind.CopyNumber, start, end, inner));
             return true;
         }
-        if (Environments.Contains(inner.TrimEnd("0123456789 _-".ToCharArray()))) return false;
+        if (Environments.GetAlternateLookup<ReadOnlySpan<char>>().Contains(inner.AsSpan().TrimEnd("0123456789 _-"))) return false;
         var inside = new List<Part>();
         var at = inner.Length;
         while (inside.Count < 3 && Trim(inner, 0, at) is var stop and > 0 && Plain(inner, 0, stop, inside, false)) at = inside[^1].Start;
@@ -287,21 +331,16 @@ internal sealed class NameParts
         var numbers = digits;
         while (numbers > from && (name[numbers - 1] is >= '0' and <= '9' || name[numbers - 1] == '.')) numbers--;
         while (name[numbers] == '.') numbers++;
-        var value = name[numbers..end];
-        var pieces = value.Split('.');
-        var version = pieces.Length <= 4 && pieces.All(p => p.Length is > 0 and <= 4);
-        var lastNumber = numbers + value.LastIndexOf('.') + 1;
-
         var before = numbers;
         while (before > from && numbers - before < 2 && name[before - 1] is ' ' or '.') before--;
-        if (version)
+        if (IsVersionNumber(name.AsSpan(numbers, end - numbers)))
         {
             foreach (var mark in (ReadOnlySpan<string>)["VERSION", "版本", "VER", "V"])
             {
                 var start = before - mark.Length;
                 if (start < from || !name.AsSpan(start, mark.Length).SequenceEqual(mark)) continue;
                 if (mark[0] == 'V' && start > from && char.IsAsciiLetter(name[start - 1])) continue;
-                parts.Add(new Part(Kind.Version, start, end, value, lastNumber, end));
+                parts.Add(new Part(Kind.Version, start, end, name[numbers..end], name.LastIndexOf('.', end - 1, end - numbers) is var dot and >= 0 ? dot + 1 : numbers, end));
                 return true;
             }
         }
@@ -319,6 +358,14 @@ internal sealed class NameParts
             return true;
         }
         return false;
+    }
+
+    private static bool IsVersionNumber(ReadOnlySpan<char> value)
+    {
+        var count = 0;
+        foreach (var range in value.Split('.'))
+            if (++count > 4 || value[range].Length is 0 or > 4) return false;
+        return true;
     }
 
     private static bool CountsThings(ReadOnlySpan<char> stem)

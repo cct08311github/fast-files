@@ -29,7 +29,7 @@ public sealed class VersionTests
 
     [Fact]
     public void TheSharedFileIsTheOneThatWasRead() =>
-        Assert.Equal("3716a7483c68ba4ed9164febf4bfee657cfc9e0027d8de6d711952c248d458ec",
+        Assert.Equal("bc936ca56b955d3dd0b1f8fa5740e147975cab597bd36857ffbaee96b58f2d50",
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(SharedFile))));
 
     private static Listing Files(params (string Name, long Time)[] files) =>
@@ -83,6 +83,21 @@ public sealed class VersionTests
     [InlineData("photocopy.docx", "photo.docx")]
     [InlineData("報告\u202E_v1.docx", "報告\u202E_v2.docx")]
     [InlineData("報告_v1.docx.", "報告_v2.docx.")]
+    [InlineData("發票.pdf", "發票 (1).pdf")]
+    [InlineData("報告_v1 (1).docx", "報告_v2.docx")]
+    [InlineData("會議_2026_1224.docx", "會議_2026_1225.docx")]
+    [InlineData("旅遊_1.dng", "旅遊_2.dng")]
+    [InlineData("旅遊_1.m4v", "旅遊_2.m4v")]
+    [InlineData("旅遊_1.heif", "旅遊_2.heif")]
+    [InlineData("旅遊_1.cr2", "旅遊_2.cr2")]
+    [InlineData("旅遊_1.cr3", "旅遊_2.cr3")]
+    [InlineData("旅遊_1.nef", "旅遊_2.nef")]
+    [InlineData("旅遊_1.arw", "旅遊_2.arw")]
+    [InlineData("旅遊_1.wmv", "旅遊_2.wmv")]
+    [InlineData("旅遊_1.webm", "旅遊_2.webm")]
+    [InlineData("旅遊_1.flac", "旅遊_2.flac")]
+    [InlineData("旅遊_1.aac", "旅遊_2.aac")]
+    [InlineData("旅遊_1.ogg", "旅遊_2.ogg")]
     public void NamesThatMustNotBeStacked(string a, string b) => Assert.Equal("", Found(Files(a, b)).Stacks);
 
     [Fact]
@@ -132,23 +147,79 @@ public sealed class VersionTests
         "帳務_v1.sql", "帐务_v2.sql", "帳務.sql", "帳務.sql.bak", "帳務_8.sql", "帳務_9.sql", "帳務_80.sql", "帳務 - 複製.sql", "帳務(PROD).sql",
         "帳務(甲).sql", "帳務_20260105.sql", "帳務_20260105.csv", "帳務_20260106.csv", "帳務.csv", "帳務_2026.csv", "帳務.txt", "api_v1_x.sql",
         "api_x.sql", "api_v2_x.sql", "照片.jpg", "照片 (1).jpg", "照片 (2).jpg", "其他_v1.docx", "其他_v2.pdf", "其他_final.docx",
+        "帳務 (1).sql", "帳務 (2).sql", "帳務 (1) - 複製.sql", "帳務 - 複製 (2).sql", "帳務 - 複製 (3).sql", "帳務_v3 (1).sql",
     ];
+
+    private static void FindIsWhatTheJudgementJoins(string[] names)
+    {
+        // The same answer the slow way: compare every pair and follow the links.
+        var group = names.ToDictionary(n => n, n => n);
+        for (var changed = true; changed;)
+        {
+            changed = false;
+            foreach (var a in names)
+                foreach (var b in names)
+                    if (string.CompareOrdinal(group[b], group[a]) < 0 && Versions.Judge(a, b) == VersionVerdict.Same)
+                        (group[a], changed) = (group[b], true);
+        }
+        var expected = string.Join(" | ", group.GroupBy(p => p.Value).Where(g => g.Count() > 1)
+            .Select(g => string.Join(", ", g.Select(p => p.Key).Order(StringComparer.Ordinal))).Order(StringComparer.Ordinal));
+        Assert.Equal(expected, Found(Files(names)).Stacks);
+    }
 
     [Fact]
     public void StacksAreWhatTheJudgementJoinsInAnyOrder()
     {
-        // The same answer the slow way: compare every pair and follow the links.
-        var group = Many.ToDictionary(n => n, n => n);
-        for (var round = 0; round < Many.Length; round++)
-            foreach (var a in Many)
-                foreach (var b in Many)
-                    if (Versions.Judge(a, b) == VersionVerdict.Same && string.CompareOrdinal(group[b], group[a]) < 0) group[a] = group[b];
-        var expected = string.Join(" | ", group.GroupBy(p => p.Value).Where(g => g.Count() > 1)
-            .Select(g => string.Join(", ", g.Select(p => p.Key).Order(StringComparer.Ordinal))).Order(StringComparer.Ordinal));
+        FindIsWhatTheJudgementJoins(Many);
         var random = new Random(7);
         var first = Found(Files(Many));
-        Assert.Equal(expected, first.Stacks);
         for (var i = 0; i < 20; i++) Assert.Equal(first, Found(Files([.. Many.OrderBy(_ => random.Next())])));
+    }
+
+    [Fact]
+    public void GeneratedNamesAreStackedAsTheyAreJudged()
+    {
+        string[] stems = ["報表", "报表", "Plan", "plan b", "Copy of 報表"];
+        string[] marks = ["", "_v1", "_v2", "_8", "_20", "_final", "_20260105", "_20260106", "_2026", "_1224", " - 複製", " copy", "(PROD)", "(甲)"];
+        string[] numbers = ["", " (1)", " (2)"];
+        string[] endings = [".sql", ".csv", ".jpg", ".docx", ".docx.bak", ""];
+        var random = new Random(11);
+        string Pick(string[] from) => from[random.Next(from.Length)];
+        for (var round = 0; round < 200; round++)
+        {
+            string[] names = [.. Enumerable.Range(0, 30).Select(_ => Pick(stems) + Pick(marks) + Pick(numbers) + Pick(marks) + Pick(numbers) + Pick(endings)).Distinct()];
+            FindIsWhatTheJudgementJoins(names);
+        }
+    }
+
+    [Theory]
+    [InlineData("報告_old.docx", "報告_new.docx")]
+    [InlineData("報告_final.docx", "報告_final2.docx")]
+    [InlineData("報告_初稿.docx", "報告_定稿.docx")]
+    public void WordsThatDisagreeWithTheTimeAreUnclear(string older, string newer)
+    {
+        Assert.True(Assert.Single(Versions.Find(Files((older, 9), (newer, 5))).Stacks).UnclearOrder);
+        Assert.False(Assert.Single(Versions.Find(Files((older, 5), (newer, 9))).Stacks).UnclearOrder);
+    }
+
+    [Theory]
+    [InlineData("需求.docx", 5, "需求.docx.bak", 9, true)]
+    [InlineData("需求.docx", 9, "需求.docx.bak", 5, false)]
+    public void ABackupThatIsAheadOfAllOthersIsUnclear(string name, long time, string backup, long backupTime, bool unclear)
+    {
+        var listing = Files((name, time), (backup, backupTime));
+        var stack = Assert.Single(Versions.Find(listing).Stacks);
+        Assert.Equal((unclear, name), (stack.UnclearOrder, listing[stack.Shown].Name));
+    }
+
+    [Fact]
+    public void StemsThatOnlyFoldToTheSameAreMarked()
+    {
+        var listing = Files("乾料清單_v1.docx", "Copy of 幹料清單_v2.docx");
+        var stack = Assert.Single(Versions.Find(listing).Stacks);
+        Assert.Equal([0], stack.Unlike);
+        Assert.Equal(["幹", "乾"], stack.Files.Select(f => listing[f.Index].Name.Substring(f.StemStart + stack.Unlike[0], 1)));
+        Assert.Empty(Assert.Single(Versions.Find(Files("Plan_v1.docx", "PLAN_v2.docx")).Stacks).Unlike);
     }
 
     [Fact]
