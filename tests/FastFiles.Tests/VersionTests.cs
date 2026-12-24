@@ -221,14 +221,35 @@ public sealed class VersionTests
         Assert.Equal((unclear, name), (stack.UnclearOrder, listing[stack.Shown].Name));
     }
 
-    [Fact]
-    public void StemsThatOnlyFoldToTheSameAreMarked()
+    private static IEnumerable<string> Marked(Listing listing, VersionStack stack) =>
+        stack.Files.Select(f => string.Concat(f.Unlike.Select(at => listing[f.Index].Name[at]))).Order(StringComparer.Ordinal);
+
+    [Theory]
+    [InlineData("乾料清單_v1.docx", "Copy of 幹料清單_v2.docx")]
+    [InlineData("清單(乾料)_v1.docx", "清單(幹料)_v2.docx")]
+    [InlineData("清單_v1 (乾料).docx", "清單_v2 ( 幹料 ).docx")]
+    public void StemsAndNotesThatOnlyFoldToTheSameAreMarked(string a, string b)
     {
-        var listing = Files("乾料清單_v1.docx", "Copy of 幹料清單_v2.docx");
+        var listing = Files(a, b);
         var stack = Assert.Single(Versions.Find(listing).Stacks);
-        Assert.Equal([0], stack.Unlike);
-        Assert.Equal(["幹", "乾"], stack.Files.Select(f => listing[f.Index].Name.Substring(f.StemStart + stack.Unlike[0], 1)));
-        Assert.Empty(Assert.Single(Versions.Find(Files("Plan_v1.docx", "PLAN_v2.docx")).Stacks).Unlike);
+        Assert.Equal(["乾", "幹"], Marked(listing, stack));
+    }
+
+    [Fact]
+    public void NamesThatDifferOnlyInCaseAreNotMarked() =>
+        Assert.All(Assert.Single(Versions.Find(Files("Plan(a)_v1.docx", "PLAN(A)_v2.docx")).Stacks).Files, f => Assert.Empty(f.Unlike));
+
+    [Theory]
+    [InlineData("報告_old.docx", 9, "報告.docx", 5, true)]
+    [InlineData("報告_old.docx", 5, "報告.docx", 9, false)]
+    public void AFileCalledOldThatIsNewerThanAPlainOneIsUnclear(string old, long time, string plain, long plainTime, bool unclear) =>
+        Assert.Equal(unclear, Assert.Single(Versions.Find(Files((old, time), (plain, plainTime))).Stacks).UnclearOrder);
+
+    [Fact]
+    public void ABackupWithAHigherNumberThanAllFilesIsUnclear()
+    {
+        var stack = Assert.Single(Versions.Find(Files(("甲乙_v2.sql", 9), ("甲乙_v2.sql.bak", 5), ("甲乙_v3.sql.bak", 5))).Stacks);
+        Assert.Equal((3, true), (stack.Files.Count, stack.UnclearOrder));
     }
 
     [Fact]

@@ -84,7 +84,8 @@ judged `same`.
 
 A stack says that its order is unclear, and then shows the newest file, when a lower version number is newer than a
 higher one; when between files of one number the words disagree with the times (old before new; 初稿 草稿 draft before
-修正 修訂 重跑 rerun new before 最終 定稿 定版 final; "final" before "final2"); or when a backup is newer than every file
-that is no backup.
+修正 修訂 重跑 rerun new before 最終 定稿 定版 final; "final" before "final2"); when an "old" file is newer than one of
+the same number without any word; or when a backup is newer, or has a higher number, than every file that is no backup.
 
-A stack whose stems are one only by folding (乾料 and 幹料) carries the places that differ, so that they can be marked.
+Where stems or notes in brackets are one only by folding (乾料 and 幹料), each file of the stack carries the places that
+differ, so that they can be marked.

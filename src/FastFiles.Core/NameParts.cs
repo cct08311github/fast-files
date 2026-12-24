@@ -27,6 +27,9 @@ internal sealed class NameParts
 
     public string Notes { get; private set; } = "";
 
+    /// <summary>Where the text of each note stands in the name, in the order of <see cref="Notes"/>.</summary>
+    public IReadOnlyList<(int Start, int Length)> NoteAt { get; private set; } = [];
+
     /// <summary>A year, or a year and a month.</summary>
     public string Period { get; private set; } = "";
 
@@ -191,7 +194,7 @@ internal sealed class NameParts
             if (!char.IsLowSurrogate(c)) characters++;
         LooseStem = WithoutInnerVersions(Stem);
 
-        List<string>? notes = null;
+        List<(string Text, int Start)>? notes = null;
         for (var i = 0; i < parts.Count; i++)
         {
             var part = parts[i];
@@ -225,14 +228,15 @@ internal sealed class NameParts
                     Period = And(Period, part.Value);
                     break;
                 case Kind.Note:
-                    (notes ??= []).Add(part.Value);
+                    (notes ??= []).Add((part.Value, name.IndexOf(part.Value, part.Start + 1, StringComparison.Ordinal)));
                     break;
             }
         }
         if (notes is not null)
         {
-            notes.Sort(StringComparer.Ordinal);
-            Notes = string.Join(';', notes);
+            notes.Sort((a, b) => string.CompareOrdinal(a.Text, b.Text) is var order and not 0 ? order : a.Start - b.Start);
+            Notes = string.Join(';', notes.Select(n => n.Text));
+            NoteAt = [.. notes.Select(n => (n.Start, n.Text.Length))];
         }
         if (Number is null && parts.FindLast(p => p.Kind == Kind.Bare) is { Kind: Kind.Bare } bare)
         {

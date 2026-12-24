@@ -13,15 +13,14 @@ public enum VersionVerdict
 }
 
 /// <summary>A file of a stack: its place in the listing and the characters of its name that differ from the others.</summary>
-/// <param name="StemStart">Where the stem starts in its name, for <see cref="VersionStack.Unlike"/>.</param>
-public readonly record struct VersionFile(int Index, int PartStart, int PartLength, int StemStart);
+/// <param name="Unlike">
+/// Places in its name where the stem or a note in brackets is written differently from another file of the stack and only
+/// folding makes them one, such as 乾料 and 幹料. Empty when they are the same ignoring case.
+/// </param>
+public readonly record struct VersionFile(int Index, int PartStart, int PartLength, IReadOnlyList<int> Unlike);
 
 /// <summary>Versions of one document, the newest first. The first one is the file that a closed stack shows.</summary>
-/// <param name="Unlike">
-/// Places, counted from each file's stem start, where the stems are written differently and only folding makes them one,
-/// such as 乾料 and 幹料. Empty when the stems are the same ignoring case; otherwise the stack is to be marked.
-/// </param>
-public sealed record VersionStack(IReadOnlyList<VersionFile> Files, bool UnclearOrder, IReadOnlyList<int> Unlike)
+public sealed record VersionStack(IReadOnlyList<VersionFile> Files, bool UnclearOrder)
 {
     public int Shown => Files[0].Index;
 }
@@ -189,8 +188,8 @@ public static class Versions
             if (result == 0) result = x.Copies.CompareTo(y.Copies);
             return result != 0 ? result : string.CompareOrdinal(listing[a].Name, listing[b].Name);
         });
-        return new VersionStack([.. group.Select(i => new VersionFile(i, read[i]!.Differs.Start, read[i]!.Differs.Length, read[i]!.StemStart))],
-            unclear, Unlike(listing, read, group));
+        var unlike = Unlike(listing, read, group);
+        return new VersionStack([.. group.Select((i, k) => new VersionFile(i, read[i]!.Differs.Start, read[i]!.Differs.Length, unlike[k]))], unclear);
     }
 
     // "old" newer than "new", "final" newer than "final2": between files of one number the words order them too.
@@ -202,33 +201,38 @@ public static class Versions
                 if (read[a]!.Stage!.Value.CompareTo(read[b]!.Stage!.Value) < 0 && listing[a].Modified > listing[b].Modified
                     && CompareNumbers(read[a]!.Number, read[b]!.Number) == 0)
                     return true;
-        return false;
+        // What is called old is not newer than a file that says nothing.
+        return worded.Exists(a => read[a]!.Stage!.Value.Stage == 0 && group.Exists(b => read[b]!.Stage is null && !read[b]!.IsBackup
+            && listing[a].Modified > listing[b].Modified && CompareNumbers(read[a]!.Number, read[b]!.Number) == 0));
     }
 
-    // A backup joins a stack only beside the file it was made from, so it cannot have a higher number than all files:
-    // what can be wrong is its time.
+    // A backup should be an older state: one that is newer, or has a higher number, than all files that are none is not.
+    // Such a number can come in through another backup of the same kind.
     private static bool BackupIsAhead(Listing listing, NameParts?[] read, List<int> group)
     {
-        var newest = group.Where(i => !read[i]!.IsBackup).Select(i => listing[i].Modified).DefaultIfEmpty(long.MaxValue).Max();
-        return group.Exists(i => read[i]!.IsBackup && listing[i].Modified > newest);
+        var others = group.Where(i => !read[i]!.IsBackup).ToList();
+        if (others.Count == 0) return false;
+        var newest = others.Max(i => listing[i].Modified);
+        return group.Exists(b => read[b]!.IsBackup
+            && (listing[b].Modified > newest || others.TrueForAll(i => CompareNumbers(read[b]!.Number, read[i]!.Number) > 0)));
     }
 
-    // The stems of a stack fold to the same, so they are of one length.
-    private static IReadOnlyList<int> Unlike(Listing listing, NameParts?[] read, List<int> group)
+    // The stems and notes of a stack fold to the same, so each is of one length in all files.
+    private static IReadOnlyList<int>[] Unlike(Listing listing, NameParts?[] read, List<int> group)
     {
-        List<int>? unlike = null;
+        List<int>?[] unlike = new List<int>?[group.Count];
         var first = read[group[0]]!;
-        for (var at = 0; at < first.Stem.Length; at++)
+        for (var piece = -1; piece < first.NoteAt.Count; piece++)
         {
-            var c = char.ToUpperInvariant(listing[group[0]].Name[first.StemStart + at]);
-            foreach (var i in group)
-                if (char.ToUpperInvariant(listing[i].Name[read[i]!.StemStart + at]) != c)
-                {
-                    (unlike ??= []).Add(at);
-                    break;
-                }
+            (int Start, int Length) At(int i) => piece < 0 ? (read[i]!.StemStart, read[i]!.Stem.Length) : read[i]!.NoteAt[piece];
+            for (var at = 0; at < At(group[0]).Length; at++)
+            {
+                var c = char.ToUpperInvariant(listing[group[0]].Name[At(group[0]).Start + at]);
+                if (group.TrueForAll(i => char.ToUpperInvariant(listing[i].Name[At(i).Start + at]) == c)) continue;
+                for (var k = 0; k < group.Count; k++) (unlike[k] ??= []).Add(At(group[k]).Start + at);
+            }
         }
-        return unlike ?? (IReadOnlyList<int>)[];
+        return [.. unlike.Select(u => (IReadOnlyList<int>?)u ?? [])];
     }
 
     /// <summary>Version by version part, "1.10" above "1.9"; no number is below every number.</summary>
