@@ -339,4 +339,9 @@ Differs, and what follows:
 Learned beside the expectations:
 - F32: when the connection broke, `CopyFile2` failed with 0x8007003B and left a temporary file on the server that already had the **full size** of the source (67108864 bytes). Size therefore never proves that a copy is complete. Only the successful return of the copy followed by the flush does. The journal must know the temporary name before the copy starts, and leftovers are never offered as a finished copy.
 - F32: the held folder answered again after the session was closed, because Windows reconnects by itself. During the gap nothing was held. On a server the identity of source, target and folder is read again right before the rename and before any source is deleted.
-- F31: FAT32 and exFAT, as on most USB sticks, give no file identity. "Unknown" means "may be the same file", so overwriting there is refused and "keep both" is offered, until section 10 has a decision on comparing by volume and final path.
+- F31: FAT32 and exFAT, as on most USB sticks, give no file identity. "Unknown" means "may be the same file", so overwriting there is refused and "keep both" is offered, which stays the rule (section 10).
+
+Second run (2aea69d), with the expectations changed to the behaviour above: 372 checks hold, none differs, 32 are only noted. New in it:
+- F31: the older 64-bit file index is no way out for FAT32 and exFAT. It is there, but a rename changes it (FAT32 400020 to 4000A0, exFAT 54060 to 540C0), so it cannot tell whether a file is still the same one.
+- F31: the final path of one file was the same for another case, an 8.3 name and a `subst` drive. That is noted only; nothing relies on it. Mapped drives and server names were not part of it.
+- A volume serial number of 0 also means that there is no identity.
