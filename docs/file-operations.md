@@ -309,7 +309,7 @@ Decided by the coordinator of the project on 2026-12-24. They are defaults, not 
 
 1. **Old permissions cannot be kept when overwriting:** do not overwrite; offer to keep both.
 2. **Overwriting on a server:** one rename. Directly before it the identity, size and time of the target are compared again with what the user was shown; if they differ, stop and ask again. A file that someone has open for writing is not overwritten. A very short gap remains and is stated in the manual.
-3. **A file that is open elsewhere:** may be copied; if it changes meanwhile the copy is discarded and listed. Moving it is refused.
+3. **A file that is open elsewhere:** may be copied; if its size, times or identity change meanwhile the copy is discarded and listed. Windows updates the time of change only surely when the writing handle is closed, so "no change seen" proves nothing: a copy made while somebody had the file open for writing is marked "複製時檔案正在使用，內容可能不一致" and never counts as simply done. Where it cannot be told whether somebody writes, as on servers that do not enforce sharing, it is marked "無法確認". Such a copy never replaces an existing file; both are kept. Moving to another volume refuses both cases.
 4. **The target cannot store the internet mark or other streams:** ask once for the whole batch before copying; refuse a move and say why.
 5. **Undo of a copy:** not offered; the window says why.
 6. **Links inside copied folders:** skipped and listed.
@@ -317,6 +317,7 @@ Decided by the coordinator of the project on 2026-12-24. They are defaults, not 
 8. **Every copied file is flushed to the disk.** Many small files are compared with robocopy; a large difference is reported, not removed by relaxing this.
 9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. The content is not read a second time.
 10. **Items too large for the recycle bin:** rely on the question of Windows if the tests prove that it always appears; otherwise do not recycle above a fixed size and ask for a permanent delete.
+11. **The target folder must not be exchanged during a copy:** if a server does not protect the file that keeps the folder in place, nothing is copied there; a warning alone is not enough.
 
 ## 11. What the tests on Windows showed
 
@@ -339,4 +340,9 @@ Differs, and what follows:
 Learned beside the expectations:
 - F32: when the connection broke, `CopyFile2` failed with 0x8007003B and left a temporary file on the server that already had the **full size** of the source (67108864 bytes). Size therefore never proves that a copy is complete. Only the successful return of the copy followed by the flush does. The journal must know the temporary name before the copy starts, and leftovers are never offered as a finished copy.
 - F32: the held folder answered again after the session was closed, because Windows reconnects by itself. During the gap nothing was held. On a server the identity of source, target and folder is read again right before the rename and before any source is deleted.
-- F31: FAT32 and exFAT, as on most USB sticks, give no file identity. "Unknown" means "may be the same file", so overwriting there is refused and "keep both" is offered, until section 10 has a decision on comparing by volume and final path.
+- F31: FAT32 and exFAT, as on most USB sticks, give no file identity. "Unknown" means "may be the same file", so overwriting there is refused and "keep both" is offered, which stays the rule (section 10).
+
+Second run (2aea69d), with the expectations changed to the behaviour above: 372 checks hold, none differs, 32 are only noted. New in it:
+- F31: the older 64-bit file index is no way out for FAT32 and exFAT. It is there, but a rename changes it (FAT32 400020 to 4000A0, exFAT 54060 to 540C0), so it cannot tell whether a file is still the same one.
+- F31: the final path of one file was the same for another case, an 8.3 name and a `subst` drive. That is noted only; nothing relies on it. Mapped drives and server names were not part of it.
+- A volume serial number of 0 also means that there is no identity.

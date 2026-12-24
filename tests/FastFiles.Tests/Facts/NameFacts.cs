@@ -17,14 +17,20 @@ public sealed class NameFacts : WindowsFacts
         var (local, seen) = Place(share);
         var held = Hold(seen);
         string[] names = ["a.txt", "a.txt.", "a.txt ", "NUL", "CON.txt", "COM1", "中文 名稱.txt"];
+        // A server of Windows keeps the names of devices to itself: it refuses them and touches nothing else. Such names
+        // are reported as not possible there, never retried under another name.
+        string[] refused = share ? ["NUL", "COM1"] : [];
+        uint Answer(string name) => refused.Contains(name) ? NtStatus.AccessDenied : NtStatus.Success;
+        static string Listed(IEnumerable<string> names) => "[" + string.Join("][", names.Order(StringComparer.Ordinal)) + "]";
+
         foreach (var name in names)
         {
             var status = WindowsFiles.Open(held, name, Native.FileWriteData, Other.All, out var file, Native.FileCreate);
             using (file)
                 if (NtStatus.Ok(status)) RandomAccess.Write(file, System.Text.Encoding.UTF8.GetBytes("this is " + name), 0);
-            ExpectStatus($"create \"{name}\"", NtStatus.Success, status);
+            ExpectStatus($"create \"{name}\"", Answer(name), status);
         }
-        var all = "[" + string.Join("][", names.Order(StringComparer.Ordinal)) + "]";
+        var all = Listed(names.Except(refused));
         Expect("names on the disk", all, Names(local), Names(local) == all);
         Expect("names as listed by the way used", all, Names(seen), Names(seen) == all);
         foreach (var name in names)
@@ -33,17 +39,19 @@ public sealed class NameFacts : WindowsFacts
             var bytes = new byte[100];
             string text;
             using (file) text = NtStatus.Ok(status) ? System.Text.Encoding.UTF8.GetString(bytes, 0, RandomAccess.Read(file, bytes, 0)) : Status(status);
-            Expect($"content of \"{name}\"", "this is " + name, text, text == "this is " + name);
+            var expected = refused.Contains(name) ? Status(NtStatus.AccessDenied) : "this is " + name;
+            Expect($"content of \"{name}\"", expected, text, text == expected);
         }
-        foreach (var name in new[] { "a.txt.", "a.txt ", "NUL" })
+        string[] gone = share ? ["a.txt.", "a.txt ", "NUL", "COM1"] : ["a.txt.", "a.txt ", "NUL"];
+        foreach (var name in gone)
         {
             var status = WindowsFiles.Open(held, name, ForChange, Other.All, out var file);
             using (file)
                 if (NtStatus.Ok(status)) status = WindowsFiles.Delete(file);
-            ExpectStatus($"delete \"{name}\"", NtStatus.Success, status);
+            ExpectStatus($"delete \"{name}\"", Answer(name), status);
         }
-        var left = "[" + string.Join("][", new[] { "CON.txt", "COM1", "a.txt", "中文 名稱.txt" }.Order(StringComparer.Ordinal)) + "]";
-        Expect("left after deleting three of them", left, Names(local), Names(local) == left);
+        var left = Listed(names.Except(refused).Except(gone));
+        Expect("left after deleting", left, Names(local), Names(local) == left);
         var still = Text(held, "a.txt");
         Expect("\"a.txt\" after deleting \"a.txt.\"", "this is a.txt", still, still == "this is a.txt");
     }
@@ -81,13 +89,16 @@ public sealed class NameFacts : WindowsFacts
             }
         }
 
-        void Measure(string what, string path, SafeFileHandle? root, uint? expected, bool itself = false)
+        void Measure(string what, string path, SafeFileHandle? root, uint? expected, bool itself = false,
+            string? reaching = null)
         {
             var (status, reached) = Raw(path, root, false, itself);
             Expect($"{what}, without the flag", Status(NtStatus.Success), $"{Status(status)}, reached {reached}", NtStatus.Ok(status));
             (status, reached) = Raw(path, root, true, itself);
             var observed = $"{Status(status)}, reached {reached}";
-            if (expected is { } wanted) Expect($"{what}, with OBJ_DONT_REPARSE", Status(wanted), observed, status == wanted);
+            if (expected is { } wanted)
+                Expect($"{what}, with OBJ_DONT_REPARSE", reaching is null ? Status(wanted) : $"{Status(wanted)}, reached {reaching}",
+                    observed, status == wanted && (reaching is null || reached == reaching));
             else Note($"{what}, with OBJ_DONT_REPARSE", observed);
         }
 
@@ -98,9 +109,12 @@ public sealed class NameFacts : WindowsFacts
         Measure("c) whole path, folder symlink in the middle", @"\??\" + Path.Combine(link, "file.txt"), null,
             NtStatus.ReparsePointEncountered);
         Measure("d) whole path, junction last, followed", @"\??\" + junction, null, null);
-        Measure("d) whole path, junction last, opened itself", @"\??\" + junction, null, null, itself: true);
+        Measure("d) whole path, junction last, opened itself", @"\??\" + junction, null, NtStatus.Success, itself: true,
+            reaching: "the link itself");
         Measure("e) below a held folder, junction last, followed", "junction", held, null);
-        Measure("e) below a held folder, junction last, opened itself", "junction", held, null, itself: true);
+        // The flag does not refuse a link that is opened itself, so for children only the tag protects.
+        Measure("e) below a held folder, junction last, opened itself", "junction", held, NtStatus.Success, itself: true,
+            reaching: "the link itself");
         Measure("e) below a held folder, junction in the middle", @"junction\file.txt", held, NtStatus.ReparsePointEncountered);
         Measure("f) whole path through a subst drive", @"\??\" + subst.Drive + @"\real\file.txt", null, null);
 

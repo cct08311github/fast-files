@@ -118,6 +118,26 @@ internal static unsafe partial class Other
         }
     }
 
+    /// <summary>The 64-bit number of GetFileInformationByHandle, or the error.</summary>
+    public static string FileIndex(SafeFileHandle handle)
+    {
+        // BY_HANDLE_FILE_INFORMATION is 13 numbers of 32 bits; the last two are the index, high first.
+        var numbers = stackalloc uint[13];
+        return GetFileInformationByHandle(handle, numbers) ? $"{((ulong)numbers[11] << 32) | numbers[12]:X}"
+            : $"error {Marshal.GetLastPInvokeError()}";
+    }
+
+    /// <summary>The path in 8.3 names, or empty when Windows gives none.</summary>
+    public static string ShortPath(string path)
+    {
+        var buffer = new char[1024];
+        fixed (char* start = buffer)
+        {
+            var length = GetShortPathNameW(path, start, (uint)buffer.Length);
+            return length > 0 && length < buffer.Length ? new string(start, 0, (int)length) : "";
+        }
+    }
+
     private static Action? _whileCopying;
 
     /// <summary>
@@ -185,4 +205,8 @@ internal static unsafe partial class Other
     [LibraryImport("advapi32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetSecurityDescriptorControl(nint descriptor, ushort* control, uint* revision);
     [LibraryImport("kernel32")] private static partial nint LocalFree(nint memory);
+    [LibraryImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)] private static partial bool GetFileInformationByHandle(SafeFileHandle handle, uint* information);
+    [LibraryImport("kernel32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial uint GetShortPathNameW(string path, char* shortPath, uint size);
 }

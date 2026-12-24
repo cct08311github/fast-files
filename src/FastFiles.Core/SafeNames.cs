@@ -48,13 +48,19 @@ public static class SafeNames
     public static bool IsExact(string name)
     {
         if (name.Length == 0 || name[^1] is '.' or ' ') return false;
+        return !IsDevice(name);
+    }
+
+    /// <summary>A name that Windows paths read as a device, such as "NUL" or "com1.txt".</summary>
+    public static bool IsDevice(string name)
+    {
         var dot = name.IndexOf('.');
         var first = name.AsSpan(0, dot < 0 ? name.Length : dot).TrimEnd(' ');
         // No device name is longer, and most names are.
-        if (first.Length is < 3 or > 7) return true;
+        if (first.Length is < 3 or > 7) return false;
         var stem = first.ToString().ToUpperInvariant();
-        return stem is not ("CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$")
-            && !(stem.Length == 4 && stem[..3] is ("COM" or "LPT") && "0123456789\u00B9\u00B2\u00B3".Contains(stem[3]));
+        return stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$"
+            || stem.Length == 4 && stem[..3] is ("COM" or "LPT") && "0123456789\u00B9\u00B2\u00B3".Contains(stem[3]);
     }
 
     /// <summary>

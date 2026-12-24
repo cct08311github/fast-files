@@ -1,0 +1,77 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
+using FastFiles.Core.Operations;
+using Xunit;
+
+namespace FastFiles.Tests.Facts;
+
+public sealed partial class OperationFacts
+{
+    private static OperationRequest Moving(string from, string to, params string[] names) =>
+        new(OperationKind.Move, Choose(from, names), to, null);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F37_AMoveAndItsUndo(bool share)
+    {
+        var (local, seen) = Place(share);
+        var from = Directory.CreateDirectory(Path.Combine(local, "來源")).FullName;
+        var to = Directory.CreateDirectory(Path.Combine(local, "目的")).FullName;
+        File.SetAttributes(Box.File(from, "a.txt"), FileAttributes.ReadOnly);
+        Box.File(Directory.CreateDirectory(Path.Combine(from, "資料夾")).FullName, "inside.txt");
+        var (fromSeen, toSeen) = (Path.Combine(seen, "來源"), Path.Combine(seen, "目的"));
+
+        var plan = Plan(Moving(fromSeen, toSeen, "a.txt", "資料夾"));
+        // Both folders were made the same way, so nothing would be kept that a new item there would not get.
+        Expect("warnings between two like folders", "0", $"{plan.Warnings.Count}", plan.Warnings.Count == 0);
+        var result = Operations.Execute(plan, new(new Dictionary<int, ConflictChoice>(), Confirmed.KeepsOldPermissions), null, default);
+        foreach (var item in result.Items) Expect($"move of item {item.Number}", "Done", $"{item.Outcome}, {item.Reason}", item.Outcome == Outcome.Done);
+        ExpectNames("source after the move", from);
+        ExpectNames("target after the move", to, "a.txt", "資料夾");
+        foreach (var item in result.Items) ExpectUndo($"item {item.Number}", item);
+        ExpectNames("source after the undo", from, "a.txt", "資料夾");
+        ExpectNames("target after the undo", to);
+
+        ExpectItem("a folder into itself", Outcome.Refused, Reason.IntoItself,
+            Do(Moving(fromSeen, Path.Combine(fromSeen, "資料夾"), "資料夾")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F38_AMoveWarnsOfKeptRightsAndRefusesWhatIsInUse(bool share)
+    {
+        var (local, seen) = Place(share);
+        var from = Directory.CreateDirectory(Path.Combine(local, "from")).FullName;
+        var to = Directory.CreateDirectory(Path.Combine(local, "to")).FullName;
+        var file = Box.File(from, "a.txt");
+        // The file lets everyone write; a new file in the target would not.
+        var rules = new FileInfo(file).GetAccessControl();
+        rules.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            FileSystemRights.Modify, AccessControlType.Allow));
+        new FileInfo(file).SetAccessControl(rules);
+        var (fromSeen, toSeen) = (Path.Combine(seen, "from"), Path.Combine(seen, "to"));
+
+        var plan = Plan(Moving(fromSeen, toSeen, "a.txt"));
+        Expect("warning for a file that keeps more rights", "1", $"{plan.Warnings.Count}", plan.Warnings.Count == 1);
+        ExpectItem("without the confirmation", Outcome.Refused, Reason.NotConfirmed, Operations.Execute(plan, Nothing, null, default));
+
+        var confirmed = new Answers(new Dictionary<int, ConflictChoice>(), Confirmed.KeepsOldPermissions);
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            ExpectItem("a file that is open for writing", Outcome.Refused, Reason.InUse, Operations.Execute(plan, confirmed, null, default));
+
+        var folder = Directory.CreateDirectory(Path.Combine(from, "dir")).FullName;
+        var inside = Box.File(folder, "open.txt");
+        var request = Moving(fromSeen, toSeen, "dir");
+        using (new FileStream(inside, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            var item = Do(request, confirmed).Items[0];
+            // Which reason Windows gives for this is not known; what matters is that nothing moves.
+            Expect("a folder with an open file inside", "not moved", $"{item.Outcome}, {item.Reason}, error {item.WindowsError}",
+                item.Outcome != Outcome.Done);
+        }
+        ExpectNames("source", from, "a.txt", "dir");
+        ExpectNames("target", to);
+    }
+}

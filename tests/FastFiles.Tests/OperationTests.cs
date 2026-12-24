@@ -230,6 +230,30 @@ public sealed class OperationTests
         Assert.True(default(FileIdentity).MayBeSameAs(default));
     }
 
+    // Volume and file of each side, whether a server is involved, whether they are surely the same and may be.
+    [Theory]
+    [InlineData(1, 2, 1, 2, false, true, true)]
+    [InlineData(1, 0, 1, 0, false, false, true)] // No file number.
+    [InlineData(1, 0, 1, 2, false, false, true)]
+    [InlineData(0, 2, 1, 2, false, false, true)] // No volume number on one side.
+    [InlineData(1, 2, 0, 2, false, false, true)]
+    [InlineData(0, 2, 0, 2, false, false, true)] // On both.
+    [InlineData(0, 2, 0, 3, false, false, false)] // Different file numbers prove it.
+    [InlineData(0, 0, 0, 0, false, false, true)]
+    [InlineData(1, 2, 2, 2, false, false, false)] // Two volumes.
+    [InlineData(1, 2, 2, 2, true, false, true)] // A server can number one disk twice.
+    [InlineData(1, 2, 2, 3, true, false, false)]
+    [InlineData(0, 2, 0, 2, true, false, true)]
+    [InlineData(1, 2, 1, 2, true, true, true)]
+    public void SameOnlyWithBothNumbersAndDifferentOnlyWithProof(int volume, int file, int otherVolume, int otherFile,
+        bool server, bool same, bool may)
+    {
+        var a = new FileIdentity((ulong)volume, (uint)file);
+        var b = new FileIdentity((ulong)otherVolume, (uint)otherFile) { OnServer = server };
+        Assert.Equal((same, same), (a.IsSameAs(b), b.IsSameAs(a)));
+        Assert.Equal((may, may), (a.MayBeSameAs(b), b.MayBeSameAs(a)));
+    }
+
     [Theory]
     [InlineData(0xA0000003u, true)]
     [InlineData(0xA000000Cu, true)]

@@ -5,32 +5,43 @@ namespace FastFiles.Core.Operations;
 
 public enum OperationKind { Copy, Move, Rename, CreateFolder, Delete }
 
-/// <summary>Which file something is, whatever it is called. All zero when the system cannot say.</summary>
+/// <summary>
+/// Which file something is, whatever it is called: the number of its volume and its number there. A zero is a number
+/// that the system did not give.
+/// </summary>
 /// <remarks>
 /// Equality is the two numbers only, however the file was reached, also inside <see cref="ItemStamp"/> and
-/// <see cref="FolderRef"/>. It says that two unknown files are equal, so to decide about files use
-/// <see cref="IsSameAs"/> and <see cref="MayBeSameAs"/>.
+/// <see cref="FolderRef"/>. It says that two unknown files are equal, so equality alone never decides about files: it
+/// takes <see cref="IsSameAs"/>, <see cref="MayBeSameAs"/>, or other evidence while <see cref="IsKnown"/> is false.
 /// </remarks>
 public readonly record struct FileIdentity(ulong Volume, UInt128 File)
 {
     /// <summary>True for a file that is reached over a server, also one of this computer.</summary>
     public bool OnServer { get; init; }
 
-    public bool IsKnown => File != 0 && File != UInt128.MaxValue;
+    private bool FileKnown => File != 0 && File != UInt128.MaxValue;
+
+    /// <summary>Both numbers are there. Only then does the identity alone say which file it is.</summary>
+    public bool IsKnown => FileKnown && Volume != 0;
 
     public bool Equals(FileIdentity other) => Volume == other.Volume && File == other.File;
 
     public override int GetHashCode() => HashCode.Combine(Volume, File);
 
     /// <summary>True only when both are known, because two unknown files are not one file.</summary>
-    public bool IsSameAs(FileIdentity other) => IsKnown && Equals(other);
+    public bool IsSameAs(FileIdentity other) => IsKnown && other.IsKnown && Equals(other);
 
     /// <summary>
-    /// False only when the two are surely different; use this before anything that replaces a file. A server can give
-    /// another volume number for the same disk, so with a server equal file numbers are enough.
+    /// False only when the two are surely different; use this before anything that replaces a file. Different file
+    /// numbers prove it. A different volume proves it only when both numbers are there and no server is involved,
+    /// because a server can give one disk two numbers.
     /// </summary>
-    public bool MayBeSameAs(FileIdentity other) =>
-        !IsKnown || !other.IsKnown || File == other.File && (Volume == other.Volume || OnServer || other.OnServer);
+    public bool MayBeSameAs(FileIdentity other)
+    {
+        if (!FileKnown || !other.FileKnown) return true;
+        if (File != other.File) return false;
+        return Volume == other.Volume || Volume == 0 || other.Volume == 0 || OnServer || other.OnServer;
+    }
 }
 
 /// <summary>What an item was like when it was looked at. Times are UTC, in ticks.</summary>
@@ -54,7 +65,16 @@ public enum Reason
 {
     None, IncompleteListing, NothingSelected, InvalidPath, InvalidName, NoAnswer, NotConfirmed, TargetChanged,
     SourceChanged, NameTaken, InUse, SameFile, IntoItself, CaseTwin, ReadOnlyTarget, LinkConflict, UnsupportedLink,
-    OnlineOnly, CannotKeepPermissions, CannotKeepStreams, UnknownIdentity, ConnectionLost, Cancelled, SystemError,
+    OnlineOnly, CannotKeepPermissions, CannotKeepStreams,
+    /// <summary>The drive or server gives files no identity, so two cannot be told apart and nothing is overwritten.</summary>
+    UnknownIdentity,
+    ConnectionLost, Cancelled, SystemError,
+    DiskFull, OtherVolume,
+    /// <summary>The server does not take this name, such as that of a device. No other name is tried.</summary>
+    NameRefusedByServer,
+    JournalFailed,
+    /// <summary>Not built yet.</summary>
+    NotSupported,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -111,12 +131,20 @@ public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, Ha
 public sealed record Warning(WarningKind Kind, int Number);
 
 public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyList<PlannedItem> Items,
-    long Files, long Bytes, IReadOnlyList<Warning> Warnings);
+    long Files, long Bytes, IReadOnlyList<Warning> Warnings)
+{
+    /// <summary>Which folders were looked at; a run refuses when the paths lead elsewhere by then.</summary>
+    public FolderRef? SourceFolder { get; init; }
+    public FolderRef? TargetFolder { get; init; }
+}
 
 public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Source, Conflict? Conflict, Reason Refused);
 
-/// <summary>Something already has the name. Both sizes and times are there for the question.</summary>
-public sealed record Conflict(ItemStamp Target, bool MayOverwrite);
+/// <summary>
+/// Something already has the name. Both sizes and times are there for the question, and when it may not be overwritten
+/// <see cref="WhyNot"/> says why; with <see cref="Reason.UnknownIdentity"/> keeping both is what to offer first.
+/// </summary>
+public sealed record Conflict(ItemStamp Target, bool MayOverwrite, Reason WhyNot = Reason.None);
 
 public enum ConflictChoice { Unanswered = 0, Skip, Overwrite, KeepBoth }
 
@@ -134,7 +162,11 @@ public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts,
 
 public enum Outcome { Unknown = 0, Done, Skipped, Refused, Failed, Cancelled, CopiedSourceKept }
 
-public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo);
+public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo)
+{
+    /// <summary>The name of a temporary file in the target folder that could not be removed, or null.</summary>
+    public string? TempLeft { get; init; }
+}
 
 public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items);
 

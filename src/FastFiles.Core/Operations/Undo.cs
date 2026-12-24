@@ -1,0 +1,72 @@
+namespace FastFiles.Core.Operations;
+
+public sealed partial class FileOperations
+{
+    /// <summary>
+    /// Takes back one rename, move or new folder. Everything in the record is compared with what is there; what does not
+    /// match is refused, never guessed. The record is not trusted for a path: the folders must be the ones it names.
+    /// </summary>
+    public OperationResult Undo(UndoRecord record, CancellationToken stop)
+    {
+        var id = Guid.NewGuid();
+        ItemResult result;
+        try
+        {
+            result = stop.IsCancellationRequested ? new(0, Outcome.Cancelled, Reason.Cancelled, 0, null) : TakeBack(id, record);
+        }
+        catch (Halt halt) { result = new(0, halt.Outcome, halt.Reason, halt.Code, null); }
+        return new OperationResult(id, [result]);
+    }
+
+    // For a folder only which one it is: its size and time change with what is in it, and going back loses nothing.
+    private static bool AsLeft(ItemStamp now, ItemStamp left) =>
+        now.Id.IsSameAs(left.Id) && now.IsFolder == left.IsFolder && now.ReparseTag == left.ReparseTag
+        && (now.IsFolder || now.Size == left.Size && now.Modified == left.Modified && now.Attributes == left.Attributes
+            && now.Links == left.Links);
+
+    private ItemResult TakeBack(Guid id, UndoRecord undo)
+    {
+        if (undo.Kind is not (OperationKind.Rename or OperationKind.Move or OperationKind.CreateFolder))
+            throw Refuse(Reason.NotSupported);
+        if (!SafeNames.IsOneName(undo.SourceName) || !SafeNames.IsOneName(undo.TargetName)) throw Refuse(Reason.InvalidName);
+        if (!undo.Result.Id.IsKnown || !undo.SourceFolder.Id.IsKnown || !undo.TargetFolder.Id.IsKnown)
+            throw Refuse(Reason.UnknownIdentity);
+        if (undo.Kind != OperationKind.Move && !undo.SourceFolder.Id.Equals(undo.TargetFolder.Id))
+            throw Refuse(Reason.TargetChanged);
+
+        using var now = Hold(undo.TargetFolder.FinalPath, undo.TargetFolder);
+        var folderItself = undo.Result.IsFolder && !undo.Result.IsLink;
+        var error = _files.Open(now.Held, undo.TargetName, folderItself ? Use.ChangeFolder : Use.ChangeFile, out var item);
+        if (!error.Ok) throw Fail(error, undo.TargetName, now.OnServer);
+        using (item)
+        {
+            var stamp = Read(item!, undo.TargetName, now.OnServer);
+            if (!AsLeft(stamp, undo.Result)) throw Refuse(Reason.SourceChanged);
+            using var back = undo.Kind == OperationKind.Move ? Hold(undo.SourceFolder.FinalPath, undo.SourceFolder) : null;
+            var record = Record(id, 0, now, back ?? now, undo.TargetName, undo.SourceName, stamp);
+
+            if (undo.Kind == OperationKind.CreateFolder)
+            {
+                if (!folderItself) throw Refuse(Reason.SourceChanged);
+                Log(record, JournalStep.Intended);
+                // Windows refuses to delete a folder that has something in it.
+                var refused = _files.Delete(item!);
+                if (!refused.Ok)
+                {
+                    if (refused.Kind == FsKind.ConnectionLost) throw new Halt(Outcome.Unknown, Reason.ConnectionLost, refused.Code);
+                    TryLog(record, JournalStep.Failed);
+                    throw Fail(refused, undo.TargetName, now.OnServer);
+                }
+                return new(0, Outcome.Done, TryLog(record, JournalStep.Finished) ? Reason.None : Reason.JournalFailed, 0, null);
+            }
+
+            if (back is not null || !OnlyCase(undo.TargetName, undo.SourceName)) MustBeFree(back ?? now, undo.SourceName, stamp);
+            Log(record, JournalStep.Intended);
+            if (back is not null) StillThatFolder(back);
+            if (!AsLeft(Read(item!, undo.TargetName, now.OnServer), undo.Result)) throw Refuse(Reason.SourceChanged);
+            Commit(record, item!, back, undo.SourceName, (back ?? now).OnServer);
+            // Taking back is not itself offered to be taken back.
+            return Done(0, record, undo.Kind, item!) with { Undo = null };
+        }
+    }
+}

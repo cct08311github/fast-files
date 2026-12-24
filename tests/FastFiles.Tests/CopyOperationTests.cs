@@ -1,0 +1,257 @@
+using FastFiles.Core.Operations;
+using FastFiles.Tests.Fakes;
+using Xunit;
+
+namespace FastFiles.Tests;
+
+public sealed class CopyOperationTests
+{
+    private const string From = @"C:\from", To = @"C:\to";
+    private const string Mark = ":Zone.Identifier:$DATA";
+    private static readonly Answers Nothing = new(new Dictionary<int, ConflictChoice>());
+
+    private static FakeFiles Disk()
+    {
+        var disk = new FakeFiles();
+        disk.AddFolder(@"C:\", "from");
+        disk.AddFolder(@"C:\", "to");
+        disk.AddFile(From, "a.txt", "the whole content").Streams[Mark] = [1, 2, 3];
+        disk.AddFile(From, "b.txt", "second");
+        disk.AddFolder(From, "dir");
+        disk.AddFile(To, "other.txt", "other");
+        return disk;
+    }
+
+    private static FileOperations Over(FakeFiles disk) => new(disk, new MemoryJournal());
+
+    private static OperationRequest Copying(FakeFiles disk, params string[] names) =>
+        new(OperationKind.Copy, disk.Choose(From, names), To, null);
+
+    private static OperationResult Do(FileOperations operations, OperationRequest request, Answers? answers = null,
+        CancellationToken stop = default, IProgress<OperationProgress>? progress = null) =>
+        operations.Execute(operations.Prepare(request, default), answers ?? Nothing, progress, stop);
+
+    private static string[] In(FakeFiles disk, string folder) =>
+        [.. disk.Find(folder)!.Children.Select(c => c.Name).Order(StringComparer.Ordinal)];
+
+    [Fact]
+    public void CopiedWholeWithItsMarkTimeAndAttributes()
+    {
+        var disk = Disk();
+        var source = disk.Find(From + @"\a.txt")!;
+        source.Attributes = FileAttributes.ReadOnly | FileAttributes.Hidden;
+        var journal = new MemoryJournal();
+        var item = Do(new FileOperations(disk, journal), Copying(disk, "a.txt")).Items[0];
+        Assert.Equal((Outcome.Done, Reason.None), (item.Outcome, item.Reason));
+        Assert.Null(item.Undo);
+        var copy = disk.Find(To + @"\a.txt")!;
+        Assert.Equal((disk.Text(source), source.Modified, source.Attributes), (disk.Text(copy), copy.Modified, copy.Attributes));
+        Assert.Equal(source.Streams[Mark], copy.Streams[Mark]);
+        Assert.Equal(["a.txt", "other.txt"], In(disk, To));
+        Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed, JournalStep.Finished],
+            journal.Records.Select(r => r.Step));
+        Assert.StartsWith("~ff-", journal.Records[0].TempName);
+    }
+
+    [Fact]
+    public void FoldersLinksAndFilesOnlyOnlineAreNotCopied()
+    {
+        var disk = Disk();
+        disk.Find(From + @"\b.txt")!.Attributes = FileAttributes.Offline;
+        var link = disk.AddFile(From, "link", "");
+        (link.Tag, link.Attributes) = (0xA000_000C, FileAttributes.ReparsePoint);
+        var operations = Over(disk);
+        var plan = operations.Prepare(Copying(disk, "dir", "b.txt", "link"), default);
+        Assert.Equal([Reason.NotSupported, Reason.OnlineOnly, Reason.UnsupportedLink], plan.Items.Select(i => i.Refused));
+        Assert.Equal(WarningKind.LinkSkipped, Assert.Single(plan.Warnings).Kind);
+        var before = disk.Snapshot();
+        Assert.All(operations.Execute(plan, Nothing, null, default).Items, i => Assert.Equal(Outcome.Refused, i.Outcome));
+        Assert.Equal(before, disk.Snapshot());
+    }
+
+    [Fact]
+    public void LosingTheMarkNeedsAConfirmation()
+    {
+        var disk = Disk();
+        disk.AddVolume(@"U:\", 7).Volume.KeepsStreams = false;
+        var operations = Over(disk);
+        var plan = operations.Prepare(Copying(disk, "a.txt", "b.txt") with { TargetFolder = @"U:\" }, default);
+        Assert.Equal(new Warning(WarningKind.LosesStreams, 0), Assert.Single(plan.Warnings));
+        var items = operations.Execute(plan, Nothing, null, default).Items;
+        Assert.Equal((Reason.NotConfirmed, Outcome.Done), (items[0].Reason, items[1].Outcome));
+        Assert.Null(disk.Find(@"U:\a.txt"));
+        var confirmed = Nothing with { Confirmed = Confirmed.LosesStreams };
+        Assert.Equal(Outcome.Done, operations.Execute(plan, confirmed, null, default).Items[0].Outcome);
+        Assert.Empty(disk.Find(@"U:\a.txt")!.Streams);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFileOpenElsewhereIsCopiedOnlyIfItStaysAsItWas(bool changes)
+    {
+        var disk = Disk();
+        var source = disk.Find(From + @"\a.txt")!;
+        var request = Copying(disk, "a.txt");
+        using var writer = new FakeFiles.Handle(source, FakeFiles.Right.Write, FakeFiles.Right.All);
+        if (changes) disk.WhileCopying = () => (source.Data, source.Changed) = ([9, 9], disk.Now());
+        var item = Do(Over(disk), request).Items[0];
+        if (changes)
+        {
+            Assert.Equal((Outcome.Failed, Reason.SourceChanged), (item.Outcome, item.Reason));
+            Assert.Equal(["other.txt"], In(disk, To));
+        }
+        else Assert.Equal(Outcome.Done, item.Outcome);
+    }
+
+    [Fact]
+    public void AFullDiskLeavesNothingAndTheNextFileIsStillTried()
+    {
+        var disk = Disk();
+        disk.Find(@"C:\")!.Volume.Free = 8;
+        var items = Do(Over(disk), Copying(disk, "a.txt", "b.txt")).Items;
+        Assert.Equal((Outcome.Failed, Reason.DiskFull), (items[0].Outcome, items[0].Reason));
+        Assert.Equal(Outcome.Done, items[1].Outcome);
+        Assert.Equal(["b.txt", "other.txt"], In(disk, To));
+    }
+
+    [Fact]
+    public void WhatIsAlreadyThereIsNeverReplaced()
+    {
+        var disk = Disk();
+        disk.AddFile(To, "a.txt", "theirs");
+        var operations = Over(disk);
+        var plan = operations.Prepare(Copying(disk, "a.txt"), default);
+        var choice = new Answers(new Dictionary<int, ConflictChoice> { [0] = ConflictChoice.Overwrite });
+        Assert.Equal(Outcome.Refused, operations.Execute(plan, choice, null, default).Items[0].Outcome);
+        Assert.Equal("theirs", disk.Text(disk.Find(To + @"\a.txt")!));
+        Assert.Equal(Reason.SameFile, Do(operations, Copying(disk, "b.txt") with { TargetFolder = From }).Items[0].Reason);
+    }
+
+    [Fact]
+    public void ADeviceNameThatTheServerRefusesIsSaidSo()
+    {
+        var disk = Disk();
+        var server = disk.AddVolume(@"S:\", 9).Volume;
+        (server.OnServer, server.Refused) = (true, ["NUL"]);
+        disk.AddFile(From, "NUL", "x");
+        var request = Copying(disk, "NUL") with { TargetFolder = @"S:\" };
+        Assert.Equal(Reason.NameRefusedByServer, Do(Over(disk), request).Items[0].Reason);
+    }
+
+    [Fact]
+    public void WhenTheTemporaryFileCannotBeRemovedItIsSaidAndLeft()
+    {
+        var first = Disk();
+        var counting = new Faulty(first, new MemoryJournal());
+        Do(new FileOperations(counting, counting), Copying(first, "a.txt"));
+        var flush = counting.Names.IndexOf("Flush") + 1;
+        var disk = Disk();
+        var request = Copying(disk, "a.txt");
+        var faulty = new Faulty(disk, new MemoryJournal(), flush, Fault.Lost);
+        // From the failed flush on, the temporary file is held by somebody else.
+        faulty.Meanwhile = call =>
+        {
+            if (call == flush + 1)
+                new FakeFiles.Handle(disk.Find(To)!.Children.Single(c => c.Name.StartsWith("~ff-", StringComparison.Ordinal)),
+                    FakeFiles.Right.Read, FakeFiles.Right.Read);
+        };
+        var item = Do(new FileOperations(faulty, faulty), request).Items[0];
+        Assert.Equal(Outcome.Failed, item.Outcome);
+        Assert.NotNull(item.TempLeft);
+        Assert.NotNull(disk.Find(To + @"\" + item.TempLeft));
+        Assert.Null(disk.Find(To + @"\a.txt"));
+    }
+
+    private sealed class Stopping(CancellationTokenSource source) : IProgress<OperationProgress>
+    {
+        public void Report(OperationProgress value) => source.Cancel();
+    }
+
+    [Fact]
+    public void CancelInsideAFileLeavesNoTemporaryFile()
+    {
+        var disk = Disk();
+        using var stop = new CancellationTokenSource();
+        var items = Do(Over(disk), Copying(disk, "a.txt", "b.txt"), stop: stop.Token, progress: new Stopping(stop)).Items;
+        Assert.All(items, i => Assert.Equal((Outcome.Cancelled, (string?)null), (i.Outcome, i.TempLeft)));
+        Assert.Equal(["other.txt"], In(disk, To));
+    }
+
+    [Fact]
+    public void CancelAtAnyMomentLeavesAWholeFileOrNone()
+    {
+        var first = Disk();
+        var counting = new Faulty(first, new MemoryJournal());
+        Do(new FileOperations(counting, counting), Copying(first, "a.txt"));
+        for (var at = 1; at <= counting.Calls; at++)
+        {
+            var disk = Disk();
+            using var stop = new CancellationTokenSource();
+            var faulty = new Faulty(disk, new MemoryJournal());
+            var moment = at;
+            faulty.Meanwhile = call => { if (call == moment) stop.Cancel(); };
+            var operations = new FileOperations(faulty, faulty);
+            var plan = operations.Prepare(Copying(disk, "a.txt"), default);
+            var item = operations.Execute(plan, Nothing, null, stop.Token).Items[0];
+            var done = item.Outcome == Outcome.Done;
+            Assert.Equal(done ? ["a.txt", "other.txt"] : ["other.txt"], In(disk, To));
+            if (done) Assert.Equal("the whole content", disk.Text(disk.Find(To + @"\a.txt")!));
+        }
+    }
+
+    private static void SourceWholeAndNoPartUnderTheName(Matrix.Run run, SortedDictionary<string, string> before)
+    {
+        var after = run.Disk.Snapshot();
+        foreach (var (path, content) in before) Assert.Equal(content, after[path]);
+        var made = after.Keys.Except(before.Keys).ToList();
+        var whole = made.Remove(To + @"\a.txt");
+        if (whole)
+        {
+            Assert.Equal(before[From + @"\a.txt"], after[To + @"\a.txt"]);
+            Assert.True(run.Disk.Find(To + @"\a.txt")!.Streams.ContainsKey(Mark));
+        }
+        // Anything else is a temporary file, never the file that keeps the folder from becoming a junction.
+        Assert.All(made, path => Assert.Matches(@"^C:\\to\\~ff-[0-9a-f]{32}\.tmp$", path));
+        if (made.Count > 0)
+        {
+            // Its name was on record before it was there.
+            var intended = Assert.Single(run.Journal.Records, r => r.Step == JournalStep.Intended);
+            Assert.EndsWith(intended.TempName!, Assert.Single(made));
+        }
+        if (run.Result?.Items[0] is not { } item) return;
+        switch (item.Outcome)
+        {
+            case Outcome.Done: Assert.True(whole); break;
+            case Outcome.Refused or Outcome.Failed or Outcome.Cancelled: Assert.False(whole); break;
+        }
+        // A temporary file that stays is always told.
+        if (made.Count > 0) Assert.EndsWith(item.TempLeft!, made[0]);
+    }
+
+    [Fact]
+    public void ACopyBrokenAtAnyCallNeverHarmsTheSourceNorNamesAPart()
+    {
+        var before = Disk().Snapshot();
+        Matrix.Every("copy", Disk, (disk, operations) => Do(operations, Copying(disk, "a.txt")),
+            run => SourceWholeAndNoPartUnderTheName(run, before));
+    }
+
+    [Fact]
+    public void ACopyOfAFileOpenElsewhereBrokenAtAnyCall()
+    {
+        FakeFiles.Handle? writer = null;
+        FakeFiles Open()
+        {
+            var disk = Disk();
+            writer = new FakeFiles.Handle(disk.Find(From + @"\a.txt")!, FakeFiles.Right.Write, FakeFiles.Right.All);
+            return disk;
+        }
+        var before = Disk().Snapshot();
+        Matrix.Every("copy of an open file", Open, (disk, operations) =>
+        {
+            try { return Do(operations, Copying(disk, "a.txt")); }
+            finally { writer!.Dispose(); }
+        }, run => SourceWholeAndNoPartUnderTheName(run, before));
+    }
+}

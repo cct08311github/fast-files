@@ -1,0 +1,332 @@
+using System.Text;
+using FastFiles.Core;
+using FastFiles.Core.Operations;
+
+namespace FastFiles.Tests.Fakes;
+
+/// <summary>
+/// Volumes with folders and files in memory, with the sharing rules of Windows as far as the operations meet them.
+/// Another program is played by the methods that do not come from <see cref="IFileSystem"/>.
+/// </summary>
+internal sealed partial class FakeFiles : IFileSystem
+{
+    [Flags] internal enum Right { None, Read = 1, Write = 2, Delete = 4, All = 7 }
+
+    internal sealed class Volume(string root, ulong serial)
+    {
+        public readonly string Root = root;
+        public readonly ulong Serial = serial;
+        public bool OnServer, GivesIds = true, KeepsStreams = true;
+        public long Free = long.MaxValue;
+        /// <summary>Names that this server refuses with "access denied".</summary>
+        public string[] Refused = [];
+    }
+
+    internal sealed class Node
+    {
+        public required string Name;
+        public Node? Parent;
+        public required Volume Volume;
+        public ulong Id;
+        public FileAttributes Attributes;
+        public uint Tag, Links = 1;
+        public byte[] Data = [];
+        /// <summary>Named streams, such as ":Zone.Identifier:$DATA".</summary>
+        public readonly Dictionary<string, byte[]> Streams = new(StringComparer.OrdinalIgnoreCase);
+        public bool DeleteOnClose;
+        /// <summary>Who may do what. The usual one lets everyone, and passes that on.</summary>
+        public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
+        public long Modified, Changed;
+        public readonly List<Node> Children = [];
+        public readonly List<Handle> Open = [];
+        public bool IsFolder => (Attributes & FileAttributes.Directory) != 0;
+        public string Path => Parent is null ? Volume.Root : Parent.Path.TrimEnd('\\') + '\\' + Name;
+    }
+
+    internal sealed class Handle : IHeld
+    {
+        public Handle(Node node, Right access, Right share)
+        {
+            (Node, Access, Share) = (node, access, share);
+            node.Open.Add(this);
+        }
+        public Node Node { get; }
+        public Right Access { get; }
+        public Right Share { get; }
+        public void Dispose()
+        {
+            if (Node.Open.Remove(this) && Node.DeleteOnClose) Node.Parent?.Children.Remove(Node);
+        }
+    }
+
+    public const string Owner = "0101000000000005EE030000", World = "010100000000000100000000";
+
+    public static AccessList Everyone(byte flags, uint mask = 0x001F_01FF) => new(Owner, [new Ace(false, flags, mask, World)]);
+
+    private readonly List<Node> _roots = [];
+    private ulong _next = 100;
+    private long _time = 638_000_000_000_000_000;
+
+    public FakeFiles() => AddVolume(@"C:\", 1);
+
+    public Node AddVolume(string root, ulong serial)
+    {
+        var volume = new Volume(root, serial);
+        var node = new Node { Name = "", Volume = volume, Id = _next++, Attributes = FileAttributes.Directory };
+        _roots.Add(node);
+        return node;
+    }
+
+    public long Now() => _time += 10_000_000;
+
+    public int OpenHandles => _roots.Sum(Count);
+    private static int Count(Node node) => node.Open.Count + node.Children.Sum(Count);
+
+    private static Node? Child(Node folder, string name) =>
+        folder.Children.FirstOrDefault(c => c.Name == name)
+        ?? folder.Children.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    public Node? Find(string path)
+    {
+        var root = _roots.FirstOrDefault(r => (path.TrimEnd('\\') + '\\').StartsWith(r.Volume.Root, StringComparison.OrdinalIgnoreCase));
+        var node = root;
+        foreach (var part in root is null ? [] : path[Math.Min(path.Length, root.Volume.Root.Length)..].Split('\\', StringSplitOptions.RemoveEmptyEntries))
+            node = node is null ? null : Child(node, part);
+        return node;
+    }
+
+    public Node Add(string folder, string name, bool isFolder, string content = "")
+    {
+        var parent = Find(folder) ?? throw new InvalidOperationException("No folder " + folder);
+        var node = new Node
+        {
+            Name = name, Parent = parent, Volume = parent.Volume, Id = _next++, Data = Encoding.UTF8.GetBytes(content),
+            Attributes = isFolder ? FileAttributes.Directory : FileAttributes.Archive, Modified = Now(), Changed = _time,
+        };
+        parent.Children.Add(node);
+        return node;
+    }
+
+    public Node AddFolder(string folder, string name) => Add(folder, name, true);
+    public Node AddFile(string folder, string name, string content = "content") => Add(folder, name, false, content);
+
+    public static void Remove(Node node) => node.Parent!.Children.Remove(node);
+
+    /// <summary>What another program can do to the item: not while it is held without sharing that.</summary>
+    public static bool Allows(Node node, Right access) => node.Open.All(h => (access & ~h.Share) == 0);
+
+    /// <summary>A listing as the reader of folders would give it.</summary>
+    public Listing List(string folder) => Listing.Create(
+        [.. Find(folder)!.Children.Select(c => new FileEntry(c.Name, c.IsFolder ? 0 : c.Data.Length, c.Modified, c.Attributes))],
+        new SortOrder(SortColumn.Name, false), true, folder: folder);
+
+    public Selection Choose(string folder, params string[] names)
+    {
+        var listing = List(folder);
+        var indexes = names.Select(n => Enumerable.Range(0, listing.Count).First(i => listing[i].Name == n));
+        return Selection.From(listing, indexes, out _)!;
+    }
+
+    /// <summary>Every item with its path and content, to see what changed.</summary>
+    public SortedDictionary<string, string> Snapshot()
+    {
+        var all = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (var root in _roots) Walk(root);
+        return all;
+        void Walk(Node node)
+        {
+            all[node.Path] = node.IsFolder ? "<folder>" : Text(node);
+            foreach (var child in node.Children) Walk(child);
+        }
+    }
+
+    public string Text(Node node) => Encoding.UTF8.GetString(node.Data);
+
+    private static FsError Error(FsKind kind) => new(kind, (int)kind);
+
+    private static FsError Take(Node node, Right access, Right share, out IHeld? held)
+    {
+        held = null;
+        // Opens that ask for neither data nor delete are not checked by Windows.
+        if (access != Right.None && node.Open.Any(h => h.Access != Right.None && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
+            return Error(FsKind.InUse);
+        held = new Handle(node, access, share);
+        return default;
+    }
+
+    private static Node Of(IHeld held) => ((Handle)held).Node;
+
+    private static bool Refuses(Node folder, string name) =>
+        folder.Volume.Refused.Contains(name, StringComparer.OrdinalIgnoreCase);
+
+    public FsError HoldFolder(string path, out IHeld? folder)
+    {
+        folder = null;
+        var node = Find(path);
+        if (node is null) return Error(FsKind.NotFound);
+        // Links in and at the end of the path are followed, as the user did.
+        if (node.Tag != 0 && node.Attributes.HasFlag(FileAttributes.Directory) && Target(node) is { } target) node = target;
+        return Take(node, Right.Read, Right.Read | Right.Write, out folder);
+    }
+
+    public readonly Dictionary<Node, Node> Junctions = [];
+    private Node? Target(Node node) => Junctions.GetValueOrDefault(node);
+
+    public void MakeJunction(Node folder, Node target)
+    {
+        folder.Tag = 0xA000_0003;
+        folder.Attributes |= FileAttributes.ReparsePoint;
+        Junctions[folder] = target;
+    }
+
+    public FsError Open(IHeld folder, string name, Use use, out IHeld? item)
+    {
+        item = null;
+        var parent = Of(folder);
+        if (Refuses(parent, name)) return Error(FsKind.AccessDenied);
+        if (Child(parent, name) is not { } node) return Error(FsKind.NotFound);
+        var (access, share) = Rights(use);
+        return Take(node, access, share, out item);
+    }
+
+    private static (Right, Right) Rights(Use use) => use switch
+    {
+        Use.ChangeFile => (Right.Delete, Right.Read),
+        Use.ChangeFolder => (Right.Delete, Right.Read | Right.Write),
+        Use.Read => (Right.Read, Right.Read),
+        Use.ReadShared => (Right.Read, Right.All),
+        Use.Finish => (Right.Write | Right.Delete, Right.Read),
+        _ => (Right.None, Right.All),
+    };
+
+    public FsError CreateFolder(IHeld folder, string name, out IHeld? made)
+    {
+        made = null;
+        var parent = Of(folder);
+        if (Refuses(parent, name)) return Error(FsKind.AccessDenied);
+        if (Child(parent, name) is not null) return Error(FsKind.NameTaken);
+        return Take(AddFolder(parent.Path, name), Right.Delete, Right.Read | Right.Write, out made);
+    }
+
+    public FsError Stamp(IHeld item, out ItemStamp? stamp)
+    {
+        var node = Of(item);
+        var id = node.Volume.GivesIds ? new FileIdentity(node.Volume.Serial, node.Id) : new FileIdentity(node.Volume.Serial, 0);
+        stamp = new ItemStamp(id with { OnServer = node.Volume.OnServer }, node.IsFolder ? 0 : node.Data.Length, node.Modified,
+            node.Changed, node.Attributes, node.Tag, node.Links);
+        return default;
+    }
+
+    public FsError FinalPath(IHeld item, out string path)
+    {
+        path = Of(item).Path;
+        return default;
+    }
+
+    public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor)
+    {
+        anchor = null;
+        var parent = Of(folder);
+        if (Child(parent, name) is not null) return Error(FsKind.NameTaken);
+        var node = AddFile(parent.Path, name, "");
+        node.DeleteOnClose = true;
+        return Take(node, Right.Delete, Right.All, out anchor);
+    }
+
+    /// <summary>Runs in the middle of a copy, as another program would.</summary>
+    public Action? WhileCopying;
+
+    public FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch)
+    {
+        var (from, into) = (Of(sourceFolder), Of(targetFolder));
+        if (Child(from, sourceName) is not { } source) return Error(FsKind.NotFound);
+        if (!Allows(source, Right.Read)) return Error(FsKind.InUse);
+        if (Refuses(into, targetName)) return Error(FsKind.AccessDenied);
+        if (Child(into, targetName) is not null) return Error(FsKind.NameTaken);
+        var copy = AddFile(into.Path, targetName, "");
+        using var writing = new Handle(copy, Right.Write, Right.All);
+        using var reading = new Handle(source, Right.Read, Right.All);
+        Stamp(reading, out var was);
+        Stamp(writing, out var made);
+        // Windows removes what a cancelled or failed copy made. A program that ends leaves it.
+        FsError Gone(FsKind kind)
+        {
+            Remove(copy);
+            return Error(kind);
+        }
+        if (!watch.Started(was!, made!)) return Gone(FsKind.Cancelled);
+        // Windows reports each stream, with handles of the stream, whose size is its own.
+        if (into.Volume.KeepsStreams)
+            foreach (var bytes in source.Streams.Values)
+                if (!watch.Started(was! with { Size = bytes.Length }, made!)) return Gone(FsKind.Cancelled);
+        var data = source.Data;
+        if (data.Length > into.Volume.Free) return Gone(FsKind.DiskFull);
+        copy.Data = data[..(data.Length / 2)];
+        if (!watch.Progress(copy.Data.Length)) return Gone(FsKind.Cancelled);
+        WhileCopying?.Invoke();
+        copy.Data = [.. source.Data];
+        if (into.Volume.KeepsStreams)
+            foreach (var (name, bytes) in source.Streams) copy.Streams[name] = bytes;
+        (copy.Attributes, copy.Modified) = (source.Attributes, source.Modified);
+        return watch.Progress(copy.Data.Length) ? default : Gone(FsKind.Cancelled);
+    }
+
+    public FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams)
+    {
+        streams = [.. Of(item).Streams.Select(s => new NamedStream(s.Key, s.Value.Length))];
+        return default;
+    }
+
+    public FsError KeepsStreams(IHeld folder, out bool keeps)
+    {
+        keeps = Of(folder).Volume.KeepsStreams;
+        return default;
+    }
+
+    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified)
+    {
+        var node = Of(item);
+        node.Attributes = attributes;
+        if (modified != 0) node.Modified = modified;
+        return default;
+    }
+
+    public FsError Flush(IHeld item) => default;
+
+    private static bool Busy(Node node) => node.Children.Any(c => c.Open.Any(h => h.Access != Right.None) || Busy(c));
+
+    public FsError Rename(IHeld item, IHeld? targetFolder, string name)
+    {
+        var node = Of(item);
+        var into = targetFolder is null ? node.Parent! : Of(targetFolder);
+        if (Refuses(into, name)) return Error(FsKind.AccessDenied);
+        if (into.Volume != node.Volume) return Error(FsKind.OtherVolume);
+        for (var at = into; at is not null; at = at.Parent)
+            if (at == node) return Error(FsKind.Other);
+        if (Child(into, name) is { } other && other != node) return Error(FsKind.NameTaken);
+        if (node.IsFolder && Busy(node)) return Error(FsKind.InUse);
+        node.Parent!.Children.Remove(node);
+        (node.Parent, node.Name, node.Changed) = (into, name, Now());
+        into.Children.Add(node);
+        return default;
+    }
+
+    public FsError LookAt(string path, out ItemStamp? stamp)
+    {
+        stamp = null;
+        if (Find(path) is not { } node) return Error(FsKind.NotFound);
+        using var held = new Handle(node, Right.None, Right.All);
+        return Stamp(held, out stamp);
+    }
+
+    public AccessList? ReadAccess(IHeld item) => Of(item).Access;
+
+    public FsError Delete(IHeld item)
+    {
+        var node = Of(item);
+        if (node.IsFolder && node.Tag == 0 && node.Children.Count > 0) return Error(FsKind.NotEmpty);
+        if (node.Attributes.HasFlag(FileAttributes.ReadOnly)) return Error(FsKind.AccessDenied);
+        Remove(node);
+        return default;
+    }
+}
