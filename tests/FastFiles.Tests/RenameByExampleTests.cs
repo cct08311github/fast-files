@@ -144,6 +144,50 @@ public sealed class RenameByExampleTests
         Assert.Equal(RenameCertainty.Certain, Propose("a_1.txt", "A_1.txt", ["a_1.txt"])[0].Certainty);
     }
 
+    [Theory]
+    [InlineData("2026_報告.txt", "2025_計畫.txt")]
+    [InlineData("202601_報告.txt", "202503_計畫.txt")]
+    public void APartOfADateThatIsLeftOutAndDiffersIsUnsure(string to, string expected)
+    {
+        var proposals = Propose("報告_20260105.txt", to, ["計畫_20250301.txt", "計畫_20260105.txt"]);
+        Assert.Equal((expected, RenameCertainty.Unsure), (proposals[0].NewName, proposals[0].Certainty));
+        Assert.Contains("年、月或日", proposals[0].Reason, StringComparison.Ordinal);
+        Assert.Equal(RenameCertainty.Certain, proposals[1].Certainty);
+    }
+
+    [Fact]
+    public void APartOfADateIsAlsoOfferedAsTyped()
+    {
+        var rules = RenameByExample.Rules("報告_20260105.txt", "2026預算_報告.txt");
+        var typed = Assert.Single(rules, r => r.Description.Contains("固定文字「2026預算", StringComparison.Ordinal));
+        Assert.Equal("2026預算_計畫.txt", RenameByExample.Propose(typed, [], ["計畫_20250105.txt"], [])[0].NewName);
+    }
+
+    [Fact]
+    public void AfterTheCutNoFileIsSure()
+    {
+        var proposals = Propose("20260105_20260301_1_1_2_2_3_3.txt", "2026_1_2_3.txt", ["20260105_20250301_1_1_2_2_3_3.txt"]);
+        Assert.Equal(RenameCertainty.Unsure, proposals[0].Certainty);
+        Assert.Contains("更多解讀", proposals[0].Reason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("第0000012課.txt", RenameCertainty.Unsure)]
+    [InlineData("第12課.txt", RenameCertainty.Certain)]
+    public void PaddingDoesNotDropZerosThatTheExampleKept(string file, RenameCertainty certainty)
+    {
+        var proposal = Propose("第7課.txt", "第007課.txt", [file])[0];
+        Assert.Equal(("第012課.txt", certainty), (proposal.NewName, proposal.Certainty));
+    }
+
+    [Fact]
+    public void TypedReadingsAreOfferedAlsoWhenThereAreTooManyOthers()
+    {
+        var rules = RenameByExample.Rules("1_1_2_2_3_3_4_4_9.txt", "1_2_3_4_9.txt");
+        Assert.Equal(8, rules.Count);
+        Assert.Contains(rules, r => r.Description.StartsWith("固定文字「1", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void AChangedEndingMakesEverythingUnsure()
     {

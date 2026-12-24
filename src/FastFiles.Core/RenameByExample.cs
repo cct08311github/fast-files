@@ -14,7 +14,10 @@ public enum RenameCertainty
 }
 
 /// <param name="NewName">Null when the rule gives no name for this file.</param>
-/// <param name="Reason">Why the file is unsure, for the user; empty otherwise.</param>
+/// <param name="Reason">
+/// Why the file is unsure, for the user; empty otherwise. It can contain text of the file's name, so whoever shows it
+/// uses <see cref="SafeNames.Shown"/>.
+/// </param>
 public readonly record struct RenameProposal(string Name, string? NewName, RenameCertainty Certainty, string Reason);
 
 /// <summary>One way to read an example: which pieces of a name are kept, rewritten or added.</summary>
@@ -43,16 +46,13 @@ public sealed class RenameRule
     /// <summary>Digits were typed that look like a part of a date but are no writing of it.</summary>
     internal bool DateDoubt { get; init; }
 
-    /// <summary>Pieces whose digits are typed more than once, so that one of the places may be meant as typed.</summary>
-    internal IReadOnlyList<int> TypedTwice { get; set; } = [];
-
-    /// <summary>For each piece of the example the first piece that is like it.</summary>
-    internal IReadOnlyList<int> FirstAlike { get; set; } = [];
-
-    /// <summary>A number of the example taken as typed: offered for choosing, not held against the likely reading.</summary>
+    /// <summary>A number or a part of a date of the example taken as typed: offered for choosing, not held against the likely reading.</summary>
     internal bool AsTyped { get; init; }
 
-    /// <summary>The rule in words, for choosing between several.</summary>
+    /// <summary>
+    /// The rule in words, for choosing between several. It contains text of the names, so whoever shows it uses
+    /// <see cref="SafeNames.Shown"/>.
+    /// </summary>
     public string Description { get; }
 }
 
@@ -63,6 +63,9 @@ public sealed class RenameRule
 public static class RenameByExample
 {
     private const int MostRules = 8;
+
+    // Of those, at most this many are numbers taken as typed.
+    private const int MostTyped = 3;
 
     internal enum Kind { Text, Number, Date, Separator }
 
@@ -95,16 +98,20 @@ public static class RenameByExample
         var used = new int[source.Count];
         var (cut, doubts) = (false, 0);
         Explain(0);
-        var twice = Enumerable.Range(0, source.Count)
-            .Where(i => source[i].Kind is Kind.Number or Kind.Date && Occurs(body, source[i].Text) > 1).ToArray();
         if (rules.Count > 0)
         {
             var likely = rules[0];
-            for (var i = 0; i < likely.Steps.Count && rules.Count < MostRules; i++)
-                if (AsTypedAt(likely, i, body) is { } typed) rules.Add(typed);
+            var typed = Enumerable.Range(0, likely.Steps.Count).Select(i => AsTypedAt(likely, i, body)).OfType<RenameRule>()
+                .Take(MostTyped).ToList();
+            // They are part of what the user can choose from, so room is made for them.
+            if (rules.Count + typed.Count > MostRules)
+            {
+                rules.RemoveRange(MostRules - typed.Count, rules.Count - (MostRules - typed.Count));
+                cut = true;
+            }
+            rules.AddRange(typed);
         }
-        var alike = source.Select((p, i) => source.FindIndex(q => Alike(p, q))).ToArray();
-        foreach (var rule in rules) (rule.Cut, rule.TypedTwice, rule.FirstAlike) = (cut, twice, alike);
+        foreach (var rule in rules) rule.Cut = cut;
         return rules;
 
         // Goes through the typed name and tries what can stand at each place, the likeliest first.
@@ -158,16 +165,20 @@ public static class RenameByExample
         }
     }
 
-    private static bool Alike(Piece a, Piece b) => a.Kind == b.Kind
-        && (a.Kind == Kind.Number ? a.Text.AsSpan().TrimStart('0').SequenceEqual(b.Text.AsSpan().TrimStart('0')) : a.Text == b.Text);
-
-    // "12月報表" may mean month 12 for every file, though the 12 also stands in the name.
+    // "12月報表" may mean month 12 for every file, though the 12 also stands in the name; "2026預算" the year 2026.
     private static RenameRule? AsTypedAt(RenameRule rule, int at, string body)
     {
         var step = rule.Steps[at];
-        if (step.Does is not (RenameRule.Does.Keep or RenameRule.Does.Pad) || rule.Example[step.Piece] is not { Kind: Kind.Number } piece) return null;
-        var text = step.Does == RenameRule.Does.Keep ? piece.Text : piece.Text.TrimStart('0').PadLeft(int.Parse(step.Text, CultureInfo.InvariantCulture), '0');
-        if (Occurs(body, text) > 1) return null;
+        if (step.Does == RenameRule.Does.Literal) return null;
+        var piece = rule.Example[step.Piece];
+        var text = step.Does switch
+        {
+            RenameRule.Does.Keep when piece.Kind == Kind.Number => piece.Text,
+            RenameRule.Does.Pad => piece.Text.TrimStart('0').PadLeft(int.Parse(step.Text, CultureInfo.InvariantCulture), '0'),
+            RenameRule.Does.Date when Parts(step.Text) != (true, true, true) => Written(piece.Date, step.Text),
+            _ => null,
+        };
+        if (text is null || Occurs(body, text) > 1) return null;
 
         var steps = new List<RenameRule.Step>(rule.Steps);
         steps[at] = new RenameRule.Step(RenameRule.Does.Literal, -1, text);
@@ -179,6 +190,30 @@ public static class RenameByExample
             }
         var source = (List<Piece>)rule.Example;
         return new RenameRule(source, steps, rule.Ending, rule.EndingChanged, Describe(source, steps)) { AsTyped = true, DateDoubt = rule.DateDoubt };
+    }
+
+    // Which of year, month and day a form of a date writes.
+    private static (bool Year, bool Month, bool Day) Parts(string form) =>
+        (form.Contains("{0", StringComparison.Ordinal) || form.Contains("{3", StringComparison.Ordinal),
+            form.Contains("{1", StringComparison.Ordinal), form.Contains("{2", StringComparison.Ordinal));
+
+    // A date that is written only in part loses the rest, and that must be what the example lost.
+    private static bool LosesPartOfADate(RenameRule rule, List<Piece> pieces)
+    {
+        for (var i = 0; i < pieces.Count; i++)
+        {
+            if (pieces[i].Kind != Kind.Date) continue;
+            var (year, month, day, used) = (false, false, false, false);
+            foreach (var step in rule.Steps)
+            {
+                if (step.Does == RenameRule.Does.Literal || step.Piece != i) continue;
+                var written = step.Does == RenameRule.Does.Date ? Parts(step.Text) : (true, true, true);
+                (year, month, day, used) = (year | written.Item1, month | written.Item2, day | written.Item3, true);
+            }
+            var (date, example) = (pieces[i].Date, rule.Example[i].Date);
+            if (used && (!year && date.Year != example.Year || !month && date.Month != example.Month || !day && date.Day != example.Day)) return true;
+        }
+        return false;
     }
 
     private static bool PartOfDate(Piece piece, string digits)
@@ -413,7 +448,8 @@ public static class RenameByExample
         // By what Windows takes as the ending, whatever this class takes as one.
         if (rule.EndingChanged || !string.Equals(Path.GetExtension(name), Path.GetExtension(newName), StringComparison.Ordinal))
             reasons.Add("副檔名會改變");
-        if (rule.Cut && ReadingsDiffer(rule, pieces)) reasons.Add("範例還有更多解讀，沒有全部列出");
+        // What was not listed may write the same typed text from other pieces, so no file is sure.
+        if (rule.Cut) reasons.Add("範例還有更多解讀，沒有全部列出");
         if (rule.DateDoubt) reasons.Add("輸入的數字像是日期的一部分，但看不出寫法");
         // What the example dropped was one thing; a file that has another there would lose something else.
         for (var i = 0; i < pieces.Count; i++)
@@ -422,15 +458,21 @@ public static class RenameByExample
                 reasons.Add($"會去掉和範例不同的內容「{pieces[i].Text}」");
                 break;
             }
+        if (LosesPartOfADate(rule, pieces)) reasons.Add("會去掉日期裡和範例不同的年、月或日");
+        // Zeros in front may belong to a number, so they are dropped only where the example dropped them.
+        for (var i = 0; i < rule.Steps.Count; i++)
+        {
+            var step = rule.Steps[i];
+            if (step.Does != RenameRule.Does.Pad) continue;
+            var width = int.Parse(step.Text, CultureInfo.InvariantCulture);
+            if (Shortens(pieces[step.Piece].Text, width) && !Shortens(rule.Example[step.Piece].Text, width))
+            {
+                reasons.Add("會去掉數字前面的 0");
+                break;
+            }
+        }
         return (newName, string.Join('；', reasons));
     }
 
-    // Where pieces that are alike in the example differ in a file, the readings that are not listed may differ too.
-    private static bool ReadingsDiffer(RenameRule rule, List<Piece> pieces)
-    {
-        if (rule.TypedTwice.Any(i => !Alike(rule.Example[i], pieces[i]))) return true;
-        for (var i = 0; i < pieces.Count; i++)
-            if (pieces[i].Kind != Kind.Separator && !Alike(pieces[rule.FirstAlike[i]], pieces[i])) return true;
-        return false;
-    }
+    private static bool Shortens(string number, int width) => Math.Max(number.TrimStart('0').Length, width) < number.Length;
 }
