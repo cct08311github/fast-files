@@ -65,11 +65,57 @@ public sealed class VolumeFacts : WindowsFacts
         Expect("CopyFile2 of a marked file", keeps ? "succeeds, mark kept" : "succeeds, mark silently lost",
             $"{Status((uint)result)}, mark there: {kept}", result == 0 && kept == keeps);
 
+        foreach (var (way, path) in new[] { ("disk", disk.Root), ("share", share.Unc) })
+        {
+            using var item = Child(Hold(path), "file.txt", Native.FileReadAttributes);
+            var id = Stamp(item).Id;
+            Expect($"file id by the {way}", keeps ? "known" : "not known", $"known {id.IsKnown}, {id.File:X}", id.IsKnown == keeps);
+        }
+
+        // Noted for a decision that is still open, about telling files apart where there is no id. Nothing relies on it.
         var root = Hold(disk.Root);
-        using var item = Child(root, "file.txt", ForChange);
-        var before = Stamp(item).Id;
-        var renamed = WindowsFiles.Rename(item, null, "a much longer name than before.txt", RenameMode.KeepExisting);
-        Note("file id before and after a rename", $"known {before.IsKnown}, {before.File:X} to {Stamp(item).Id.File:X} ({Status(renamed)})");
+        using (var item = Child(root, "file.txt", ForChange))
+        {
+            var before = Stamp(item).Id;
+            var index = Other.FileIndex(item);
+            var renamed = WindowsFiles.Rename(item, null, "a much longer name than before.txt", RenameMode.KeepExisting);
+            Note("file id before and after a rename", $"known {before.IsKnown}, {before.File:X} to {Stamp(item).Id.File:X} ({Status(renamed)})");
+            Note("index of GetFileInformationByHandle before and after a rename", $"{index} to {Other.FileIndex(item)}");
+        }
+        NoteSpellings(disk.Root, "a much longer name than before.txt");
+    }
+
+    /// <summary>Whether two handles to one file, opened by different spellings, have the same final path.</summary>
+    private void NoteSpellings(string folder, string name)
+    {
+        var path = Path.Combine(folder, name);
+        var subst = Keep(new Subst(folder));
+        var shortPath = Other.ShortPath(path);
+        foreach (var (spelling, other) in new[]
+        {
+            ("case", Path.Combine(folder, name.ToUpperInvariant())), ("8.3 name", shortPath),
+            ("subst drive", subst.Drive + @"\" + name),
+        })
+        {
+            if (other.Length == 0 || other == path)
+            {
+                Note($"final paths by {spelling}", "this volume gives no other spelling");
+                continue;
+            }
+            var first = Other.Open(path, Native.FileReadAttributes, Other.All, out var one);
+            var second = Other.Open(other, Native.FileReadAttributes, Other.All, out var two);
+            using (one)
+            using (two)
+            {
+                if (first != 0 || second != 0)
+                {
+                    Note($"final paths by {spelling}", $"error {first} and {second}");
+                    continue;
+                }
+                var (a, b) = (FinalPath(one), FinalPath(two));
+                Note($"final paths by {spelling}", $"equal ignoring case: {a.Equals(b, StringComparison.OrdinalIgnoreCase)}: {a} and {b}");
+            }
+        }
     }
 
     [Fact]
@@ -108,7 +154,10 @@ public sealed class VolumeFacts : WindowsFacts
         var copy = Path.Combine(local, "temp.tmp");
         var whole = File.Exists(copy) && File.ReadAllBytes(copy).AsSpan().SequenceEqual(content);
         Expect("result of the copy", "a failure, or success with the whole file", $"{Status((uint)result)}, whole: {whole}", result != 0 || whole);
-        Note("partial file on the server", result == 0 ? "no" : File.Exists(copy) ? $"yes, {new FileInfo(copy).Length} bytes" : "no");
+        var leftover = result != 0 && File.Exists(copy) ? new FileInfo(copy).Length : -1;
+        Note("partial file on the server", leftover < 0 ? "none" : $"{leftover} bytes, whole: {whole}");
+        // Why the program never takes size as proof: what a broken copy leaves already has the size of the source.
+        Expect("size of what the broken copy left", $"{content.Length}", $"{leftover}", leftover == content.Length);
         var error = WindowsFiles.ReadStamp(target, out _);
         var status = WindowsFiles.Open(target, "temp.tmp", Native.FileReadAttributes, Other.All, out var again);
         again.Dispose();
