@@ -83,7 +83,8 @@ public sealed partial class FileOperations
             temp.Made ??= copy;
             // Told once for each stream, and the handle of a named one gives that stream's size; so the size is compared
             // at the end, and here which file it is and its time.
-            SourceDiffers |= !source.Id.Equals(expected.Id) || source.Modified != expected.Modified;
+            SourceDiffers |= !source.Id.Equals(expected.Id) || source.Modified != expected.Modified
+                || !source.Id.IsKnown && source.Changed != expected.Changed;
             return !SourceDiffers && !run.Stop.IsCancellationRequested;
         }
 
@@ -128,7 +129,7 @@ public sealed partial class FileOperations
             try
             {
                 Fill(run, source, target, item, stamp, temp, listed.Name);
-                Check(source, target, item, stamp, temp, keeps ? streams : []);
+                Check(source, target, item, stamp, temp, listed.Name, keeps ? streams : []);
                 Cancelled(run);
                 Log(record, JournalStep.TempComplete);
                 Commit(record, temp.Held!, null, listed.Name, target.OnServer);
@@ -174,8 +175,10 @@ public sealed partial class FileOperations
         }
     }
 
+    // The numbers must be those that were seen. Where they are not complete, what tells the file apart is its name:
+    // 128 random bits that this copy made and that never take a name that is there.
     private static bool Ours(Temp temp, ItemStamp found) =>
-        !found.IsFolder && !found.IsLink && temp.Made is { } made && (!made.Id.IsKnown || made.Id.IsSameAs(found.Id));
+        !found.IsFolder && !found.IsLink && temp.Made is { } made && made.Id.Equals(found.Id);
 
     /// <summary>Opens the finished copy to set, flush and rename it.</summary>
     private void Open(Folder target, Temp temp)
@@ -212,7 +215,8 @@ public sealed partial class FileOperations
     /// The copy is compared with what the source was, written to the disk, and the source and both folders are read
     /// once more. A size alone never says that a copy is complete; the copy must have said so, and all of this holds.
     /// </summary>
-    private void Check(Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, IReadOnlyList<NamedStream> streams)
+    private void Check(Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name,
+        IReadOnlyList<NamedStream> streams)
     {
         var copied = StreamsOf(temp.Held!, temp.Name, target.OnServer);
         Must(_files.SetBasic(temp.Held!, stamp.Attributes, stamp.Modified), temp.Name, target.OnServer);
@@ -220,7 +224,9 @@ public sealed partial class FileOperations
         var written = Read(temp.Held!, temp.Name, target.OnServer, Reason.TargetChanged);
         // The source first: when it changed, that is why the copy does not fit.
         var now = Read(item, "", source.OnServer);
-        if (!Unchanged(now, stamp) || now.Changed != stamp.Changed) throw new Halt(Outcome.Failed, Reason.SourceChanged);
+        // By the name too: a file that is open elsewhere could have given its name to another, which was then copied.
+        if (!Unchanged(now, stamp) || now.Changed != stamp.Changed || Taken(source, name) is not { } named
+            || !Unchanged(named, stamp)) throw new Halt(Outcome.Failed, Reason.SourceChanged);
         if (!copied.OrderBy(s => s.Name, StringComparer.Ordinal).SequenceEqual(streams.OrderBy(s => s.Name, StringComparer.Ordinal)))
             throw new Halt(Outcome.Failed, Reason.CannotKeepStreams);
         if (written.Size != stamp.Size || Math.Abs(written.Modified - stamp.Modified) > TwoSeconds)

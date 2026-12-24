@@ -146,7 +146,7 @@ public sealed partial class FileOperations
             var failed = _files.FinalPath(held!, out var final);
             if (!failed.Ok) throw Fail(failed, "", stamp.Id.OnServer, Reason.TargetChanged);
             if (!stamp.IsFolder) throw Refuse(Reason.TargetChanged);
-            if (expected is not null && !expected.Id.Equals(stamp.Id)) throw Refuse(Reason.TargetChanged);
+            if (expected is not null && !SameFolder(expected, stamp.Id, final)) throw Refuse(Reason.TargetChanged);
             return new Folder(held!, new FolderRef(final, stamp.Id));
         }
         catch
@@ -156,12 +156,23 @@ public sealed partial class FileOperations
         }
     }
 
+    // Whether it is still the folder that was looked at. Equal numbers that are not complete say nothing alone, and then
+    // the path has to be the same as well; a folder's size and time change with what happens in it.
+    private static bool SameFolder(FolderRef was, FileIdentity now, string path) =>
+        was.Id.Equals(now) && (now.IsKnown || path.Equals(was.FinalPath, StringComparison.OrdinalIgnoreCase));
+
     // A held folder that is empty can still be turned into a junction, so its tag is read again before it is used, and
     // on a server, where a lost session holds nothing, that it is still the same one.
     private void StillThatFolder(Folder folder)
     {
         var stamp = Read(folder.Held, "", folder.OnServer, Reason.TargetChanged);
-        if (!stamp.IsFolder || !stamp.IsOrdinary || !stamp.Id.Equals(folder.Ref.Id)) throw Refuse(Reason.TargetChanged);
+        var path = folder.Ref.FinalPath;
+        if (!stamp.Id.IsKnown)
+        {
+            var asked = _files.FinalPath(folder.Held, out path);
+            if (!asked.Ok) throw Fail(asked, "", folder.OnServer, Reason.TargetChanged);
+        }
+        if (!stamp.IsFolder || !stamp.IsOrdinary || !SameFolder(folder.Ref, stamp.Id, path)) throw Refuse(Reason.TargetChanged);
     }
 
     private ItemStamp Read(IHeld item, string name, bool onServer, Reason gone = Reason.SourceChanged)
@@ -170,15 +181,20 @@ public sealed partial class FileOperations
         return error.Ok ? stamp! : throw Fail(error, name, onServer, gone);
     }
 
-    // A folder's size and time change with what is in it, and the listing of its parent may be behind.
+    // A folder's size and time change with what is in it, and the listing of its parent may be behind. So the time of a
+    // folder is compared only when nothing else tells which folder it is.
     private static bool AsListed(ItemStamp now, SelectedItem listed) =>
         now.IsFolder == ((listed.Attributes & FileAttributes.Directory) != 0)
         && (now.ReparseTag != 0) == ((listed.Attributes & FileAttributes.ReparsePoint) != 0)
-        && (now.IsFolder || now.Size == listed.Size && now.Modified == listed.Modified);
+        && (now.IsFolder
+            ? now.Id.IsKnown || now.Modified == listed.Modified
+            : now.Size == listed.Size && now.Modified == listed.Modified);
 
+    // Without a complete identity the size and both times decide, for folders too.
     private static bool Unchanged(ItemStamp now, ItemStamp before) =>
         now.Id.Equals(before.Id) && now.IsFolder == before.IsFolder && now.ReparseTag == before.ReparseTag
-        && (now.IsFolder || now.Size == before.Size && now.Modified == before.Modified);
+        && (now.IsFolder && now.Id.IsKnown || now.Size == before.Size && now.Modified == before.Modified)
+        && (now.Id.IsKnown || now.Changed == before.Changed);
 
     private static Use ToChange(SelectedItem listed) =>
         (listed.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory
@@ -221,7 +237,8 @@ public sealed partial class FileOperations
     private JournalRecord Record(Guid operation, int number, Folder source, Folder target, string sourceName,
         string targetName, ItemStamp stamp) =>
         new(operation, number, JournalStep.Intended, default, source.Ref, target.Ref, sourceName, targetName, null, stamp,
-            null, null, false, source.Ref.Id.IsSameAs(target.Ref.Id) || source.Ref.Id.Volume == target.Ref.Id.Volume);
+            null, null, false, ReferenceEquals(source, target)
+            || source.Ref.Id.Volume != 0 && source.Ref.Id.Volume == target.Ref.Id.Volume);
 
     /// <summary>Writes the step. When that fails nothing more is done.</summary>
     private bool TryLog(JournalRecord record, JournalStep step)

@@ -5,32 +5,43 @@ namespace FastFiles.Core.Operations;
 
 public enum OperationKind { Copy, Move, Rename, CreateFolder, Delete }
 
-/// <summary>Which file something is, whatever it is called. All zero when the system cannot say.</summary>
+/// <summary>
+/// Which file something is, whatever it is called: the number of its volume and its number there. A zero is a number
+/// that the system did not give.
+/// </summary>
 /// <remarks>
 /// Equality is the two numbers only, however the file was reached, also inside <see cref="ItemStamp"/> and
-/// <see cref="FolderRef"/>. It says that two unknown files are equal, so to decide about files use
-/// <see cref="IsSameAs"/> and <see cref="MayBeSameAs"/>.
+/// <see cref="FolderRef"/>. It says that two unknown files are equal, so equality alone never decides about files: it
+/// takes <see cref="IsSameAs"/>, <see cref="MayBeSameAs"/>, or other evidence while <see cref="IsKnown"/> is false.
 /// </remarks>
 public readonly record struct FileIdentity(ulong Volume, UInt128 File)
 {
     /// <summary>True for a file that is reached over a server, also one of this computer.</summary>
     public bool OnServer { get; init; }
 
-    public bool IsKnown => File != 0 && File != UInt128.MaxValue;
+    private bool FileKnown => File != 0 && File != UInt128.MaxValue;
+
+    /// <summary>Both numbers are there. Only then does the identity alone say which file it is.</summary>
+    public bool IsKnown => FileKnown && Volume != 0;
 
     public bool Equals(FileIdentity other) => Volume == other.Volume && File == other.File;
 
     public override int GetHashCode() => HashCode.Combine(Volume, File);
 
     /// <summary>True only when both are known, because two unknown files are not one file.</summary>
-    public bool IsSameAs(FileIdentity other) => IsKnown && Equals(other);
+    public bool IsSameAs(FileIdentity other) => IsKnown && other.IsKnown && Equals(other);
 
     /// <summary>
-    /// False only when the two are surely different; use this before anything that replaces a file. A server can give
-    /// another volume number for the same disk, so with a server equal file numbers are enough.
+    /// False only when the two are surely different; use this before anything that replaces a file. Different file
+    /// numbers prove it. A different volume proves it only when both numbers are there and no server is involved,
+    /// because a server can give one disk two numbers.
     /// </summary>
-    public bool MayBeSameAs(FileIdentity other) =>
-        !IsKnown || !other.IsKnown || File == other.File && (Volume == other.Volume || OnServer || other.OnServer);
+    public bool MayBeSameAs(FileIdentity other)
+    {
+        if (!FileKnown || !other.FileKnown) return true;
+        if (File != other.File) return false;
+        return Volume == other.Volume || Volume == 0 || other.Volume == 0 || OnServer || other.OnServer;
+    }
 }
 
 /// <summary>What an item was like when it was looked at. Times are UTC, in ticks.</summary>
