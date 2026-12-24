@@ -198,7 +198,7 @@ internal sealed class NameParts
             switch (part.Kind)
             {
                 case Kind.Word:
-                    var written = name.AsSpan(part.Start + part.Value.Length, part.End - part.Start - part.Value.Length);
+                    var written = name.AsSpan(part.NumberStart, part.NumberEnd - part.NumberStart);
                     var word = (StageOf(part.Value), written.IsEmpty ? 1 : Digits(written));
                     if (Stage is null || word.CompareTo(Stage.Value) > 0) Stage = word;
                     break;
@@ -237,7 +237,7 @@ internal sealed class NameParts
         if (Number is null && parts.FindLast(p => p.Kind == Kind.Bare) is { Kind: Kind.Bare } bare)
         {
             Number = [int.Parse(bare.Value)];
-            NumberAt = (bare.NumberStart, bare.End, false);
+            NumberAt = (bare.NumberStart, bare.NumberEnd, false);
         }
 
         if (parts.Count > 0) Differs = (parts[0].Start, Trim(name, parts[0].Start, ending) - parts[0].Start);
@@ -321,7 +321,7 @@ internal sealed class NameParts
                 var start = wordEnd - word.Length;
                 if (start < from || !name.AsSpan(start, word.Length).SequenceEqual(word)) continue;
                 if (char.IsAsciiLetter(word[0]) && start > from && char.IsAsciiLetter(name[start - 1])) continue;
-                parts.Add(new Part(kind, start, end, word));
+                parts.Add(new Part(kind, start, end, word, start + word.Length, end));
                 return true;
             }
 
@@ -348,7 +348,7 @@ internal sealed class NameParts
         // "_8": a small number behind an underscore.
         if (count <= 2 && !media && digits - 1 > from && name[digits - 1] == '_' && !CountsThings(name.AsSpan(from, digits - 1 - from)))
         {
-            parts.Add(new Part(Kind.Bare, digits - 1, end, name[digits..end], digits));
+            parts.Add(new Part(Kind.Bare, digits - 1, end, name[digits..end], digits, end));
             return true;
         }
         // "copy 2"

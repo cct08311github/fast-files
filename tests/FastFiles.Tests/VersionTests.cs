@@ -203,6 +203,15 @@ public sealed class VersionTests
     }
 
     [Theory]
+    [InlineData("轉檔作業(ReRun).sql", "轉檔作業(ReRun2).sql")]
+    [InlineData("轉檔作業【final】.docx", "轉檔作業【final2】.docx")]
+    public void TheCountOfAWordInBracketsIsRead(string older, string newer) =>
+        Assert.True(Assert.Single(Versions.Find(Files((older, 9), (newer, 5))).Stacks).UnclearOrder);
+
+    [Fact]
+    public void TheNextNumberInBracketsKeepsTheBracket() => Assert.Equal("甲乙(初稿_9).docx", Versions.NextVersion("甲乙(初稿_8).docx", []));
+
+    [Theory]
     [InlineData("需求.docx", 5, "需求.docx.bak", 9, true)]
     [InlineData("需求.docx", 9, "需求.docx.bak", 5, false)]
     public void ABackupThatIsAheadOfAllOthersIsUnclear(string name, long time, string backup, long backupTime, bool unclear)
