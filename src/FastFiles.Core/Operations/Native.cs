@@ -35,6 +35,29 @@ internal static unsafe partial class Native
     public const int FileBasicInfo = 0, FileStandardInfo = 1, FileAttributeTagInfo = 9, FileIdInfo = 18;
 
     public const uint FileNamedStreams = 0x0004_0000;
+    public const int FileStreamInfo = 7;
+    public const uint DeleteOnClose = 0x1000, CopyFailIfExists = 0x1;
+
+    /// <summary>COPYFILE2_EXTENDED_PARAMETERS.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CopyParameters
+    {
+        public uint Size, Flags;
+        public int* Cancel;
+        public delegate* unmanaged<byte*, void*, int> Progress;
+        public void* Context;
+    }
+
+    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int CopyFile2(string from, string to, CopyParameters* parameters);
+
+    [LibraryImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetFileInformationByHandle(SafeFileHandle handle, int kind, void* information, uint size);
+
+    [LibraryImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool FlushFileBuffers(SafeFileHandle handle);
     public const uint FileNameOpened = 0x8, VolumeNameDos = 0x0, VolumeNameGuid = 0x1;
 
     [StructLayout(LayoutKind.Sequential)]

@@ -301,6 +301,119 @@ internal static unsafe class WindowsFiles
     /// <summary>A name below a final path, joined without any change to either.</summary>
     public static string Join(string folder, string name) => folder.EndsWith('\\') ? folder + name : folder + '\\' + name;
 
+    /// <summary>The named streams of an open file. Returns a Windows error, 0 for success.</summary>
+    public static int Streams(SafeFileHandle item, out IReadOnlyList<NamedStream> streams)
+    {
+        var found = new List<NamedStream>();
+        streams = found;
+        // Aligned for FILE_STREAM_INFO, whose entries lie on 8-byte boundaries.
+        var buffer = new long[512];
+        while (true)
+        {
+            fixed (long* start = buffer)
+            {
+                if (Native.GetFileInformationByHandleEx(item, Native.FileStreamInfo, start, (uint)buffer.Length * 8))
+                {
+                    // Offset of the next entry and length of the name (4 bytes each), size and allocated size, name.
+                    for (var at = (byte*)start; ; at += *(uint*)at)
+                    {
+                        var name = new string((char*)(at + 24), 0, *(int*)(at + 4) / 2);
+                        if (name != "::$DATA") found.Add(new NamedStream(name, *(long*)(at + 8)));
+                        if (*(uint*)at == 0) return 0;
+                    }
+                }
+            }
+            var error = Marshal.GetLastPInvokeError();
+            // No stream at all, or a volume that has no streams to tell of (handle at its end, not supported).
+            if (error is 38 or 1 or 50 or 87) return 0;
+            if (error is not (234 or 122) || buffer.Length >= 1 << 17) return error;
+            buffer = new long[buffer.Length * 4];
+        }
+    }
+
+    /// <summary>Sets the attributes and, unless it is 0, the time of the last write. Returns a Windows error.</summary>
+    public static int SetBasic(SafeFileHandle item, FileAttributes attributes, long modified)
+    {
+        const FileAttributes settable = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System
+            | FileAttributes.Archive | FileAttributes.NotContentIndexed | FileAttributes.Temporary;
+        var wanted = attributes & settable;
+        // Zero would mean "leave the attributes alone", and zero times are left alone.
+        var basic = new Native.BasicInfo
+        {
+            LastWriteTime = modified == 0 ? 0 : modified - FileTimeToTicks,
+            FileAttributes = (uint)(wanted == 0 ? FileAttributes.Normal : wanted),
+        };
+        return Native.SetFileInformationByHandle(item, Native.FileBasicInfo, &basic, (uint)sizeof(Native.BasicInfo))
+            ? 0 : Marshal.GetLastPInvokeError();
+    }
+
+    public static int Flush(SafeFileHandle item) => Native.FlushFileBuffers(item) ? 0 : Marshal.GetLastPInvokeError();
+
+    private sealed class Copying(ICopyWatch watch)
+    {
+        public ICopyWatch Watch { get; } = watch;
+        public Exception? Failed;
+    }
+
+    /// <summary>
+    /// CopyFile2 that never replaces a file. It copies all streams, attributes and the time of the last write, not the
+    /// permissions. Gives the HRESULT; a copy that the watch stops is removed by Windows.
+    /// </summary>
+    public static int Copy(string from, string to, ICopyWatch watch)
+    {
+        var state = new Copying(watch);
+        var held = GCHandle.Alloc(state);
+        try
+        {
+            var parameters = new Native.CopyParameters
+            {
+                Size = (uint)sizeof(Native.CopyParameters),
+                Flags = Native.CopyFailIfExists,
+                Progress = &Report,
+                Context = (void*)GCHandle.ToIntPtr(held),
+            };
+            var result = Native.CopyFile2(from, to, &parameters);
+            if (state.Failed is { } failed) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failed);
+            return result;
+        }
+        finally
+        {
+            held.Free();
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static int Report(byte* message, void* context)
+    {
+        const int goOn = 0, cancel = 1, chunkFinished = 2, streamStarted = 3, streamFinished = 4;
+        var state = (Copying)GCHandle.FromIntPtr((nint)context).Target!;
+        try
+        {
+            // COPYFILE2_MESSAGE: the kind and 4 bytes of padding, then a union that starts at 8. In it the stream number
+            // and 4 bytes, the two handles at 16 and 24, and in the "finished" kinds the bytes of the whole file so far.
+            switch (*(int*)message)
+            {
+                case streamStarted:
+                    using (var source = new SafeFileHandle(*(nint*)(message + 16), false))
+                    using (var copy = new SafeFileHandle(*(nint*)(message + 24), false))
+                        return ReadStamp(source, out var was) == 0 && ReadStamp(copy, out var made) == 0
+                            && state.Watch.Started(was!, made!) ? goOn : cancel;
+                case chunkFinished:
+                    return state.Watch.Progress(*(long*)(message + 72)) ? goOn : cancel;
+                case streamFinished:
+                    return state.Watch.Progress(*(long*)(message + 56)) ? goOn : cancel;
+                default:
+                    return goOn;
+            }
+        }
+        catch (Exception e)
+        {
+            // Nothing may leave a callback; the copy is cancelled and the error goes on from the caller.
+            state.Failed = e;
+            return cancel;
+        }
+    }
+
     /// <summary>
     /// Whether the volume of the open item can store more than one stream per file, which the internet mark needs.
     /// Returns a Windows error, 0 for success.

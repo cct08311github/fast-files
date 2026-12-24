@@ -117,6 +117,51 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         return error.Ok ? got : null;
     }
 
+    public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor) =>
+        Do(nameof(CreateAnchor), () => (files.CreateAnchor(folder, name, out var h), h), out anchor);
+
+    // Every report of a running copy counts as a call too, so that the program can end in the middle of one.
+    private sealed class Watched(Faulty owner, ICopyWatch watch) : ICopyWatch
+    {
+        public bool Started(ItemStamp source, ItemStamp copy) => Ask("Copy started", () => watch.Started(source, copy));
+        public bool Progress(long bytes) => Ask("Copy progress", () => watch.Progress(bytes));
+
+        private bool Ask(string name, Func<bool> ask)
+        {
+            var answer = false;
+            owner.Do(name, () =>
+            {
+                answer = ask();
+                return default;
+            });
+            return answer;
+        }
+    }
+
+    public FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch) =>
+        Do(nameof(Copy), () => files.Copy(sourceFolder, sourceName, targetFolder, targetName, new Watched(this, watch)));
+
+    public FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams)
+    {
+        IReadOnlyList<NamedStream> got = [];
+        var error = Do(nameof(Streams), () => files.Streams(item, out got));
+        streams = got;
+        return error;
+    }
+
+    public FsError KeepsStreams(IHeld folder, out bool keeps)
+    {
+        var got = false;
+        var error = Do(nameof(KeepsStreams), () => files.KeepsStreams(folder, out got));
+        keeps = error.Ok && got;
+        return error;
+    }
+
+    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified) =>
+        Do(nameof(SetBasic), () => files.SetBasic(item, attributes, modified));
+
+    public FsError Flush(IHeld item) => Do(nameof(Flush), () => files.Flush(item));
+
     public void Write(JournalRecord record)
     {
         var error = Do($"Journal {record.Step}", () =>

@@ -16,7 +16,8 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         public readonly string Root = root;
         public readonly ulong Serial = serial;
-        public bool OnServer, GivesIds = true;
+        public bool OnServer, GivesIds = true, KeepsStreams = true;
+        public long Free = long.MaxValue;
         /// <summary>Names that this server refuses with "access denied".</summary>
         public string[] Refused = [];
     }
@@ -30,6 +31,9 @@ internal sealed partial class FakeFiles : IFileSystem
         public FileAttributes Attributes;
         public uint Tag, Links = 1;
         public byte[] Data = [];
+        /// <summary>Named streams, such as ":Zone.Identifier:$DATA".</summary>
+        public readonly Dictionary<string, byte[]> Streams = new(StringComparer.OrdinalIgnoreCase);
+        public bool DeleteOnClose;
         /// <summary>Who may do what. The usual one lets everyone, and passes that on.</summary>
         public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
         public long Modified, Changed;
@@ -49,7 +53,10 @@ internal sealed partial class FakeFiles : IFileSystem
         public Node Node { get; }
         public Right Access { get; }
         public Right Share { get; }
-        public void Dispose() => Node.Open.Remove(this);
+        public void Dispose()
+        {
+            if (Node.Open.Remove(this) && Node.DeleteOnClose) Node.Parent?.Children.Remove(Node);
+        }
     }
 
     public const string Owner = "0101000000000005EE030000", World = "010100000000000100000000";
@@ -186,6 +193,9 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         Use.ChangeFile => (Right.Delete, Right.Read),
         Use.ChangeFolder => (Right.Delete, Right.Read | Right.Write),
+        Use.Read => (Right.Read, Right.Read),
+        Use.ReadShared => (Right.Read, Right.All),
+        Use.Finish => (Right.Write | Right.Delete, Right.Read),
         _ => (Right.None, Right.All),
     };
 
@@ -212,6 +222,76 @@ internal sealed partial class FakeFiles : IFileSystem
         path = Of(item).Path;
         return default;
     }
+
+    public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor)
+    {
+        anchor = null;
+        var parent = Of(folder);
+        if (Child(parent, name) is not null) return Error(FsKind.NameTaken);
+        var node = AddFile(parent.Path, name, "");
+        node.DeleteOnClose = true;
+        return Take(node, Right.Delete, Right.All, out anchor);
+    }
+
+    /// <summary>Runs in the middle of a copy, as another program would.</summary>
+    public Action? WhileCopying;
+
+    public FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch)
+    {
+        var (from, into) = (Of(sourceFolder), Of(targetFolder));
+        if (Child(from, sourceName) is not { } source) return Error(FsKind.NotFound);
+        if (!Allows(source, Right.Read)) return Error(FsKind.InUse);
+        if (Refuses(into, targetName)) return Error(FsKind.AccessDenied);
+        if (Child(into, targetName) is not null) return Error(FsKind.NameTaken);
+        var copy = AddFile(into.Path, targetName, "");
+        using var writing = new Handle(copy, Right.Write, Right.All);
+        using var reading = new Handle(source, Right.Read, Right.All);
+        Stamp(reading, out var was);
+        Stamp(writing, out var made);
+        // Windows removes what a cancelled or failed copy made. A program that ends leaves it.
+        FsError Gone(FsKind kind)
+        {
+            Remove(copy);
+            return Error(kind);
+        }
+        if (!watch.Started(was!, made!)) return Gone(FsKind.Cancelled);
+        // Windows reports each stream, with handles of the stream, whose size is its own.
+        if (into.Volume.KeepsStreams)
+            foreach (var bytes in source.Streams.Values)
+                if (!watch.Started(was! with { Size = bytes.Length }, made!)) return Gone(FsKind.Cancelled);
+        var data = source.Data;
+        if (data.Length > into.Volume.Free) return Gone(FsKind.DiskFull);
+        copy.Data = data[..(data.Length / 2)];
+        if (!watch.Progress(copy.Data.Length)) return Gone(FsKind.Cancelled);
+        WhileCopying?.Invoke();
+        copy.Data = [.. source.Data];
+        if (into.Volume.KeepsStreams)
+            foreach (var (name, bytes) in source.Streams) copy.Streams[name] = bytes;
+        (copy.Attributes, copy.Modified) = (source.Attributes, source.Modified);
+        return watch.Progress(copy.Data.Length) ? default : Gone(FsKind.Cancelled);
+    }
+
+    public FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams)
+    {
+        streams = [.. Of(item).Streams.Select(s => new NamedStream(s.Key, s.Value.Length))];
+        return default;
+    }
+
+    public FsError KeepsStreams(IHeld folder, out bool keeps)
+    {
+        keeps = Of(folder).Volume.KeepsStreams;
+        return default;
+    }
+
+    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified)
+    {
+        var node = Of(item);
+        node.Attributes = attributes;
+        if (modified != 0) node.Modified = modified;
+        return default;
+    }
+
+    public FsError Flush(IHeld item) => default;
 
     private static bool Busy(Node node) => node.Children.Any(c => c.Open.Any(h => h.Access != Right.None) || Busy(c));
 

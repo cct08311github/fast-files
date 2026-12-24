@@ -45,6 +45,8 @@ public sealed partial class FileOperations
         public Answers Answers { get; } = answers;
         public IProgress<OperationProgress>? Progress { get; } = progress;
         public CancellationToken Stop { get; } = stop;
+        /// <summary>What is copied completely so far.</summary>
+        public long Bytes, Files;
         /// <summary>Why nothing more is started: the server is gone, or the journal cannot be written.</summary>
         public Reason Broken;
     }
@@ -61,6 +63,7 @@ public sealed partial class FileOperations
             {
                 case OperationKind.Rename: PlanRename(request, items, ref source); break;
                 case OperationKind.CreateFolder: PlanCreate(request, items, ref target); break;
+                case OperationKind.Copy: PlanCopy(request, items, warnings, ref source, ref target, stop); break;
                 case OperationKind.Move: PlanMove(request, items, warnings, ref source, ref target, stop); break;
                 default: throw Refuse(Reason.NotSupported);
             }
@@ -97,16 +100,16 @@ public sealed partial class FileOperations
                         OperationKind.Rename => Rename(run, item),
                         OperationKind.CreateFolder => Create(run, item),
                         OperationKind.Move => Move(run, item),
+                        OperationKind.Copy => Copy(run, item),
                         _ => throw Refuse(Reason.NotSupported),
                     };
                 }
                 catch (Halt halt)
                 {
                     result = new(item.Number, halt.Outcome, halt.Reason, halt.Code, null);
-                    if (halt.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = halt.Reason;
                 }
             }
-            if (result.Reason == Reason.JournalFailed) run.Broken = result.Reason;
+            if (result.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = result.Reason;
             results.Add(result);
         }
         return new OperationResult(plan.Id, results);

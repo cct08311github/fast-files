@@ -36,7 +36,8 @@ public sealed partial class FileOperations
     {
         if (!stamp.IsFolder || stamp.IsLink) return false;
         if (stamp.Id.IsSameAs(target.Ref.Id)) return true;
-        if (!_files.FinalPath(item, out var own).Ok) throw Refuse(Reason.IntoItself);
+        var asked = _files.FinalPath(item, out var own);
+        if (!asked.Ok) throw Fail(asked, "", target.OnServer);
         var path = target.Ref.FinalPath;
         if (path.Equals(own, StringComparison.OrdinalIgnoreCase) || Below(path, own)) return true;
         for (var at = path.TrimEnd('\\').LastIndexOf('\\'); at > 4; at = path.LastIndexOf('\\', at - 1))

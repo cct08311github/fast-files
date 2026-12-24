@@ -151,7 +151,11 @@ public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts,
 
 public enum Outcome { Unknown = 0, Done, Skipped, Refused, Failed, Cancelled, CopiedSourceKept }
 
-public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo);
+public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo)
+{
+    /// <summary>The name of a temporary file in the target folder that could not be removed, or null.</summary>
+    public string? TempLeft { get; init; }
+}
 
 public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items);
 

@@ -22,6 +22,26 @@ internal enum Use
     ChangeFile,
     /// <summary>The same for a folder, into which others may still write.</summary>
     ChangeFolder,
+    /// <summary>To copy a file that nobody is writing: nobody can start to, or rename or delete it.</summary>
+    Read,
+    /// <summary>To copy a file that another program has open for writing. It can change, which is checked afterwards.</summary>
+    ReadShared,
+    /// <summary>To change attributes, which also a read-only file allows.</summary>
+    Attributes,
+    /// <summary>To finish a new copy: write through, set, flush, rename or delete, with nobody else writing.</summary>
+    Finish,
+}
+
+/// <summary>A named stream of a file, such as the internet mark, without the content of the file itself.</summary>
+internal readonly record struct NamedStream(string Name, long Size);
+
+/// <summary>Told what a running copy does. False stops the copy, and what it made is removed.</summary>
+internal interface ICopyWatch
+{
+    /// <summary>Both files are open and nothing is copied yet: what the source is, and which file the new one is.</summary>
+    bool Started(ItemStamp source, ItemStamp copy);
+
+    bool Progress(long bytes);
 }
 
 /// <summary>An open item. It stays that item, whatever happens to its name.</summary>
@@ -57,4 +77,23 @@ internal interface IFileSystem
 
     /// <summary>Who may do what with the held item. Null when it cannot be read or not all of it is understood.</summary>
     AccessList? ReadAccess(IHeld item);
+
+    /// <summary>
+    /// Makes an empty file that goes away when it is closed, also when the program ends. While it is there the folder
+    /// is not empty, so nobody can turn it into a junction.
+    /// </summary>
+    FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor);
+
+    /// <summary>Copies a file of a held folder to a new name in another. Never takes a name that is there.</summary>
+    FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch);
+
+    FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams);
+
+    FsError KeepsStreams(IHeld folder, out bool keeps);
+
+    /// <summary>Sets the attributes and, unless it is 0, the time of the last change of the content.</summary>
+    FsError SetBasic(IHeld item, FileAttributes attributes, long modified);
+
+    /// <summary>Returns when the content is on the disk.</summary>
+    FsError Flush(IHeld item);
 }
