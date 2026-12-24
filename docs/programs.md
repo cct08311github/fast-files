@@ -27,7 +27,7 @@ Takes: `reveal`, `collect`, `find`, `workspace`, `search`, `open_item`. Sends: `
 | `collect` | Adds to the basket, asks nothing, and does not look the entries up until the user uses them |
 | `find` | Opens the search window with the words filled in; the user starts it |
 | `workspace` | Switches to the tabs of that name. Without such a name, and without usable folders or files in the request, nothing changes, no window opens and the caller is told by the answer (code 8 is proposed; SPEC.md decides). Never ends a running operation |
-| `search`, `open_item` | See FastHub below |
+| `search`, `open_item` | See the search from another program below |
 | Sending `results` | Cut to fit the size and marked `truncated`, never sent in parts |
 | Sending `status` | As many entries as fit; what was not asked for lack of room counts as `unknown` (S9) |
 
@@ -59,23 +59,22 @@ The layer itself is tested in fast-common. These are repeated against the finish
 | The other program was replaced | A changed file is asked about again. Whoever can write there could change FastFiles too; said in the manual | Test |
 
 ## Unsaved work
-FastEdit does not lock the file it shows. Before FastFiles overwrites, moves, renames or deletes, it asks `status` when FastEdit is open. For `dirty` files the question names them and leaves them out unless the user decides otherwise. No answer within 1 s counts as `unknown` and is shown as "無法確認"; it never blocks the operation and is never shown as saved. After a rename or move `moved` lets the tab follow, so that a later save does not bring back the old name.
+The file shown in an editor can have unsaved work. Before FastFiles overwrites, moves, renames or deletes, it asks `status` when FastEdit is open. For `dirty` files the question names them and leaves them out unless the user decides otherwise. No answer within 1 s counts as `unknown` and is shown as "無法確認"; it never blocks the operation and is never shown as saved. After a rename or move `moved` lets the tab follow, so that a later save does not bring back the old name.
 
 ## Names as text
 "用 FastEdit 改檔名" changes many names with column selection and replace. It needs no action of its own:
 1. The names go into a text file, one per line, UTF-8 with BOM and CRLF, in a folder that only the current user can reach, with a random name. Files whose names hold control characters or invalid UTF-16 are left out and listed.
-2. `open` with `temporary: true`. FastEdit always asks before it closes such a file with unsaved changes. It saves by replacing the file, so FastFiles watches the **path** and holds no handle on the old one.
+2. `open` with `temporary: true`. FastEdit always asks before it closes such a file with unsaved changes. An editor may save by replacing the file, so FastFiles watches the **path** and holds no handle on the old one.
 3. FastFiles shows "等待 FastEdit 存檔" with 讀取 and 取消 and stays usable. A save is only noticed; the list is read when the user presses 讀取 or comes back to FastFiles after a save. Closing without saving changes nothing: the state stays until 取消, a new list or the end of FastFiles.
 4. Reading: an ordinary file, no link, limited size, strict UTF-8, one BOM removed, lines end with CRLF or LF, one empty line at the very end ignored, no Unicode normalisation. The number of lines must be the same, otherwise nothing is renamed. Refused with the line number: forbidden, control and direction characters, and equal names, ignoring case, **also against files of the folder that are not in the list**.
 5. The list of old and new names is shown. After the user confirms, the ordinary batch rename does it, with its checks and undo. Each file is compared again with its identity from the time the list was made.
 6. The text file is removed after the renaming, on 取消, at the end of FastFiles and at the next start after a crash. The manual says that names lie on the disk for that time.
 
-## FastHub
-A resident search program of the same family. Format settled on 2026-12-24, built together with the step for the three programs and not before.
+## Search from another program
+Built together with the step for the other programs and not before. The format is in SPEC.md.
 - `search` looks only at what is in memory: the listings of open tabs and of folders opened in this run that are still held, the favourites and the basket. No index, no reading of a disk or server for it. The listings are unchanging snapshots, so it never waits for the window's thread.
 - `open_item` shows and selects, and opens nothing. An item on a server follows the rule for `reveal`. A number is random, 128 bits, and valid only in this run; an old one is answered with "not found".
-- When FastHub is installed FastFiles leaves Ctrl+Alt+Space to it; without it nothing changes.
-- **It gives out names**, unlike every other action. Any program of the same user can ask. So no full path, only the last folder; the number of kept numbers is limited (the oldest go first), and so is the number of questions in a time; and a setting switches it off. It is on by default **only when FastHub is installed**. The manual says so.
+- **It gives out names**, unlike every other action. Any program of the same user can ask. So no full path, only the last folder; the number of kept numbers is limited (the oldest go first), and so is the number of questions in a time; and a setting switches it off. It is on by default **only when the program that uses it is installed**. The manual says so.
 
 ## Shared data
 `shared/` holds, independent of any programming language, the classes of Traditional and Simplified characters (version, SHA-256, licence, description, test cases) and the rules for version names. FastEdit writes `version-names.json` with the test cases; FastFiles takes it as it is and writes none of its own. Two names are `same`, `possible` or `different`: only `same` forms a stack, `possible` is offered as a suggestion. Every program tests itself against the same files.
@@ -85,7 +84,7 @@ As told by its makers on 2026-12-24, not checked here yet; it is read again when
 - `protocol/csharp/Fast.Protocol.csproj` at commit 6970c99, with an example in `protocol/csharp.peer/Peer.cs`. Its samples and the exchange between both languages pass on Windows. It is **not yet reviewed** by Fable and Gemini and has never run as Native AOT. FastFiles pins one commit (a git submodule is proposed) and tests its own AOT build with it on Windows.
 - Receiving: `PipeServer`. A start with `--request`: `StandardRequest.Read`, then `Reply`, and only then a window. Sending: `PipeClient.Ask`; `StartWith` follows only after `Delivery.NotRunning`, never after anything else, with a limit of 15 s for the start.
 - `moved` also takes folders and answers `{"followed","kept"}`: FastFiles tells the user when tabs were kept, because a later save there would bring back the old name. `status` answers `closed` only when it is sure; everything else is shown as "無法確認".
-- FastRead, the reader for documents: starting it isolated works on GitHub's Windows computer and is unproven on the office PC. Until it is proven there, FastFiles does not connect it and **never runs it inside its own program**.
+- FastRead, the reader for documents: starting it isolated works on GitHub's Windows computer and is unproven on computers with strict security software. Until it is proven there, FastFiles does not connect it and **never runs it inside its own program**.
 
 ## Order
 With FastPdf, after the file operations: 1. the labels of pipes shown on Windows; 2. the layer, `open`, `reveal`, `collect`, `status`, `moved`; 3. names as text, `workspace`; 4. `results`, `replace`; 5. `compare`. That follows the order in which FastEdit offers them.
