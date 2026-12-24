@@ -11,3 +11,5 @@ Windows 用的快速雙窗格檔案管理程式，開發中。
 - `tools/check-windows.ps1`：在 Windows 執行並測速
 
 操作方式見 [使用說明](tools/使用說明.txt)。
+
+本專案採用 [MIT 授權](LICENSE)，第三方元件的授權見 [licenses](licenses)。
