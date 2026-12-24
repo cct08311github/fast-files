@@ -289,16 +289,7 @@ internal sealed class FileList : Control
         return layout;
     }
 
-    /// <summary>
-    /// Marks that turn the direction of text can make a program look like a document ("exe.pdf"). They are shown as a box.
-    /// </summary>
-    private static string SafeName(string text)
-    {
-        foreach (var c in text)
-            if (IsHidden(c)) return string.Concat(text.Select(x => IsHidden(x) ? '\u25A1' : x));
-        return text;
-        static bool IsHidden(char c) => char.IsControl(c) || c is >= '\u202A' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F' or '\u061C';
-    }
+    private static string SafeName(string text) => SafeNames.Shown(text);
 
     private void ForgetTexts()
     {

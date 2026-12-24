@@ -10,6 +10,19 @@ public static class SafeNames
         ".pyw", ".rdp", ".reg", ".scf", ".scr", ".search-ms", ".settingcontent-ms", ".sh", ".url", ".vb", ".vbe", ".vbs", ".vhd", ".vhdx", ".wsf", ".wsh",
     };
 
+    /// <summary>
+    /// A name as it may be drawn. Marks that turn the direction of text can make a program look like a document ("exe.pdf"),
+    /// and marks that start a new line cut off what follows them, the ending too. They are shown as a box.
+    /// </summary>
+    public static string Shown(string name)
+    {
+        foreach (var c in name)
+            if (IsHidden(c)) return string.Concat(name.Select(x => IsHidden(x) ? '\u25A1' : x));
+        return name;
+        static bool IsHidden(char c) =>
+            char.IsControl(c) || c is >= '\u2028' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F' or '\u061C';
+    }
+
     /// <summary>The ending with its dot, as Windows sees it.</summary>
     public static string EndingOf(string name) => Path.GetExtension(name);
 

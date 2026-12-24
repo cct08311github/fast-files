@@ -70,6 +70,20 @@ public sealed class CoreTests : IDisposable
         Assert.Contains("找不到", listing.Problem, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData('\u2028')]
+    [InlineData('\u2029')]
+    [InlineData('\u0085')]
+    [InlineData('\u000B')]
+    [InlineData('\u202E')]
+    public void MarksThatHideAnEndingAreShownAsABox(char mark) =>
+        Assert.Equal("report.pdf\u25A1.exe", SafeNames.Shown($"report.pdf{mark}.exe"));
+
+    [Theory]
+    [InlineData("會議紀錄 𠮷.txt")]
+    [InlineData("專案計畫書（定稿）　V3.docx")]
+    public void OrdinaryNamesAreShownAsTheyAre(string name) => Assert.Same(name, SafeNames.Shown(name));
+
     [Fact]
     public void ReadsPathsLongerThan260()
     {
