@@ -2,7 +2,7 @@
 
 由 [HANDOFF.md](HANDOFF.md) 連到這裡。寫於 2026-12-24，接手後把處理完的項目刪掉。
 
-分支 `claude/project-thread-sxvr5v`，提交 8233a44（草稿 PR 1）。所有進度都在這一個分支。最後兩個提交（469db53 檔名工具、8233a44 新介面）未完成、未複查，不可拿來做下載版。
+分支 `claude/project-thread-sxvr5v`（草稿 PR 1）。所有進度都在這一個分支。兩個提交（469db53 檔名工具、8233a44 新介面）未完成、未複查，不可拿來做下載版。
 
 測試（macOS，合併後）：1,249 項，1,133 過、3 沒過、113 項只能在 Windows 執行而略過。沒過的是 `HiddenNameTests.Names_that_use_such_characters_to_shape_what_is_seen_stay_as_they_are` 的三個案例。
 
