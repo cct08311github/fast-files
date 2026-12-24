@@ -130,8 +130,11 @@ internal static unsafe class WindowsFiles
         }
     }
 
-    /// <summary>Opens an item by its path only to see it: shares everything, and follows links.</summary>
-    public static uint LookAt(string path, uint access, out SafeFileHandle item)
+    /// <summary>
+    /// Opens an item by its path only to see it: shares everything, and follows links unless
+    /// <paramref name="options"/> says to open the link itself.
+    /// </summary>
+    public static uint LookAt(string path, uint access, out SafeFileHandle item, uint options = 0)
     {
         var name = SafeNames.NtPath(path);
         if (name is null)
@@ -140,7 +143,7 @@ internal static unsafe class WindowsFiles
             return NtStatus.ObjectNameInvalid;
         }
         return Create(null, name, access | Native.Synchronize, Native.ShareRead | Native.ShareWrite | Native.ShareDelete,
-            Native.FileOpen, 0, Native.ObjectCaseInsensitive, out item);
+            Native.FileOpen, options, Native.ObjectCaseInsensitive, out item);
     }
 
     /// <summary>The owner and the access list of the open item, which needs READ_CONTROL. Null when not known.</summary>
@@ -197,7 +200,8 @@ internal static unsafe class WindowsFiles
                 || Marshal.GetLastPInvokeError() != 87,
         };
         stamp = new ItemStamp(identity, standard.Directory != 0 ? 0 : standard.EndOfFile, basic.LastWriteTime + FileTimeToTicks,
-            basic.ChangeTime + FileTimeToTicks, (FileAttributes)basic.FileAttributes, tag.ReparseTag, standard.NumberOfLinks);
+            basic.ChangeTime + FileTimeToTicks, (FileAttributes)basic.FileAttributes, tag.ReparseTag, standard.NumberOfLinks)
+        { Created = basic.CreationTime + FileTimeToTicks };
         return 0;
     }
 
@@ -319,13 +323,8 @@ internal static unsafe class WindowsFiles
             {
                 if (Native.GetFileInformationByHandleEx(item, Native.FileStreamInfo, start, (uint)buffer.Length * 8))
                 {
-                    // Offset of the next entry and length of the name (4 bytes each), size and allocated size, name.
-                    for (var at = (byte*)start; ; at += *(uint*)at)
-                    {
-                        var name = new string((char*)(at + 24), 0, *(int*)(at + 4) / 2);
-                        if (name != "::$DATA") found.Add(new NamedStream(name, *(long*)(at + 8)));
-                        if (*(uint*)at == 0) return 0;
-                    }
+                    const int invalidData = 13;
+                    return StreamList.Read(new ReadOnlySpan<byte>(start, buffer.Length * 8), found) ? 0 : invalidData;
                 }
             }
             var error = Marshal.GetLastPInvokeError();

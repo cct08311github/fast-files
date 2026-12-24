@@ -64,7 +64,7 @@ public sealed partial class FileOperations
         ref FolderRef? targetRef, CancellationToken stop)
     {
         var chosen = request.Items?.Items ?? throw Refuse(Reason.NothingSelected);
-        using var source = Hold(request.Items.Folder);
+        using var source = HoldSource(request.Items.Folder);
         using var target = Hold(request.TargetFolder);
         (sourceRef, targetRef) = (source.Ref, target.Ref);
         Movable(source, target);
@@ -94,7 +94,7 @@ public sealed partial class FileOperations
         if (planned.Conflict is not null) return Answered(run, planned);
         var request = run.Plan.Request;
         var listed = Listed(request, planned);
-        using var source = Hold(request.Items!.Folder, run.Plan.SourceFolder);
+        using var source = HoldSource(request.Items!.Folder, run.Plan.SourceFolder);
         using var target = Hold(request.TargetFolder, run.Plan.TargetFolder);
         Movable(source, target);
         var (item, stamp) = Chosen(source, listed, ToChange(listed), planned.Source);
@@ -109,10 +109,13 @@ public sealed partial class FileOperations
                 throw Refuse(Reason.NotConfirmed);
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp);
             Log(run.Now, record, JournalStep.Intended);
+            // The anchor keeps the empty target from becoming a junction between the look at it and the rename.
+            using var anchor = Anchor(target);
             StillThatFolder(target);
             if (!Unchanged(Read(item, listed.Name, source.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
             if (run.Stop.IsCancellationRequested) return new(planned.Number, Outcome.Cancelled, Reason.Cancelled, 0, null);
             Commit(run.Now, record, item, target, true, listed.Name, stamp.Id);
+            MovedThere(target);
             return Done(run.Now, planned.Number, record, OperationKind.Move, item);
         }
     }

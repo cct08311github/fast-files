@@ -24,7 +24,7 @@ public sealed partial class FileOperations
     {
         var listed = OneItem(request);
         var name = NewName(request);
-        using var folder = Hold(request.Items!.Folder);
+        using var folder = HoldSource(request.Items!.Folder);
         source = folder.Ref;
         var (item, stamp) = Chosen(folder, listed, Use.Look);
         using (item)
@@ -39,7 +39,7 @@ public sealed partial class FileOperations
         var request = run.Plan.Request;
         var listed = OneItem(request);
         var name = NewName(request);
-        using var folder = Hold(request.Items!.Folder, run.Plan.SourceFolder);
+        using var folder = HoldSource(request.Items!.Folder, run.Plan.SourceFolder);
         var (item, stamp) = Chosen(folder, listed, ToChange(listed), planned.Source);
         using (item)
         {

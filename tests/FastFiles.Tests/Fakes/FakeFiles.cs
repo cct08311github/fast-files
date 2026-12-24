@@ -38,7 +38,7 @@ internal sealed partial class FakeFiles : IFileSystem
         public bool DeleteOnClose;
         /// <summary>Who may do what. The usual one lets everyone, and passes that on.</summary>
         public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
-        public long Modified, Changed;
+        public long Created, Modified, Changed;
         public readonly List<Node> Children = [];
         public readonly List<Handle> Open = [];
         public bool IsFolder => (Attributes & FileAttributes.Directory) != 0;
@@ -111,9 +111,10 @@ internal sealed partial class FakeFiles : IFileSystem
         var node = new Node
         {
             Name = name, Parent = parent, Volume = parent.Volume, Id = _next++, Data = Encoding.UTF8.GetBytes(content),
-            Attributes = isFolder ? FileAttributes.Directory : FileAttributes.Archive, Modified = Now(), Changed = _time,
+            Attributes = isFolder ? FileAttributes.Directory : FileAttributes.Archive, Modified = Now(), Changed = _time, Created = _time,
         };
         parent.Children.Add(node);
+        (parent.Modified, parent.Changed) = (_time, _time);
         return node;
     }
 
@@ -127,7 +128,7 @@ internal sealed partial class FakeFiles : IFileSystem
 
     /// <summary>A listing as the reader of folders would give it.</summary>
     public Listing List(string folder) => Listing.Create(
-        [.. Find(folder)!.Children.Select(c => new FileEntry(c.Name, c.IsFolder ? 0 : c.Data.Length, c.Modified, c.Attributes))],
+        [.. Find(folder)!.Children.Select(c => new FileEntry(c.Name, c.IsFolder ? 0 : c.Data.Length, c.Modified, c.Attributes) { Created = c.Created })],
         new SortOrder(SortColumn.Name, false), true, folder: folder);
 
     public Selection Choose(string folder, params string[] names)
@@ -225,7 +226,7 @@ internal sealed partial class FakeFiles : IFileSystem
         var node = Of(item);
         var id = node.Volume.GivesIds ? new FileIdentity(node.Volume.Serial, node.Id) : new FileIdentity(node.Volume.Serial, 0);
         stamp = new ItemStamp(id with { OnServer = node.Volume.OnServer }, node.IsFolder ? 0 : node.Data.Length, node.Modified,
-            node.Changed, node.Attributes, node.Tag, node.Links);
+            node.Changed, node.Attributes, node.Tag, node.Links) { Created = node.Created };
         return default;
     }
 

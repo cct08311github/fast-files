@@ -25,7 +25,8 @@ public static class FolderReader
         try
         {
             foreach (var entry in new FileSystemEnumerable<FileEntry>(folder, (ref FileSystemEntry e) =>
-                new FileEntry(e.FileName.ToString(), e.IsDirectory ? 0 : e.Length, e.LastWriteTimeUtc.UtcTicks, e.Attributes), Options))
+                new FileEntry(e.FileName.ToString(), e.IsDirectory ? 0 : e.Length, e.LastWriteTimeUtc.UtcTicks, e.Attributes)
+                { Created = e.CreationTimeUtc.UtcTicks }, Options))
             {
                 stop.ThrowIfCancellationRequested();
                 entries.Add(entry);

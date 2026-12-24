@@ -25,6 +25,9 @@ public sealed partial class FileOperations
     // bit says nothing here. "Normal" only stands for no attribute at all.
     private const FileAttributes SetByRenaming = FileAttributes.Archive | FileAttributes.Normal;
 
+    // Removing a new folder is only right while nothing has happened to it at all.
+    private static bool Untouched(ItemStamp now, ItemStamp left) => now.Created == left.Created && now.Changed == left.Changed;
+
     // For a folder only which one it is: its size and time change with what is in it, and going back loses nothing.
     private static bool AsLeft(ItemStamp now, ItemStamp left) =>
         now.Id.IsSameAs(left.Id) && now.IsFolder == left.IsFolder && now.ReparseTag == left.ReparseTag
@@ -54,7 +57,7 @@ public sealed partial class FileOperations
 
             if (undo.Kind == OperationKind.CreateFolder)
             {
-                if (!folderItself) throw Refuse(Reason.SourceChanged);
+                if (!folderItself || !Untouched(stamp, undo.Result)) throw Refuse(Reason.SourceChanged);
                 Log(at, record, JournalStep.Intended);
                 at.Changing = true;
                 // Windows refuses to delete a folder that has something in it.
@@ -70,9 +73,11 @@ public sealed partial class FileOperations
 
             if (back is not null || !OnlyCase(undo.TargetName, undo.SourceName)) MustBeFree(back ?? now, undo.SourceName, stamp);
             Log(at, record, JournalStep.Intended);
+            using var anchor = back is null ? null : Anchor(back);
             if (back is not null) StillThatFolder(back);
             if (!AsLeft(Read(item!, undo.TargetName, now.OnServer), undo.Result)) throw Refuse(Reason.SourceChanged);
             Commit(at, record, item!, back ?? now, back is not null, undo.SourceName, stamp.Id);
+            if (back is not null) MovedThere(back);
             // Taking back is not itself offered to be taken back.
             return Done(at, 0, record, undo.Kind, item!) with { Undo = null };
         }

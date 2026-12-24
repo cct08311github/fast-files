@@ -73,6 +73,31 @@ public sealed class MoveOperationTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheTargetIsHeldByAnAnchorWhileSomethingMovesIntoIt(bool back)
+    {
+        var disk = Disk();
+        var faulty = new Faulty(disk, new MemoryJournal());
+        var operations = new FileOperations(faulty, faulty);
+        var target = disk.Find(back ? From : To)!;
+        var held = new List<bool>();
+        faulty.Meanwhile = call =>
+        {
+            if (faulty.Names[call - 1] == "Rename")
+                held.Add(target.Children.Any(c => c.Name.EndsWith(".hold", StringComparison.Ordinal)));
+        };
+        var item = Do(operations, Moving(disk, To, "a.txt")).Items[0];
+        if (back)
+        {
+            held.Clear();
+            operations.Undo(item.Undo!, default);
+        }
+        Assert.True(Assert.Single(held));
+        Assert.DoesNotContain(target.Children, c => c.Name.EndsWith(".hold", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(OperationKind.Move)]
     [InlineData(OperationKind.Rename)]
     public void EveryWayOutAfterIntendedEndsOnTheJournal(OperationKind kind)

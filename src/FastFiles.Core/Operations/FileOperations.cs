@@ -173,18 +173,21 @@ public sealed partial class FileOperations
     private static Halt Fail(FsError error, string name, bool onServer, Reason gone = Reason.SourceChanged) =>
         new(error.Kind == FsKind.InUse ? Outcome.Refused : Outcome.Failed, Why(error, name, onServer, gone), error.Code);
 
-    private Folder Hold(string? path, FolderRef? expected = null)
+    // A missing or different folder of the items is a changed source, not a changed target.
+    private Folder HoldSource(string? path, FolderRef? expected = null) => Hold(path, expected, Reason.SourceChanged);
+
+    private Folder Hold(string? path, FolderRef? expected = null, Reason gone = Reason.TargetChanged)
     {
         if (path is null || !SafeNames.IsExactFolder(path)) throw Refuse(Reason.InvalidPath);
         var error = _files.HoldFolder(path, out var held);
-        if (!error.Ok) throw Fail(error, "", false, Reason.TargetChanged);
+        if (!error.Ok) throw Fail(error, "", false, gone);
         try
         {
             var stamp = Read(held!, "", false);
             var failed = _files.FinalPath(held!, out var final);
-            if (!failed.Ok) throw Fail(failed, "", stamp.Id.OnServer, Reason.TargetChanged);
-            if (!stamp.IsFolder) throw Refuse(Reason.TargetChanged);
-            if (expected is not null && !SameFolder(expected, stamp.Id, final)) throw Refuse(Reason.TargetChanged);
+            if (!failed.Ok) throw Fail(failed, "", stamp.Id.OnServer, gone);
+            if (!stamp.IsFolder) throw Refuse(gone);
+            if (expected is not null && !SameFolder(expected, stamp.Id, final)) throw Refuse(gone);
             return new Folder(held!, new FolderRef(final, stamp.Id));
         }
         catch
@@ -219,13 +222,14 @@ public sealed partial class FileOperations
         return error.Ok ? stamp! : throw Fail(error, name, onServer, gone);
     }
 
-    // A folder's size and time change with what is in it, and the listing of its parent may be behind. So the time of a
-    // folder is compared only when nothing else tells which folder it is.
+    // A folder's size and time change with what is in it, and the listing of its parent may be behind. So the time of
+    // its last change is compared only when nothing else tells which folder it is. When it was made does not change, and
+    // so shows another folder under the name, except one that Windows gave the old time because it came so soon after.
     private static bool AsListed(ItemStamp now, SelectedItem listed) =>
         now.IsFolder == ((listed.Attributes & FileAttributes.Directory) != 0)
         && (now.ReparseTag != 0) == ((listed.Attributes & FileAttributes.ReparsePoint) != 0)
         && (now.IsFolder
-            ? now.Id.IsKnown || now.Modified == listed.Modified
+            ? (listed.Created == 0 || now.Created == listed.Created) && (now.Id.IsKnown || now.Modified == listed.Modified)
             : now.Size == listed.Size && now.Modified == listed.Modified);
 
     // Without a complete identity the size and both times decide, for folders too.

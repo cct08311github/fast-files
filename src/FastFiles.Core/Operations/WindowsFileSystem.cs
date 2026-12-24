@@ -84,7 +84,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         if (WindowsFiles.ReadAccess(Of(item)) is { } list) return list;
         // The handle may not have the right to read it; another one that only reads does no harm.
         if (WindowsFiles.FinalPath(Of(item), out var path) != 0) return null;
-        var status = WindowsFiles.LookAt(path, Native.ReadControl, out var again);
+        var status = WindowsFiles.LookAt(path, Native.ReadControl, out var again, Native.OpenReparsePoint);
         using (again) return NtStatus.Ok(status) ? WindowsFiles.ReadAccess(again) : null;
     }
 

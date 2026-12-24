@@ -72,6 +72,63 @@ public sealed class CopyOperationTests
     }
 
     [Fact]
+    public void AFileThatWentOnlineOnlyAfterTheListingIsNotRead()
+    {
+        var disk = Disk();
+        var request = Copying(disk, "a.txt");
+        disk.Find(From + @"\a.txt")!.Attributes |= FileAttributes.Offline;
+        var operations = Over(disk);
+        var plan = operations.Prepare(request, default);
+        Assert.Equal(Reason.OnlineOnly, plan.Items[0].Refused);
+        Assert.Equal(Outcome.Refused, operations.Execute(plan, Nothing, null, default).Items[0].Outcome);
+        Assert.Equal(["other.txt"], In(disk, To));
+    }
+
+    [Fact]
+    public void AVolumeThatCannotSayWhetherItKeepsStreamsIsNotTakenToHaveLostThem()
+    {
+        var first = Disk();
+        var counting = new Faulty(first, new MemoryJournal());
+        var operations = new FileOperations(counting, counting);
+        var plan = operations.Prepare(Copying(first, "a.txt"), default);
+        var before = counting.Calls;
+        operations.Execute(plan, Nothing, null, default);
+        var asked = counting.Names.FindIndex(before, n => n == "KeepsStreams") + 1;
+        var disk = Disk();
+        var faulty = new Faulty(disk, new MemoryJournal(), asked, Fault.Refused);
+        var confirmed = Nothing with { Confirmed = Confirmed.LosesStreams };
+        var item = Do(new FileOperations(faulty, faulty), Copying(disk, "a.txt"), confirmed).Items[0];
+        Assert.Equal((Outcome.Done, Reason.None), (item.Outcome, item.Reason));
+    }
+
+    private static byte[] Entry(int next, string name, long size)
+    {
+        var bytes = new byte[24 + name.Length * 2];
+        BitConverter.GetBytes(next).CopyTo(bytes, 0);
+        BitConverter.GetBytes(name.Length * 2).CopyTo(bytes, 4);
+        BitConverter.GetBytes(size).CopyTo(bytes, 8);
+        Encoding.Unicode.GetBytes(name).CopyTo(bytes, 24);
+        return bytes;
+    }
+
+    [Fact]
+    public void AListOfStreamsIsReadOnlyInsideItsBuffer()
+    {
+        List<NamedStream> found = [];
+        byte[] first = [.. Entry(40, "::$DATA", 7), .. new byte[2]], second = Entry(0, Mark, 3);
+        Assert.True(StreamList.Read((byte[])[.. first, .. second], found));
+        Assert.Equal(new NamedStream(Mark, 3), Assert.Single(found));
+        foreach (var bad in new byte[][]
+        {
+            new byte[10],                                   // Shorter than one entry.
+            [.. Entry(0, Mark, 3).Take(30)],                // A name longer than what is there.
+            [.. Entry(4000, "::$DATA", 1), .. second],      // The next entry outside.
+            [.. Entry(8, "::$DATA", 1), .. second],         // The next entry inside this one.
+        })
+            Assert.False(StreamList.Read(bad, []));
+    }
+
+    [Fact]
     public void LosingTheMarkNeedsAConfirmation()
     {
         var disk = Disk();

@@ -48,6 +48,9 @@ public readonly record struct FileIdentity(ulong Volume, UInt128 File)
 public sealed record ItemStamp(FileIdentity Id, long Size, long Modified, long Changed,
     FileAttributes Attributes, uint ReparseTag, uint Links)
 {
+    /// <summary>When it was made, or 0 when not known. A folder's other times change with what is in it.</summary>
+    public long Created { get; init; }
+
     public bool IsFolder => (Attributes & FileAttributes.Directory) != 0;
 
     /// <summary>A junction, symbolic link or mount point. Cloud and deduplicated files are not links.</summary>
@@ -87,7 +90,11 @@ public enum Reason
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
-public sealed record SelectedItem(string Name, long Size, long Modified, FileAttributes Attributes, bool HasCaseTwin);
+public sealed record SelectedItem(string Name, long Size, long Modified, FileAttributes Attributes, bool HasCaseTwin)
+{
+    /// <summary>When it was made, or 0 when the listing did not say.</summary>
+    public long Created { get; init; }
+}
 
 /// <summary>
 /// The only way to name existing items: from a listing that is complete and current. Content of an earlier visit
@@ -127,7 +134,7 @@ public sealed class Selection
                 why = Reason.InvalidName;
                 return null;
             }
-            items[i] = new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1);
+            items[i] = new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1) { Created = entry.Created };
         }
         return new Selection(folder!, items);
     }

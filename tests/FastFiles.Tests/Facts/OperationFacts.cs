@@ -93,8 +93,38 @@ public sealed partial class OperationFacts : WindowsFacts
         var file = Box.File(Path.Combine(local, "新資料夾"), "late.txt");
         ExpectItem("undo of a folder that got a file", Outcome.Failed, Reason.TargetChanged, Operations.Undo(made.Undo!, default));
         File.Delete(file);
-        ExpectUndo("new folder", made);
+        ExpectItem("undo of a folder that something happened to", Outcome.Refused, Reason.SourceChanged,
+            Operations.Undo(made.Undo!, default));
+        Directory.Delete(Path.Combine(local, "新資料夾"));
+        ExpectUndo("new folder", ExpectItem("another new folder", Outcome.Done, Reason.None, Do(request)));
         ExpectNames("after the undo", local);
+    }
+
+    [Fact]
+    public void F46_TheAccessListOfALinkIsItsOwn()
+    {
+        var local = Box.Folder("links");
+        var target = Box.Folder("pointed at");
+        Other.Junction(Path.Combine(local, "link"), target);
+        // Everyone may only read the folder that the link points at; the link keeps what it was made with.
+        Run.PowerShell("icacls $env:FF_PATH /inheritance:r /grant '*S-1-1-0:(OI)(CI)(RX)' /grant '*S-1-5-32-544:(OI)(CI)(F)' | Out-Null",
+            ("FF_PATH", target));
+        var files = new WindowsFileSystem();
+        Assert.True(files.HoldFolder(local, out var folder).Ok);
+        using (folder)
+        {
+            Assert.True(files.Open(folder!, "link", Use.Look, out var link).Ok);
+            using (link)
+            {
+                Assert.True(files.Open(folder!, "link", Use.ChangeFile, out var own).Ok);
+                using (own)
+                {
+                    var (seen, expected) = (files.ReadAccess(link!), files.ReadAccess(own!));
+                    var text = (AccessList? list) => list is null ? "none" : string.Join(" ", list.Aces);
+                    Expect("list read through a handle without the right to read it", text(expected), text(seen), text(seen) == text(expected));
+                }
+            }
+        }
     }
 
     [Theory]

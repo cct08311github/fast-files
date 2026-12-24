@@ -152,11 +152,58 @@ public sealed class RenameOperationTests
         var disk = Disk();
         var operations = Over(disk);
         var undo = Assert.Single(Do(operations, Creating("新資料夾")).Items).Undo!;
+        var folder = disk.Find(Work + @"\新資料夾")!;
+        var (changed, modified) = (folder.Changed, folder.Modified);
         var file = disk.AddFile(Work + @"\新資料夾", "late.txt");
+        // Should its times not tell, Windows still refuses a folder with something in it.
+        (folder.Changed, folder.Modified) = (changed, modified);
         Assert.Equal(Reason.TargetChanged, ReasonOf(operations.Undo(undo, default)));
         FakeFiles.Remove(file);
         Assert.Equal(Outcome.Done, operations.Undo(undo, default).Items[0].Outcome);
         Assert.Null(disk.Find(Work + @"\新資料夾"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ANewFolderThatSomethingHappenedToIsKept(bool madeAnew)
+    {
+        var disk = Disk();
+        var operations = Over(disk);
+        var undo = Assert.Single(Do(operations, Creating("new")).Items).Undo!;
+        var folder = disk.Find(Work + @"\new")!;
+        if (madeAnew) folder.Created++;
+        else
+        {
+            var file = disk.AddFile(Work + @"\new", "late.txt");
+            FakeFiles.Remove(file);
+        }
+        Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(undo, default)));
+        Assert.NotNull(disk.Find(Work + @"\new"));
+    }
+
+    [Fact]
+    public void AnotherFolderUnderTheNameIsSeenByWhenItWasMade()
+    {
+        var disk = Disk();
+        var request = Renaming(disk, "dir", "renamed");
+        FakeFiles.Remove(disk.Find(Work + @"\dir")!);
+        disk.AddFolder(Work, "dir");
+        Assert.Equal(Reason.SourceChanged, ReasonOf(Do(Over(disk), request)));
+    }
+
+    [Theory]
+    [InlineData(OperationKind.Rename)]
+    [InlineData(OperationKind.Move)]
+    [InlineData(OperationKind.Copy)]
+    public void AMissingSourceFolderIsAChangedSource(OperationKind kind)
+    {
+        var disk = Disk();
+        disk.AddFolder(@"C:\", "to");
+        var request = new OperationRequest(kind, disk.Choose(Work + @"\dir", "inside.txt"), @"C:\to",
+            kind == OperationKind.Rename ? "x" : null);
+        FakeFiles.Remove(disk.Find(Work + @"\dir")!);
+        Assert.Equal(Reason.SourceChanged, ReasonOf(Do(Over(disk), request)));
     }
 
     [Theory]
