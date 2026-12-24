@@ -260,16 +260,46 @@ public sealed partial class FileOperations
     }
 
     /// <summary>
-    /// The rename that changes the disk, without replacing. When the connection is lost during it, whether it happened
-    /// is not known and nothing is claimed.
+    /// Whether a change that was answered with this error may have been made all the same. On this computer only a lost
+    /// connection leaves that open. A server can answer anything after it has done its work, so there only a clear
+    /// refusal means that nothing was done.
     /// </summary>
-    private void Commit(JournalRecord record, IHeld item, Folder? into, string name, bool onServer)
+    private static bool MayHaveHappened(FsError error, bool onServer) =>
+        error.Kind == FsKind.ConnectionLost
+        || onServer && error.Kind is not (FsKind.NameTaken or FsKind.InUse or FsKind.AccessDenied or FsKind.NameInvalid
+            or FsKind.OtherVolume or FsKind.NotEmpty or FsKind.DiskFull);
+
+    /// <summary>
+    /// The rename that changes the disk, without replacing: within the folder, or into it when <paramref name="move"/>.
+    /// When it may have happened although an error came back, the name is looked at once, and only the file itself
+    /// under it makes it done. Else nothing is claimed.
+    /// </summary>
+    private void Commit(JournalRecord record, IHeld item, Folder into, bool move, string name, FileIdentity ours)
     {
-        var error = _files.Rename(item, into?.Held, name);
+        var error = _files.Rename(item, move ? into.Held : null, name);
         if (error.Ok) return;
-        if (error.Kind == FsKind.ConnectionLost) throw new Halt(Outcome.Unknown, Reason.ConnectionLost, error.Code);
+        var unknown = MayHaveHappened(error, into.OnServer);
+        // A request that was sent again can find the name taken by what it did itself the first time.
+        if (unknown || error.Kind == FsKind.NameTaken && into.OnServer)
+        {
+            // Under a name that differs only in case the file is found whether it was renamed or not.
+            var telling = move || !OnlyCase(record.TempName ?? record.SourceName, record.TargetName);
+            if (telling && LookedAt(into, name) is { } there && there.Id.IsSameAs(ours))
+            {
+                // Another name of the same file would look like this too, so then it stays open.
+                if (there.Links <= 1) return;
+                unknown = true;
+            }
+        }
+        if (unknown) throw new Halt(Outcome.Unknown, Why(error, name, into.OnServer), error.Code);
         TryLog(record, JournalStep.Failed);
-        throw Fail(error, name, onServer);
+        throw Fail(error, name, into.OnServer);
+    }
+
+    private ItemStamp? LookedAt(Folder folder, string name)
+    {
+        try { return Taken(folder, name); }
+        catch (Halt) { return null; }
     }
 
     /// <summary>After the change: it is done whatever the journal says, and can be undone when the file has a number.</summary>

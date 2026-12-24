@@ -12,6 +12,12 @@ internal enum Fault
     Refused, InUse, DiskFull, Lost,
     /// <summary>The call is done, and the answer is lost with the connection.</summary>
     LostAfter,
+    /// <summary>From this call on the connection is gone: nothing is done any more, nothing can be asked.</summary>
+    LostFrom,
+    /// <summary>On a server: the call is done, and the answer is an error that says nothing about it.</summary>
+    OtherAfter,
+    /// <summary>On a server: the call is done, sent again, and then finds the name taken.</summary>
+    TakenAfter,
 }
 
 /// <summary>Counts every call to the files and the journal, and breaks one of them.</summary>
@@ -31,12 +37,15 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         Names.Add(name);
         Calls++; // Not inside the call below: without a listener that argument is not even counted.
         Meanwhile?.Invoke(Calls);
+        if (fault == Fault.LostFrom && at > 0 && Calls >= at) return new(FsKind.ConnectionLost, 59);
         if (Calls != at) return call();
         switch (fault)
         {
             case Fault.CrashBefore: _crashed = true; throw new Crash();
             case Fault.CrashAfter: call(); _crashed = true; throw new Crash();
             case Fault.LostAfter: call(); return new(FsKind.ConnectionLost, 59);
+            case Fault.OtherAfter: call(); return new(FsKind.Other, 1167);
+            case Fault.TakenAfter: call(); return new(FsKind.NameTaken, 183);
             case Fault.Refused: return new(FsKind.AccessDenied, 5);
             case Fault.InUse: return new(FsKind.InUse, 32);
             case Fault.DiskFull: return new(FsKind.DiskFull, 112);

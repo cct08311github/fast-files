@@ -109,7 +109,7 @@ public sealed partial class FileOperations
             StillThatFolder(target);
             if (!Unchanged(Read(item, listed.Name, source.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
             if (run.Stop.IsCancellationRequested) return new(planned.Number, Outcome.Cancelled, Reason.Cancelled, 0, null);
-            Commit(record, item, target, listed.Name, target.OnServer);
+            Commit(record, item, target, true, listed.Name, stamp.Id);
             return Done(planned.Number, record, OperationKind.Move, item);
         }
     }

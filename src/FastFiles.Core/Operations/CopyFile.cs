@@ -204,7 +204,7 @@ public sealed partial class FileOperations
                 Check(source, target, item, stamp, temp, listed.Name, keeps ? streams : []);
                 Cancelled(run);
                 Log(record, JournalStep.TempComplete);
-                Commit(record, temp.Held!, null, listed.Name, target.OnServer);
+                Commit(record, temp.Held!, target, false, listed.Name, temp.Made!.Id);
                 run.Bytes += stamp.Size;
                 run.Files++;
                 run.Progress?.Report(new OperationProgress(run.Bytes, run.Files, planned.Number));
@@ -246,8 +246,9 @@ public sealed partial class FileOperations
             var watch = new Watch(_files, target.Held, stamp, temp, run);
             temp.MayExist = true;
             var error = _files.Copy(source.Held, name, target.Held, temp.Name, watch);
-            // A name that was taken is not ours, whatever it is.
-            if (error.Kind == FsKind.NameTaken) temp.MayExist = false;
+            // A name that was taken is not ours, whatever it is. A server can find its own file there when it sends the
+            // request again, so there it is looked at; only the file that was seen being made is removed.
+            if (error.Kind == FsKind.NameTaken && !target.OnServer) temp.MayExist = false;
             if (temp.Elsewhere is not null) throw Refuse(Reason.TargetChanged);
             if (!watch.Unplaced.Ok) throw Fail(watch.Unplaced, name, target.OnServer, Reason.TargetChanged);
             if (watch.SourceDiffers) throw new Halt(Outcome.Failed, Reason.SourceChanged);

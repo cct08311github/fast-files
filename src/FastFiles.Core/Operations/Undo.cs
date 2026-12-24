@@ -57,7 +57,8 @@ public sealed partial class FileOperations
                 var refused = _files.Delete(item!);
                 if (!refused.Ok)
                 {
-                    if (refused.Kind == FsKind.ConnectionLost) throw new Halt(Outcome.Unknown, Reason.ConnectionLost, refused.Code);
+                    if (MayHaveHappened(refused, now.OnServer))
+                        throw new Halt(Outcome.Unknown, Why(refused, undo.TargetName, now.OnServer), refused.Code);
                     TryLog(record, JournalStep.Failed);
                     throw Fail(refused, undo.TargetName, now.OnServer);
                 }
@@ -68,7 +69,7 @@ public sealed partial class FileOperations
             Log(record, JournalStep.Intended);
             if (back is not null) StillThatFolder(back);
             if (!AsLeft(Read(item!, undo.TargetName, now.OnServer), undo.Result)) throw Refuse(Reason.SourceChanged);
-            Commit(record, item!, back, undo.SourceName, (back ?? now).OnServer);
+            Commit(record, item!, back ?? now, back is not null, undo.SourceName, stamp.Id);
             // Taking back is not itself offered to be taken back.
             return Done(0, record, undo.Kind, item!) with { Undo = null };
         }

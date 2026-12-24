@@ -82,6 +82,11 @@ internal sealed partial class FakeFiles : IFileSystem
         return node;
     }
 
+    public void MakeServer()
+    {
+        foreach (var root in _roots) root.Volume.OnServer = true;
+    }
+
     public long Now() => _time += 10_000_000;
 
     public int OpenHandles => _roots.Sum(Count);

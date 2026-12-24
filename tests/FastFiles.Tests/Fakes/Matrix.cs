@@ -3,7 +3,10 @@ using Xunit;
 
 namespace FastFiles.Tests.Fakes;
 
-/// <summary>Runs one operation once for every call it makes and every way that call can go wrong.</summary>
+/// <summary>
+/// Runs one operation once for every call it makes and every way that call can go wrong, on a disk of this computer
+/// and on the same as a server.
+/// </summary>
 internal static class Matrix
 {
     /// <summary>What one run left: the disk, the result (null when the program ended) and the journal.</summary>
@@ -12,11 +15,23 @@ internal static class Matrix
     public static void Every(string what, Func<FakeFiles> make, Func<FakeFiles, FileOperations, OperationResult> operate,
         Action<Run> check)
     {
+        Once(what, make, operate, check, [.. Enum.GetValues<Fault>().Where(f => f is not (Fault.OtherAfter or Fault.TakenAfter))]);
+        Once(what + " on a server", () =>
+        {
+            var made = make();
+            made.MakeServer();
+            return made;
+        }, operate, check, Enum.GetValues<Fault>());
+    }
+
+    private static void Once(string what, Func<FakeFiles> make, Func<FakeFiles, FileOperations, OperationResult> operate,
+        Action<Run> check, Fault[] faults)
+    {
         var disk = make();
         var counting = new Faulty(disk, new MemoryJournal());
         operate(disk, new FileOperations(counting, counting));
         var lines = new List<string>();
-        foreach (var fault in Enum.GetValues<Fault>())
+        foreach (var fault in faults)
             for (var at = 1; at <= counting.Calls; at++)
             {
                 disk = make();

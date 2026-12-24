@@ -207,6 +207,30 @@ public sealed class RenameOperationTests
         Assert.Null(item.Undo);
     }
 
+    [Theory]
+    [InlineData(false, "b.txt", Outcome.Done)]
+    [InlineData(true, "b.txt", Outcome.Done)]
+    [InlineData(false, "A.TXT", Outcome.Unknown)] // Under either spelling the file is found.
+    public void AServerThatAnswersWronglyAfterARenameIsNotBelieved(bool taken, string to, Outcome outcome)
+    {
+        var counting = Server(out var first);
+        Do(new FileOperations(counting, counting), Renaming(first, "a.txt", to));
+        var rename = counting.Names.IndexOf("Rename") + 1;
+        var disk = Disk();
+        disk.MakeServer();
+        var faulty = new Faulty(disk, new MemoryJournal(), rename, taken ? Fault.TakenAfter : Fault.OtherAfter);
+        var item = Assert.Single(Do(new FileOperations(faulty, faulty), Renaming(disk, "a.txt", to)).Items);
+        Assert.Equal(outcome, item.Outcome);
+        Assert.NotNull(disk.Find(Work + @"\" + to));
+
+        static Faulty Server(out FakeFiles files)
+        {
+            files = Disk();
+            files.MakeServer();
+            return new Faulty(files, new MemoryJournal());
+        }
+    }
+
     // The rename itself is the only call that changes anything, so afterwards the file has one name or the other.
     private static void OneNameOrTheOther(Matrix.Run run, SortedDictionary<string, string> before, string from, string to)
     {

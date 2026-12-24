@@ -48,7 +48,7 @@ public sealed partial class FileOperations
             var record = Record(run.Plan.Id, planned.Number, folder, folder, listed.Name, name, stamp);
             Log(record, JournalStep.Intended);
             if (!Unchanged(Read(item, listed.Name, folder.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
-            Commit(record, item, null, name, folder.OnServer);
+            Commit(record, item, folder, false, name, stamp.Id);
             return Done(planned.Number, record, OperationKind.Rename, item);
         }
     }
@@ -72,7 +72,9 @@ public sealed partial class FileOperations
         var error = _files.CreateFolder(parent.Held, name, out var made);
         if (!error.Ok)
         {
-            if (error.Kind == FsKind.ConnectionLost) throw new Halt(Outcome.Unknown, Reason.ConnectionLost, error.Code);
+            // A new folder has no identity to know it by, so a server that finds the name taken may have made it itself.
+            if (MayHaveHappened(error, parent.OnServer) || error.Kind == FsKind.NameTaken && parent.OnServer)
+                throw new Halt(Outcome.Unknown, Why(error, name, parent.OnServer, Reason.TargetChanged), error.Code);
             TryLog(record, JournalStep.Failed);
             throw Fail(error, name, parent.OnServer, Reason.TargetChanged);
         }
@@ -83,10 +85,13 @@ public sealed partial class FileOperations
                 // Now it is not empty and stays what it is; this tells whether the new folder is where it was meant.
                 StillThatFolder(parent);
             }
-            catch (Halt)
+            catch (Halt halt)
             {
-                TryLog(record, _files.Delete(made!).Ok ? JournalStep.Failed : JournalStep.Committed);
-                throw;
+                var removed = _files.Delete(made!).Ok;
+                TryLog(record, removed ? JournalStep.Failed : JournalStep.Committed);
+                if (removed) throw;
+                // The folder is there or may be, so "failed" would not be true.
+                throw new Halt(Outcome.Unknown, halt.Reason, halt.Code);
             }
             return Done(planned.Number, record, OperationKind.CreateFolder, made!);
         }
