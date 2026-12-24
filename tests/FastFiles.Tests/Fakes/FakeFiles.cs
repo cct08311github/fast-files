@@ -30,6 +30,8 @@ internal sealed partial class FakeFiles : IFileSystem
         public FileAttributes Attributes;
         public uint Tag, Links = 1;
         public byte[] Data = [];
+        /// <summary>Who may do what. The usual one lets everyone, and passes that on.</summary>
+        public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
         public long Modified, Changed;
         public readonly List<Node> Children = [];
         public readonly List<Handle> Open = [];
@@ -49,6 +51,10 @@ internal sealed partial class FakeFiles : IFileSystem
         public Right Share { get; }
         public void Dispose() => Node.Open.Remove(this);
     }
+
+    public const string Owner = "0101000000000005EE030000", World = "010100000000000100000000";
+
+    public static AccessList Everyone(byte flags, uint mask = 0x001F_01FF) => new(Owner, [new Ace(false, flags, mask, World)]);
 
     private readonly List<Node> _roots = [];
     private ulong _next = 100;
@@ -224,6 +230,16 @@ internal sealed partial class FakeFiles : IFileSystem
         into.Children.Add(node);
         return default;
     }
+
+    public FsError LookAt(string path, out ItemStamp? stamp)
+    {
+        stamp = null;
+        if (Find(path) is not { } node) return Error(FsKind.NotFound);
+        using var held = new Handle(node, Right.None, Right.All);
+        return Stamp(held, out stamp);
+    }
+
+    public AccessList? ReadAccess(IHeld item) => Of(item).Access;
 
     public FsError Delete(IHeld item)
     {

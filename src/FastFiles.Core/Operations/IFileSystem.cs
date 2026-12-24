@@ -51,4 +51,10 @@ internal interface IFileSystem
 
     /// <summary>Deletes the held item; a folder only when it is empty.</summary>
     FsError Delete(IHeld item);
+
+    /// <summary>Looks at a folder by its path, holding nothing and getting in the way of nobody.</summary>
+    FsError LookAt(string path, out ItemStamp? stamp);
+
+    /// <summary>Who may do what with the held item. Null when it cannot be read or not all of it is understood.</summary>
+    AccessList? ReadAccess(IHeld item);
 }

@@ -61,6 +61,7 @@ public sealed partial class FileOperations
             {
                 case OperationKind.Rename: PlanRename(request, items, ref source); break;
                 case OperationKind.CreateFolder: PlanCreate(request, items, ref target); break;
+                case OperationKind.Move: PlanMove(request, items, warnings, ref source, ref target, stop); break;
                 default: throw Refuse(Reason.NotSupported);
             }
         }
@@ -95,6 +96,7 @@ public sealed partial class FileOperations
                     {
                         OperationKind.Rename => Rename(run, item),
                         OperationKind.CreateFolder => Create(run, item),
+                        OperationKind.Move => Move(run, item),
                         _ => throw Refuse(Reason.NotSupported),
                     };
                 }
@@ -126,8 +128,9 @@ public sealed partial class FileOperations
         _ => Reason.SystemError,
     };
 
+    // What another program has open is left alone on purpose, so that is "refused" and not a failure.
     private static Halt Fail(FsError error, string name, bool onServer, Reason gone = Reason.SourceChanged) =>
-        new(Outcome.Failed, Why(error, name, onServer, gone), error.Code);
+        new(error.Kind == FsKind.InUse ? Outcome.Refused : Outcome.Failed, Why(error, name, onServer, gone), error.Code);
 
     private Folder Hold(string? path, FolderRef? expected = null)
     {

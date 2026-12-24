@@ -129,8 +129,11 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
 
 public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Source, Conflict? Conflict, Reason Refused);
 
-/// <summary>Something already has the name. Both sizes and times are there for the question.</summary>
-public sealed record Conflict(ItemStamp Target, bool MayOverwrite);
+/// <summary>
+/// Something already has the name. Both sizes and times are there for the question, and when it may not be overwritten
+/// <see cref="WhyNot"/> says why; with <see cref="Reason.UnknownIdentity"/> keeping both is what to offer first.
+/// </summary>
+public sealed record Conflict(ItemStamp Target, bool MayOverwrite, Reason WhyNot = Reason.None);
 
 public enum ConflictChoice { Unanswered = 0, Skip, Overwrite, KeepBoth }
 

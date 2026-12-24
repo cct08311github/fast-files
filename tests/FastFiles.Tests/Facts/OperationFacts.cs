@@ -100,7 +100,7 @@ public sealed partial class OperationFacts : WindowsFacts
         var plan = Plan(Renaming(seen, "a.txt", "b.txt"));
         File.Delete(file);
         Box.File(local, "a.txt", "another, longer");
-        ExpectItem("a file replaced after the listing", Outcome.Failed, Reason.SourceChanged, Operations.Execute(plan, Nothing, null, default));
+        ExpectItem("a file replaced after the listing", Outcome.Refused, Reason.SourceChanged, Operations.Execute(plan, Nothing, null, default));
         ExpectNames("nothing renamed", local, "a.txt");
 
         var request = Renaming(seen, "a.txt", "b.txt");

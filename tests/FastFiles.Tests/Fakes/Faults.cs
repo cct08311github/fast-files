@@ -98,6 +98,25 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
 
     public FsError Delete(IHeld item) => Do(nameof(Delete), () => files.Delete(item));
 
+    public FsError LookAt(string path, out ItemStamp? stamp)
+    {
+        ItemStamp? got = null;
+        var error = Do(nameof(LookAt), () => files.LookAt(path, out got));
+        stamp = error.Ok ? got : null;
+        return error;
+    }
+
+    public AccessList? ReadAccess(IHeld item)
+    {
+        AccessList? got = null;
+        var error = Do(nameof(ReadAccess), () =>
+        {
+            got = files.ReadAccess(item);
+            return default;
+        });
+        return error.Ok ? got : null;
+    }
+
     public void Write(JournalRecord record)
     {
         var error = Do($"Journal {record.Step}", () =>

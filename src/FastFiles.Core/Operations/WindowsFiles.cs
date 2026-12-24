@@ -130,6 +130,40 @@ internal static unsafe class WindowsFiles
         }
     }
 
+    /// <summary>Opens an item by its path only to see it: shares everything, and follows links.</summary>
+    public static uint LookAt(string path, uint access, out SafeFileHandle item)
+    {
+        var name = SafeNames.NtPath(path);
+        if (name is null)
+        {
+            item = new SafeFileHandle();
+            return NtStatus.ObjectNameInvalid;
+        }
+        return Create(null, name, access | Native.Synchronize, Native.ShareRead | Native.ShareWrite | Native.ShareDelete,
+            Native.FileOpen, 0, Native.ObjectCaseInsensitive, out item);
+    }
+
+    /// <summary>The owner and the access list of the open item, which needs READ_CONTROL. Null when not known.</summary>
+    public static AccessList? ReadAccess(SafeFileHandle item)
+    {
+        nint owner, list, descriptor;
+        const int fileObject = 1;
+        const uint ownerAndList = 0x1 | 0x4;
+        if (Native.GetSecurityInfo(item, fileObject, ownerAndList, &owner, null, &list, null, &descriptor) != 0) return null;
+        try
+        {
+            // No list at all means that everybody may do everything.
+            if (list == 0 || owner == 0) return null;
+            var sid = (byte*)owner;
+            // An ACL starts with 8 bytes, its size in the third and fourth; a SID with 8 and then 4 for each part.
+            return AccessList.Read(new ReadOnlySpan<byte>(sid, 8 + 4 * sid[1]), new ReadOnlySpan<byte>((byte*)list, ((ushort*)list)[1]));
+        }
+        finally
+        {
+            Native.LocalFree(descriptor);
+        }
+    }
+
     /// <summary>
     /// What the open item is like. Returns a Windows error, 0 for success. A system that gives no file id leaves it
     /// unknown.

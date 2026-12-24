@@ -113,6 +113,13 @@ internal static unsafe partial class Native
     [LibraryImport("kernel32", SetLastError = true)]
     public static partial uint GetFinalPathNameByHandleW(SafeFileHandle handle, char* path, uint size, uint flags);
 
+    [LibraryImport("advapi32")]
+    public static partial int GetSecurityInfo(SafeFileHandle handle, int kind, uint what, nint* owner, nint* group, nint* dacl,
+        nint* sacl, nint* descriptor);
+
+    [LibraryImport("kernel32")]
+    public static partial nint LocalFree(nint memory);
+
     [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetVolumeInformationByHandleW(SafeFileHandle handle, char* volumeName, uint volumeNameSize,

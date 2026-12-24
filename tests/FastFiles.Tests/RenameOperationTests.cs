@@ -115,7 +115,8 @@ public sealed class RenameOperationTests
         var disk = Disk();
         var request = Renaming(disk, "a.txt", "b.txt");
         using var writer = new FakeFiles.Handle(disk.Find(Work + @"\a.txt")!, FakeFiles.Right.Write, FakeFiles.Right.All);
-        Assert.Equal(Reason.InUse, ReasonOf(Do(Over(disk), request)));
+        var item = Assert.Single(Do(Over(disk), request).Items);
+        Assert.Equal((Outcome.Refused, Reason.InUse), (item.Outcome, item.Reason));
     }
 
     [Fact]
