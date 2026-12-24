@@ -42,7 +42,7 @@ One JSON object in UTF-8, at most 1 MB, the same text and the same reader for bo
 | `collect` | FastFiles | add to the collecting basket; no file is touched |
 | `search` | FastFiles | words and a limit in; at most 20 hits out, each with number, name and kind, and if known the name of the last folder and the time of change. Never a full path |
 | `open_item` | FastFiles | the number of a hit; shows and selects it, opens no file |
-| `find` | FastPdf, FastEdit | opens the search window with the words filled in; the user starts the search. In FastPdf this was called `search` before |
+| `find` | FastFiles, FastPdf | opens the receiver's own search window with the words filled in; the user starts the search. In FastPdf this was called `search` before |
 
 No action saves, deletes, moves, runs or answers a question for the user.
 
