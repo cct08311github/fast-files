@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using FastFiles.Core;
 
 namespace FastFiles.App;
 
@@ -14,7 +15,7 @@ internal sealed class NoticeWindow : Window
     public NoticeWindow()
     {
         Title = "FastFiles 仍在背景執行";
-        Width = 380;
+        Width = Tokens.NoticeWidth;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
         WindowDecorations = WindowDecorations.None;
@@ -26,18 +27,18 @@ internal sealed class NoticeWindow : Window
         close.Click += (_, _) => Close();
         Content = new Border
         {
-            BorderThickness = new Thickness(1.5), BorderBrush = Look.For(Application.Current?.ActualThemeVariant).Accent, Padding = new Thickness(16),
+            BorderThickness = new Thickness(Tokens.Tight), BorderBrush = Look.For(Application.Current?.ActualThemeVariant).Accent, Padding = new Thickness(Tokens.Wide),
             Child = new StackPanel
             {
-                Spacing = 10,
+                Spacing = Tokens.Gap,
                 Children =
                 {
-                    new TextBlock { Text = "FastFiles 還在背景執行", FontSize = 15, FontWeight = FontWeight.Bold },
+                    new TextBlock { Text = "FastFiles 還在背景執行", FontSize = Tokens.Text, FontWeight = FontWeight.Bold },
                     new TextBlock
                     {
                         TextWrapping = TextWrapping.Wrap,
                         Text = "要完全結束：在右下角通知區域的 FastFiles 圖示按右鍵，選「完全結束」（圖示可能收在「^」裡面）。\n\n"
-                            + "不想留在背景：再開啟 FastFiles，按右下角的「設定」取消勾選。",
+                            + "不想留在背景：再開啟 FastFiles，按右上角的「設定」取消勾選。",
                     },
                     close,
                 },
@@ -47,7 +48,8 @@ internal sealed class NoticeWindow : Window
         {
             if (Screens.Primary is not { } screen) return;
             var size = PixelSize.FromSize(ClientSize, screen.Scaling);
-            Position = new PixelPoint(screen.WorkingArea.Right - size.Width - 12, screen.WorkingArea.Bottom - size.Height - 12);
+            var edge = (int)(Tokens.Gap * screen.Scaling);
+            Position = new PixelPoint(screen.WorkingArea.Right - size.Width - edge, screen.WorkingArea.Bottom - size.Height - edge);
         };
     }
 }

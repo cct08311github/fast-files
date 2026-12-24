@@ -21,7 +21,7 @@ internal sealed partial class MainWindow
     private TrayIcon? _tray;
     private Window? _notice;
     private WindowState _stateBefore;
-    private string? _settingsFile;
+    private SettingsFile? _settingsFile;
     private bool _settingsRead;
     private bool _hidden, _closed, _hotKeyTaken;
 
@@ -52,14 +52,15 @@ internal sealed partial class MainWindow
     /// </summary>
     private void LoadSettings()
     {
-        if (_settingsRead || _instance is null) return;
+        if (_settingsRead) return;
         _settingsRead = true;
-        var folder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
-        _settingsFile = Settings.FileIn(folder) is { } file && !Program.IsOnServer(file) ? file : null;
-        _settings = _settingsFile is null ? new Settings() : Settings.Load(_settingsFile);
+        _settingsFile = _dataFolder is { } folder && Settings.FileIn(folder) is { } file && !Program.IsOnServer(file) ? new SettingsFile(file) : null;
+        _settings = _settingsFile?.Load() ?? new Settings();
     }
 
-    private bool SaveSettings() => _settingsFile is not null && _settings.TrySave(_settingsFile);
+    private const string SettingsUnread = "設定檔 settings.txt 讀不到，原檔保留、沒有覆寫";
+
+    private bool SaveSettings() => _settingsFile?.Save(_settings) == true;
 
     /// <summary>Starts work that nobody waits for. A failure is not hidden: it is raised on the thread of the window.</summary>
     private static async void Run(Task work) => await work;
@@ -94,6 +95,7 @@ internal sealed partial class MainWindow
     private void Release()
     {
         if (_closed) return;
+        SaveState(closing: true);
         _closed = true;
         _instance?.Dispose();
         UnregisterKey();
@@ -104,11 +106,12 @@ internal sealed partial class MainWindow
     /// <summary>Hides the window and stops everything that would use the computer while nobody looks.</summary>
     public void ToBackground()
     {
+        SaveState();
         _hidden = true;
         foreach (var window in OwnedWindows.ToArray()) window.Close();
         _command.Reset();
         Helper.CloseMenu();
-        _drag = null;
+        _press.Cancel();
         _left.Pause();
         _right.Pause();
         // A box with the keyboard blinks its cursor with a timer.
@@ -168,10 +171,9 @@ internal sealed partial class MainWindow
         }
         _warning.Text = _hotKeyTaken ? TakenText : null;
         _warning.IsVisible = _hotKeyTaken;
-        _keys.IsVisible = !_hotKeyTaken;
     }
 
-    private string TakenText => $"快速鍵 {Settings.Name(_settings.HotKey)} 已被其他程式使用。請按右邊的「設定」改選；不用快速鍵也能正常使用。";
+    private string TakenText => $"快速鍵 {Settings.Name(_settings.HotKey)} 已被其他程式使用。請按右上角的「設定」改選；不用快速鍵也能正常使用。";
 
     private void UnregisterKey()
     {
@@ -210,10 +212,11 @@ internal sealed partial class MainWindow
     /// <summary>The folder of the lists, drawn here so that the program has no picture file to load.</summary>
     private static WindowIcon DrawTrayIcon()
     {
-        var picture = new RenderTargetBitmap(new PixelSize(32, 32));
+        const int size = 32;
+        var picture = new RenderTargetBitmap(new PixelSize(size, size));
         using (var context = picture.CreateDrawingContext())
-        using (context.PushTransform(Matrix.CreateScale(32 / 18.0, 32 / 18.0)))
-            context.DrawGeometry(Look.For(null).Folder, null, Avalonia.Media.Geometry.Parse(FileList.FolderPath));
+        using (context.PushTransform(Matrix.CreateScale(size / Tokens.Mark, size / Tokens.Mark)))
+            KindMarks.Draw(context, Look.For(null), false, new FileEntry("", 0, 0, FileAttributes.Directory), false, false, default, Tokens.Hairline);
         return new WindowIcon(picture);
     }
 
@@ -230,10 +233,10 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>Takes over a choice from the dialog. Returns what the user has to know, or null.</summary>
-    private string? Choose(bool background, HotKey key)
+    private string? Choose(bool background, HotKey key, bool remember)
     {
         var before = _settings;
-        _settings = _settings with { Background = background, HotKey = key };
+        _settings = _settings with { Background = background, HotKey = key, Remember = remember };
         ApplyBackground();
         if (_hotKeyTaken)
         {
@@ -242,7 +245,11 @@ internal sealed partial class MainWindow
             ApplyBackground();
             return $"{Settings.Name(key)} 已被其他程式使用，請改選另一個。";
         }
-        return SaveSettings() ? null : "無法儲存設定；這次執行仍照你的選擇。";
+        var saved = SaveSettings();
+        var problem = Remember(remember);
+        if (saved) return problem;
+        var why = _settingsFile?.Unreadable == true ? SettingsUnread : "無法儲存設定";
+        return $"{why}；這次執行仍照你的選擇。{problem}";
     }
 
     private void TellOnce()

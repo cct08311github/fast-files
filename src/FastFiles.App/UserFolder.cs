@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using FastFiles.Core;
+using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace FastFiles.App;
@@ -9,7 +10,7 @@ namespace FastFiles.App;
 /// <summary>
 /// The folder of the user who runs this program. Asked from the part of Windows that keeps user profiles, for the
 /// token of this process: the usual way loads much of the Windows shell first, which is slow on office computers.
-/// Never taken from an environment variable here.
+/// Never taken from an environment variable here; only a moved data folder written with one is asked from Windows.
 /// </summary>
 internal static unsafe partial class UserFolder
 {
@@ -17,6 +18,24 @@ internal static unsafe partial class UserFolder
     {
         if (OperatingSystem.IsWindows() && OfThisToken() is { } folder) return folder;
         return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify);
+    }
+
+    /// <summary>
+    /// The folder for local program data, also when it was moved elsewhere, read from where Windows keeps that: the
+    /// usual way loads the shell. Null when it cannot be told.
+    /// </summary>
+    public static string? LocalData(string home)
+    {
+        if (!OperatingSystem.IsWindows()) return Path.Combine(home, ".local", "share");
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+            if (key?.GetValue("Local AppData", null, RegistryValueOptions.DoNotExpandEnvironmentNames) is not string value)
+                return Path.Combine(home, "AppData", "Local");
+            return LocalFolder.FromRegistry(value, home,
+                () => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return null; }
     }
 
     /// <summary>Whether Windows has loaded its shell into this process. Only looks, loads nothing.</summary>

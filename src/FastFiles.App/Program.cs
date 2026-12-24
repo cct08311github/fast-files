@@ -14,6 +14,12 @@ namespace FastFiles.App;
 /// <summary>What the command line asked for: up to two folders, and maybe a file for measured times.</summary>
 internal sealed record StartOptions(string[] Folders, string? BenchFile, string Mode)
 {
+    /// <summary>Set by test programs, which must never write to the clipboard of the computer they run on.</summary>
+    public IClipboardText? Clipboard { get; init; }
+
+    /// <summary>Set only by test programs, so that they never touch what the user has kept. No command line sets it.</summary>
+    public string? DataFolder { get; init; }
+
     public static StartOptions Parse(string[] args)
     {
         var bench = args.Length >= 2 && args[0] is ("--bench" or "--time-start" or "--drawing" or "--compare") ? Path.GetFullPath(args[1]) : null;
@@ -23,6 +29,9 @@ internal sealed record StartOptions(string[] Folders, string? BenchFile, string 
 
 internal static partial class Program
 {
+    /// <summary>Whether this window was raised, and so starts no other program. Asked once, at the start.</summary>
+    public static bool Raised { get; internal set; }
+
     /// <summary>How this window is drawn.</summary>
     public static string Drawing { get; private set; } = "";
 
@@ -44,11 +53,12 @@ internal static partial class Program
                 return 1;
             }
             ProcessHardening.Apply();
+            Raised = IsRaised();
         }
         // Only a plain start: a request for folders or a measurement has a program of its own, which ends when it is closed.
         // So does a program that was given more rights than an ordinary start has.
         SingleInstance? instance = null;
-        if (OperatingSystem.IsWindows() && args.Length == 0 && !IsRaised())
+        if (OperatingSystem.IsWindows() && args.Length == 0 && !Raised)
         {
             instance = SingleInstance.Claim(out var handedOver);
             if (handedOver) return 0;
@@ -108,7 +118,7 @@ internal static partial class Program
     /// question is switched off, every start of the user has the same rights. When Windows does not say, yes.
     /// </summary>
     [SupportedOSPlatform("windows")]
-    private static bool IsRaised()
+    internal static bool IsRaised()
     {
         // TOKEN_INFORMATION_CLASS.TokenElevationType and TOKEN_ELEVATION_TYPE.TokenElevationTypeFull of Windows.
         const int elevationType = 18, full = 2;

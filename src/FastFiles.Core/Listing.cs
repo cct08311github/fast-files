@@ -63,7 +63,10 @@ public sealed class Listing
             SortColumn.Extension => (a, b) => entries[a].Extension.CompareTo(entries[b].Extension, StringComparison.OrdinalIgnoreCase),
             _ => (_, _) => 0,
         };
-        Array.Sort(places, (a, b) =>
+        // As the disk gave them, only with folders first.
+        if (order.Column == SortColumn.Unsorted)
+            places = [.. places.Where(i => entries[i].IsFolder), .. places.Where(i => !entries[i].IsFolder)];
+        else Array.Sort(places, (a, b) =>
         {
             // Folders come first in either direction.
             if (entries[a].IsFolder != entries[b].IsFolder) return entries[a].IsFolder ? -1 : 1;

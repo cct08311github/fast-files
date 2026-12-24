@@ -40,13 +40,13 @@ public sealed class NameFilter
     }
 
     /// <summary>The places of all matching lines, in the order of the listing. Null when nothing is filtered.</summary>
-    public int[]? Apply(Listing listing)
+    public int[]? Apply(Listing listing, Func<FileEntry, bool>? also = null)
     {
-        if (IsEmpty) return null;
+        if (IsEmpty && also is null) return null;
         return Collect(listing.Count, 8192, (from, to, found) =>
         {
             var entries = listing.Entries;
-            for (var i = from; i < to; i++) if (Matches(entries[i].Name)) found.Add(i);
+            for (var i = from; i < to; i++) if (Matches(entries[i].Name) && (also is null || also(entries[i]))) found.Add(i);
         });
     }
 

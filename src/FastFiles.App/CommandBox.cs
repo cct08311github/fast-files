@@ -1,24 +1,31 @@
 using Avalonia;
+using Avalonia.Collections;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FastFiles.Core;
 
 namespace FastFiles.App;
+
+/// <summary>A command as the list shows it. <see cref="Why"/> says why it cannot be used here, or is null.</summary>
+internal sealed record CommandLine(string Id, string Name, string Group, string Key, string? Why);
 
 /// <summary>The box at the top: a path goes there, other text finds names below the current folder.</summary>
 internal sealed class CommandBox : Panel
 {
     private const int MostResults = 200;
     private readonly MainWindow _window;
-    private readonly TextBox _text = new() { PlaceholderText = "輸入路徑前往，或輸入檔名在目前資料夾底下找（Ctrl K）", FontSize = 14, Height = 34, MinHeight = 34, VerticalContentAlignment = VerticalAlignment.Center };
-    private readonly ListBox _results = new() { MaxHeight = 420, FontSize = 13 };
-    private readonly TextBlock _state = new() { FontSize = 12, Margin = new Thickness(12, 8) };
-    private readonly Border _panel = new() { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1) };
+    private readonly TextBox _text = new() { PlaceholderText = "找檔案、資料夾或指令　　Ctrl K", FontSize = Tokens.Text, Height = Tokens.CommandHeight, MinHeight = Tokens.CommandHeight, Padding = new Thickness(Tokens.Gap, Tokens.Tight), VerticalContentAlignment = VerticalAlignment.Center };
+    private readonly ListBox _results = new() { MaxHeight = Tokens.ListHeight, FontSize = Tokens.Text };
+    private readonly TextBlock _state = new() { FontSize = Tokens.Small, Margin = new Thickness(Tokens.Gap) };
+    private readonly Border _panel = new() { CornerRadius = new CornerRadius(Tokens.Radius), BorderThickness = new Thickness(Tokens.Hairline) };
     private readonly Popup _popup;
     private CancellationTokenSource _stop = new();
     private NameIndex? _index;
@@ -27,8 +34,7 @@ internal sealed class CommandBox : Panel
     public CommandBox(MainWindow window)
     {
         _window = window;
-        Width = 640;
-        HorizontalAlignment = HorizontalAlignment.Center;
+        Width = Tokens.CommandWidth;
         VerticalAlignment = VerticalAlignment.Center;
         var stack = new DockPanel();
         DockPanel.SetDock(_state, Dock.Top);
@@ -36,24 +42,87 @@ internal sealed class CommandBox : Panel
         _panel.Child = stack;
         _popup = new Popup { PlacementTarget = _text, Placement = PlacementMode.Bottom, Child = _panel, IsLightDismissEnabled = false };
         Children.AddRange([_text, _popup]);
-        _panel.Width = 640;
+        // Also when it closes by itself.
+        _popup.Closed += (_, _) => Forget();
+        _panel.Width = Tokens.ListWidth;
+        _results.ItemTemplate = new FuncDataTemplate<Result>((result, _) => Row(result), supportsRecycling: false);
+        _results.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
+        {
+            Setters = { new Setter(ListBoxItem.PaddingProperty, new Thickness(Tokens.Gap, Tokens.Tight)), new Setter(MinHeightProperty, Tokens.RoomyRow) },
+        });
         _text.TextChanged += (_, _) => _ = Search();
         _text.AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
         _text.LostFocus += (_, _) => { if (!_results.IsPointerOver) Close(false); };
-        _results.Tapped += (_, _) => Choose();
+        _results.ItemsSource = _shown;
+        _results.Tapped += (_, e) =>
+        {
+            // Only a tap on a row: the scroll bar belongs to the list too and must run nothing.
+            if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(true)?.DataContext is not Result tapped) return;
+            _rows.Pick(_shown.IndexOf(tapped));
+            _results.SelectedIndex = _rows.Selected;
+            Choose();
+        };
+        Avalonia.Automation.AutomationProperties.SetName(_text, "路徑、檔名或指令");
+        Avalonia.Automation.AutomationProperties.SetName(_results, "搜尋結果");
     }
 
-    private sealed record Result(string Path, string Shown)
+    // The rows, and what the control shows of them: it only ever gets more at its end, or all anew.
+    private readonly SearchRows<Result> _rows = new(r => r.Command is { } c ? c.Id : "\0" + r.Path, r => r.Command is null);
+    private readonly AvaloniaList<Result> _shown = [];
+
+    private sealed record Result(string Path, string Shown, CommandLine? Command = null, bool First = false)
     {
         public override string ToString() => Shown;
     }
 
-    public void UseLook(Look look) => (_panel.Background, _panel.BorderBrush, _state.Foreground) = (look.Pane, look.Line, look.Muted);
+    private Look _look = Look.For(null);
+
+    /// <summary>A file is its path; a command is its group (said once), its name and its key.</summary>
+    private Control Row(Result? result)
+    {
+        static TextBlock Text(string text, IBrush brush, double size) =>
+            new() { Text = text, FontSize = size, Foreground = brush, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        if (result?.Command is not { } command)
+        {
+            var file = Text(result?.Shown ?? "", _look.Ink, Tokens.Text);
+            file.TextTrimming = TextTrimming.PrefixCharacterEllipsis;
+            file.FontFamily = Look.FaceOf(result?.Shown ?? "").FontFamily;
+            return file;
+        }
+        var row = new Grid { ColumnDefinitions = [new(new GridLength(Tokens.CommandGroup)), new(GridLength.Star), new(GridLength.Auto)] };
+        var name = Text(command.Why is null ? command.Name : $"{command.Name}　{command.Why}", command.Why is null ? _look.Ink : _look.Quiet, Tokens.Text);
+        var key = Text(command.Key, _look.Quiet, Tokens.Small);
+        Grid.SetColumn(name, 1);
+        Grid.SetColumn(key, 2);
+        row.Children.AddRange([Text(result.First ? command.Group : "", _look.Quiet, Tokens.Small), name, key]);
+        return row;
+    }
+
+    private Result[] CommandResults(string text)
+    {
+        var group = "";
+        return [.. _window.CommandsMatching(text).Select(c =>
+        {
+            var first = c.Group != group;
+            group = c.Group;
+            return new Result("", $"指令　{c.Group}：{c.Name}{(c.Key.Length > 0 ? $"　〔{c.Key}〕" : "")}", c, first);
+        })];
+    }
+
+    public void UseLook(Look look)
+    {
+        _look = look;
+        (_panel.Background, _panel.BorderBrush, _state.Foreground) = (look.Sheet, look.Quiet, look.Quiet);
+        look.Dress(_text, framed: true);
+    }
 
     public void Open()
     {
         _text.Focus();
         _text.SelectAll();
+        // Always anew: what stands in the box may have been found in another folder.
+        Hide();
+        _ = Search();
     }
 
     /// <summary>Closes the list and forgets the names below the folder, which would be old later.</summary>
@@ -62,16 +131,29 @@ internal sealed class CommandBox : Panel
         _text.Text = "";
         Close(false);
         _index = null;
-        _results.ItemsSource = null;
     }
 
     private void Close(bool back)
     {
         _stop.Cancel();
-        _popup.IsOpen = false;
+        Hide();
         if (!back) return;
-        _text.Text = "";
+        // The keyboard leaves first, so that clearing the text does not offer the commands again.
         _window.ActivePane.Filter.Focus();
+        _text.Text = "";
+    }
+
+    /// <summary>Every way of closing the list comes here.</summary>
+    private void Hide()
+    {
+        _popup.IsOpen = false;
+        Forget();
+    }
+
+    private void Forget()
+    {
+        _rows.Clear();
+        _shown.Clear();
     }
 
     private void Keys(object? sender, KeyEventArgs e)
@@ -87,20 +169,48 @@ internal sealed class CommandBox : Panel
 
         void Select(int row)
         {
-            _results.SelectedIndex = Math.Clamp(row, 0, count - 1);
+            _rows.Pick(row);
+            _results.SelectedIndex = _rows.Selected;
             _results.ScrollIntoView(_results.SelectedIndex);
         }
     }
 
     private static bool IsPath(string text) => Path.IsPathFullyQualified(text) || OperatingSystem.IsWindows() && text.Length == 2 && text[1] == ':';
 
+    /// <summary>
+    /// A path is gone to. A file is the one marked in the list of results for what is typed now. A command runs only
+    /// when it was picked with the arrows or the mouse, or its whole name was typed: it must never run by surprise.
+    /// </summary>
     private void Choose()
     {
         var text = (_text.Text ?? "").Trim().Trim('"');
-        if (IsPath(text)) _window.GoTo(Path.GetFullPath(text.Length == 2 ? text + "\\" : text));
-        else if (_results.SelectedItem is Result result && Path.GetDirectoryName(result.Path) is { } folder) _window.GoTo(folder, Path.GetFileName(result.Path));
-        else return;
-        Close(true);
+        if (IsPath(text))
+        {
+            _window.GoTo(Path.GetFullPath(text.Length == 2 ? text + "\\" : text));
+            Close(true);
+            return;
+        }
+        var chosen = _rows.Choose(_popup.IsOpen, (_text.Text ?? "").Trim(), () => CommandResults(text),
+            r => r.Command is { } c && c.Name.Equals(text, StringComparison.OrdinalIgnoreCase));
+        if (chosen?.Command is { } command)
+        {
+            Close(true);
+            _window.Do(command.Id);
+        }
+        else if (chosen is not null && Path.GetDirectoryName(chosen.Path) is { } folder)
+        {
+            _window.GoTo(folder, Path.GetFileName(chosen.Path));
+            Close(true);
+        }
+    }
+
+    /// <summary>Puts what was found into the list; see <see cref="SearchRows{T}"/>.</summary>
+    private void Offer(string text, Result[] results)
+    {
+        var (replaced, added) = _rows.Offer(text, results, (int)(Tokens.ListHeight / Tokens.RoomyRow) - 1);
+        if (replaced) _shown.Clear();
+        _shown.AddRange(added);
+        _results.SelectedIndex = _rows.Selected;
     }
 
     private async Task Search()
@@ -110,20 +220,22 @@ internal sealed class CommandBox : Panel
         var stop = _stop.Token;
         var text = (_text.Text ?? "").Trim();
         var root = _window.ActivePane.Folder;
-        if (text.Length == 0 || IsPath(text) || text.StartsWith('\\')) { _popup.IsOpen = false; return; }
+        if (IsPath(text) || text.StartsWith('\\') || !_text.IsFocused) { Hide(); return; }
         _popup.IsOpen = true;
-        if (Program.IsOnServer(root))
+        var commands = CommandResults(text);
+        // Reading everything below a folder loads a server, so that needs a setting and a word with the IT people first.
+        var server = text.Length > 0 && Program.IsOnServer(root);
+        if (text.Length == 0 || server)
         {
-            // Reading everything below a folder loads a server, so that needs a setting and a word with the IT people first.
-            _results.ItemsSource = null;
-            _state.Text = "試作版只在本機磁碟找檔案，不掃描伺服器。";
+            Offer(text, commands);
+            _state.Text = server ? "試作版只在本機磁碟找檔案，不掃描伺服器。" : "輸入路徑前往、檔名在目前資料夾底下找，或選一個指令";
             return;
         }
         try
         {
             if (_index is null || _indexed != root)
             {
-                _results.ItemsSource = null;
+                Offer(text, commands);
                 _state.Text = "正在讀取這個資料夾底下的檔名";
                 var shown = Environment.TickCount64;
                 var built = await Task.Run(() => NameIndex.Build(root, count =>
@@ -141,8 +253,9 @@ internal sealed class CommandBox : Panel
                 return (found.Length, found.Take(MostResults).Select(index.PathOf).Select(p => new Result(p, SafeNames.Shown(Path.GetRelativePath(root, p)))).ToArray());
             }, stop);
             if (stop.IsCancellationRequested) return;
-            _results.ItemsSource = results;
-            _results.SelectedIndex = results.Length > 0 ? 0 : -1;
+            // Files first: that is what this box was used for before it knew commands. Where the commands are shown
+            // already, the files come behind them.
+            Offer(text, [.. results, .. commands]);
             _state.Text = $"在 {index.Count:N0} 個名稱中找到 {count:N0} 個" + (count > MostResults ? $"，顯示前 {MostResults} 個" : "")
                 + (index.Skipped > 0 ? $"；有 {index.Skipped:N0} 個資料夾無法讀取" : "");
         }

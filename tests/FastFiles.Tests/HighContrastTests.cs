@@ -1,0 +1,59 @@
+using FastFiles.Core;
+using Xunit;
+using W = FastFiles.Core.WindowsColors;
+
+namespace FastFiles.Tests;
+
+public class HighContrastTests
+{
+    // The pairs of text and background that Windows names, and its highlight seen against a window.
+    private static readonly (int On, int Behind)[] Readable =
+    [
+        (W.WindowText, W.Window), (W.WindowText, W.ButtonFace), (W.HighlightText, W.Highlight), (W.Highlight, W.Window), (W.Highlight, W.ButtonFace),
+    ];
+
+    private static Role[] Behind(bool marked) => marked ? [Role.SelectedRow] : [Role.Sheet, Role.Ground];
+
+    [Fact]
+    public void Everything_drawn_on_a_row_is_a_pair_that_Windows_keeps_readable_and_that_reads_in_both_themes()
+    {
+        foreach (var part in Enum.GetValues<RowPart>())
+            foreach (var marked in (bool[])[false, true])
+                // The boxes stand on the window, never on a marked row.
+                foreach (var behind in Behind(marked && part != RowPart.BoxFrame))
+                {
+                    var role = RowColors.Of(part, marked);
+                    Assert.True(Readable.Contains((W.Of(role), W.Of(behind))), $"{part}, marked {marked}: {role} on {behind}");
+                    foreach (var p in (Palette[])[Tokens.Light, Tokens.Dark])
+                        Assert.True(Contrast.Ratio(RowColors.Of(p, role), RowColors.Of(p, behind)) >= (part is RowPart.CursorFrame or RowPart.BoxFrame ? 3 : 4.5),
+                            $"{part}, marked {marked}: {role} on {behind}");
+                }
+    }
+
+    [Fact]
+    public void The_window_draws_by_these_and_by_nothing_of_its_own()
+    {
+        var app = Source.App;
+        var look = File.ReadAllText(Path.Combine(app, "Look.cs"));
+        Assert.Contains("RowColors.Of(p, ", look, StringComparison.Ordinal);
+        Assert.Contains("WindowsColors.Of(", look, StringComparison.Ordinal);
+        Assert.Contains("RowColors.Of(RowPart.BoxFrame", look, StringComparison.Ordinal);
+        Assert.Contains("RowColors.Of(", File.ReadAllText(Path.Combine(app, "FileList.cs")), StringComparison.Ordinal);
+        Assert.Contains("RowColors.Of(", File.ReadAllText(Path.Combine(app, "KindMarks.cs")), StringComparison.Ordinal);
+    }
+}
+
+/// <summary>The source of the program, for what no test can ask a window that is not there.</summary>
+internal static class Source
+{
+    public static string App
+    {
+        get
+        {
+            var folder = new DirectoryInfo(AppContext.BaseDirectory);
+            while (folder is not null && !Directory.Exists(Path.Combine(folder.FullName, "src", "FastFiles.App"))) folder = folder.Parent;
+            Assert.NotNull(folder);
+            return Path.Combine(folder.FullName, "src", "FastFiles.App");
+        }
+    }
+}

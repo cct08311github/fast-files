@@ -14,115 +14,154 @@ namespace FastFiles.App;
 
 internal sealed partial class MainWindow : Window
 {
-    private const double DragDistance = 6;
-
     private readonly StartOptions _options;
-    private readonly PaneView _left = new(), _right = new();
+    private readonly ListStyle _style = new();
+    private readonly IClipboardText _clipboard;
+    private readonly PaneView _left, _right;
+    private readonly Grid _panes = new() { Margin = new Thickness(Tokens.Gap, 0) };
     private readonly CommandBox _command;
-    private readonly StackPanel _side = new() { Width = 168, Margin = new Thickness(10, 8, 10, 8), Spacing = 2 };
-    private readonly TextBlock _keys = new()
-    {
-        FontSize = 13, Margin = new Thickness(16, 0), VerticalAlignment = VerticalAlignment.Center,
-        Text = "Tab 換窗格　Enter 開啟　Backspace 上一層　Insert 選取　Ctrl A 全選　Ctrl R 重新讀取　Ctrl K 前往或找檔案　速度試作版，不會改動任何檔案",
-    };
-    private readonly Button _bench = new() { Content = "測量這個資料夾", Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center, FontSize = 13, Focusable = false };
-    private readonly Button _setup = new() { Content = "設定", Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, FontSize = 13, Focusable = false };
-    private readonly TextBlock _warning = new() { FontSize = 13, Margin = new Thickness(16, 0), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, IsVisible = false };
-    private readonly TaskCompletionSource<(int Count, double Milliseconds)> _drives = new();
-    private List<(string Name, bool Network)> _shownDrives = [];
-    private int _places;
-    private bool _measuring;
+    private readonly ButtonBar _keyBar, _settingsWord;
+    // Only the name for now: there is one workspace, so there is nothing to press.
+    private readonly TextBlock _workspace = new() { Text = "預設工作區", FontSize = Tokens.Text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(Tokens.Wide, 0) };
+    private readonly TextBlock _warning = new() { FontSize = Tokens.Small, Margin = new Thickness(Tokens.Wide, Tokens.Tight), TextWrapping = TextWrapping.Wrap, IsVisible = false };
+    private readonly TaskCompletionSource<(int Count, double Milliseconds)> _drivesListed = new();
+    private List<Drives.Drive> _drives = [];
+    // Replaced by test programs on computers without drive letters.
+    private Func<List<Drives.Drive>> _driveList = Drives.List;
+    private bool _measuring, _stacked;
+    private static readonly HeldKey Enter = new();
+    private readonly string? _dataFolder;
     private PaneView _active;
     private int _placeClicks;
-    private (PointerPressedEventArgs Press, Point At, PaneView Pane)? _drag;
+    private readonly PressTracker<(PointerPressedEventArgs Args, PaneView Pane)> _press = new();
+
+    /// <summary>
+    /// Every window, box and menu sees this first: a held Enter is one press wherever it goes, also into what opens or
+    /// closes because of it.
+    /// </summary>
+    static MainWindow()
+    {
+        InputElement.KeyDownEvent.AddClassHandler<TopLevel>((_, e) => { if (e.Key == Key.Enter && Enter.Down(e)) e.Handled = true; }, RoutingStrategies.Tunnel);
+        InputElement.KeyUpEvent.AddClassHandler<TopLevel>((_, e) => { if (e.Key == Key.Enter) Enter.Up(); }, RoutingStrategies.Tunnel, handledEventsToo: true);
+    }
 
     public MainWindow(StartOptions options, SingleInstance? instance)
     {
         (_options, _instance) = (options, instance);
+        _clipboard = options.Clipboard ?? new WindowClipboard(this);
+        _left = new PaneView(_style);
+        _right = new PaneView(_style);
         _active = _left;
-        Title = $"FastFiles {Program.Version} 速度試作";
-        var (width, height) = (1280.0, 760.0);
+        var (width, height) = (Tokens.Window, Tokens.WindowHigh);
         if (Screens.Primary is { } screen)
         {
             // Leaves room for the title bar.
             width = Math.Min(width, screen.WorkingArea.Width / screen.Scaling);
-            height = Math.Min(height, screen.WorkingArea.Height / screen.Scaling - 40);
+            height = Math.Min(height, screen.WorkingArea.Height / screen.Scaling - Tokens.TitleBar);
         }
-        (Width, Height, MinWidth, MinHeight) = (width, height, Math.Min(760, width), Math.Min(420, height));
+        (Width, Height, MinWidth, MinHeight) = (width, height, Math.Min(Tokens.LeastWindow, width), Math.Min(Tokens.LeastWindowHigh, height));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         FontFamily = Look.Font;
         _command = new CommandBox(this);
+        BuildCommands();
+        _keyBar = BuildKeyBar();
+        // In sight without knowing Ctrl K: settings is what somebody new looks for.
+        _settingsWord = new ButtonBar(("", "設定", () => Do("tools.settings")))
+        { HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Thickness(Tokens.Gap, 0) };
 
-        var top = new Panel { Height = 52, Children = { _command } };
-        var bottom = new DockPanel { Height = 44 };
-        DockPanel.SetDock(_bench, Dock.Right);
-        DockPanel.SetDock(_setup, Dock.Right);
-        _setup.IsVisible = instance is not null;
-        _setup.Click += (_, _) => Run(OpenSettings());
-        bottom.Children.AddRange([_bench, _setup, _warning, _keys]);
-        _keys.TextTrimming = TextTrimming.CharacterEllipsis;
-        var panes = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,10,*,10") };
-        Grid.SetColumn(_left, 1);
-        Grid.SetColumn(_right, 3);
-        panes.Children.AddRange([_side, _left, _right]);
+        // One line on top and one bar at the bottom; no menus and no toolbar.
+        var top = new Grid { Height = Tokens.TopBar, ColumnDefinitions = new ColumnDefinitions("*,Auto,*") };
+        Grid.SetColumn(_command, 1);
+        Grid.SetColumn(_settingsWord, 2);
+        top.Children.AddRange([_workspace, _command, _settingsWord]);
+        _keyBar.Margin = new Thickness(Tokens.Gap, Tokens.Tight);
+        _keyBar.Height = Tokens.BarHeight - 2 * Tokens.Tight;
+        var bottom = new StackPanel { Children = { _warning, _keyBar } };
+        _panes.Children.AddRange([_left, _right]);
+        Arrange(false);
         var all = new DockPanel();
         DockPanel.SetDock(top, Dock.Top);
         DockPanel.SetDock(bottom, Dock.Bottom);
-        all.Children.AddRange([top, bottom, panes]);
+        all.Children.AddRange([top, bottom, _panes]);
         Content = all;
 
         foreach (var pane in (PaneView[])[_left, _right])
         {
             pane.Filter.GotFocus += (_, _) => Activate(pane);
+            // A click anywhere on a pane makes it the one that keys and commands work on.
+            pane.AddHandler(PointerPressedEvent, (_, e) =>
+            {
+                pane.Filter.Focus();
+                // Before the list handles the press. A press on the same row keeps a question that waits for an answer.
+                if (pane.List.RowAt(e.GetPosition(pane.List)) != pane.List.Current) pane.Note = null;
+            }, RoutingStrategies.Tunnel);
             pane.List.PointerPressed += (_, e) => Pressed(pane, e);
-            pane.List.PointerMoved += (_, e) => Moved(e);
+            pane.List.PointerMoved += (_, e) => Moved(pane, e);
             pane.List.PointerReleased += (_, e) => Released(pane, e);
+            pane.List.PointerCaptureLost += (_, _) => _press.Cancel();
+            pane.DriveMenuAsked += ShowDriveMenu;
+            pane.TabMenuAsked += ShowTabMenu;
+            pane.TabsChanged += TabsChanged;
         }
-        _bench.Click += async (_, _) => await MeasureActive();
         AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
+        // The key may be let go in another program. A box or dialog of our own taking over is not that.
+        Deactivated += (_, _) => Dispatcher.UIThread.Post(() => { if (!IsActive && !OwnedWindows.Any(w => w.IsActive)) Enter.Up(); });
+        _style.SetDeviceScale(RenderScaling);
+        ScalingChanged += (_, _) => _style.SetDeviceScale(RenderScaling);
         ActualThemeVariantChanged += (_, _) => UseLook();
-        AddPlaces();
-        _places = _side.Children.Count;
-        UseLook();
+        if (Application.Current?.PlatformSettings is { } platform) platform.ColorValuesChanged += (_, _) => UseLook();
         PrepareBackground();
         // Not verified: a folder on a server must not hold up the window.
         Timing.ShellWasLoaded = UserFolder.ShellLoaded;
         var lookup = Stopwatch.GetTimestamp();
         var home = UserFolder.Find();
         Timing.HomeLookup = Stopwatch.GetElapsedTime(lookup).TotalMilliseconds;
-        var folders = options.Folders;
+        _dataFolder = options.DataFolder ?? UserFolder.LocalData(home);
+        RestoreState(home);
+        UseLook();
         Timing.WindowBuilt = Timing.SinceProcessStart;
         if (options.BenchFile is null)
         {
             Activated += (_, _) => Timing.UseExactSteps(true);
-            Deactivated += (_, _) => Timing.UseExactSteps(false);
+            Deactivated += (_, _) =>
+            {
+                Timing.UseExactSteps(false);
+                SaveState();
+            };
         }
-        _ = ShowFirst(folders.Length > 0 ? folders[0] : home, folders.Length > 1 ? folders[1] : home);
+        _ = ShowFirst();
     }
 
     public PaneView ActivePane => _active;
-    public PaneView LeftPane => _left;
+    private PaneView Other => _active == _left ? _right : _left;
 
-    /// <summary>Ends when the drives are in the side bar, with their number and how long Windows took to list them.</summary>
-    public Task<(int Count, double Milliseconds)> Drives => _drives.Task;
+    /// <summary>Ends when the drives are listed, with their number and how long Windows took.</summary>
+    public Task<(int Count, double Milliseconds)> DrivesListed => _drivesListed.Task;
 
-    private async Task ShowFirst(string left, string right)
+    private async Task ShowFirst()
     {
         var opened = new TaskCompletionSource();
         // Also raised each time the window is shown again.
         Opened += (_, _) => opened.TrySetResult();
-        var reading = FirstContent(_left.Go(left));
+        var reading = FirstContent(_left.ShowTab());
+        // A left folder on a server must not keep the right side waiting.
+        var apart = _options.BenchFile is null && Program.IsOnServer(_left.Folder);
         await opened.Task;
         Timing.WindowOpened = Timing.SinceProcessStart;
-        Activate(_left);
-        _left.Filter.Focus();
-        // Not awaited, and before the first folder is read: a server that is gone must not leave the side bar without drives.
-        _ = AddDrives();
+        var first = _restoredActive == 1 ? _right : _left;
+        Activate(first);
+        first.Filter.Focus();
+        _style.SetDeviceScale(RenderScaling);
+        // Not awaited, and before the first folder is read: a server that is gone must not leave the pane without drives.
+        _ = ListDrives();
         Run(StartResident());
-        await reading;
+        if (apart) await Bench.Rendered(this);
+        else await reading;
         await Bench.Rendered(this);
         Timing.FirstFolder = Timing.SinceProcessStart;
-        if (_options.Mode is "" or "--bench") await _right.Go(right);
+        if (_options.Mode is "" or "--bench") await _right.ShowTab();
+        // Said once, after the reading that would clear it.
+        if (_stateNote is not null) first.Note = _stateNote;
         if (_options.BenchFile is not { } file) return;
         var failed = false;
         try { await WriteNew(file, _options.Mode switch
@@ -162,40 +201,57 @@ internal sealed partial class MainWindow : Window
 
     private async Task MeasureActive()
     {
-        var folder = _active.Folder;
-        _bench.IsEnabled = false;
+        if (_measuring) return;
+        // The user may go to the other pane meanwhile.
+        var pane = _active;
+        var folder = pane.Folder;
+        // Saved before: the measurement moves about, and none of that is to be remembered.
+        SaveState();
         // Closing during a measurement ends the program, as without the background.
         _measuring = true;
         try
         {
-            _active.Note = "測量中，約兩三分鐘。視窗會自動開關幾次，請先不要操作。";
+            pane.Note = "測量中，約兩三分鐘。視窗會自動開關幾次，請先不要操作。";
             var text = await Bench.Run(this, [folder]) + await Bench.CompareDrawing() + await Bench.CompareStarts();
             var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastFiles", "測速結果.txt");
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             await File.WriteAllTextAsync(file, text);
             new ResultWindow(text, file).Show(this);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _active.Note = "無法儲存測速結果。"; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { pane.Note = "無法儲存測速結果。"; }
         finally
         {
-            _bench.IsEnabled = true;
+            if (pane.Folder != folder) await pane.Go(folder, remember: false);
             _measuring = false;
-            if (_active.Folder != folder) _ = _active.Go(folder, remember: false);
-            _active.Filter.Focus();
+            pane.Filter.Focus();
         }
     }
 
     private void UseLook()
     {
+        Look.HighContrast = Application.Current?.PlatformSettings?.GetColorValues().ContrastPreference == Avalonia.Platform.ColorContrastPreference.High;
         var look = Look.For(ActualThemeVariant);
-        Background = look.Back;
+        Background = look.Ground;
         Foreground = look.Ink;
-        _keys.Foreground = look.Muted;
         _warning.Foreground = look.Warning;
-        foreach (var title in _side.Children.OfType<TextBlock>()) title.Foreground = look.Muted;
         _left.UseLook(look);
         _right.UseLook(look);
         _command.UseLook(look);
+        _keyBar.UseLook(look);
+        _settingsWord.UseLook(look);
+        _workspace.Foreground = look.Quiet;
+    }
+
+    /// <summary>Side by side, or one above the other.</summary>
+    private void Arrange(bool stacked)
+    {
+        _stacked = stacked;
+        _panes.ColumnDefinitions = stacked ? [new ColumnDefinition(GridLength.Star)]
+            : [new ColumnDefinition(GridLength.Star), new ColumnDefinition(new GridLength(Tokens.Gap)), new ColumnDefinition(GridLength.Star)];
+        _panes.RowDefinitions = stacked ? [new RowDefinition(GridLength.Star), new RowDefinition(new GridLength(Tokens.Gap)), new RowDefinition(GridLength.Star)]
+            : [new RowDefinition(GridLength.Star)];
+        Grid.SetColumn(_right, stacked ? 0 : 2);
+        Grid.SetRow(_right, stacked ? 2 : 0);
     }
 
     private void Activate(PaneView pane)
@@ -203,95 +259,25 @@ internal sealed partial class MainWindow : Window
         _active = pane;
         _left.Active = pane == _left;
         _right.Active = pane == _right;
+        ShowTitle();
     }
 
-    /// <summary>
-    /// The fixed places. Their paths are looked up only on a click, and elsewhere, because Windows may have to ask a server.
-    /// </summary>
-    private void AddPlaces()
-    {
-        static string Special(Environment.SpecialFolder folder) => Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify);
-        AddTitle("常用");
-        AddPlace("桌面", () => _ = GoWhenFound(() => Special(Environment.SpecialFolder.DesktopDirectory)));
-        AddPlace("文件", () => _ = GoWhenFound(() => Special(Environment.SpecialFolder.MyDocuments)));
-        AddPlace("下載", () => _ = GoWhenFound(() => Special(Environment.SpecialFolder.UserProfile) is { Length: > 0 } home ? Path.Combine(home, "Downloads") : ""));
-        AddPlace("使用者資料夾", () => _ = GoWhenFound(() => Special(Environment.SpecialFolder.UserProfile)));
-    }
+    private void ShowTitle() => Title = $"FastFiles {Program.Version}　{SafeNames.Shown(_active.Folder)}";
 
-    private void AddTitle(string text) =>
-        _side.Children.Add(new TextBlock { Text = text, FontSize = 12, Foreground = Look.For(ActualThemeVariant).Muted, Margin = new Thickness(10, 12, 0, 4) });
-
-    private void AddPlace(string text, Action go)
-    {
-        var button = new Button
-        {
-            Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent, FontSize = 14,
-            Padding = new Thickness(10, 6), Focusable = false,
-        };
-        button.Click += (_, _) =>
-        {
-            // The last click wins, also over a folder that is still being looked for.
-            _placeClicks++;
-            go();
-        };
-        _side.Children.Add(button);
-    }
-
-    /// <summary>Only finds the path; going there checks it and tells what is wrong with the folder.</summary>
-    private async Task GoWhenFound(Func<string> find)
-    {
-        var (click, pane, before) = (_placeClicks, _active, _active.Folder);
-        var folder = await Elsewhere(find);
-        // A late answer must not pull the user away from where they went in the meantime.
-        if (click != _placeClicks || pane != _active || pane.Folder != before) return;
-        if (folder.Length == 0) _active.Note = "找不到這個資料夾。";
-        else GoTo(folder);
-    }
-
-    /// <summary>
-    /// Added once the window has been drawn, without waiting for the first folder, at the end of the side bar, so that
-    /// nothing else moves.
-    /// </summary>
-    private async Task AddDrives()
+    private async Task ListDrives()
     {
         await Bench.Rendered(this);
-        var (drives, milliseconds) = await Elsewhere(ListDrives);
-        ShowDrives(drives);
-        _drives.TrySetResult((drives.Count, milliseconds));
+        var (drives, milliseconds) = await Drives.Elsewhere(() =>
+        {
+            var start = Stopwatch.GetTimestamp();
+            return (_driveList(), Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        });
+        _drives = drives;
+        _drivesListed.TrySetResult((drives.Count, milliseconds));
     }
 
     /// <summary>Drives can come and go while the program waits in the background.</summary>
-    private async Task RefreshDrives() => ShowDrives((await Elsewhere(ListDrives)).Drives);
-
-    private void ShowDrives(List<(string Name, bool Network)> drives)
-    {
-        if (drives.SequenceEqual(_shownDrives)) return;
-        _shownDrives = drives;
-        _side.Children.RemoveRange(_places, _side.Children.Count - _places);
-        if (drives.Count > 0) AddTitle("磁碟機");
-        foreach (var (name, network) in drives)
-            AddPlace(network ? $"網路磁碟 {name[..2]}" : $"磁碟 {name[..2]}", () => GoTo(name));
-    }
-
-    private static (List<(string Name, bool Network)> Drives, double Milliseconds) ListDrives()
-    {
-        var start = Stopwatch.GetTimestamp();
-        var drives = new List<(string, bool)>();
-        if (OperatingSystem.IsWindows())
-        {
-            // Only the letter and the kind: asking for more makes Windows wait for servers that are gone.
-            try
-            {
-                foreach (var drive in DriveInfo.GetDrives()) drives.Add((drive.Name, drive.DriveType == DriveType.Network));
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        }
-        return (drives, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
-    }
-
-    /// <summary>A thread of its own, because a server that is gone can hold it for a minute.</summary>
-    private static Task<T> Elsewhere<T>(Func<T> work) =>
-        Task.Factory.StartNew(work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    private async Task RefreshDrives() => _drives = await Drives.Elsewhere(_driveList);
 
     public void GoTo(string folder, string? current = null)
     {
@@ -299,89 +285,129 @@ internal sealed partial class MainWindow : Window
         _active.Filter.Focus();
     }
 
+    /// <summary>Only finds the path; going there checks it and tells what is wrong with the folder.</summary>
+    private async Task GoWhenFound(Func<string> find)
+    {
+        var (click, pane, before) = (++_placeClicks, _active, _active.Folder);
+        var folder = await Drives.Elsewhere(find);
+        // A late answer must not pull the user away from where they went in the meantime.
+        if (click != _placeClicks || pane != _active || pane.Folder != before) return;
+        if (folder.Length == 0) _active.Note = "找不到這個資料夾。";
+        else GoTo(folder);
+    }
+
     /// <summary>
     /// The filter box always has the keyboard, so that every input method works from the first key. The keys that
-    /// move in the list are taken out here, before the box sees them.
+    /// move in the list and run commands are taken out here, before the box sees them.
     /// </summary>
     private void Keys(object? sender, KeyEventArgs e)
     {
-        if (e.Key == Key.K && e.KeyModifiers == KeyModifiers.Control)
+        // The input method uses these keys itself while it composes a word.
+        if (e.Key == Key.ImeProcessed) return;
+        if (!_active.Filter.IsFocused)
         {
-            _command.Open();
-            e.Handled = true;
+            // Elsewhere only the box for paths and commands can be asked for.
+            if (CommandFor(e)?.Id == "go.find") { _command.Open(); e.Handled = true; }
             return;
         }
-        // The input method uses these keys itself while it composes a word.
-        if (e.Key == Key.ImeProcessed || !_active.Filter.IsFocused) return;
-        var list = _active.List;
+        var pane = _active;
+        var list = pane.List;
         var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
-        var control = e.KeyModifiers.HasFlag(KeyModifiers.Control);
-        var empty = string.IsNullOrEmpty(_active.Filter.Text);
-        if (_active.Note is not null && e.Key is not (Key.LeftCtrl or Key.Enter)) _active.Note = null;
+        var plain = (e.KeyModifiers & ~KeyModifiers.Shift) == 0;
+        var empty = string.IsNullOrEmpty(pane.Filter.Text);
+        // A question that waits for an answer stays while the answer is being looked for among the commands.
+        if (pane.Note is not null && e.Key is not (Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift or Key.Enter)
+            && CommandFor(e)?.Id != "go.find") pane.Note = null;
         e.Handled = true;
         switch (e.Key)
         {
-            case Key.Up when e.KeyModifiers == KeyModifiers.Alt: _active.Up(); break;
-            case Key.Down: list.MoveTo(list.Current + 1, shift); break;
-            case Key.Up: list.MoveTo(list.Current - 1, shift); break;
-            case Key.PageDown: list.PageBy(1, shift); break;
-            case Key.PageUp: list.PageBy(-1, shift); break;
-            case Key.Home when empty: list.MoveTo(0, shift); break;
-            case Key.End when empty: list.MoveTo(list.Count - 1, shift); break;
-            case Key.Enter: _active.OpenCurrent(); break;
-            case Key.Back when empty: _active.Up(); break;
-            case Key.Left when e.KeyModifiers == KeyModifiers.Alt: _active.Back(); break;
-            case Key.Insert: list.ToggleMark(list.Current); list.MoveTo(list.Current + 1); break;
-            case Key.A when control && empty: list.MarkAll(); break;
-            case Key.R when control: _ = _active.Refresh(); break;
-            case Key.Escape when !empty: _active.Filter.Text = ""; break;
-            case Key.Escape: list.ClearMarks(); break;
-            case Key.Tab: (_active == _left ? _right : _left).Filter.Focus(); break;
-            case Key.Apps or Key.F10 when e.Key == Key.Apps || shift: _ = ShowMenu(_active, list.CurrentPoint); break;
-            default: e.Handled = false; break;
+            case Key.Down when plain: list.MoveTo(list.Current + 1, shift); return;
+            case Key.Up when plain: list.MoveTo(list.Current - 1, shift); return;
+            case Key.PageDown when plain: list.PageBy(1, shift); return;
+            case Key.PageUp when plain: list.PageBy(-1, shift); return;
+            case Key.Home when plain && empty: list.MoveTo(0, shift); return;
+            case Key.End when plain && empty: list.MoveTo(list.Rows - 1, shift); return;
+            case Key.Left when plain && empty && list.Brief: list.Sideways(-1, shift); return;
+            case Key.Right when plain && empty && list.Brief: list.Sideways(1, shift); return;
+            case Key.Right when plain && empty && list.SetStack(true): return;
+            case Key.Left when plain && empty && list.SetStack(false): return;
+            // The filter first, also the one of the view, and only then the marks.
+            case Key.Escape when !empty: pane.Filter.Text = ""; return;
+            case Key.Escape when !pane.ShowsAll: pane.SetShown(ShowOnly.All); return;
+            case Key.Escape: list.Marks.Clear(); list.Changed(); return;
         }
+        // With text in the box, a key that edits text stays with it.
+        if (CommandFor(e) is not { } command || !empty && ChordOf(e).GivesWayToText) e.Handled = false;
+        else Do(command);
     }
 
+    private bool UsesCursor(string id) =>
+        id is "file.open" or "file.menu" or "select.toggle" or "select.space" or "select.ext" or "select.stack" or "go.into"
+        || id.StartsWith("copy.", StringComparison.Ordinal) && _active.List.Marks.Count == 0;
+
+    /// <summary>What the press is about is taken down now: the list can be sorted or left before the pointer moves.</summary>
     private void Pressed(PaneView pane, PointerPressedEventArgs e)
     {
-        pane.Note = null;
-        pane.Filter.Focus();
         var at = e.GetPosition(pane.List);
-        _drag = e.GetCurrentPoint(pane.List).Properties.IsLeftButtonPressed && pane.List.RowAt(at) >= 0 ? (e, at, pane) : null;
+        var button = e.GetCurrentPoint(pane.List).Properties;
+        var right = button.IsRightButtonPressed;
+        var press = pane.List.RowAt(at) is var row and >= 0 && (right || button.IsLeftButtonPressed)
+            ? new Press<(PointerPressedEventArgs, PaneView)>((e, pane), pane.Folder, pane.List.ChooseLater(row), right) : null;
+        _press.Down(press, at.X, at.Y, e.ClickCount);
         e.Handled = true;
     }
 
-    private async void Moved(PointerEventArgs e)
+    private async void Moved(PaneView pane, PointerEventArgs e)
     {
-        if (_drag is not { } drag) return;
-        var moved = e.GetPosition(drag.Pane.List) - drag.At;
-        if (Math.Abs(moved.X) < DragDistance && Math.Abs(moved.Y) < DragDistance) return;
-        _drag = null;
+        var at = e.GetPosition(pane.List);
+        if (_press.Pressed?.Source.Pane != pane
+            || _press.Move(at.X, at.Y, e.GetCurrentPoint(pane.List).Properties.IsLeftButtonPressed, pane.Folder) is not { } drag) return;
+        var (folder, choice) = (drag.Folder, drag.Chosen.Value);
+        SayHidden(pane, choice);
         var data = new DataTransfer();
-        foreach (var name in drag.Pane.List.Chosen())
+        foreach (var entry in choice.Items)
         {
             // Windows would give the other program a different file.
-            if (!SafeNames.IsExact(name)) continue;
-            var path = Path.Combine(drag.Pane.Folder, name);
+            if (!SafeNames.IsExact(entry.Name) || !SafeNames.IsOneName(entry.Name)) continue;
+            var path = Path.Combine(folder, entry.Name);
             IStorageItem? item = await StorageProvider.TryGetFileFromPathAsync(path);
             item ??= await StorageProvider.TryGetFolderFromPathAsync(path);
             if (item is not null) data.Add(DataTransferItem.CreateFile(item));
         }
+        if (choice.Items.Length - data.Items.Count is var lost and > 0)
+            pane.Note = $"{choice.SaysLeftOut}有 {lost:N0} 個項目的名稱不能交給其他程式，沒有放進拖曳。";
         // Only copying is offered, so that no other program can move files away.
-        if (data.Items.Count > 0) await DragDrop.DoDragDropAsync(drag.Press, data, DragDropEffects.Copy);
+        if (data.Items.Count > 0) await DragDrop.DoDragDropAsync(drag.Source.Args, data, DragDropEffects.Copy);
+    }
+
+    private static void SayHidden(PaneView pane, Choice choice)
+    {
+        if (choice.SaysLeftOut is { } said) pane.Note = said;
     }
 
     private void Released(PaneView pane, PointerReleasedEventArgs e)
     {
-        _drag = null;
-        if (e.InitialPressMouseButton == MouseButton.Right && pane.List.RowAt(e.GetPosition(pane.List)) >= 0) _ = ShowMenu(pane, e.GetPosition(pane.List));
+        var at = e.GetPosition(pane.List);
+        if (_press.Release(e.InitialPressMouseButton == MouseButton.Right, pane.Folder) is { } press && press.Source.Pane == pane)
+            _ = ShowMenu(pane, press.Chosen.Value, at);
     }
 
-    private async Task ShowMenu(PaneView pane, Point at)
+    private async Task ShowMenu(PaneView pane, Choice choice, Point at)
     {
-        var names = pane.List.Chosen();
+        SayHidden(pane, choice);
+        if (choice.Items.Length == 0) return;
+        if (Launching.Refusal(Program.Raised, "file.menu", false) is { } reason)
+        {
+            pane.Note = reason;
+            return;
+        }
+        // As with opening: Windows would take another file for these names, and the menu could delete it.
+        var names = SafeNames.Reachable(choice.Items.Select(i => i.Name));
+        var left = choice.Items.Length - names.Length;
+        var said = choice.SaysLeftOut + (left > 0 ? $"有 {left:N0} 個項目的名稱會被 Windows 當成另一個檔案，沒有放進右鍵選單。" : "") is { Length: > 0 } text ? text : null;
+        pane.Note = said;
         if (names.Length == 0) return;
         var screen = pane.List.PointToScreen(at);
-        pane.Note = await Helper.ShowMenu(pane.Folder, names, screen.X, screen.Y);
+        pane.Note = await Helper.ShowMenu(pane.Folder, names, screen.X, screen.Y) ?? said;
     }
 }

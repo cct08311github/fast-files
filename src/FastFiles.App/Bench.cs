@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Avalonia;
 using Avalonia.Controls;
@@ -12,7 +13,7 @@ namespace FastFiles.App;
 /// Measures the program on this computer, from the request until the picture is drawn. The result has times and
 /// numbers of files, never a name.
 /// </summary>
-internal static class Bench
+internal static partial class Bench
 {
     private const int Rounds = 25;
 
@@ -23,6 +24,21 @@ internal static class Bench
             await compositor.RequestCompositionBatchCommitAsync().Rendered;
     }
 
+    /// <summary>Of the main screen in its current mode; 0 when Windows does not say. 1 means "the usual one".</summary>
+    private static unsafe int RefreshRate()
+    {
+        if (!OperatingSystem.IsWindows()) return 0;
+        // DEVMODEW: its size is at byte 68 and dmDisplayFrequency at byte 184.
+        const int size = 220, current = -1;
+        var mode = stackalloc byte[size];
+        new Span<byte>(mode, size).Clear();
+        *(ushort*)(mode + 68) = size;
+        return EnumDisplaySettingsW(null, current, mode) != 0 ? *(int*)(mode + 184) : 0;
+    }
+
+    [LibraryImport("user32", StringMarshalling = StringMarshalling.Utf16)]
+    private static unsafe partial int EnumDisplaySettingsW(string? device, int number, byte* mode);
+
     public static async Task<string> Run(MainWindow window, IReadOnlyList<string> folders)
     {
         var pane = window.ActivePane;
@@ -31,13 +47,14 @@ internal static class Bench
         Line($"FastFiles {Program.Version}，{Environment.OSVersion.VersionString}，{Environment.ProcessorCount} 個處理器核心");
         Line($"單位是毫秒，每項 {Rounds} 次。「多數」是第 95 百分位，也就是 100 次有 95 次比它快。");
         var screen = window.Screens.ScreenFromWindow(window);
-        Line($"螢幕 {screen?.Bounds.Width}×{screen?.Bounds.Height}，縮放 {screen?.Scaling * 100:F0}%，視窗 {window.ClientSize.Width * window.RenderScaling:F0}×{window.ClientSize.Height * window.RenderScaling:F0}，繪圖方式 {Program.Drawing}");
+        Line($"螢幕 {screen?.Bounds.Width}×{screen?.Bounds.Height}，縮放 {screen?.Scaling * 100:F0}%，視窗 {window.ClientSize.Width * window.RenderScaling:F0}×{window.ClientSize.Height * window.RenderScaling:F0}，繪圖方式 {Program.Drawing}，更新率 {(RefreshRate() is > 1 and var hertz ? $"{hertz} Hz" : "未知")}");
+        Line($"清單可見列數：{pane.List.VisibleRows}，列高 {Math.Round(pane.List.RowHeight):F0}，視窗內部高度 {window.ClientSize.Height:F0}");
         Line($"啟動到看見第一個資料夾：{Timing.FirstFolder ?? 0:F0}（Windows 載入程式 {Timing.BeforeMain:F0}，準備好視窗 {Timing.WindowBuilt:F0}，視窗開啟 {Timing.WindowOpened:F0}）");
         var verifying = VerifyingLookup();
         var drives = "超過 5 秒";
         try
         {
-            var (number, milliseconds) = await window.Drives.WaitAsync(TimeSpan.FromSeconds(5));
+            var (number, milliseconds) = await window.DrivesListed.WaitAsync(TimeSpan.FromSeconds(5));
             drives = string.Create(CultureInfo.InvariantCulture, $"花 {milliseconds:F0}（{number} 個）");
         }
         catch (TimeoutException) { }
@@ -184,7 +201,7 @@ internal static class Bench
     private static async Task<(List<double> Frames, List<double> Drawings)> Scrolling(PaneView pane, bool fast, int count, Steps? steps = null)
     {
         // Slow is three lines for each picture, like a mouse wheel that turns without a pause.
-        var step = fast ? Math.Max(FileList.RowHeight * 20, pane.List.MaxOffset / count) : FileList.RowHeight * 3;
+        var step = fast ? Math.Max(pane.List.RowHeight * 20, pane.List.MaxOffset / count) : pane.List.RowHeight * 3;
         var (frames, drawings) = (new List<double>(), new List<double>());
         pane.List.Offset = 0;
         await Rendered(pane);
@@ -233,6 +250,7 @@ internal static class Bench
     /// <summary>Starts this program again with each way of drawing, because it can only be chosen at the start.</summary>
     public static async Task<string> CompareDrawing()
     {
+        if (Program.Raised) return $"\n{Launching.RaisedReason}\n";
         const int runs = 3;
         var text = new StringBuilder("\n比較繪圖方式，10 萬個虛構檔案，每種啟動 3 次取中間值：\n");
         foreach (var (name, drawing, steps) in ((string, string, string)[])[("軟體，舊計時", "software", "coarse"), ("軟體", "software", ""), ("顯示卡", "graphics", ""), ("顯示卡，桌面合成", "composition", "")])
@@ -298,7 +316,7 @@ internal static class Bench
     /// </summary>
     public static async Task<string> CompareStarts()
     {
-        if (!OperatingSystem.IsWindows()) return "";
+        if (!OperatingSystem.IsWindows() || Program.Raised) return "";
         const int runs = 5;
         var text = new StringBuilder($"\n啟動對照，每個啟動 {runs} 次取中間值：\n");
         foreach (var (name, program, arguments, tellsMain) in ((string, string, string[], bool)[])[

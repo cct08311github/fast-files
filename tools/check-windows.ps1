@@ -57,6 +57,11 @@ $env:FASTFILES_DRAWING = ''
 ($bench = Invoke-Program '--bench' "$Results/bench.txt" @("$work/ten", "$work/hundred") 300)
 if ([regex]::Matches($bench, '5 次正常結束').Count -ne 3) { throw 'The start comparison is missing or incomplete.' }
 if ($bench -notmatch '從背景叫出視窗到畫好畫面（20 次）') { throw 'The background measurement is missing.' }
+# Compact rows: in the window of the measurement, everything around the list takes less than 170 units.
+if ($bench -notmatch '清單可見列數：(\d+)，列高 17，視窗內部高度 (\d+)') { throw 'The row count is missing.' }
+$rows = [int]$Matches[1]; $inside = [int]$Matches[2]
+if ($rows -lt [Math]::Floor(($inside - 170) / 17)) { throw "Only $rows rows in a window $inside high." }
+"Rows visible in a window $inside high: $rows." | Tee-Object "$Results/startup.txt" -Append
 Invoke-Program '--compare' "$Results/compare.txt" @() 500
 
 # Not a real network, but the same way through Windows as one.
@@ -162,111 +167,196 @@ function Close-Window($Run) {
     $Run.Refresh()
     if (-not $Run.CloseMainWindow()) { throw 'The window could not be asked to close.' }
 }
-$settings = Join-Path $env:LOCALAPPDATA 'FastFiles/settings.txt'
-$saved = $null
-if (Test-Path $settings) { $saved = [IO.File]::ReadAllBytes($settings) }
-try {
-    New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
-    Remove-Item $settings -ErrorAction SilentlyContinue
-
-    # A program with raised rights does not stay in the background, so these checks need a runner without them.
-    # 18 = TokenElevationType; 1 = default, 2 = full (raised through UAC), 3 = limited.
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    $type = 0; $needed = 0
-    if (-not [FastFilesCheck.Window]::GetTokenInformation($identity.Token, 18, [ref]$type, 4, [ref]$needed)) { throw 'Windows did not tell the elevation type of this runner.' }
-    "Elevation type of this runner: $type (1 default, 2 full, 3 limited)." | Tee-Object "$Results/startup.txt" -Append
-    if ($type -eq 2) { throw 'This check runs with rights raised through UAC (TokenElevationTypeFull), so staying in the background cannot be checked. Run it without "Run as administrator".' }
-
-    $first = Start-App
-    $window = Get-Window $first
-    Close-Window $first
-    Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing did not hide the window.'
-    Start-Sleep -Seconds 2
-    if ($first.HasExited) { throw 'Closing ended the program.' }
-    Save-Screen 'background'
-    if ((Get-Content $settings -Raw) -notmatch 'told=yes') { throw 'The first hiding was not remembered.' }
-    $first.Refresh()
-    $used = $first.TotalProcessorTime
-    Start-Sleep -Seconds 5
-    $first.Refresh()
-    $busy = [Math]::Round(($first.TotalProcessorTime - $used).TotalMilliseconds)
-    "In the background: $busy ms of processor time in 5 s, $([Math]::Round($first.PrivateMemorySize64 / 1MB)) MB" |
-        Tee-Object "$Results/startup.txt" -Append
-    # An idle program uses next to nothing; this is a tenth of one core.
-    if ($busy -gt 500) { throw 'The hidden program keeps the processor busy.' }
-
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    $second = Start-App
-    if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'A second start did not hand over and exit with 0.' }
-    "A second start ended after $($watch.ElapsedMilliseconds) ms." | Tee-Object "$Results/startup.txt" -Append
-    Wait-Until { [FastFilesCheck.Window]::IsWindowVisible($window) } 'A second start did not show the window.'
-    $running = @(Get-Running)
-    if ($running.Count -ne 1 -or $running[0].Id -ne $first.Id) { throw 'There is not exactly one program.' }
-
-    # A start with a folder has a program of its own, which ends when it is closed.
-    $other = Start-App "`"$demo`""
-    $null = Get-Window $other
-    Close-Window $other
-    if (-not $other.WaitForExit(5000)) { throw 'A window with a folder did not end.' }
-
-    Close-Window $first
-    Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing again did not hide the window.'
-    [System.Windows.Forms.SendKeys]::SendWait('^% ')
-    Wait-Until { [FastFilesCheck.Window]::IsWindowVisible($window) } 'The hot key did not show the window.'
-    Save-Screen 'back'
-
-    # Maximized, then minimized, then closed: it comes back maximized. 3 = maximize, 6 = minimize.
-    $null = [FastFilesCheck.Window]::ShowWindow($window, 3)
-    Wait-Until { [FastFilesCheck.Window]::IsZoomed($window) } 'The window was not maximized.'
-    Start-Sleep -Seconds 1
-    $null = [FastFilesCheck.Window]::ShowWindow($window, 6)
-    Wait-Until { [FastFilesCheck.Window]::IsIconic($window) } 'The window was not minimized.'
-    Start-Sleep -Seconds 1
-    Close-Window $first
-    Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing a minimized window did not hide it.'
-    $second = Start-App
-    if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'A start after minimizing did not hand over.' }
-    Wait-Until { [FastFilesCheck.Window]::IsWindowVisible($window) -and -not [FastFilesCheck.Window]::IsIconic($window) -and [FastFilesCheck.Window]::IsZoomed($window) } 'The window did not come back maximized.'
-
-    # A first program that hangs must not make later starts end without a window.
-    Close-Window $first
-    Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing before the hang did not hide the window.'
-    if ([FastFilesCheck.Window]::NtSuspendProcess($first.Handle) -ne 0) { throw 'The program could not be suspended.' }
-    try {
-        $own = Start-App
-        $null = Get-Window $own
-        if ($own.HasExited) { throw 'A start beside a hung program ended.' }
-        Close-Window $own
-        if (-not $own.WaitForExit(5000)) { throw 'The window beside a hung program did not end.' }
-    }
-    finally { $null = [FastFilesCheck.Window]::NtResumeProcess($first.Handle) }
-    Start-Sleep -Seconds 1
-    $second = Start-App
-    if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'After the hang a start did not hand over.' }
-    $first.Kill()
-    $first.WaitForExit()
-
-    Set-Content $settings "background=off`nhotkey=off`ntold=yes"
-    $off = Start-App
-    $null = Get-Window $off
-    Close-Window $off
-    if (-not $off.WaitForExit(5000)) { throw 'With the setting off, closing did not end the program.' }
-    # Another kind of object with the name of the channel: the program runs on its own and ends when it is closed.
-    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    Remove-Item $settings
-    $taken = [System.Threading.Mutex]::new($false, "Local\FastFiles.Show.$sid")
-    try {
-        $alone = Start-App
-        $null = Get-Window $alone
-        Close-Window $alone
-        if (-not $alone.WaitForExit(5000)) { throw 'With the name taken, closing did not end the program.' }
-    }
-    finally { $taken.Dispose() }
-    'Staying in the background works.' | Tee-Object "$Results/startup.txt" -Append
+# What follows changes the settings, the remembered screen and the clipboard of whoever runs it. Only a computer of the
+# automatic checks may lose those, so anywhere else it is left out.
+if ($env:CI -ne 'true') {
+    'Left out, because $env:CI is not true: remembered tabs, the clipboard and staying in the background.' | Tee-Object "$Results/startup.txt" -Append
 }
-finally {
-    foreach ($run in $started) { if (-not $run.HasExited) { $run.Kill(); $null = $run.WaitForExit(5000) } }
-    if ($null -ne $saved) { [IO.File]::WriteAllBytes($settings, $saved) }
-    else { Remove-Item $settings -ErrorAction SilentlyContinue }
+else {
+    $settings = Join-Path $env:LOCALAPPDATA 'FastFiles/settings.txt'
+    $state = Join-Path $env:LOCALAPPDATA 'FastFiles/state.txt'
+    # Everything a plain start reads or writes is put back afterwards.
+    $saved = @{}
+    foreach ($file in $settings, $state, "$state.bak") { $saved[$file] = if (Test-Path $file) { , [IO.File]::ReadAllBytes($file) } else { $null } }
+    try {
+        New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
+        Remove-Item $settings -ErrorAction SilentlyContinue
+
+        # A program with raised rights does not stay in the background, so these checks need a runner without them.
+        # 18 = TokenElevationType; 1 = default, 2 = full (raised through UAC), 3 = limited.
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $type = 0; $needed = 0
+        if (-not [FastFilesCheck.Window]::GetTokenInformation($identity.Token, 18, [ref]$type, 4, [ref]$needed)) { throw 'Windows did not tell the elevation type of this runner.' }
+        "Elevation type of this runner: $type (1 default, 2 full, 3 limited)." | Tee-Object "$Results/startup.txt" -Append
+        if ($type -eq 2) { throw 'This check runs with rights raised through UAC (TokenElevationTypeFull), so staying in the background cannot be checked. Run it without "Run as administrator".' }
+
+        # Tabs come back at a plain start, and a tab on a server that does not answer holds nothing up.
+        # 192.0.2.1 is an address kept for examples, so nothing answers there.
+        function Set-State([string[]]$Lines) { [IO.File]::WriteAllText($state, ((@('fastfiles-state=1') + $Lines) -join "`n") + "`n", [Text.UTF8Encoding]::new($false)) }
+        function Wait-Title($Run, [string]$Part, [string]$Failure) { Wait-Until { $Run.Refresh(); $Run.MainWindowTitle.EndsWith($Part) } $Failure }
+        Set-Content $settings "background=off`nhotkey=off`ntold=yes"
+        $folder = $demo -replace '/', '\'
+        Set-State @("left.tab=date,desc,locked,$folder\合約", "left.tab=date,desc,free,$folder", "left.tab=date,desc,free,$folder\簡報", 'left.active=1', "right.tab=name,asc,free,$folder\會議紀錄")
+        $tabs = Start-App
+        $null = Get-Window $tabs
+        Wait-Title $tabs '專案文件' 'The current tab of the last run was not shown.'
+        Save-Screen 'tabs'
+        [System.Windows.Forms.SendKeys]::SendWait('^{TAB}')
+        Wait-Title $tabs '簡報' 'The next tab was not there.'
+        Close-Window $tabs
+        if (-not $tabs.WaitForExit(5000)) { throw 'The window with tabs did not close.' }
+        $kept = @(Get-Content $state -Encoding utf8)
+        if (@($kept -like 'left.tab=*').Count -ne 3 -or $kept -notcontains 'left.active=2') { throw 'The tabs were not kept.' }
+
+        # Measuring neither reads nor writes the tabs.
+        $before = (Get-FileHash $state).Hash
+        $null = Invoke-Program '--time-start' "$Results/start.txt" @("$work/ten") 30
+        if ((Get-FileHash $state).Hash -ne $before) { throw 'A measurement changed the remembered tabs.' }
+
+        $dead = '\\192.0.2.1\share'
+        Set-State @("left.tab=date,desc,free,$folder", "left.tab=date,desc,free,$dead\a", 'left.active=0', "right.tab=date,desc,free,$dead\b")
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $held = Start-App
+        Wait-Title $held '專案文件' 'With a dead server remembered, the window did not appear.'
+        $took = $watch.ElapsedMilliseconds
+        Start-Sleep -Seconds 2
+        Save-Screen 'dead-server'
+        if (-not $held.Responding) { throw 'A dead server made the window stop responding.' }
+        if ($took -gt 8000) { throw "A dead server held up the start: $took ms." }
+        "Start with a remembered dead server: $took ms to the folder of the active tab." | Tee-Object "$Results/startup.txt" -Append
+        Close-Window $held
+        if (-not $held.WaitForExit(5000)) { $held.Kill(); $null = $held.WaitForExit(5000) }
+
+        # Marks that a filter hides are not what a command is about: copying names shows what is chosen.
+        Set-State @("left.tab=name,asc,free,$folder", "right.tab=name,asc,free,$folder")
+        $marks = Start-App
+        $null = Get-Window $marks
+        [System.Windows.Forms.SendKeys]::SendWait('^a')
+        [System.Windows.Forms.SendKeys]::SendWait('txt')
+        Start-Sleep -Milliseconds 500
+        [System.Windows.Forms.Clipboard]::Clear()
+        [System.Windows.Forms.SendKeys]::SendWait('^+c')
+        Start-Sleep -Seconds 1
+        # Only counts are ever said: what is on a clipboard is nobody's business.
+        $copied = @((Get-Clipboard) | Where-Object { $_ })
+        $others = @($copied -notlike '*.txt').Count
+        if ($copied.Count -ne 2 -or $others) { Save-Screen 'hidden-marks'; throw "Marks hidden by the filter were chosen: $($copied.Count) lines, $others of them not .txt." }
+        [System.Windows.Forms.SendKeys]::SendWait('zzz')
+        Set-Clipboard 'unchanged'
+        [System.Windows.Forms.SendKeys]::SendWait('^+c')
+        Start-Sleep -Seconds 1
+        if ((Get-Clipboard) -ne 'unchanged') { Save-Screen 'hidden-marks'; throw 'With every mark hidden, something was still copied.' }
+        'Marks hidden by a filter are not chosen.' | Tee-Object "$Results/startup.txt" -Append
+        Close-Window $marks
+        if (-not $marks.WaitForExit(5000)) { throw 'The window with marks did not close.' }
+
+        # Turned off, a start removes what was kept and writes nothing new.
+        Set-Content $settings "background=off`nhotkey=off`ntold=yes`nremember=off"
+        $forget = Start-App
+        $null = Get-Window $forget
+        if (Test-Path $state) { throw 'With remembering off, the state file was not removed.' }
+        Close-Window $forget
+        if (-not $forget.WaitForExit(5000)) { throw 'The window did not close.' }
+        if (Test-Path $state) { throw 'With remembering off, the state file was written.' }
+        Remove-Item $settings
+
+        $first = Start-App
+        $window = Get-Window $first
+        Close-Window $first
+        Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing did not hide the window.'
+        Start-Sleep -Seconds 2
+        if ($first.HasExited) { throw 'Closing ended the program.' }
+        Save-Screen 'background'
+        if ((Get-Content $settings -Raw) -notmatch 'told=yes') { throw 'The first hiding was not remembered.' }
+        $first.Refresh()
+        $used = $first.TotalProcessorTime
+        Start-Sleep -Seconds 5
+        $first.Refresh()
+        $busy = [Math]::Round(($first.TotalProcessorTime - $used).TotalMilliseconds)
+        "In the background: $busy ms of processor time in 5 s, $([Math]::Round($first.PrivateMemorySize64 / 1MB)) MB" |
+            Tee-Object "$Results/startup.txt" -Append
+        # An idle program uses next to nothing; this is a tenth of one core.
+        if ($busy -gt 500) { throw 'The hidden program keeps the processor busy.' }
+
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $second = Start-App
+        if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'A second start did not hand over and exit with 0.' }
+        "A second start ended after $($watch.ElapsedMilliseconds) ms." | Tee-Object "$Results/startup.txt" -Append
+        Wait-Until { [FastFilesCheck.Window]::IsWindowVisible($window) } 'A second start did not show the window.'
+        $running = @(Get-Running)
+        if ($running.Count -ne 1 -or $running[0].Id -ne $first.Id) { throw 'There is not exactly one program.' }
+
+        # A start with a folder has a program of its own, which ends when it is closed.
+        $other = Start-App "`"$demo`""
+        $null = Get-Window $other
+        Close-Window $other
+        if (-not $other.WaitForExit(5000)) { throw 'A window with a folder did not end.' }
+
+        Close-Window $first
+        Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing again did not hide the window.'
+        [System.Windows.Forms.SendKeys]::SendWait('^% ')
+        Wait-Until { [FastFilesCheck.Window]::IsWindowVisible($window) } 'The hot key did not show the window.'
+        Save-Screen 'back'
+
+        # Maximized, then minimized, then closed: it comes back maximized. 3 = maximize, 6 = minimize.
+        $null = [FastFilesCheck.Window]::ShowWindow($window, 3)
+        Wait-Until { [FastFilesCheck.Window]::IsZoomed($window) } 'The window was not maximized.'
+        Start-Sleep -Seconds 1
+        $null = [FastFilesCheck.Window]::ShowWindow($window, 6)
+        Wait-Until { [FastFilesCheck.Window]::IsIconic($window) } 'The window was not minimized.'
+        Start-Sleep -Seconds 1
+        Close-Window $first
+        Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing a minimized window did not hide it.'
+        $second = Start-App
+        if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'A start after minimizing did not hand over.' }
+        Wait-Until { [FastFilesCheck.Window]::IsWindowVisible($window) -and -not [FastFilesCheck.Window]::IsIconic($window) -and [FastFilesCheck.Window]::IsZoomed($window) } 'The window did not come back maximized.'
+
+        # A first program that hangs must not make later starts end without a window.
+        Close-Window $first
+        Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing before the hang did not hide the window.'
+        if ([FastFilesCheck.Window]::NtSuspendProcess($first.Handle) -ne 0) { throw 'The program could not be suspended.' }
+        try {
+            $own = Start-App
+            $null = Get-Window $own
+            if ($own.HasExited) { throw 'A start beside a hung program ended.' }
+            Close-Window $own
+            if (-not $own.WaitForExit(5000)) { throw 'The window beside a hung program did not end.' }
+        }
+        finally { $null = [FastFilesCheck.Window]::NtResumeProcess($first.Handle) }
+        Start-Sleep -Seconds 1
+        $second = Start-App
+        if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'After the hang a start did not hand over.' }
+        $first.Kill()
+        $first.WaitForExit()
+
+        Set-Content $settings "background=off`nhotkey=off`ntold=yes"
+        $off = Start-App
+        $null = Get-Window $off
+        Close-Window $off
+        if (-not $off.WaitForExit(5000)) { throw 'With the setting off, closing did not end the program.' }
+        # Another kind of object with the name of the channel: the program runs on its own and ends when it is closed.
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Remove-Item $settings
+        $taken = [System.Threading.Mutex]::new($false, "Local\FastFiles.Show.$sid")
+        try {
+            $alone = Start-App
+            $null = Get-Window $alone
+            Close-Window $alone
+            if (-not $alone.WaitForExit(5000)) { throw 'With the name taken, closing did not end the program.' }
+        }
+        finally { $taken.Dispose() }
+        'Staying in the background works.' | Tee-Object "$Results/startup.txt" -Append
+    }
+    finally {
+        foreach ($run in $started) { if (-not $run.HasExited) { $run.Kill(); $null = $run.WaitForExit(5000) } }
+        # One file that cannot be put back must not keep the others from it.
+        foreach ($file in $saved.Keys) {
+            try {
+                if ($null -ne $saved[$file]) { [IO.File]::WriteAllBytes($file, $saved[$file]) }
+                elseif (Test-Path $file) { Remove-Item $file }
+            }
+            catch { Write-Warning "Not put back: $file. $($_.Exception.Message)" }
+        }
+    }
 }
 Remove-Item $work -Recurse -Force

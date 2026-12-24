@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using FastFiles.Core;
 
 namespace FastFiles.App;
 
@@ -9,12 +10,12 @@ internal sealed class ResultWindow : Window
     public ResultWindow(string text, string file)
     {
         Title = "測速結果";
-        (Width, Height) = (680, 460);
+        (Width, Height) = (Tokens.ResultWidth, Tokens.ResultHeight);
         FontFamily = Look.Font;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Content = new TextBox
         {
-            Text = $"{text}\n結果也存成檔案：{file}", IsReadOnly = true, AcceptsReturn = true, FontSize = 14, Margin = new Thickness(12),
+            Text = $"{text}\n結果也存成檔案：{file}", IsReadOnly = true, AcceptsReturn = true, FontSize = Tokens.Text, Margin = new Thickness(Tokens.Gap),
             TextWrapping = Avalonia.Media.TextWrapping.Wrap,
         };
     }

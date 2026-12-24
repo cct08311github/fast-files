@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using FastFiles.Core;
 
 namespace FastFiles.App;
 
@@ -39,7 +40,7 @@ internal static partial class Helper
             var chosen = await process.StandardOutput.ReadLineAsync();
             if (process != _menu) return null;
             if (chosen is null) return "右鍵選單的小程式異常結束，主程式不受影響。";
-            return chosen.Length == 0 ? null : $"你選了「{chosen}」。試作版只顯示選單，不會執行。";
+            return chosen.Length == 0 ? null : $"你選了「{SafeNames.Shown(chosen)}」。試作版只顯示選單，不會執行。";
         }
         catch (OperationCanceledException) { return "右鍵選單太久沒有回應，已經關掉。"; }
         catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException) { return "右鍵選單無法開啟。"; }
@@ -73,7 +74,10 @@ internal static partial class Helper
 
     private static async Task<Process> Start(string[] arguments, string folder, string[] names, bool endWithWindow)
     {
-        if (!OperatingSystem.IsWindows()) throw new InvalidOperationException();
+        // The last door: whatever asks, a raised window starts nothing.
+        if (!OperatingSystem.IsWindows() || Program.Raised) throw new InvalidOperationException();
+        // One to a line: what could be read as more, or as another file, is never passed on.
+        var lines = Launching.Lines(folder, names);
         var process = new Process
         {
             StartInfo = new ProcessStartInfo(ShellProgram, arguments)
@@ -87,8 +91,7 @@ internal static partial class Helper
         if (endWithWindow) TieToThisProcess(process);
         // Without this, Windows does not let the menu close when somebody clicks elsewhere.
         _ = AllowSetForegroundWindow(process.Id);
-        await process.StandardInput.WriteLineAsync(folder);
-        foreach (var name in names) await process.StandardInput.WriteLineAsync(name);
+        foreach (var line in lines) await process.StandardInput.WriteLineAsync(line);
         process.StandardInput.Close();
         return process;
     }

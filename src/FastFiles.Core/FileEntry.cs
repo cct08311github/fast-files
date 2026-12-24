@@ -14,6 +14,6 @@ public readonly record struct FileEntry(string Name, long Size, long Modified, F
     public ReadOnlySpan<char> Extension => IsFolder ? default : Path.GetExtension(Name.AsSpan());
 }
 
-public enum SortColumn { Name, Extension, Size, Modified }
+public enum SortColumn { Name, Extension, Size, Modified, Unsorted }
 
 public readonly record struct SortOrder(SortColumn Column, bool Descending);
