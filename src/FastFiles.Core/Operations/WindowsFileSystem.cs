@@ -87,13 +87,18 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         using (again) return NtStatus.Ok(status) ? WindowsFiles.ReadAccess(again) : null;
     }
 
-    public string? CurrentUser()
+    public Account? CurrentUser()
     {
         using var me = WindowsIdentity.GetCurrent();
-        if (me.User is not { } user) return null;
-        var sid = new byte[user.BinaryLength];
-        user.GetBinaryForm(sid, 0);
-        return Convert.ToHexString(sid);
+        // The owner is that of the token (TokenOwner), which Windows gives to what this program makes.
+        return me.User is { } user && me.Owner is { } owner ? new Account(Hex(user), Hex(owner)) : null;
+    }
+
+    private static string Hex(SecurityIdentifier sid)
+    {
+        var bytes = new byte[sid.BinaryLength];
+        sid.GetBinaryForm(bytes, 0);
+        return Convert.ToHexString(bytes);
     }
 
     public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor)

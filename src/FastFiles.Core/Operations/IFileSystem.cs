@@ -94,8 +94,8 @@ internal interface IFileSystem
     /// <summary>Who may do what with the held item. Null when it cannot be read or not all of it is understood.</summary>
     AccessList? ReadAccess(IHeld item);
 
-    /// <summary>The account that new items are made by, as the SID in an access list is written. Null when not known.</summary>
-    string? CurrentUser();
+    /// <summary>Who makes new items, as the SIDs in an access list are written. Null when not known.</summary>
+    Account? CurrentUser();
 
     /// <summary>
     /// Makes an empty file that goes away when it is closed, also when the program ends. While it is there the folder

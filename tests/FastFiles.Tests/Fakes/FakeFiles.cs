@@ -448,7 +448,9 @@ internal sealed partial class FakeFiles : IFileSystem
     public AccessList? ReadAccess(IHeld item) => Of(item).Access;
 
     public string? User = Owner;
-    public string? CurrentUser() => User;
+    /// <summary>The owner of what is made, when that is not the user, as for an elevated program.</summary>
+    public string? MadeFor;
+    public Account? CurrentUser() => User is null ? null : new Account(User, MadeFor ?? User);
 
     public FsError Delete(IHeld item)
     {

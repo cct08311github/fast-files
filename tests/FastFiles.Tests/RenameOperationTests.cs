@@ -156,7 +156,7 @@ public sealed class RenameOperationTests
         var file = disk.AddFile(Work + @"\新資料夾", "late.txt");
         // Should its times not tell, Windows still refuses a folder with something in it.
         (folder.Changed, folder.Modified) = (changed, modified);
-        Assert.Equal(Reason.TargetChanged, ReasonOf(operations.Undo(undo, default)));
+        Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(undo, default)));
         FakeFiles.Remove(file);
         Assert.Equal(Outcome.Done, operations.Undo(undo, default).Items[0].Outcome);
         Assert.Null(disk.Find(Work + @"\新資料夾"));

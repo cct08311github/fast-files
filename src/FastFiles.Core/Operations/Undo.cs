@@ -64,6 +64,9 @@ public sealed partial class FileOperations
                 var refused = _files.Delete(item!);
                 if (!refused.Ok)
                 {
+                    // Something was put in it since it was made. A share may not have shown that by the times yet, and
+                    // the user is told the same either way.
+                    if (refused.Kind == FsKind.NotEmpty) throw Refuse(Reason.SourceChanged);
                     if (MayHaveHappened(refused, now.OnServer))
                         throw new Halt(Outcome.Unknown, Why(refused, undo.TargetName, now.OnServer), refused.Code);
                     throw Fail(refused, undo.TargetName, now.OnServer);

@@ -167,6 +167,56 @@ public sealed class MoveOperationTests
         Assert.Equal(Reason.NotConfirmed, operations.Execute(plan, Nothing, null, default).Items[0].Reason);
     }
 
+    private static Account Me(string user) => new(user, user);
+
+    [Fact]
+    public void WhenAMoveWarnsOfKeptRights()
+    {
+        const byte files = AccessList.ObjectInherit, both = files | AccessList.ContainerInherit;
+        const byte inherited = AccessList.Inherited, only = AccessList.InheritOnly;
+        const uint full = 0x1F01FF, read = 0x120089;
+        static Ace Allow(string who, uint mask, byte flags) => new(false, flags, mask, who);
+        static Ace Deny(string who, uint mask, byte flags) => new(true, flags, mask, who);
+        var (plain, elevated) = (new Account("me", "me"), new Account("me", "admins"));
+        var target = new AccessList("x", [Allow("admins", full, both), Allow("users", read, both)]);
+        var creator = new AccessList("x", [Allow(AccessList.CreatorOwner, full, both | only), Allow("users", read, both)]);
+        Ace[] same = [Allow("admins", full, inherited), Allow("users", read, inherited)];
+
+        var cases = new (string What, bool Warns, AccessList Item, AccessList Folder, bool IsFolder, Account Me)[]
+        {
+            ("same rights", false, new("me", same), target, false, plain),
+            ("made elevated", false, new("admins", same), target, false, elevated),
+            ("owner gets full control there anyway", false, new("admins", same), target, false, plain),
+            ("own lines equal to inherited ones", false, new("me", [Allow("admins", full, 0), Allow("users", read, 0)]), target, false, plain),
+            ("another order of allows", false, new("me", [same[1], same[0]]), target, false, plain),
+            ("another order of refusals", false, new("me", [Deny("a", 2, 0), Deny("b", 2, 0), Allow("users", read, 0)]),
+                new("x", [Deny("b", 2, both), Deny("a", 2, both), Allow("users", read, both)]), false, plain),
+            ("general against specific rights", false, new("me", [Allow("users", 0x80000000, inherited)]),
+                new("x", [Allow("users", read, both)]), false, plain),
+            ("one line against its two parts", false,
+                new("me", [Allow("users", read, inherited), Allow("users", read, (byte)(inherited | both | only))]),
+                new("x", [Allow("users", read, both)]), true, plain),
+            ("made elevated, creator owner there", false,
+                new("admins", [Allow("admins", full, inherited), Allow("users", read, inherited)]), creator, false, elevated),
+            ("another owner", true, new("them", same), target, false, plain),
+            ("owner who may only read there", true, new("users", same), target, false, plain),
+            ("owner with full control but also a refusal there", true, new("admins", same),
+                new("x", [Deny("admins", 2, both), .. target.Aces]), false, plain),
+            ("own rights that creator owner would give the group", true, new("me", [Allow("me", full, inherited), same[1]]),
+                creator, false, elevated),
+            ("passes on what the new place would not", true,
+                new("me", [.. same, Allow("them", full, (byte)(both | only))]), target, true, plain),
+            ("an own allow before an inherited refusal", true,
+                new("me", [Allow("users", read, 0), Deny("users", 2, inherited)]),
+                new("x", [Deny("users", 2, both), Allow("users", read, both)]), false, plain),
+            ("an allow of a nearer folder before a refusal of a farther one", true,
+                new("me", [Allow("users", read, inherited), Deny("users", 2, inherited)]),
+                new("x", [Deny("users", 2, both), Allow("users", read, both)]), false, plain),
+        };
+        var wrong = cases.Where(c => AccessList.MayKeepMore(c.Item, c.Folder, c.IsFolder, c.Me) != c.Warns).Select(c => c.What);
+        Assert.Empty(wrong);
+    }
+
     [Theory]
     [InlineData("S", 0x1F01FFu, 0x1F01FFu, false)] // the same
     [InlineData("S", 0x1F01FFu, 0x10000000u, false)] // "all" written the general way
@@ -176,7 +226,7 @@ public sealed class MoveOperationTests
     {
         var item = new AccessList("O", [new Ace(false, 0, has, who)]);
         var folder = new AccessList("X", [new Ace(false, AccessList.ObjectInherit, would, "S")]);
-        Assert.Equal(more, AccessList.MayKeepMore(item, folder, false, "O"));
+        Assert.Equal(more, AccessList.MayKeepMore(item, folder, false, Me("O")));
     }
 
     [Fact]
@@ -184,12 +234,12 @@ public sealed class MoveOperationTests
     {
         var item = new AccessList("O", [new Ace(false, 0, 0x120089, "O")]);
         var creator = new AccessList("X", [new Ace(false, AccessList.ObjectInherit, 0x1F01FF, AccessList.CreatorOwner)]);
-        Assert.False(AccessList.MayKeepMore(item, creator, false, "O"));
-        Assert.True(AccessList.MayKeepMore(item, creator, true, "O")); // Passed to files only.
+        Assert.False(AccessList.MayKeepMore(item, creator, false, Me("O")));
+        Assert.True(AccessList.MayKeepMore(item, creator, true, Me("O"))); // Passed to files only.
         var refusing = new AccessList("X", [.. creator.Aces, new Ace(true, AccessList.ObjectInherit, 0x2, "O")]);
-        Assert.True(AccessList.MayKeepMore(item, refusing, false, "O")); // The refusal would be new.
-        Assert.True(AccessList.MayKeepMore(null, creator, false, "O"));
-        Assert.True(AccessList.MayKeepMore(item, null, false, "O"));
+        Assert.True(AccessList.MayKeepMore(item, refusing, false, Me("O"))); // The refusal would be new.
+        Assert.True(AccessList.MayKeepMore(null, creator, false, Me("O")));
+        Assert.True(AccessList.MayKeepMore(item, null, false, Me("O")));
         Assert.True(AccessList.MayKeepMore(item, creator, false, null));
     }
 
@@ -201,11 +251,11 @@ public sealed class MoveOperationTests
         var target = new AccessList("O", [same]);
         // It only passes this on; on the folder itself the line does nothing.
         var item = new AccessList("O", [same, new Ace(false, both | AccessList.InheritOnly, 0x1F01FF, "T")]);
-        Assert.True(AccessList.MayKeepMore(item, target, true, "O"));
-        Assert.False(AccessList.MayKeepMore(new AccessList("O", [same]), target, true, "O"));
+        Assert.True(AccessList.MayKeepMore(item, target, true, Me("O")));
+        Assert.False(AccessList.MayKeepMore(new AccessList("O", [same]), target, true, Me("O")));
         // A line that the new place gives the folder but does not have it pass on.
         var once = new AccessList("O", [new Ace(false, both | AccessList.NoPropagate, 0x120089, "S")]);
-        Assert.True(AccessList.MayKeepMore(new AccessList("O", [same]), once, true, "O"));
+        Assert.True(AccessList.MayKeepMore(new AccessList("O", [same]), once, true, Me("O")));
     }
 
     [Fact]
@@ -214,9 +264,9 @@ public sealed class MoveOperationTests
         var item = new AccessList("A", [new Ace(false, 0, 0x1F01FF, "A")]);
         var creator = new AccessList("X", [new Ace(false, AccessList.ObjectInherit, 0x1F01FF, AccessList.CreatorOwner)]);
         // A new file there would be of the one who makes it, not of the owner of this one.
-        Assert.True(AccessList.MayKeepMore(item, creator, false, "me"));
-        Assert.True(AccessList.MayKeepMore(new AccessList("A", []), creator, false, "me"));
-        Assert.False(AccessList.MayKeepMore(item, creator, false, "A"));
+        Assert.True(AccessList.MayKeepMore(item, creator, false, Me("me")));
+        Assert.True(AccessList.MayKeepMore(new AccessList("A", []), creator, false, Me("me")));
+        Assert.False(AccessList.MayKeepMore(item, creator, false, Me("A")));
     }
 
     [Fact]
@@ -226,9 +276,20 @@ public sealed class MoveOperationTests
         var target = new AccessList("O", [new Ace(true, files, 0x2, "S"), new Ace(false, files, 0x3, "S")]);
         var inherited = new AccessList("O",
             [new Ace(true, AccessList.Inherited, 0x2, "S"), new Ace(false, AccessList.Inherited, 0x3, "S")]);
-        Assert.False(AccessList.MayKeepMore(inherited, target, false, "O"));
+        Assert.False(AccessList.MayKeepMore(inherited, target, false, Me("O")));
         var own = new AccessList("O", [new Ace(false, 0, 0x3, "S"), new Ace(true, AccessList.Inherited, 0x2, "S")]);
-        Assert.True(AccessList.MayKeepMore(own, target, false, "O"));
+        Assert.True(AccessList.MayKeepMore(own, target, false, Me("O")));
+    }
+
+    [Fact]
+    public void WhatAnElevatedProgramMadeIsNotWarnedOf()
+    {
+        var disk = Disk();
+        var item = disk.Find(From + @"\a.txt")!;
+        item.Access = item.Access! with { Owner = "AB" };
+        Assert.Single(Over(disk).Prepare(Moving(disk, To, "a.txt"), default).Warnings);
+        disk.MadeFor = "AB";
+        Assert.Empty(Over(disk).Prepare(Moving(disk, To, "a.txt"), default).Warnings);
     }
 
     [Fact]

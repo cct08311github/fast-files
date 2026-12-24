@@ -91,7 +91,7 @@ public sealed partial class OperationFacts : WindowsFacts
         ExpectNames("after it", local, "新資料夾");
         ExpectItem("the same name again", Outcome.Refused, Reason.NameTaken, Do(request));
         var file = Box.File(Path.Combine(local, "新資料夾"), "late.txt");
-        ExpectItem("undo of a folder that got a file", Outcome.Failed, Reason.TargetChanged, Operations.Undo(made.Undo!, default));
+        ExpectItem("undo of a folder that got a file", Outcome.Refused, Reason.SourceChanged, Operations.Undo(made.Undo!, default));
         File.Delete(file);
         ExpectItem("undo of a folder that something happened to", Outcome.Refused, Reason.SourceChanged,
             Operations.Undo(made.Undo!, default));

@@ -129,9 +129,9 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         return error.Ok ? got : null;
     }
 
-    public string? CurrentUser()
+    public Account? CurrentUser()
     {
-        string? got = null;
+        Account? got = null;
         var error = Do(nameof(CurrentUser), () =>
         {
             got = files.CurrentUser();

@@ -57,7 +57,7 @@ public sealed partial class FileOperations
         if (SurelyApart(source, target)) throw Refuse(Reason.OtherVolume);
     }
 
-    private bool KeepsOldPermissions(IHeld item, ItemStamp stamp, AccessList? target, string? me) =>
+    private bool KeepsOldPermissions(IHeld item, ItemStamp stamp, AccessList? target, Account? me) =>
         AccessList.MayKeepMore(_files.ReadAccess(item), target, stamp.IsFolder, me);
 
     private void PlanMove(OperationRequest request, List<PlannedItem> items, List<Warning> warnings, ref FolderRef? sourceRef,
