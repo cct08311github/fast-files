@@ -8,7 +8,7 @@ internal sealed record Ace(bool Deny, byte Flags, uint Mask, string Sid);
 /// <summary>The owner and access list of a file or folder, as far as the warning about a move needs them.</summary>
 internal sealed record AccessList(string Owner, IReadOnlyList<Ace> Aces)
 {
-    public const byte ObjectInherit = 0x1, ContainerInherit = 0x2, InheritOnly = 0x8;
+    public const byte ObjectInherit = 0x1, ContainerInherit = 0x2, NoPropagate = 0x4, InheritOnly = 0x8, Inherited = 0x10;
     /// <summary>S-1-3-0, which in an inherited line stands for whoever owns the item.</summary>
     public static readonly string CreatorOwner = Convert.ToHexString([1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0]);
 
@@ -45,18 +45,37 @@ internal sealed record AccessList(string Owner, IReadOnlyList<Ace> Aces)
             .ToDictionary(g => g.Key, g => g.Aggregate(0u, (sum, a) => sum | Specific(a.Mask)));
 
     /// <summary>
-    /// Whether an item moved into a folder keeps rights that a new item there would not get, or lacks a refusal that it
-    /// would get. True when either list is not known, so it errs towards warning. Groups inside groups, the rights of
-    /// a share and deeper items with lists of their own are not looked at.
+    /// Whether an item moved into a folder keeps rights that a new item there, made by <paramref name="me"/>, would not
+    /// get, or lacks a refusal that it would get. A folder is compared also in what it passes on. True also for an item
+    /// of another owner, for one with an allow of its own beside an inherited refusal, and when anything is not known,
+    /// so it errs towards warning. Groups inside groups, the rights of a share and deeper items with lists of their own
+    /// are not looked at.
     /// </summary>
-    public static bool MayKeepMore(AccessList? item, AccessList? folder, bool isFolder)
+    public static bool MayKeepMore(AccessList? item, AccessList? folder, bool isFolder, string? me)
     {
-        if (item is null || folder is null) return true;
-        var has = item.Aces.Where(a => (a.Flags & InheritOnly) == 0).ToList();
-        var inherited = folder.Aces.Where(a => (a.Flags & (isFolder ? ContainerInherit : ObjectInherit)) != 0).ToList();
-        var (allowed, would) = (Sum(has, false, item.Owner), Sum(inherited, false, item.Owner));
-        var (denied, wouldDeny) = (Sum(has, true, item.Owner), Sum(inherited, true, item.Owner));
-        return allowed.Any(a => (a.Value & ~would.GetValueOrDefault(a.Key)) != 0)
-            || wouldDeny.Any(d => (d.Value & ~denied.GetValueOrDefault(d.Key)) != 0);
+        // The owner can always change the list.
+        if (item is null || folder is null || me is null || item.Owner != me) return true;
+        // An allow of its own stands before an inherited refusal, and a new item would only get the refusal.
+        if (item.Aces.Any(a => !a.Deny && (a.Flags & Inherited) == 0)
+            && item.Aces.Any(a => a.Deny && (a.Flags & Inherited) != 0)) return true;
+        var itself = isFolder ? ContainerInherit : ObjectInherit;
+        if (More(item.Aces.Where(a => (a.Flags & InheritOnly) == 0), folder.Aces.Where(a => (a.Flags & itself) != 0), me))
+            return true;
+        if (!isFolder) return false;
+        // What files and folders made in it later would get, compared with what the new place would have it pass on.
+        foreach (var kind in (ReadOnlySpan<byte>)[ObjectInherit, ContainerInherit])
+            if (More(item.Aces.Where(a => (a.Flags & kind) != 0),
+                folder.Aces.Where(a => (a.Flags & kind) != 0 && (a.Flags & NoPropagate) == 0), me))
+                return true;
+        return false;
+    }
+
+    private static bool More(IEnumerable<Ace> has, IEnumerable<Ace> would, string me)
+    {
+        var (mine, theirs) = (has.ToList(), would.ToList());
+        var (allowed, allow) = (Sum(mine, false, me), Sum(theirs, false, me));
+        var (denied, deny) = (Sum(mine, true, me), Sum(theirs, true, me));
+        return allowed.Any(a => (a.Value & ~allow.GetValueOrDefault(a.Key)) != 0)
+            || deny.Any(d => (d.Value & ~denied.GetValueOrDefault(d.Key)) != 0);
     }
 }

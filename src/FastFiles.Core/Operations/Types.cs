@@ -48,6 +48,9 @@ public readonly record struct FileIdentity(ulong Volume, UInt128 File)
 public sealed record ItemStamp(FileIdentity Id, long Size, long Modified, long Changed,
     FileAttributes Attributes, uint ReparseTag, uint Links)
 {
+    /// <summary>When it was made, or 0 when not known. A folder's other times change with what is in it.</summary>
+    public long Created { get; init; }
+
     public bool IsFolder => (Attributes & FileAttributes.Directory) != 0;
 
     /// <summary>A junction, symbolic link or mount point. Cloud and deduplicated files are not links.</summary>
@@ -75,10 +78,23 @@ public enum Reason
     JournalFailed,
     /// <summary>Not built yet.</summary>
     NotSupported,
+    /// <summary>
+    /// With <see cref="Outcome.Done"/>: the copy was made while another program had the file open. No change was seen,
+    /// which does not prove that there was none, so it may be half old and half new.
+    /// </summary>
+    CopiedWhileOpen,
+    /// <summary>As the one before, but whether anybody was writing could not be found out ("無法確認").</summary>
+    WriterUnknown,
+    /// <summary>A server lets the target folder be changed under a copy, so nothing is copied into it.</summary>
+    CannotHoldTarget,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
-public sealed record SelectedItem(string Name, long Size, long Modified, FileAttributes Attributes, bool HasCaseTwin);
+public sealed record SelectedItem(string Name, long Size, long Modified, FileAttributes Attributes, bool HasCaseTwin)
+{
+    /// <summary>When it was made, or 0 when the listing did not say.</summary>
+    public long Created { get; init; }
+}
 
 /// <summary>
 /// The only way to name existing items: from a listing that is complete and current. Content of an earlier visit
@@ -118,7 +134,7 @@ public sealed class Selection
                 why = Reason.InvalidName;
                 return null;
             }
-            items[i] = new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1);
+            items[i] = new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1) { Created = entry.Created };
         }
         return new Selection(folder!, items);
     }
@@ -126,7 +142,7 @@ public sealed class Selection
 
 public sealed record OperationRequest(OperationKind Kind, Selection? Items, string? TargetFolder, string? NewName);
 
-public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped }
+public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped, OpenElsewhere, WriterUnknown }
 
 public sealed record Warning(WarningKind Kind, int Number);
 
@@ -164,8 +180,14 @@ public enum Outcome { Unknown = 0, Done, Skipped, Refused, Failed, Cancelled, Co
 
 public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo)
 {
-    /// <summary>The name of a temporary file in the target folder that could not be removed, or null.</summary>
+    /// <summary>
+    /// The name of a temporary file in the target folder that could not be removed, or null. When the copy was seen
+    /// going somewhere else than the target folder, its full path there.
+    /// </summary>
     public string? TempLeft { get; init; }
+
+    /// <summary>The change was made but the journal could not be written. <see cref="Reason"/> may say something graver.</summary>
+    public bool NotRecorded { get; init; }
 }
 
 public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items);

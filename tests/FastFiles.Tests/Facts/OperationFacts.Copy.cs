@@ -1,3 +1,4 @@
+using System.IO.MemoryMappedFiles;
 using FastFiles.Core.Operations;
 using Xunit;
 
@@ -25,12 +26,24 @@ public sealed partial class OperationFacts
         File.WriteAllBytes(Path.Combine(from, "large.bin"), large);
         Box.File(from, "中文.txt", "中文");
         Box.File(from, "empty.txt", "");
+        // Read-only and the internet mark apart and together, and more streams than one, so that a failure says which.
+        var mark = Box.File(from, "mark.txt");
+        Mark(mark);
+        File.SetAttributes(Box.File(from, "readonly.txt"), FileAttributes.ReadOnly);
         var locked = Box.File(from, "locked.txt");
         Mark(locked);
         File.SetAttributes(locked, FileAttributes.ReadOnly);
-        string[] names = ["empty.txt", "large.bin", "locked.txt", "中文.txt"];
+        var streams = Box.File(from, "streams.txt");
+        File.WriteAllText(streams + ":one", "1");
+        File.WriteAllText(streams + ":two", "22");
+        string[] names = ["empty.txt", "large.bin", "locked.txt", "mark.txt", "readonly.txt", "streams.txt", "中文.txt"];
 
-        var result = Do(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "目的"), names));
+        var failed = new List<string>();
+        WindowsFiles.CopyTrace = failed.Add;
+        OperationResult result;
+        try { result = Do(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "目的"), names)); }
+        finally { WindowsFiles.CopyTrace = null; }
+        Note("calls that failed on handles of running copies", failed.Count == 0 ? "none" : string.Join("; ", failed.Distinct()));
         foreach (var item in result.Items)
             Expect($"copy of item {item.Number}", "Done", $"{item.Outcome}, {item.Reason}, error {item.WindowsError}", item.Outcome == Outcome.Done);
         ExpectNames("target", to, names);
@@ -41,10 +54,25 @@ public sealed partial class OperationFacts
             Expect($"time of {name}", $"{File.GetLastWriteTimeUtc(a):O}", $"{File.GetLastWriteTimeUtc(b):O}",
                 File.GetLastWriteTimeUtc(a) == File.GetLastWriteTimeUtc(b));
         }
-        var kept = File.Exists(Path.Combine(to, "locked.txt:Zone.Identifier"));
-        Expect("internet mark", "there", kept ? "there" : "lost", kept);
-        var readOnly = File.GetAttributes(Path.Combine(to, "locked.txt")).HasFlag(FileAttributes.ReadOnly);
-        Expect("read-only", "kept", readOnly ? "kept" : "lost", readOnly);
+        foreach (var stream in new[] { "mark.txt:Zone.Identifier", "locked.txt:Zone.Identifier", "streams.txt:one", "streams.txt:two" })
+        {
+            var kept = File.Exists(Path.Combine(to, stream));
+            Expect($"stream {stream}", "there", kept ? "there" : "lost", kept);
+        }
+        foreach (var name in new[] { "readonly.txt", "locked.txt" })
+        {
+            var readOnly = File.Exists(Path.Combine(to, name)) && File.GetAttributes(Path.Combine(to, name)).HasFlag(FileAttributes.ReadOnly);
+            Expect($"read-only {name}", "kept", readOnly ? "kept" : "lost", readOnly);
+        }
+
+        // The bytes that Windows reports while it copies, which lie at an offset of its message.
+        var reported = new List<long>();
+        var alone = Directory.CreateDirectory(Path.Combine(local, "alone")).FullName;
+        Operations.Execute(Plan(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "alone"), "large.bin")), Nothing,
+            new Collecting(reported), default);
+        var fits = reported.Count > 1 && reported.All(b => b >= 0 && b <= large.Length) && reported[^2] == large.Length;
+        Expect("last reported bytes of the running copy", $"{large.Length}",
+            reported.Count > 1 ? $"{reported[^2]}, greatest {reported.Max()}" : $"{reported.Count} reports", fits);
 
         ExpectItem("again, onto what is there", Outcome.Skipped, Reason.NoAnswer,
             Do(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "目的"), "中文.txt")));
@@ -94,7 +122,7 @@ public sealed partial class OperationFacts
         var file = Box.File(from, "a.txt", "content");
         var request = Copying(Path.Combine(seen, "from"), Path.Combine(seen, "to"), "a.txt");
         using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
-            ExpectItem("open for writing elsewhere and unchanged", Outcome.Done, Reason.None, Do(request));
+            ExpectItem("open for writing elsewhere and unchanged", Outcome.Done, Reason.CopiedWhileOpen, Do(request));
         ExpectNames("target", to, "a.txt");
         File.Delete(Path.Combine(to, "a.txt"));
         using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -155,6 +183,115 @@ public sealed partial class OperationFacts
         Note("what else is left on the server", $"{string.Join(", ", others)}; told: {item.TempLeft ?? "nothing"}");
         Expect("anything left is told", "yes", others.Count == 0 || item.TempLeft is not null ? "yes" : "no",
             others.Count == 0 || item.TempLeft is not null);
+    }
+
+    private sealed class Collecting(List<long> bytes) : IProgress<OperationProgress>
+    {
+        public void Report(OperationProgress value) => bytes.Add(value.Bytes);
+    }
+
+    private static string Times(string path)
+    {
+        var error = new WindowsFileSystem().LookAt(path, out var stamp);
+        return error.Ok ? $"written {stamp!.Modified}, changed {stamp.Changed}, size {stamp.Size}" : $"error {error.Code}";
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F44_AWriteInPlaceDuringACopy(bool share)
+    {
+        var (local, seen) = Place(share);
+        var from = Directory.CreateDirectory(Path.Combine(local, "from")).FullName;
+        var to = Directory.CreateDirectory(Path.Combine(local, "to")).FullName;
+        var content = new byte[24 << 20];
+        new Random(4).NextBytes(content);
+        var patch = new byte[4096];
+        var file = Path.Combine(from, "a.bin");
+        var request = () => Copying(Path.Combine(seen, "from"), Path.Combine(seen, "to"), "a.bin");
+
+        foreach (var mapped in new[] { false, true })
+        {
+            var how = mapped ? "a mapping whose handle is closed" : "a handle that stays open";
+            File.Delete(Path.Combine(to, "a.bin"));
+            File.WriteAllBytes(file, content);
+            var writer = new FileStream(Path.Combine(seen, "from", "a.bin"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            MemoryMappedFile? map = null;
+            MemoryMappedViewAccessor? view = null;
+            if (mapped)
+            {
+                map = MemoryMappedFile.CreateFromFile(writer, null, 0, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, true);
+                view = map.CreateViewAccessor();
+                writer.Dispose();
+            }
+            var (before, during) = (Times(file), "not reached");
+            var once = new Once(() =>
+            {
+                if (mapped)
+                {
+                    view!.WriteArray(content.Length - patch.Length, patch, 0, patch.Length);
+                    view.Flush();
+                }
+                else
+                {
+                    writer.Position = content.Length - patch.Length;
+                    writer.Write(patch);
+                    writer.Flush();
+                }
+                during = Times(file);
+            });
+            var item = Operations.Execute(Plan(request()), Nothing, once, default).Items[0];
+            view?.Dispose();
+            map?.Dispose();
+            writer.Dispose();
+            Note($"times before, after the write during the copy, and after closing ({how})", $"{before} | {during} | {Times(file)}");
+            var copy = Path.Combine(to, "a.bin");
+            var holds = !File.Exists(copy) ? "no copy"
+                : Same(file, copy) ? "the new content" : File.ReadAllBytes(copy).AsSpan().SequenceEqual(content) ? "the old content" : "a mixture";
+            var observed = $"{item.Outcome}, {item.Reason}, {holds}";
+            // Nothing keeps a mapping without a handle out of the sharing that is asked for, so that case is only noted.
+            if (mapped) Note($"copy while written through {how}", observed);
+            else Expect($"never plainly done with {how}", "not plainly done", observed, item is not { Outcome: Outcome.Done, Reason: Reason.None });
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F45_NothingLeadsARunningCopyOutOfItsFolder(bool share)
+    {
+        var (local, seen) = Place(share);
+        var from = Directory.CreateDirectory(Path.Combine(local, "from")).FullName;
+        var to = Directory.CreateDirectory(Path.Combine(local, "to")).FullName;
+        var elsewhere = Box.Folder("elsewhere");
+        var content = new byte[24 << 20];
+        new Random(5).NextBytes(content);
+        File.WriteAllBytes(Path.Combine(from, "a.bin"), content);
+        var tried = 0;
+        var once = new Once(() =>
+        {
+            // By the way the program sees the folder, and on a share also from the side of the server.
+            foreach (var folder in new[] { Path.Combine(seen, "to"), to }.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                var anchors = Directory.GetFiles(folder, "~ff-*.hold");
+                Expect($"anchor seen in {folder}", "1", $"{anchors.Length}", anchors.Length == 1);
+                if (anchors.Length != 1) continue;
+                tried++;
+                void Refused(string what, int error) =>
+                    Expect($"{what} by {folder}", "refused", error == 0 ? "done" : $"error {error}", error != 0);
+                Refused("move the anchor away", Other.Move(anchors[0], Path.Combine(elsewhere, "anchor")));
+                Refused("delete the anchor", Other.DeleteFile(anchors[0]));
+                Refused("delete the anchor with POSIX semantics", Other.DeletePosix(anchors[0]));
+                Refused("rename the target folder", Other.Move(folder, folder + "-moved"));
+                Refused("turn the target folder into a junction", Other.MakeJunction(folder, elsewhere));
+            }
+        });
+        var item = Operations.Execute(Plan(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "to"), "a.bin")), Nothing, once, default).Items[0];
+        Expect("acted during the copy", "yes", tried > 0 ? "yes" : "no", tried > 0);
+        ExpectNames("nothing outside the held folder", elsewhere);
+        Expect("the copy", "Done, None", $"{item.Outcome}, {item.Reason}, error {item.WindowsError}, left {item.TempLeft}",
+            item is { Outcome: Outcome.Done, Reason: Reason.None });
+        ExpectNames("in the target", to, "a.bin");
     }
 
     private sealed class Once(Action action) : IProgress<OperationProgress>

@@ -30,6 +30,13 @@ internal enum Use
     Attributes,
     /// <summary>To finish a new copy: write through, set, flush, rename or delete, with nobody else writing.</summary>
     Finish,
+    /// <summary>
+    /// Asks to read and shares nothing, while the file is already held: a sharing violation shows that sharing is
+    /// enforced. Closed at once.
+    /// </summary>
+    ProbeRead,
+    /// <summary>Asks to delete the anchor that is held: it must be refused, or the anchor holds nothing.</summary>
+    ProbeDelete,
 }
 
 /// <summary>A named stream of a file, such as the internet mark, without the content of the file itself.</summary>
@@ -38,8 +45,17 @@ internal readonly record struct NamedStream(string Name, long Size);
 /// <summary>Told what a running copy does. False stops the copy, and what it made is removed.</summary>
 internal interface ICopyWatch
 {
-    /// <summary>Both files are open and nothing is copied yet: what the source is, and which file the new one is.</summary>
-    bool Started(ItemStamp source, ItemStamp copy);
+    /// <summary>
+    /// Both files are open and nothing is copied yet: what the source is, which file the new one is, and where it is by
+    /// the path of its handle. Told once, for the first stream.
+    /// </summary>
+    bool Started(ItemStamp source, ItemStamp copy, string copyPath);
+
+    /// <summary>
+    /// A further stream starts. Its handles need not let anything be read, so the source is null when it did not say;
+    /// it is compared again at the end.
+    /// </summary>
+    bool StreamStarted(ItemStamp? source);
 
     bool Progress(long bytes);
 }
@@ -77,6 +93,9 @@ internal interface IFileSystem
 
     /// <summary>Who may do what with the held item. Null when it cannot be read or not all of it is understood.</summary>
     AccessList? ReadAccess(IHeld item);
+
+    /// <summary>The account that new items are made by, as the SID in an access list is written. Null when not known.</summary>
+    string? CurrentUser();
 
     /// <summary>
     /// Makes an empty file that goes away when it is closed, also when the program ends. While it is there the folder

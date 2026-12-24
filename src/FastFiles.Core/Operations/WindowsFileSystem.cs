@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
 namespace FastFiles.Core.Operations;
@@ -47,6 +48,8 @@ internal sealed partial class WindowsFileSystem : IFileSystem
             Use.Attributes => (Native.FileReadAttributes | Native.FileWriteAttributes, all, 0u),
             Use.Finish => (Native.FileWriteData | Native.FileWriteAttributes | Native.FileReadAttributes | Native.Delete,
                 Native.ShareRead, Native.WriteThrough),
+            Use.ProbeRead => (Native.FileReadData, Native.ShareNone, 0u),
+            Use.ProbeDelete => (Native.Delete | Native.FileReadAttributes, all, 0u),
             _ => (Native.FileReadAttributes, all, 0u),
         };
         var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options);
@@ -81,14 +84,24 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         if (WindowsFiles.ReadAccess(Of(item)) is { } list) return list;
         // The handle may not have the right to read it; another one that only reads does no harm.
         if (WindowsFiles.FinalPath(Of(item), out var path) != 0) return null;
-        var status = WindowsFiles.LookAt(path, Native.ReadControl, out var again);
+        var status = WindowsFiles.LookAt(path, Native.ReadControl, out var again, Native.OpenReparsePoint);
         using (again) return NtStatus.Ok(status) ? WindowsFiles.ReadAccess(again) : null;
+    }
+
+    public string? CurrentUser()
+    {
+        using var me = WindowsIdentity.GetCurrent();
+        if (me.User is not { } user) return null;
+        var sid = new byte[user.BinaryLength];
+        user.GetBinaryForm(sid, 0);
+        return Convert.ToHexString(sid);
     }
 
     public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor)
     {
+        // Nobody else may move or delete it: with the anchor gone the folder could be turned into a junction.
         var status = WindowsFiles.Open(Of(folder), name, Native.Delete | Native.FileReadAttributes,
-            Native.ShareRead | Native.ShareWrite | Native.ShareDelete, out var handle, Native.FileCreate,
+            Native.ShareRead | Native.ShareWrite, out var handle, Native.FileCreate,
             Native.NonDirectoryFile | Native.DeleteOnClose);
         return Give(status, handle, out anchor);
     }

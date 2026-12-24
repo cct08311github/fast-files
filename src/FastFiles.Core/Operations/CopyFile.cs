@@ -12,6 +12,12 @@ public sealed partial class FileOperations
         : (listed.Attributes & FileAttributes.Directory) != 0 ? Reason.NotSupported
         : Reason.None;
 
+    // The file may have gone online only since it was listed.
+    private static void StillLocal(ItemStamp stamp)
+    {
+        if ((stamp.Attributes & OnlineOnly) != 0) throw Refuse(Reason.OnlineOnly);
+    }
+
     private void CopyPlaces(Folder source, Folder target)
     {
         if (source.Ref.Id.IsSameAs(target.Ref.Id)
@@ -25,18 +31,19 @@ public sealed partial class FileOperations
         return error.Ok ? streams : throw Fail(error, name, onServer);
     }
 
-    // A volume that cannot say is taken as one without streams, so that the user is asked.
-    private bool KeepsStreams(Folder folder) => _files.KeepsStreams(folder.Held, out var keeps).Ok && keeps;
+    // Null when the volume cannot say. Then the user is asked, as for one without streams.
+    private bool? KeepsStreams(Folder folder) => _files.KeepsStreams(folder.Held, out var keeps).Ok ? keeps : null;
 
     private void PlanCopy(OperationRequest request, List<PlannedItem> items, List<Warning> warnings, ref FolderRef? sourceRef,
         ref FolderRef? targetRef, CancellationToken stop)
     {
         var chosen = request.Items?.Items ?? throw Refuse(Reason.NothingSelected);
-        using var source = Hold(request.Items.Folder);
+        using var source = HoldSource(request.Items.Folder);
         using var target = Hold(request.TargetFolder);
         (sourceRef, targetRef) = (source.Ref, target.Ref);
         CopyPlaces(source, target);
         var keeps = KeepsStreams(target);
+        bool? enforced = null;
         for (var number = 0; number < chosen.Count; number++)
         {
             stop.ThrowIfCancellationRequested();
@@ -52,16 +59,63 @@ public sealed partial class FileOperations
                         warnings.Add(new(WarningKind.LinkSkipped, number));
                         throw Refuse(Reason.UnsupportedLink);
                     }
+                    StillLocal(stamp);
                     var conflict = InTheWay(target, listed.Name, stamp);
                     if (stamp.Links > 1) warnings.Add(new(WarningKind.HardLinked, number));
-                    if (!keeps && StreamsOf(item, listed.Name, source.OnServer).Count > 0)
+                    if (keeps != true && StreamsOf(item, listed.Name, source.OnServer).Count > 0)
                         warnings.Add(new(WarningKind.LosesStreams, number));
+                    var seen = SeenWriting(source, listed.Name, ref enforced);
+                    if (seen == Reason.CopiedWhileOpen) warnings.Add(new(WarningKind.OpenElsewhere, number));
+                    if (seen == Reason.WriterUnknown) warnings.Add(new(WarningKind.WriterUnknown, number));
                     items.Add(new PlannedItem(number, listed.Name, stamp, conflict, Reason.None));
                 }
             }
             catch (Halt halt) { items.Add(new PlannedItem(number, listed.Name, NoStamp, null, halt.Reason)); }
         }
     }
+
+    // What can be said of writers before a copy, for the warning. A file that cannot be opened says nothing here.
+    private Reason SeenWriting(Folder source, string name, ref bool? enforced)
+    {
+        var error = _files.Open(source.Held, name, Use.Read, out var item);
+        using (item)
+        {
+            if (error.Kind == FsKind.InUse) return Reason.CopiedWhileOpen;
+            return error.Ok ? Writer(source, name, ref enforced) : Reason.None;
+        }
+    }
+
+    /// <summary>
+    /// For a file that is held sharing only reading: whether anybody can be writing it. On this computer that sharing
+    /// keeps writers out. A server has to show once that it enforces it, by refusing a second open that shares nothing;
+    /// nothing is opened for writing to find out. Programs that write on the server past the share are not seen.
+    /// </summary>
+    private Reason Writer(Folder source, string name, ref bool? enforced)
+    {
+        if (!source.OnServer) return Reason.None;
+        if (enforced is null)
+        {
+            var error = _files.Open(source.Held, name, Use.ProbeRead, out var second);
+            second?.Dispose();
+            if (error.Kind == FsKind.InUse) enforced = true;
+            else if (error.Ok) enforced = false;
+        }
+        return enforced == true ? Reason.None : Reason.WriterUnknown;
+    }
+
+    /// <summary>
+    /// What an answered conflict comes to for a copy in doubt: it never takes the place of a file, and both are kept.
+    /// Replacing must ask this right before the rename that replaces, with the doubt of the copy just made, because the
+    /// plan can be older than the writer.
+    /// </summary>
+    internal static ConflictChoice BeforeReplacing(ConflictChoice answer, Reason doubt) =>
+        answer == ConflictChoice.Overwrite && doubt != Reason.None ? ConflictChoice.KeepBoth : answer;
+
+    /// <summary>
+    /// A move across volumes removes its source, so it takes only a file that nobody can be writing. It refuses any
+    /// other before copying, and never opens it with <see cref="Use.ReadShared"/>.
+    /// </summary>
+    internal static bool MayMoveAcross(Reason doubt) => doubt == Reason.None;
 
     /// <summary>The temporary file of one copy, as far as it came.</summary>
     private sealed class Temp(string name)
@@ -71,26 +125,45 @@ public sealed partial class FileOperations
         public bool MayExist;
         /// <summary>Which file it is, as soon as that was seen. Only that file is ever removed.</summary>
         public ItemStamp? Made;
+        /// <summary>Where the copy went when that was not the target folder.</summary>
+        public string? Elsewhere;
         public IHeld? Held;
     }
 
-    private sealed class Watch(ItemStamp expected, Temp temp, Run run) : ICopyWatch
+    private sealed class Watch(IFileSystem files, IHeld target, ItemStamp expected, Temp temp, Run run, int number)
+        : ICopyWatch
     {
         public bool SourceDiffers;
+        /// <summary>Set when the path of the held target could not be read, so where the copy is was not proven.</summary>
+        public FsError Unplaced;
 
-        public bool Started(ItemStamp source, ItemStamp copy)
+        public bool Started(ItemStamp source, ItemStamp copy, string copyPath)
         {
             temp.Made ??= copy;
-            // Told once for each stream, and the handle of a named one gives that stream's size; so the size is compared
-            // at the end, and here which file it is and its time.
-            SourceDiffers |= !source.Id.Equals(expected.Id) || source.Modified != expected.Modified
-                || !source.Id.IsKnown && source.Changed != expected.Changed;
+            // The second line behind the anchor: the copy was opened by a path, and that must have led into the folder
+            // that is held, whatever the path says by now.
+            Unplaced = files.FinalPath(target, out var folder);
+            if (!Unplaced.Ok) return false;
+            if (!IsDirectlyIn(copyPath, folder)) temp.Elsewhere = copyPath;
+            return temp.Elsewhere is null && StreamStarted(source);
+        }
+
+        public bool StreamStarted(ItemStamp? source)
+        {
+            // The handle of a named stream gives that stream's size; so the size is compared at the end, and here which
+            // file it is and its time.
+            if (source is not null)
+                SourceDiffers |= !source.Id.Equals(expected.Id) || source.Modified != expected.Modified
+                    || !source.Id.IsKnown && source.Changed != expected.Changed;
             return !SourceDiffers && !run.Stop.IsCancellationRequested;
         }
 
+        private static bool IsDirectlyIn(string path, string folder) =>
+            path.AsSpan(0, Math.Max(0, path.LastIndexOf('\\'))).Equals(folder.AsSpan().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+
         public bool Progress(long bytes)
         {
-            run.Progress?.Report(new OperationProgress(run.Bytes + bytes, run.Files, 0));
+            run.Report(run.Bytes + bytes, number);
             return !run.Stop.IsCancellationRequested;
         }
     }
@@ -106,45 +179,53 @@ public sealed partial class FileOperations
         var request = run.Plan.Request;
         var listed = Listed(request, planned);
         if (Uncopyable(listed) is var why and not Reason.None) throw Refuse(why);
-        using var source = Hold(request.Items!.Folder, run.Plan.SourceFolder);
+        using var source = HoldSource(request.Items!.Folder, run.Plan.SourceFolder);
         using var target = Hold(request.TargetFolder, run.Plan.TargetFolder);
         CopyPlaces(source, target);
         IHeld item;
         ItemStamp stamp;
+        var doubt = Reason.None;
         try { (item, stamp) = Chosen(source, listed, Use.Read, planned.Source); }
-        // Another program has it open: it may be copied, and the copy is thrown away if it changes meanwhile.
-        catch (Halt halt) when (halt.Reason == Reason.InUse) { (item, stamp) = Chosen(source, listed, Use.ReadShared, planned.Source); }
+        // Another program has it open: it may be copied, and the copy is thrown away if it changes meanwhile. A write
+        // in place need not change the time until that program closes the file, so the copy is never a plain "done".
+        catch (Halt halt) when (halt.Reason == Reason.InUse)
+        {
+            (item, stamp) = Chosen(source, listed, Use.ReadShared, planned.Source);
+            doubt = Reason.CopiedWhileOpen;
+        }
         using (item)
         {
+            if (doubt == Reason.None) doubt = Writer(source, listed.Name, ref run.SharingEnforced);
             if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
+            StillLocal(stamp);
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
             var keeps = KeepsStreams(target);
             var streams = StreamsOf(item, listed.Name, source.OnServer);
-            if (!keeps && streams.Count > 0 && !run.Answers.Confirms(Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
+            if (keeps != true && streams.Count > 0 && !run.Answers.Confirms(Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
             var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp) with { TempName = temp.Name };
             // The name is on record before there is a file of that name.
-            Log(record, JournalStep.Intended);
+            Log(run.Now, record, JournalStep.Intended);
             try
             {
-                Fill(run, source, target, item, stamp, temp, listed.Name);
-                Check(source, target, item, stamp, temp, listed.Name, keeps ? streams : []);
+                Fill(run, source, target, item, stamp, temp, listed.Name, planned.Number);
+                Check(source, target, item, stamp, temp, listed.Name, keeps switch { true => streams, false => [], null => null });
                 Cancelled(run);
-                Log(record, JournalStep.TempComplete);
-                Commit(record, temp.Held!, null, listed.Name, target.OnServer);
+                Log(run.Now, record, JournalStep.TempComplete);
+                Commit(run.Now, record, temp.Held!, target, false, listed.Name, temp.Made!.Id);
                 run.Bytes += stamp.Size;
                 run.Files++;
-                run.Progress?.Report(new OperationProgress(run.Bytes, run.Files, planned.Number));
                 // A copy is not offered to be taken back.
-                return Done(planned.Number, record, OperationKind.Copy, temp.Held!) with { Undo = null };
+                return Done(run.Now, planned.Number, record, OperationKind.Copy, temp.Held!, doubt) with { Undo = null };
             }
-            catch (Halt halt)
+            catch (Exception e)
             {
+                var result = e is Halt halt
+                    ? new ItemResult(planned.Number, halt.Outcome, halt.Reason, halt.Code, null)
+                    : Faulted(run.Now, planned.Number, e);
                 // After a rename whose answer was lost the file may already have its name, so nothing is touched.
-                var left = halt.Outcome == Outcome.Unknown ? temp.Name : Remove(target, temp);
-                if (halt.Outcome != Outcome.Unknown) TryLog(record, JournalStep.Failed);
-                return new ItemResult(planned.Number, halt.Outcome, halt.Reason, halt.Code, null) { TempLeft = left };
+                return result with { TempLeft = result.Outcome == Outcome.Unknown ? temp.Name : TryRemove(target, temp) };
             }
             finally
             {
@@ -153,21 +234,51 @@ public sealed partial class FileOperations
         }
     }
 
-    private void Fill(Run run, Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name)
+    /// <summary>A file in the folder that nobody else can move or delete, so that the folder is not empty.</summary>
+    private IHeld Anchor(Folder target)
+    {
+        var name = $"~ff-{Guid.NewGuid():N}.hold";
+        var made = _files.CreateAnchor(target.Held, name, out var anchor);
+        if (!made.Ok) throw Fail(made, name, target.OnServer, Reason.TargetChanged);
+        try
+        {
+            if (!target.OnServer) return anchor!;
+            // A server has to show that the anchor resists: a second handle that asks to delete it must be refused.
+            var probe = _files.Open(target.Held, name, Use.ProbeDelete, out var second);
+            second?.Dispose();
+            if (probe.Kind == FsKind.InUse) return anchor!;
+            throw probe.Kind == FsKind.ConnectionLost ? Fail(probe, name, true) : Refuse(Reason.CannotHoldTarget);
+        }
+        catch
+        {
+            anchor!.Dispose();
+            throw;
+        }
+    }
+
+    // After a change through a held folder: it must still be that folder, or where the item went is not known.
+    private void MovedThere(Folder target)
+    {
+        try { StillThatFolder(target); }
+        catch (Halt halt) { throw new Halt(Outcome.Unknown, halt.Reason, halt.Code); }
+    }
+
+    private void Fill(Run run, Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name,
+        int number)
     {
         // A path is made from the target folder only while something in it keeps it from becoming a junction.
-        var anchorName = $"~ff-{Guid.NewGuid():N}.hold";
-        var made = _files.CreateAnchor(target.Held, anchorName, out var anchor);
-        if (!made.Ok) throw Fail(made, anchorName, target.OnServer, Reason.TargetChanged);
-        using (anchor)
+        using (Anchor(target))
         {
             StillThatFolder(target);
             Cancelled(run);
-            var watch = new Watch(stamp, temp, run);
+            var watch = new Watch(_files, target.Held, stamp, temp, run, number);
             temp.MayExist = true;
             var error = _files.Copy(source.Held, name, target.Held, temp.Name, watch);
-            // A name that was taken is not ours, whatever it is.
-            if (error.Kind == FsKind.NameTaken) temp.MayExist = false;
+            // A name that was taken is not ours, whatever it is. A server can find its own file there when it sends the
+            // request again, so there it is looked at; only the file that was seen being made is removed.
+            if (error.Kind == FsKind.NameTaken && !target.OnServer) temp.MayExist = false;
+            if (temp.Elsewhere is not null) throw Refuse(Reason.TargetChanged);
+            if (!watch.Unplaced.Ok) throw Fail(watch.Unplaced, name, target.OnServer, Reason.TargetChanged);
             if (watch.SourceDiffers) throw new Halt(Outcome.Failed, Reason.SourceChanged);
             Cancelled(run);
             if (!error.Ok) throw Fail(error, name, target.OnServer);
@@ -216,7 +327,7 @@ public sealed partial class FileOperations
     /// once more. A size alone never says that a copy is complete; the copy must have said so, and all of this holds.
     /// </summary>
     private void Check(Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name,
-        IReadOnlyList<NamedStream> streams)
+        IReadOnlyList<NamedStream>? streams)
     {
         var copied = StreamsOf(temp.Held!, temp.Name, target.OnServer);
         Must(_files.SetBasic(temp.Held!, stamp.Attributes, stamp.Modified), temp.Name, target.OnServer);
@@ -227,12 +338,21 @@ public sealed partial class FileOperations
         // By the name too: a file that is open elsewhere could have given its name to another, which was then copied.
         if (!Unchanged(now, stamp) || now.Changed != stamp.Changed || Taken(source, name) is not { } named
             || !Unchanged(named, stamp)) throw new Halt(Outcome.Failed, Reason.SourceChanged);
-        if (!copied.OrderBy(s => s.Name, StringComparer.Ordinal).SequenceEqual(streams.OrderBy(s => s.Name, StringComparer.Ordinal)))
+        // Without knowing whether the volume keeps streams there is nothing to expect; the user has agreed to their loss.
+        if (streams is not null
+            && !copied.OrderBy(s => s.Name, StringComparer.Ordinal).SequenceEqual(streams.OrderBy(s => s.Name, StringComparer.Ordinal)))
             throw new Halt(Outcome.Failed, Reason.CannotKeepStreams);
         if (written.Size != stamp.Size || Math.Abs(written.Modified - stamp.Modified) > TwoSeconds)
             throw new Halt(Outcome.Failed, Reason.SystemError);
         StillThatFolder(source);
         StillThatFolder(target);
+    }
+
+    // Cleaning up after a fault can fail the same way; then the file is told as left.
+    private string? TryRemove(Folder target, Temp temp)
+    {
+        try { return Remove(target, temp); }
+        catch (Exception) { return temp.Elsewhere ?? temp.Name; }
     }
 
     /// <summary>
@@ -243,6 +363,8 @@ public sealed partial class FileOperations
     {
         temp.Held?.Dispose();
         temp.Held = null;
+        // Outside the held folder nothing is touched; where it went is told, whether or not anything stayed there.
+        if (temp.Elsewhere is not null) return temp.Elsewhere;
         if (!temp.MayExist) return null;
         foreach (var use in (ReadOnlySpan<Use>)[Use.Attributes, Use.ChangeFile])
         {
