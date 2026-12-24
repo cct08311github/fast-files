@@ -69,38 +69,36 @@ public sealed class NameIndex
     }
 
     /// <summary>
-    /// The numbers of all names that match. Looks for the longest word in whole blocks, which is many times faster than
-    /// name by name, and then for the other words only in the names it was found in.
+    /// The numbers of all names that match. Folds a whole block at once and looks for the longest word in it, which is
+    /// many times faster than name by name, and then for the other words only in the names it was found in.
     /// </summary>
     public int[] Search(NameFilter filter)
     {
         if (filter.LongestWord is not { } word) return [];
-        // The general way to ignore upper and lower case is slow for single letters and for Chinese, which has no case.
-        var caseless = word.All(c => c >= '\u2E80' && c < '\uA000' || c < 128 && !char.IsAsciiLetter(c));
-        var letter = word.Length == 1 && char.IsAsciiLetter(word[0]);
-        var (lower, upper) = (char.ToLowerInvariant(word[0]), char.ToUpperInvariant(word[0]));
-        var values = caseless || letter ? null : SearchValues.Create([word], StringComparison.OrdinalIgnoreCase);
-        return NameFilter.Collect(_blocks.Count, 8, (from, to, found) =>
+        return NameFilter.Collect(_blocks.Count, 1, (from, to, found) =>
         {
             var names = CollectionsMarshal.AsSpan(_names);
+            var folded = ArrayPool<char>.Shared.Rent(BlockSize);
             for (var block = from; block < to; block++)
             {
-                var text = _blocks[block].AsSpan();
                 var number = _firsts[block];
                 var end = block + 1 < _blocks.Count ? _firsts[block + 1] : names.Length;
+                // Only up to the end of the last name; the rest of the block is unused.
+                var text = folded.AsSpan(0, names[end - 1].Start + names[end - 1].Length);
+                FindFolding.Fold(_blocks[block].AsSpan(0, text.Length), text);
                 for (var at = 0; at < text.Length;)
                 {
-                    var rest = text[at..];
-                    var hit = caseless ? rest.IndexOf(word) : letter ? rest.IndexOfAny(lower, upper) : rest.IndexOfAny(values!);
+                    var hit = text[at..].IndexOf(word, StringComparison.Ordinal);
                     if (hit < 0) break;
                     hit += at;
                     while (number < end && names[number].Start + names[number].Length <= hit) number++;
                     if (number == end) break;
                     ref readonly var name = ref names[number];
                     at = name.Start + name.Length;
-                    if (hit >= name.Start && (filter.IsOneWord || filter.Matches(text.Slice(name.Start, name.Length)))) found.Add(number);
+                    if (hit >= name.Start && (filter.IsOneWord || filter.MatchesFolded(text.Slice(name.Start, name.Length)))) found.Add(number);
                 }
             }
+            ArrayPool<char>.Shared.Return(folded);
         });
     }
 
