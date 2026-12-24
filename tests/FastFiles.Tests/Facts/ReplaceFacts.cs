@@ -88,9 +88,12 @@ public sealed class ReplaceFacts : WindowsFacts
     {
         var (local, held) = Pair(true);
         var status = Replace(held, RenameMode.ReplaceOpen);
-        ExpectStatus("FileRenameInformationEx over the share", NtStatus.NotSupported, status);
-        Expect("target after that", "old or, if it succeeded, new", File.ReadAllText(Path.Combine(local, "target.txt")),
-            File.ReadAllText(Path.Combine(local, "target.txt")) == (NtStatus.Ok(status) ? "new" : "old"));
+        // The answer differs from the documents; the program does not try this on servers and takes a failure of it as
+        // "not replaced".
+        Note("FileRenameInformationEx over the share", Status(status));
+        Expect("FileRenameInformationEx over the share", "not available", Status(status), !NtStatus.Ok(status));
+        var kept = File.ReadAllText(Path.Combine(local, "target.txt"));
+        Expect("target after that", "old", kept, kept == "old");
         if (NtStatus.Ok(status)) return;
         // Decision 2 as the program does it: compare under the guard, close it, rename at once.
         using (var guard = Child(held, "target.txt", ForGuard, ShareOfGuard)) Note("target stamp", Stamp(guard).ToString());
