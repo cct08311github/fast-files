@@ -24,43 +24,65 @@ internal sealed partial class FakeFiles : IFileSystem
         public string[] Refused = [];
     }
 
-    internal sealed class Node
+    /// <summary>A file or folder itself, which a hard link gives a second name.</summary>
+    internal sealed class Body
     {
-        public required string Name;
-        public Node? Parent;
         public required Volume Volume;
         public ulong Id;
         public FileAttributes Attributes;
         public uint Tag, Links = 1;
         public byte[] Data = [];
-        /// <summary>Named streams, such as ":Zone.Identifier:$DATA".</summary>
         public readonly Dictionary<string, byte[]> Streams = new(StringComparer.OrdinalIgnoreCase);
         public bool DeleteOnClose;
-        /// <summary>Who may do what. The usual one lets everyone, and passes that on.</summary>
         public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
         public long Created, Modified, Changed;
-        public readonly List<Node> Children = [];
         public readonly List<Handle> Open = [];
+    }
+
+    /// <summary>One name of an item in one folder.</summary>
+    internal sealed class Node
+    {
+        public required string Name;
+        public Node? Parent;
+        public required Body Body;
+        public readonly List<Node> Children = [];
+        public Volume Volume => Body.Volume;
+        public ulong Id { get => Body.Id; set => Body.Id = value; }
+        public FileAttributes Attributes { get => Body.Attributes; set => Body.Attributes = value; }
+        public uint Tag { get => Body.Tag; set => Body.Tag = value; }
+        public uint Links => Body.Links;
+        public byte[] Data { get => Body.Data; set => Body.Data = value; }
+        /// <summary>Named streams, such as ":Zone.Identifier:$DATA".</summary>
+        public Dictionary<string, byte[]> Streams => Body.Streams;
+        public bool DeleteOnClose { get => Body.DeleteOnClose; set => Body.DeleteOnClose = value; }
+        /// <summary>Who may do what. The usual one lets everyone, and passes that on.</summary>
+        public AccessList? Access { get => Body.Access; set => Body.Access = value; }
+        public long Created { get => Body.Created; set => Body.Created = value; }
+        public long Modified { get => Body.Modified; set => Body.Modified = value; }
+        public long Changed { get => Body.Changed; set => Body.Changed = value; }
+        public List<Handle> Open => Body.Open;
         public bool IsFolder => (Attributes & FileAttributes.Directory) != 0;
         public string Path => Parent is null ? Volume.Root : Parent.Path.TrimEnd('\\') + '\\' + Name;
     }
 
     internal sealed class Handle : IHeld
     {
-        public Handle(Node node, Right access, Right share)
+        public Handle(Node node, Right access, Right share, Use? use = null)
         {
-            (Node, Access, Share) = (node, access, share);
+            (Node, Access, Share, Use) = (node, access, share, use);
             node.Open.Add(this);
         }
         public Node Node { get; }
         public Right Access { get; }
         public Right Share { get; }
+        /// <summary>What it was opened for, when the operations opened it.</summary>
+        public Use? Use { get; }
         public Action? OnClose;
         public void Dispose()
         {
             if (!Node.Open.Remove(this)) return;
             OnClose?.Invoke();
-            if (Node.DeleteOnClose) Node.Parent?.Children.Remove(Node);
+            if (Node.DeleteOnClose) Remove(Node);
         }
     }
 
@@ -77,7 +99,7 @@ internal sealed partial class FakeFiles : IFileSystem
     public Node AddVolume(string root, ulong serial)
     {
         var volume = new Volume(root, serial);
-        var node = new Node { Name = "", Volume = volume, Id = _next++, Attributes = FileAttributes.Directory };
+        var node = new Node { Name = "", Body = new Body { Volume = volume, Id = _next++, Attributes = FileAttributes.Directory } };
         _roots.Add(node);
         return node;
     }
@@ -110,8 +132,13 @@ internal sealed partial class FakeFiles : IFileSystem
         var parent = Find(folder) ?? throw new InvalidOperationException("No folder " + folder);
         var node = new Node
         {
-            Name = name, Parent = parent, Volume = parent.Volume, Id = _next++, Data = Encoding.UTF8.GetBytes(content),
-            Attributes = isFolder ? FileAttributes.Directory : FileAttributes.Archive, Modified = Now(), Changed = _time, Created = _time,
+            Name = name, Parent = parent,
+            Body = new Body
+            {
+                Volume = parent.Volume, Id = _next++, Data = Encoding.UTF8.GetBytes(content),
+                Attributes = isFolder ? FileAttributes.Directory : FileAttributes.Archive,
+                Modified = Now(), Changed = _time, Created = _time,
+            },
         };
         parent.Children.Add(node);
         (parent.Modified, parent.Changed) = (_time, _time);
@@ -121,7 +148,20 @@ internal sealed partial class FakeFiles : IFileSystem
     public Node AddFolder(string folder, string name) => Add(folder, name, true);
     public Node AddFile(string folder, string name, string content = "content") => Add(folder, name, false, content);
 
-    public static void Remove(Node node) => node.Parent!.Children.Remove(node);
+    public static void Remove(Node node)
+    {
+        if (node.Parent!.Children.Remove(node)) node.Body.Links--;
+    }
+
+    /// <summary>A second name for a file.</summary>
+    public Node HardLink(string folder, string name, Node file)
+    {
+        var parent = Find(folder)!;
+        var link = new Node { Name = name, Parent = parent, Body = file.Body };
+        parent.Children.Add(link);
+        file.Body.Links++;
+        return link;
+    }
 
     /// <summary>What another program can do to the item: not while it is held without sharing that.</summary>
     public static bool Allows(Node node, Right access) => node.Open.All(h => (access & ~h.Share) == 0);
@@ -138,7 +178,10 @@ internal sealed partial class FakeFiles : IFileSystem
         return Selection.From(listing, indexes, out _)!;
     }
 
-    /// <summary>Every item with its path and content, to see what changed.</summary>
+    /// <summary>
+    /// Every item with its path and all that an operation must leave alone: content, streams, attributes and, for a
+    /// file, the time of the last write. A folder's time changes with what is in it.
+    /// </summary>
     public SortedDictionary<string, string> Snapshot()
     {
         var all = new SortedDictionary<string, string>(StringComparer.Ordinal);
@@ -146,7 +189,10 @@ internal sealed partial class FakeFiles : IFileSystem
         return all;
         void Walk(Node node)
         {
-            all[node.Path] = node.IsFolder ? "<folder>" : Text(node);
+            var streams = string.Concat(node.Streams.OrderBy(s => s.Key, StringComparer.Ordinal)
+                .Select(s => $"|{s.Key}={Convert.ToHexString(s.Value)}"));
+            all[node.Path] = node.IsFolder ? $"<folder>|{node.Attributes}|{node.Tag}{streams}"
+                : $"{Text(node)}|{node.Attributes}|{node.Tag}|{node.Modified}{streams}";
             foreach (var child in node.Children) Walk(child);
         }
     }
@@ -155,13 +201,13 @@ internal sealed partial class FakeFiles : IFileSystem
 
     private static FsError Error(FsKind kind) => new(kind, (int)kind);
 
-    private static FsError Take(Node node, Right access, Right share, out IHeld? held)
+    private static FsError Take(Node node, Right access, Right share, out IHeld? held, Use? use = null)
     {
         held = null;
         // Opens that ask for neither data nor delete are not checked by Windows.
         if (access != Right.None && node.Volume.EnforcesSharing && node.Open.Any(h => h.Access != Right.None && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
             return Error(FsKind.InUse);
-        held = new Handle(node, access, share);
+        held = new Handle(node, access, share, use);
         return default;
     }
 
@@ -197,7 +243,10 @@ internal sealed partial class FakeFiles : IFileSystem
         if (Refuses(parent, name)) return Error(FsKind.AccessDenied);
         if (Child(parent, name) is not { } node) return Error(FsKind.NotFound);
         var (access, share) = Rights(use);
-        return Take(node, access, share, out item);
+        // A read-only file cannot be opened to be written.
+        if (use == Use.Finish && !node.IsFolder && node.Attributes.HasFlag(FileAttributes.ReadOnly))
+            return Error(FsKind.AccessDenied);
+        return Take(node, access, share, out item, use);
     }
 
     private static (Right, Right) Rights(Use use) => use switch
@@ -315,18 +364,22 @@ internal sealed partial class FakeFiles : IFileSystem
 
     public FsError SetBasic(IHeld item, FileAttributes attributes, long modified)
     {
+        // Only these ask for the right to write attributes.
+        if (((Handle)item).Use is not (Use.Attributes or Use.Finish)) return Error(FsKind.AccessDenied);
         var node = Of(item);
         node.Attributes = attributes;
         if (modified != 0) node.Modified = modified;
         return default;
     }
 
-    public FsError Flush(IHeld item) => default;
+    public FsError Flush(IHeld item) =>
+        ((Handle)item).Access.HasFlag(Right.Write) ? default : Error(FsKind.AccessDenied);
 
     private static bool Busy(Node node) => node.Children.Any(c => c.Open.Any(h => h.Access != Right.None) || Busy(c));
 
     public FsError Rename(IHeld item, IHeld? targetFolder, string name)
     {
+        if (!((Handle)item).Access.HasFlag(Right.Delete)) return Error(FsKind.AccessDenied);
         var node = Of(item);
         var into = targetFolder is null ? node.Parent! : Of(targetFolder);
         if (Refuses(into, name)) return Error(FsKind.AccessDenied);
@@ -362,6 +415,7 @@ internal sealed partial class FakeFiles : IFileSystem
 
     public FsError Delete(IHeld item)
     {
+        if (!((Handle)item).Access.HasFlag(Right.Delete)) return Error(FsKind.AccessDenied);
         var node = Of(item);
         if (node.IsFolder && node.Tag == 0 && node.Children.Count > 0) return Error(FsKind.NotEmpty);
         if (node.Attributes.HasFlag(FileAttributes.ReadOnly)) return Error(FsKind.AccessDenied);

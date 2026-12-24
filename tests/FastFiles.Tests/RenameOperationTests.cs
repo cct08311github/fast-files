@@ -78,8 +78,7 @@ public sealed class RenameOperationTests
     public void AnotherNameOfTheSameFileIsNotRenamedOnto()
     {
         var disk = Disk();
-        var link = disk.AddFile(Work, "link.txt", "mine");
-        link.Id = disk.Find(Work + @"\a.txt")!.Id;
+        disk.HardLink(Work, "link.txt", disk.Find(Work + @"\a.txt")!);
         Assert.Equal(Reason.SameFile, ReasonOf(Do(Over(disk), Renaming(disk, "a.txt", "link.txt"))));
         Assert.NotNull(disk.Find(Work + @"\a.txt"));
     }
@@ -343,10 +342,10 @@ public sealed class RenameOperationTests
     [Fact]
     public void AFileReplacedAtAnyMomentIsNeverRenamed()
     {
-        var counting = new Faulty(Disk(), new MemoryJournal());
         var first = Disk();
-        counting = new Faulty(first, new MemoryJournal());
+        var counting = new Faulty(first, new MemoryJournal());
         Do(new FileOperations(counting, counting), Renaming(first, "a.txt", "b.txt"));
+        var happened = 0;
         for (var at = 1; at <= counting.Calls; at++)
         {
             var disk = Disk();
@@ -364,8 +363,11 @@ public sealed class RenameOperationTests
             };
             Do(new FileOperations(faulty, faulty), request);
             // The newcomer keeps its name, whenever it came.
-            if (replaced) Assert.Equal("newer content", disk.Text(disk.Find(Work + @"\a.txt")!));
+            if (!replaced) continue;
+            Assert.Equal("newer content", disk.Text(disk.Find(Work + @"\a.txt")!));
+            happened++;
         }
+        Assert.True(happened > 0);
     }
 
     [Fact]

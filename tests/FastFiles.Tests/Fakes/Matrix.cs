@@ -29,7 +29,8 @@ internal static class Matrix
     {
         var disk = make();
         var counting = new Faulty(disk, new MemoryJournal());
-        operate(disk, new FileOperations(counting, counting));
+        // Without a fault it has to work, or the runs below would prove nothing.
+        Assert.All(operate(disk, new FileOperations(counting, counting)).Items, i => Assert.Equal(Outcome.Done, i.Outcome));
         var lines = new List<string>();
         foreach (var fault in faults)
             for (var at = 1; at <= counting.Calls; at++)

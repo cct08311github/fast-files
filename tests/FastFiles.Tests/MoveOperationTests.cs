@@ -259,10 +259,10 @@ public sealed class MoveOperationTests
         var (start, end) = back ? (To, From) : (From, To);
         var moved = after.ContainsKey(end + @"\dir");
         var (at, gone) = moved ? (end, start) : (start, end);
-        Assert.Equal("inside", after[at + @"\dir\inside.txt"]);
+        Assert.Equal("inside", run.Disk.Text(run.Disk.Find(at + @"\dir\inside.txt")!));
         Assert.False(after.ContainsKey(gone + @"\dir"));
         Assert.Equal(before.Count, after.Count);
-        Assert.Equal("other", after[To + @"\other.txt"]);
+        Assert.Equal(before[To + @"\other.txt"], after[To + @"\other.txt"]);
         switch (run.Result?.Items[0].Outcome)
         {
             case Outcome.Done: Assert.True(moved); break;
@@ -299,6 +299,7 @@ public sealed class MoveOperationTests
         var first = Disk();
         var counting = new Faulty(first, new MemoryJournal());
         Do(new FileOperations(counting, counting), Moving(first, To, "a.txt"));
+        var happened = 0;
         for (var at = 1; at <= counting.Calls; at++)
         {
             var disk = Disk();
@@ -314,8 +315,10 @@ public sealed class MoveOperationTests
             };
             var item = Do(new FileOperations(faulty, faulty), request).Items[0];
             if (!arrived) continue;
+            happened++;
             Assert.Equal("newer", disk.Text(disk.Find(To + @"\a.txt")!));
             if (item.Outcome != Outcome.Done) Assert.Equal("mine", disk.Text(disk.Find(From + @"\a.txt")!));
         }
+        Assert.True(happened > 0);
     }
 }
