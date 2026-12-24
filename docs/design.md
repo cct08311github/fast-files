@@ -38,7 +38,7 @@ Added and removed also differ by a sign, selected rows also by a mark at the edg
  合約  年度預算  *12月  收文                     │  *下載  12月
  名稱                        副檔名   大小  日期  │  名稱 ...
    ..                                            │
- ▤ 月結報告 v1.3        ⟨6⟩  docx·pdf  86 KB  今天 10:49
+ ▤ 月結報告 v1.3        ⟨3⟩  docx      86 KB  今天 10:49
  ▤   客戶清單_20261224        xlsx     1.1 MB      09:20
  2 個已選，1.2 MB                      146 個檔案，39 MB
  F2 改名  F3 檢視  F4 編輯  F5 複製  F6 移動  F7 新資料夾  F8 刪除
