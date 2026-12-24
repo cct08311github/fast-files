@@ -34,7 +34,7 @@ One JSON object in UTF-8, at most 1 MB, the same text and the same reader for bo
 | `compare` | FastEdit, FastPdf | two files, older first |
 | `results` | FastEdit | hits with line and column, `total`, `truncated`; above 1 MB cut and marked, not sent in parts |
 | `replace` | FastEdit | files, search and replacement text, `regex`, `match_case`, `whole_word`, all false unless given. Only fills in; **the user presses replace in FastEdit** |
-| `workspace` | FastEdit | a folder or a set of files |
+| `workspace` | FastEdit | switches FastEdit to the working set of that name; when there is none it says so and changes nothing |
 | `status` | FastEdit | paths in; each `closed`, `open`, `dirty` or `unknown` out. No content, no other names |
 | `moved` | FastEdit | `from`, `to`, volume serial number and file id of the old and the new file; across volumes also size and content hash, if the hash came about while copying. No file is read again for it. When the check fails FastEdit keeps the tab and says so |
 | `reveal` | FastFiles | show the folder with the file selected |

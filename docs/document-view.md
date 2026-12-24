@@ -56,6 +56,8 @@ The numbers are fixed after measuring in the 512 MB job. Reaching one is shown a
 ## 4. Old formats: doc, xls, ppt
 Not supported. A reader of our own would be large and the likeliest place for wrong text, which is worse than none. Office automation and Windows preview components run foreign code with the user's rights. The window offers the usual program.
 
+The rule "no preview components" of the project means the preview handlers and thumbnails of Windows. This reader of our own is within the scope (confirmed 2026-12-24).
+
 ## 5. The answer
 Untrusted as well. Blocks with type, length and content; sums that cannot overflow; unknown types, bad UTF-8 and bytes after the end end the view. Text is only text. Control and direction characters are replaced for showing only; the comparison uses the original and makes such a difference visible. Copying a result is kept out of clipboard history and cloud sync.
 
