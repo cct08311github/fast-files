@@ -30,6 +30,11 @@ internal enum Use
     Attributes,
     /// <summary>To finish a new copy: write through, set, flush, rename or delete, with nobody else writing.</summary>
     Finish,
+    /// <summary>
+    /// Asks to read and shares nothing, while the file is already held: a sharing violation shows that sharing is
+    /// enforced. Closed at once.
+    /// </summary>
+    ProbeRead,
 }
 
 /// <summary>A named stream of a file, such as the internet mark, without the content of the file itself.</summary>

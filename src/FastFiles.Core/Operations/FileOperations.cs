@@ -49,6 +49,8 @@ public sealed partial class FileOperations
         public long Bytes, Files;
         /// <summary>Why nothing more is started: the server is gone, or the journal cannot be written.</summary>
         public Reason Broken;
+        /// <summary>Whether the server of the source folder enforces sharing, once it has shown it.</summary>
+        public bool? SharingEnforced;
     }
 
     public OperationPlan Prepare(OperationRequest request, CancellationToken stop)
@@ -110,6 +112,7 @@ public sealed partial class FileOperations
                 }
             }
             if (result.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = result.Reason;
+            else if (result.NotRecorded) run.Broken = Reason.JournalFailed;
             results.Add(result);
         }
         return new OperationResult(plan.Id, results);
@@ -270,14 +273,15 @@ public sealed partial class FileOperations
     }
 
     /// <summary>After the change: it is done whatever the journal says, and can be undone when the file has a number.</summary>
-    private ItemResult Done(int number, JournalRecord record, OperationKind kind, IHeld item)
+    private ItemResult Done(int number, JournalRecord record, OperationKind kind, IHeld item, Reason doubt = Reason.None)
     {
         var after = _files.Stamp(item, out var stamp).Ok ? stamp : null;
         var written = record with { Result = after };
-        var reason = TryLog(written, JournalStep.Committed) && TryLog(written, JournalStep.Finished) ? Reason.None : Reason.JournalFailed;
+        var recorded = TryLog(written, JournalStep.Committed) && TryLog(written, JournalStep.Finished);
+        var reason = doubt != Reason.None ? doubt : recorded ? Reason.None : Reason.JournalFailed;
         var undo = after is { Id.IsKnown: true } && record.SourceFolder.Id.IsKnown && record.TargetFolder.Id.IsKnown
             ? new UndoRecord(kind, record.SourceFolder, record.TargetFolder, record.SourceName, record.TargetName, after)
             : null;
-        return new ItemResult(number, Outcome.Done, reason, 0, undo);
+        return new ItemResult(number, Outcome.Done, reason, 0, undo) { NotRecorded = !recorded };
     }
 }

@@ -37,6 +37,7 @@ public sealed partial class FileOperations
         (sourceRef, targetRef) = (source.Ref, target.Ref);
         CopyPlaces(source, target);
         var keeps = KeepsStreams(target);
+        bool? enforced = null;
         for (var number = 0; number < chosen.Count; number++)
         {
             stop.ThrowIfCancellationRequested();
@@ -56,12 +57,58 @@ public sealed partial class FileOperations
                     if (stamp.Links > 1) warnings.Add(new(WarningKind.HardLinked, number));
                     if (!keeps && StreamsOf(item, listed.Name, source.OnServer).Count > 0)
                         warnings.Add(new(WarningKind.LosesStreams, number));
+                    var seen = SeenWriting(source, listed.Name, ref enforced);
+                    if (seen == Reason.CopiedWhileOpen) warnings.Add(new(WarningKind.OpenElsewhere, number));
+                    if (seen == Reason.WriterUnknown) warnings.Add(new(WarningKind.WriterUnknown, number));
                     items.Add(new PlannedItem(number, listed.Name, stamp, conflict, Reason.None));
                 }
             }
             catch (Halt halt) { items.Add(new PlannedItem(number, listed.Name, NoStamp, null, halt.Reason)); }
         }
     }
+
+    // What can be said of writers before a copy, for the warning. A file that cannot be opened says nothing here.
+    private Reason SeenWriting(Folder source, string name, ref bool? enforced)
+    {
+        var error = _files.Open(source.Held, name, Use.Read, out var item);
+        using (item)
+        {
+            if (error.Kind == FsKind.InUse) return Reason.CopiedWhileOpen;
+            return error.Ok ? Writer(source, name, ref enforced) : Reason.None;
+        }
+    }
+
+    /// <summary>
+    /// For a file that is held sharing only reading: whether anybody can be writing it. On this computer that sharing
+    /// keeps writers out. A server has to show once that it enforces it, by refusing a second open that shares nothing;
+    /// nothing is opened for writing to find out. Programs that write on the server past the share are not seen.
+    /// </summary>
+    private Reason Writer(Folder source, string name, ref bool? enforced)
+    {
+        if (!source.OnServer) return Reason.None;
+        if (enforced is null)
+        {
+            var error = _files.Open(source.Held, name, Use.ProbeRead, out var second);
+            second?.Dispose();
+            if (error.Kind == FsKind.InUse) enforced = true;
+            else if (error.Ok) enforced = false;
+        }
+        return enforced == true ? Reason.None : Reason.WriterUnknown;
+    }
+
+    /// <summary>
+    /// What an answered conflict comes to for a copy in doubt: it never takes the place of a file, and both are kept.
+    /// Replacing must ask this right before the rename that replaces, with the doubt of the copy just made, because the
+    /// plan can be older than the writer.
+    /// </summary>
+    internal static ConflictChoice BeforeReplacing(ConflictChoice answer, Reason doubt) =>
+        answer == ConflictChoice.Overwrite && doubt != Reason.None ? ConflictChoice.KeepBoth : answer;
+
+    /// <summary>
+    /// A move across volumes removes its source, so it takes only a file that nobody can be writing. It refuses any
+    /// other before copying, and never opens it with <see cref="Use.ReadShared"/>.
+    /// </summary>
+    internal static bool MayMoveAcross(Reason doubt) => doubt == Reason.None;
 
     /// <summary>The temporary file of one copy, as far as it came.</summary>
     private sealed class Temp(string name)
@@ -111,11 +158,18 @@ public sealed partial class FileOperations
         CopyPlaces(source, target);
         IHeld item;
         ItemStamp stamp;
+        var doubt = Reason.None;
         try { (item, stamp) = Chosen(source, listed, Use.Read, planned.Source); }
-        // Another program has it open: it may be copied, and the copy is thrown away if it changes meanwhile.
-        catch (Halt halt) when (halt.Reason == Reason.InUse) { (item, stamp) = Chosen(source, listed, Use.ReadShared, planned.Source); }
+        // Another program has it open: it may be copied, and the copy is thrown away if it changes meanwhile. A write
+        // in place need not change the time until that program closes the file, so the copy is never a plain "done".
+        catch (Halt halt) when (halt.Reason == Reason.InUse)
+        {
+            (item, stamp) = Chosen(source, listed, Use.ReadShared, planned.Source);
+            doubt = Reason.CopiedWhileOpen;
+        }
         using (item)
         {
+            if (doubt == Reason.None) doubt = Writer(source, listed.Name, ref run.SharingEnforced);
             if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
             var keeps = KeepsStreams(target);
@@ -137,7 +191,7 @@ public sealed partial class FileOperations
                 run.Files++;
                 run.Progress?.Report(new OperationProgress(run.Bytes, run.Files, planned.Number));
                 // A copy is not offered to be taken back.
-                return Done(planned.Number, record, OperationKind.Copy, temp.Held!) with { Undo = null };
+                return Done(planned.Number, record, OperationKind.Copy, temp.Held!, doubt) with { Undo = null };
             }
             catch (Halt halt)
             {

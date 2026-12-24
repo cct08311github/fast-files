@@ -53,6 +53,7 @@ public sealed partial class FileOperations
         if (source.Ref.Id.IsSameAs(target.Ref.Id)
             || source.Ref.FinalPath.Equals(target.Ref.FinalPath, StringComparison.OrdinalIgnoreCase))
             throw Refuse(Reason.SameFile);
+        // A move across volumes, when it is built, copies and then removes: see MayMoveAcross before it opens a source.
         if (SurelyApart(source, target)) throw Refuse(Reason.OtherVolume);
     }
 

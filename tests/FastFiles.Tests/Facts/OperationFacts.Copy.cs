@@ -94,7 +94,7 @@ public sealed partial class OperationFacts
         var file = Box.File(from, "a.txt", "content");
         var request = Copying(Path.Combine(seen, "from"), Path.Combine(seen, "to"), "a.txt");
         using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
-            ExpectItem("open for writing elsewhere and unchanged", Outcome.Done, Reason.None, Do(request));
+            ExpectItem("open for writing elsewhere and unchanged", Outcome.Done, Reason.CopiedWhileOpen, Do(request));
         ExpectNames("target", to, "a.txt");
         File.Delete(Path.Combine(to, "a.txt"));
         using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))

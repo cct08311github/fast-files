@@ -1,3 +1,4 @@
+using System.Text;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Fakes;
 using Xunit;
@@ -101,7 +102,102 @@ public sealed class CopyOperationTests
             Assert.Equal((Outcome.Failed, Reason.SourceChanged), (item.Outcome, item.Reason));
             Assert.Equal(["other.txt"], In(disk, To));
         }
-        else Assert.Equal(Outcome.Done, item.Outcome);
+        else Assert.Equal((Outcome.Done, Reason.CopiedWhileOpen), (item.Outcome, item.Reason));
+    }
+
+    [Fact]
+    public void AWriteInPlaceThatNoTimeShowsIsNeverAPlainDone()
+    {
+        var disk = Disk();
+        var source = disk.Find(From + @"\a.txt")!;
+        var request = Copying(disk, "a.txt");
+        using var writer = new FakeFiles.Handle(source, FakeFiles.Right.Write, FakeFiles.Right.All);
+        var after = Encoding.UTF8.GetBytes("THE WHOLE CONTENT");
+        disk.WhileCopying = () => disk.WriteInPlace(writer, after);
+        var operations = Over(disk);
+        var plan = operations.Prepare(request, default);
+        Assert.Equal(new Warning(WarningKind.OpenElsewhere, 0), Assert.Single(plan.Warnings));
+        var item = operations.Execute(plan, Nothing, null, default).Items[0];
+        // The copy is half old and half new, and nothing but the open handle told.
+        Assert.Equal("the wholE CONTENT", disk.Text(disk.Find(To + @"\a.txt")!));
+        Assert.Equal((Outcome.Done, Reason.CopiedWhileOpen), (item.Outcome, item.Reason));
+    }
+
+    private static FakeFiles OnAServer(bool enforces)
+    {
+        var disk = Disk();
+        var server = disk.AddVolume(@"S:\", 9).Volume;
+        (server.OnServer, server.EnforcesSharing) = (true, enforces);
+        disk.AddFolder(@"S:\", "from");
+        disk.AddFile(@"S:\from", "a.txt", "one");
+        disk.AddFile(@"S:\from", "b.txt", "two");
+        return disk;
+    }
+
+    [Theory]
+    [InlineData(true, Reason.None)]
+    [InlineData(false, Reason.WriterUnknown)]
+    public void AServerHasToShowOnceThatItEnforcesSharing(bool enforces, Reason expected)
+    {
+        var disk = OnAServer(enforces);
+        var faulty = new Faulty(disk, new MemoryJournal());
+        var operations = new FileOperations(faulty, faulty);
+        var request = new OperationRequest(OperationKind.Copy, disk.Choose(@"S:\from", "a.txt", "b.txt"), To, null);
+        var plan = operations.Prepare(request, default);
+        Assert.Equal(enforces ? 0 : 2, plan.Warnings.Count(w => w.Kind == WarningKind.WriterUnknown));
+        var before = faulty.Names.Count(n => n == "Open ProbeRead");
+        var items = operations.Execute(plan, Nothing, null, default).Items;
+        Assert.All(items, i => Assert.Equal((Outcome.Done, expected), (i.Outcome, i.Reason)));
+        Assert.Equal((1, 2), (before, faulty.Names.Count(n => n == "Open ProbeRead")));
+    }
+
+    [Fact]
+    public void AnyOtherAnswerToTheProbeIsUnknownToo()
+    {
+        var disk = OnAServer(true);
+        var request = new OperationRequest(OperationKind.Copy, disk.Choose(@"S:\from", "a.txt"), To, null);
+        // The number of the probe of the run, found on a disk of its own.
+        var first = OnAServer(true);
+        var counting = new Faulty(first, new MemoryJournal());
+        var probing = new FileOperations(counting, counting);
+        var planned = probing.Prepare(request with { Items = first.Choose(@"S:\from", "a.txt") }, default);
+        var mark = counting.Calls;
+        probing.Execute(planned, Nothing, null, default);
+        var probe = counting.Names.FindIndex(mark, n => n == "Open ProbeRead") + 1;
+        var faulty = new Faulty(disk, new MemoryJournal(), probe, Fault.Refused);
+        var item = Do(new FileOperations(faulty, faulty), request).Items[0];
+        Assert.Equal((Outcome.Done, Reason.WriterUnknown), (item.Outcome, item.Reason));
+    }
+
+    [Theory]
+    [InlineData(Reason.CopiedWhileOpen)]
+    [InlineData(Reason.WriterUnknown)]
+    public void ACopyInDoubtReplacesNothingAndIsNoMove(Reason doubt)
+    {
+        Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, doubt));
+        Assert.Equal(ConflictChoice.Skip, FileOperations.BeforeReplacing(ConflictChoice.Skip, doubt));
+        Assert.Equal(ConflictChoice.Overwrite, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, Reason.None));
+        Assert.False(FileOperations.MayMoveAcross(doubt));
+        Assert.True(FileOperations.MayMoveAcross(Reason.None));
+    }
+
+    [Fact]
+    public void ACopyInDoubtThatIsNotRecordedSaysBothAndStopsTheRest()
+    {
+        var disk = Disk();
+        using var writer = new FakeFiles.Handle(disk.Find(From + @"\a.txt")!, FakeFiles.Right.Write, FakeFiles.Right.All);
+        var operations = new FileOperations(disk, new FailingAt(JournalStep.Committed));
+        var items = Do(operations, Copying(disk, "a.txt", "b.txt")).Items;
+        Assert.Equal((Outcome.Done, Reason.CopiedWhileOpen, true), (items[0].Outcome, items[0].Reason, items[0].NotRecorded));
+        Assert.Equal((Outcome.Failed, Reason.JournalFailed), (items[1].Outcome, items[1].Reason));
+    }
+
+    private sealed class FailingAt(JournalStep step) : IOperationJournal
+    {
+        public void Write(JournalRecord record)
+        {
+            if (record.Step == step) throw new IOException("Full.");
+        }
     }
 
     [Fact]

@@ -17,6 +17,8 @@ internal sealed partial class FakeFiles : IFileSystem
         public readonly string Root = root;
         public readonly ulong Serial = serial;
         public bool OnServer, GivesIds = true, KeepsStreams = true;
+        /// <summary>False for a server that lets in whatever the sharing of others says.</summary>
+        public bool EnforcesSharing = true;
         public long Free = long.MaxValue;
         /// <summary>Names that this server refuses with "access denied".</summary>
         public string[] Refused = [];
@@ -53,9 +55,12 @@ internal sealed partial class FakeFiles : IFileSystem
         public Node Node { get; }
         public Right Access { get; }
         public Right Share { get; }
+        public Action? OnClose;
         public void Dispose()
         {
-            if (Node.Open.Remove(this) && Node.DeleteOnClose) Node.Parent?.Children.Remove(Node);
+            if (!Node.Open.Remove(this)) return;
+            OnClose?.Invoke();
+            if (Node.DeleteOnClose) Node.Parent?.Children.Remove(Node);
         }
     }
 
@@ -148,7 +153,7 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         held = null;
         // Opens that ask for neither data nor delete are not checked by Windows.
-        if (access != Right.None && node.Open.Any(h => h.Access != Right.None && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
+        if (access != Right.None && node.Volume.EnforcesSharing && node.Open.Any(h => h.Access != Right.None && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
             return Error(FsKind.InUse);
         held = new Handle(node, access, share);
         return default;
@@ -196,6 +201,7 @@ internal sealed partial class FakeFiles : IFileSystem
         Use.Read => (Right.Read, Right.Read),
         Use.ReadShared => (Right.Read, Right.All),
         Use.Finish => (Right.Write | Right.Delete, Right.Read),
+        Use.ProbeRead => (Right.Read, Right.None),
         _ => (Right.None, Right.All),
     };
 
@@ -233,6 +239,16 @@ internal sealed partial class FakeFiles : IFileSystem
         return Take(node, Right.Delete, Right.All, out anchor);
     }
 
+    /// <summary>
+    /// A write in place as Windows does it: the content and size are there at once, the times only when the handle is
+    /// closed.
+    /// </summary>
+    public void WriteInPlace(Handle writer, byte[] data)
+    {
+        writer.Node.Data = data;
+        writer.OnClose = () => (writer.Node.Modified, writer.Node.Changed) = (Now(), _time);
+    }
+
     /// <summary>Runs in the middle of a copy, as another program would.</summary>
     public Action? WhileCopying;
 
@@ -264,7 +280,8 @@ internal sealed partial class FakeFiles : IFileSystem
         copy.Data = data[..(data.Length / 2)];
         if (!watch.Progress(copy.Data.Length)) return Gone(FsKind.Cancelled);
         WhileCopying?.Invoke();
-        copy.Data = [.. source.Data];
+        // What was already read stays as it was then; the rest is read as it is now.
+        copy.Data = [.. data.Take(copy.Data.Length), .. source.Data.Skip(copy.Data.Length)];
         if (into.Volume.KeepsStreams)
             foreach (var (name, bytes) in source.Streams) copy.Streams[name] = bytes;
         (copy.Attributes, copy.Modified) = (source.Attributes, source.Modified);

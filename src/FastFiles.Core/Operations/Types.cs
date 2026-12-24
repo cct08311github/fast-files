@@ -75,6 +75,13 @@ public enum Reason
     JournalFailed,
     /// <summary>Not built yet.</summary>
     NotSupported,
+    /// <summary>
+    /// With <see cref="Outcome.Done"/>: the copy was made while another program had the file open. No change was seen,
+    /// which does not prove that there was none, so it may be half old and half new.
+    /// </summary>
+    CopiedWhileOpen,
+    /// <summary>As the one before, but whether anybody was writing could not be found out ("無法確認").</summary>
+    WriterUnknown,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -126,7 +133,7 @@ public sealed class Selection
 
 public sealed record OperationRequest(OperationKind Kind, Selection? Items, string? TargetFolder, string? NewName);
 
-public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped }
+public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped, OpenElsewhere, WriterUnknown }
 
 public sealed record Warning(WarningKind Kind, int Number);
 
@@ -166,6 +173,9 @@ public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int 
 {
     /// <summary>The name of a temporary file in the target folder that could not be removed, or null.</summary>
     public string? TempLeft { get; init; }
+
+    /// <summary>The change was made but the journal could not be written. <see cref="Reason"/> may say something graver.</summary>
+    public bool NotRecorded { get; init; }
 }
 
 public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items);
