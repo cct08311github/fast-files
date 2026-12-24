@@ -1,4 +1,3 @@
-using System.IO.MemoryMappedFiles;
 using FastFiles.Core.Operations;
 using Xunit;
 
@@ -212,29 +211,28 @@ public sealed partial class OperationFacts
 
         foreach (var mapped in new[] { false, true })
         {
-            var how = mapped ? "a mapping whose handle is closed" : "a handle that stays open";
+            var how = mapped ? "a mapping with only its view left" : "a handle that stays open";
             File.Delete(Path.Combine(to, "a.bin"));
             File.WriteAllBytes(file, content);
-            var writer = new FileStream(Path.Combine(seen, "from", "a.bin"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-            MemoryMappedFile? map = null;
-            MemoryMappedViewAccessor? view = null;
+            var path = Path.Combine(seen, "from", "a.bin");
+            var view = mapped ? new Mapping(path) : null;
+            var writer = mapped ? null : new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
             if (mapped)
             {
-                map = MemoryMappedFile.CreateFromFile(writer, null, 0, MemoryMappedFileAccess.ReadWrite, HandleInheritability.None, true);
-                view = map.CreateViewAccessor();
-                writer.Dispose();
+                // Whether such a writer is refused decides whether a source on this computer must be compared.
+                var alone = Other.TryOpen(path, Native.FileReadData, Native.ShareRead);
+                Note("opening it sharing only reading while only a view writes", alone == 0 ? "let in" : $"error {alone}");
             }
             var (before, during) = (Times(file), "not reached");
             var once = new Once(() =>
             {
                 if (mapped)
                 {
-                    view!.WriteArray(content.Length - patch.Length, patch, 0, patch.Length);
-                    view.Flush();
+                    view!.Write(content.Length - patch.Length, patch);
                 }
                 else
                 {
-                    writer.Position = content.Length - patch.Length;
+                    writer!.Position = content.Length - patch.Length;
                     writer.Write(patch);
                     writer.Flush();
                 }
@@ -242,8 +240,7 @@ public sealed partial class OperationFacts
             });
             var item = Operations.Execute(Plan(request()), Nothing, once, default).Items[0];
             view?.Dispose();
-            map?.Dispose();
-            writer.Dispose();
+            writer?.Dispose();
             Note($"times before, after the write during the copy, and after closing ({how})", $"{before} | {during} | {Times(file)}");
             var copy = Path.Combine(to, "a.bin");
             var holds = !File.Exists(copy) ? "no copy"

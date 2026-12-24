@@ -8,7 +8,8 @@ namespace FastFiles.Core.Operations;
 [SupportedOSPlatform("windows")]
 internal sealed partial class WindowsFileSystem : IFileSystem
 {
-    private sealed class Held(SafeFileHandle handle) : IHeld
+    /// <summary>Open to the fact tests, which open with rights that no operation asks for yet.</summary>
+    internal sealed class Held(SafeFileHandle handle) : IHeld
     {
         public SafeFileHandle Handle { get; } = handle;
         public void Dispose() => Handle.Dispose();

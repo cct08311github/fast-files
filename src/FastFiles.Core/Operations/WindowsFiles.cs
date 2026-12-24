@@ -389,6 +389,9 @@ internal static unsafe class WindowsFiles
     /// <summary>For the fact tests: told which call on a handle of a running copy failed. Null otherwise.</summary>
     internal static Action<string>? CopyTrace;
 
+    /// <summary>For the fact tests: shown the destination handle of a running copy at its start. Null otherwise.</summary>
+    internal static Action<SafeFileHandle>? CopyHandle;
+
     private static bool Told(int stream, string handle, string call, int error)
     {
         if (error != 0) CopyTrace?.Invoke($"stream {stream}, {handle} handle, {call}: error {error}");
@@ -450,6 +453,7 @@ internal static unsafe class WindowsFiles
                             return state.Watch.StreamStarted(read ? was : null) ? goOn : cancel;
                         }
                         state.Started = true;
+                        CopyHandle?.Invoke(copy);
                         ItemStamp? made = null;
                         var path = "";
                         if (read)

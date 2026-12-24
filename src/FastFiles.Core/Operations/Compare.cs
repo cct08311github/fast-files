@@ -20,7 +20,7 @@ internal sealed class RemovalProof : ReplaceProof
 {
     /// <summary>
     /// A writer through a mapping whose handles are closed may get past the sharing that a copy asks for, and changes
-    /// no time. Until a test on Windows shows that it is refused (F47), a source on this computer is compared as well.
+    /// no time. Until a test on Windows shows that it is refused (F44), a source on this computer is compared as well.
     /// </summary>
     public static readonly bool LocalSourcesMustBeCompared = true;
 

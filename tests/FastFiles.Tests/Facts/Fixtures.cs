@@ -57,6 +57,23 @@ internal sealed class SmbShare : IDisposable
     public void Dispose() => Run.PowerShell("Remove-SmbShare -Name $env:FF_SHARE -Force", ("FF_SHARE", _name));
 }
 
+/// <summary>A drive letter for a share, as a user maps one.</summary>
+[SupportedOSPlatform("windows")]
+internal sealed class MappedDrive : IDisposable
+{
+    public MappedDrive(string share)
+    {
+        var used = DriveInfo.GetDrives().Select(d => char.ToUpperInvariant(d.Name[0])).ToHashSet();
+        // From the middle, away from the letters that subst drives of other tests take.
+        Drive = Enumerable.Range(0, 10).Select(i => (char)('M' + i)).First(c => !used.Contains(c)) + ":";
+        Run.Program("net.exe", ["use", Drive, share, "/persistent:no"]);
+    }
+
+    public string Drive { get; }
+
+    public void Dispose() => Run.Program("net.exe", ["use", Drive, "/delete", "/y"]);
+}
+
 /// <summary>A small virtual disk in the folder of a test, mounted into a folder there, so that no drive letter is needed.</summary>
 [SupportedOSPlatform("windows")]
 internal sealed class TestDisk : IDisposable
