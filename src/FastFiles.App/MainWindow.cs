@@ -26,14 +26,19 @@ internal sealed partial class MainWindow : Window
         Text = "Tab 換窗格　Enter 開啟　Backspace 上一層　Insert 選取　Ctrl A 全選　Ctrl R 重新讀取　Ctrl K 前往或找檔案　速度試作版，不會改動任何檔案",
     };
     private readonly Button _bench = new() { Content = "測量這個資料夾", Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center, FontSize = 13, Focusable = false };
+    private readonly Button _setup = new() { Content = "設定", Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center, FontSize = 13, Focusable = false };
+    private readonly TextBlock _warning = new() { FontSize = 13, Margin = new Thickness(16, 0), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TaskCompletionSource<(int Count, double Milliseconds)> _drives = new();
+    private List<(string Name, bool Network)> _shownDrives = [];
+    private int _places;
+    private bool _measuring;
     private PaneView _active;
     private int _placeClicks;
     private (PointerPressedEventArgs Press, Point At, PaneView Pane)? _drag;
 
-    public MainWindow(StartOptions options)
+    public MainWindow(StartOptions options, SingleInstance? instance)
     {
-        _options = options;
+        (_options, _instance) = (options, instance);
         _active = _left;
         Title = $"FastFiles {Program.Version} 速度試作";
         var (width, height) = (1280.0, 760.0);
@@ -51,7 +56,10 @@ internal sealed partial class MainWindow : Window
         var top = new Panel { Height = 52, Children = { _command } };
         var bottom = new DockPanel { Height = 44 };
         DockPanel.SetDock(_bench, Dock.Right);
-        bottom.Children.AddRange([_bench, _keys]);
+        DockPanel.SetDock(_setup, Dock.Right);
+        _setup.IsVisible = instance is not null;
+        _setup.Click += (_, _) => Run(OpenSettings());
+        bottom.Children.AddRange([_bench, _setup, _warning, _keys]);
         _keys.TextTrimming = TextTrimming.CharacterEllipsis;
         var panes = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,10,*,10") };
         Grid.SetColumn(_left, 1);
@@ -74,10 +82,13 @@ internal sealed partial class MainWindow : Window
         AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
         ActualThemeVariantChanged += (_, _) => UseLook();
         AddPlaces();
+        _places = _side.Children.Count;
         UseLook();
+        PrepareBackground();
         // Not verified: a folder on a server must not hold up the window.
+        Timing.ShellWasLoaded = UserFolder.ShellLoaded;
         var lookup = Stopwatch.GetTimestamp();
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify);
+        var home = UserFolder.Find();
         Timing.HomeLookup = Stopwatch.GetElapsedTime(lookup).TotalMilliseconds;
         var folders = options.Folders;
         Timing.WindowBuilt = Timing.SinceProcessStart;
@@ -98,7 +109,8 @@ internal sealed partial class MainWindow : Window
     private async Task ShowFirst(string left, string right)
     {
         var opened = new TaskCompletionSource();
-        Opened += (_, _) => opened.SetResult();
+        // Also raised each time the window is shown again.
+        Opened += (_, _) => opened.TrySetResult();
         var reading = FirstContent(_left.Go(left));
         await opened.Task;
         Timing.WindowOpened = Timing.SinceProcessStart;
@@ -106,6 +118,7 @@ internal sealed partial class MainWindow : Window
         _left.Filter.Focus();
         // Not awaited, and before the first folder is read: a server that is gone must not leave the side bar without drives.
         _ = AddDrives();
+        Run(StartResident());
         await reading;
         await Bench.Rendered(this);
         Timing.FirstFolder = Timing.SinceProcessStart;
@@ -127,6 +140,13 @@ internal sealed partial class MainWindow : Window
         if (Environment.GetEnvironmentVariable("FASTFILES_KEEP_OPEN") is null || failed) Close();
     }
 
+    /// <summary>After the first picture, so that the start is not held up.</summary>
+    private async Task StartResident()
+    {
+        await Bench.Rendered(this);
+        StartBackground();
+    }
+
     private static async Task FirstContent(Task reading)
     {
         await reading;
@@ -144,9 +164,11 @@ internal sealed partial class MainWindow : Window
     {
         var folder = _active.Folder;
         _bench.IsEnabled = false;
+        // Closing during a measurement ends the program, as without the background.
+        _measuring = true;
         try
         {
-            _active.Note = "測量中，約兩分鐘。視窗會自動開關幾次，請先不要操作。";
+            _active.Note = "測量中，約兩三分鐘。視窗會自動開關幾次，請先不要操作。";
             var text = await Bench.Run(this, [folder]) + await Bench.CompareDrawing() + await Bench.CompareStarts();
             var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastFiles", "測速結果.txt");
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
@@ -157,6 +179,7 @@ internal sealed partial class MainWindow : Window
         finally
         {
             _bench.IsEnabled = true;
+            _measuring = false;
             if (_active.Folder != folder) _ = _active.Go(folder, remember: false);
             _active.Filter.Focus();
         }
@@ -168,6 +191,7 @@ internal sealed partial class MainWindow : Window
         Background = look.Back;
         Foreground = look.Ink;
         _keys.Foreground = look.Muted;
+        _warning.Foreground = look.Warning;
         foreach (var title in _side.Children.OfType<TextBlock>()) title.Foreground = look.Muted;
         _left.UseLook(look);
         _right.UseLook(look);
@@ -232,10 +256,21 @@ internal sealed partial class MainWindow : Window
     {
         await Bench.Rendered(this);
         var (drives, milliseconds) = await Elsewhere(ListDrives);
+        ShowDrives(drives);
+        _drives.TrySetResult((drives.Count, milliseconds));
+    }
+
+    /// <summary>Drives can come and go while the program waits in the background.</summary>
+    private async Task RefreshDrives() => ShowDrives((await Elsewhere(ListDrives)).Drives);
+
+    private void ShowDrives(List<(string Name, bool Network)> drives)
+    {
+        if (drives.SequenceEqual(_shownDrives)) return;
+        _shownDrives = drives;
+        _side.Children.RemoveRange(_places, _side.Children.Count - _places);
         if (drives.Count > 0) AddTitle("磁碟機");
         foreach (var (name, network) in drives)
             AddPlace(network ? $"網路磁碟 {name[..2]}" : $"磁碟 {name[..2]}", () => GoTo(name));
-        _drives.SetResult((drives.Count, milliseconds));
     }
 
     private static (List<(string Name, bool Network)> Drives, double Milliseconds) ListDrives()

@@ -47,6 +47,11 @@ internal static class Bench
         var building = Timing.WindowBuilt - Timing.WindowStarted - Timing.HomeLookup;
         var rest = total - Timing.Checks - Timing.Windowing - Timing.Rendering - Timing.TextShaping - Timing.Theme - building - Timing.HomeLookup;
         Line($"主程式到視窗建好，各部分花費：繪圖前的檢查 {Timing.Checks:F0}，視窗系統 {Timing.Windowing:F0}，繪圖（Skia）{Timing.Rendering:F0}，文字排版（HarfBuzz）{Timing.TextShaping:F0}，佈景主題 {Timing.Theme:F0}，建立主視窗（不含下一項）{building:F0}，找使用者資料夾 {Timing.HomeLookup:F0}，其他 {rest:F0}；合計 {total:F0}。字型沒有另外計時。另外量：舊作法確認桌面和文件的位置{await verifying}");
+        var parts = (Before: Timing.Configuring - Timing.BeforeMain - Timing.Checks, Describing: Timing.SetupBegun - Timing.Configuring,
+            Services: Timing.RuntimeServices, Program: Timing.Registered - Timing.SubsystemsReady);
+        Line($"上面「其他」的細分：開始設定畫面系統之前 {parts.Before:F0}，描述設定 {parts.Describing:F0}，執行環境服務 {parts.Services:F0}，建立程式物件與註冊服務 {parts.Program:F0}，其餘 {rest - parts.Before - parts.Describing - parts.Services - parts.Program:F0}。找使用者資料夾之前，Windows shell {(Timing.ShellWasLoaded ? "已經載入" : "尚未載入")}");
+        // Before the folders below are read, so that the memory is that of ordinary use.
+        var background = await Background(window);
         foreach (var folder in folders)
         {
             var first = new List<double>();
@@ -91,13 +96,49 @@ internal static class Bench
             foreach (var fast in (bool[])[false, true])
             {
                 if (pane.List.MaxOffset <= 0) break;
-                var (frames, drawings) = await Scrolling(pane, fast, 300);
+                var steps = new Steps();
+                var (frames, drawings) = await Scrolling(pane, fast, 300, steps);
                 Line($"  {(fast ? "拖動捲軸" : "滾輪捲動")}，每格畫面：{Show(frames)}（其中程式計算：{Show(drawings)}）");
+                if (steps.Ticks.Count > 0)
+                    Line($"    分段：等畫面執行緒接手 {Show(steps.Waits)}；接手到畫好送出 {Show(steps.Work)}；兩次接手相隔 {Show(steps.Ticks)}");
             }
         }
         Line($"");
         Line($"{await Task.Run(SearchMillion)}");
+        Line($"{background}");
         return text.ToString();
+    }
+
+    /// <summary>Hides the window and calls it back, as closing and a later start do.</summary>
+    private static async Task<string> Background(MainWindow window)
+    {
+        const int rounds = 20;
+        var (times, memory) = await Summons(window, rounds);
+        return string.Create(CultureInfo.InvariantCulture, $"從背景叫出視窗到畫好畫面（{rounds} 次）：{Show(times)}；在背景時專用記憶體 {memory:F0} MB");
+    }
+
+    /// <summary>The times until the picture was drawn, and the private memory in MB while hidden.</summary>
+    private static async Task<(List<double> Times, double Memory)> Summons(MainWindow window, int rounds)
+    {
+        var times = new List<double>();
+        long memory = 0;
+        for (var i = 0; i < rounds; i++)
+        {
+            window.ToBackground();
+            // Lets Windows finish hiding and the cancelled reading end.
+            await Task.Delay(200);
+            if (i == rounds - 1)
+            {
+                using var process = Process.GetCurrentProcess();
+                memory = process.PrivateMemorySize64;
+            }
+            var took = 0.0;
+            var start = Stopwatch.GetTimestamp();
+            await window.Summon(() => took = Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            times.Add(took);
+            await window.ActivePane.Settled;
+        }
+        return (times, memory / 1048576.0);
     }
 
     private static async Task<(List<double> Search, List<double> Drawn)> Filtering(PaneView pane)
@@ -116,7 +157,31 @@ internal static class Bench
         return (search, drawn);
     }
 
-    private static async Task<(List<double> Frames, List<double> Drawings)> Scrolling(PaneView pane, bool fast, int count)
+    /// <summary>
+    /// Where the time of each picture went. Much time between taking over and sent means slow drawing or showing;
+    /// uneven times between two take-overs with little work mean an uneven clock.
+    /// </summary>
+    private sealed record Steps
+    {
+        public List<double> Waits { get; } = [];
+        public List<double> Work { get; } = [];
+        public List<double> Ticks { get; } = [];
+    }
+
+    /// <summary>Like <see cref="Rendered"/>, also noting when the drawing thread took the change and when it was done.</summary>
+    private static async Task<(long Taken, long Done)?> Stamped(Visual visual)
+    {
+        if (ElementComposition.GetElementVisual(visual)?.Compositor is not { } compositor) return null;
+        var batch = compositor.RequestCompositionBatchCommitAsync();
+        // Noted on the thread that reports it, not when the window gets to hear of it.
+        static Task<long> At(Task task) => task.ContinueWith(static _ => Stopwatch.GetTimestamp(), CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        var (taken, done) = (At(batch.Processed), At(batch.Rendered));
+        await batch.Rendered;
+        return (await taken, await done);
+    }
+
+    private static async Task<(List<double> Frames, List<double> Drawings)> Scrolling(PaneView pane, bool fast, int count, Steps? steps = null)
     {
         // Slow is three lines for each picture, like a mouse wheel that turns without a pause.
         var step = fast ? Math.Max(FileList.RowHeight * 20, pane.List.MaxOffset / count) : FileList.RowHeight * 3;
@@ -124,11 +189,20 @@ internal static class Bench
         pane.List.Offset = 0;
         await Rendered(pane);
         var last = Stopwatch.GetTimestamp();
+        long taken = 0;
         for (var i = 0; i < count; i++)
         {
+            var asked = Stopwatch.GetTimestamp();
             pane.List.Offset += step;
             if (pane.List.Offset >= pane.List.MaxOffset) pane.List.Offset = 0;
-            await Rendered(pane);
+            if (steps is null) await Rendered(pane);
+            else if (await Stamped(pane) is { } at)
+            {
+                steps.Waits.Add(Stopwatch.GetElapsedTime(asked, at.Taken).TotalMilliseconds);
+                steps.Work.Add(Stopwatch.GetElapsedTime(at.Taken, at.Done).TotalMilliseconds);
+                if (taken != 0) steps.Ticks.Add(Stopwatch.GetElapsedTime(taken, at.Taken).TotalMilliseconds);
+                taken = at.Taken;
+            }
             var now = Stopwatch.GetTimestamp();
             frames.Add(Stopwatch.GetElapsedTime(last, now).TotalMilliseconds);
             drawings.Add(pane.List.LastDrawing.TotalMilliseconds);
@@ -141,6 +215,8 @@ internal static class Bench
     public static async Task<string> Drawing(MainWindow window)
     {
         var pane = window.ActivePane;
+        // First, while the program holds what it holds in ordinary use.
+        var (back, memory) = await Summons(window, 10);
         var entries = new FileEntry[100_000];
         for (var i = 0; i < entries.Length; i++) entries[i] = new FileEntry($"專案計畫{i}.pdf", i * 1000L, 638_000_000_000_000_000 + i * 10_000_000L, FileAttributes.Normal);
         pane.ShowSample(Listing.Create(entries, default, true, null));
@@ -149,7 +225,9 @@ internal static class Bench
         var (fast, _) = await Scrolling(pane, true, 120);
         var (_, filter) = await Filtering(pane);
         double[] numbers = [Timing.BeforeMain, Timing.WindowBuilt, Timing.WindowOpened, Timing.FirstFolder ?? 0, At(slow, 0.5), At(slow, 0.95), slow.Max(), At(fast, 0.95), At(filter, 0.95)];
-        return string.Join(' ', numbers.Select(n => n.ToString("F1", CultureInfo.InvariantCulture)));
+        double[] background = [At(back, 0.5), At(back, 0.95), memory];
+        static string Join(double[] values) => string.Join(' ', values.Select(n => n.ToString("F1", CultureInfo.InvariantCulture)));
+        return $"{Join(numbers)}\n{Join(background)}";
     }
 
     /// <summary>Starts this program again with each way of drawing, because it can only be chosen at the start.</summary>
@@ -167,12 +245,14 @@ internal static class Bench
                 start.Environment["FASTFILES_DRAWING"] = drawing;
                 start.Environment["FASTFILES_STEPS"] = steps;
                 using var process = Process.Start(start)!;
-                using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+                using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(60));
                 try
                 {
                     await process.WaitForExitAsync(patience.Token);
-                    var numbers = (await File.ReadAllTextAsync(file)).Split(' ');
-                    if (numbers.Length == 9) results.Add([.. numbers.Select(n => double.Parse(n, CultureInfo.InvariantCulture))]);
+                    // The start and the drawing on the first line, showing from the background on the second.
+                    if ((await File.ReadAllTextAsync(file)).Split('\n') is [var drawn, var back]
+                        && drawn.Split(' ') is { Length: 9 } first && back.Split(' ') is { Length: 3 } second)
+                        results.Add([.. first.Concat(second).Select(n => double.Parse(n, CultureInfo.InvariantCulture))]);
                 }
                 catch (Exception e) when (e is OperationCanceledException or IOException or FormatException)
                 {
@@ -187,7 +267,7 @@ internal static class Bench
                 continue;
             }
             double Middle(int column) => At([.. results.Select(r => r[column])], 0.5);
-            text.AppendLine(CultureInfo.InvariantCulture, $"  {name}：啟動 {Middle(3):F0}（載入 {Middle(0):F0}，準備 {Middle(1):F0}，開啟 {Middle(2):F0}）；滾輪每格 {Middle(4):F1}，多數 {Middle(5):F1}，最久 {Middle(6):F1}；拖動多數 {Middle(7):F1}；篩選多數 {Middle(8):F1}");
+            text.AppendLine(CultureInfo.InvariantCulture, $"  {name}：啟動 {Middle(3):F0}（載入 {Middle(0):F0}，準備 {Middle(1):F0}，開啟 {Middle(2):F0}）；滾輪每格 {Middle(4):F1}，多數 {Middle(5):F1}，最久 {Middle(6):F1}；拖動多數 {Middle(7):F1}；篩選多數 {Middle(8):F1}；從背景叫出 {Middle(9):F1}，多數 {Middle(10):F1}；在背景時專用記憶體 {Middle(11):F0} MB");
         }
         return text.ToString();
     }

@@ -16,6 +16,7 @@ namespace FastFiles.App;
 internal sealed class FileList : Control
 {
     public const double RowHeight = 30, HeadHeight = 28;
+    public const string FolderPath = "M1 4.500A1.500 1.500 0 0 1 2.500 3H7l1.800 2H15.500A1.500 1.500 0 0 1 17 6.500v7a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 1 13.500z";
     private const double SizeWidth = 92, TimeWidth = 140, Margins = 14, IconWidth = 28, FontSize = 14;
     private static readonly Typeface Face = new(Look.Font);
 
@@ -296,7 +297,7 @@ internal sealed class FileList : Control
 
     private void DrawIcon(DrawingContext context, FileEntry entry, double x, double y)
     {
-        _folderShape ??= Geometry.Parse("M1 4.500A1.500 1.500 0 0 1 2.500 3H7l1.800 2H15.500A1.500 1.500 0 0 1 17 6.500v7a1.500 1.500 0 0 1-1.500 1.500h-13A1.500 1.500 0 0 1 1 13.500z");
+        _folderShape ??= Geometry.Parse(FolderPath);
         _fileShape ??= Geometry.Parse("M4 1H11l4 4v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1z");
         using (context.PushTransform(Matrix.CreateTranslation(x, y)))
         using (context.PushOpacity((entry.Attributes & FileAttributes.Hidden) != 0 ? 0.5 : 1))

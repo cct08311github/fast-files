@@ -56,6 +56,15 @@ internal sealed class CommandBox : Panel
         _text.SelectAll();
     }
 
+    /// <summary>Closes the list and forgets the names below the folder, which would be old later.</summary>
+    public void Reset()
+    {
+        _text.Text = "";
+        Close(false);
+        _index = null;
+        _results.ItemsSource = null;
+    }
+
     private void Close(bool back)
     {
         _stop.Cancel();

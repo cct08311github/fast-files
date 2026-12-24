@@ -24,7 +24,7 @@ internal sealed class PaneView : Border
     private SortOrder _order = new(SortColumn.Name, false);
     private int _visit;
     private Task _settled = Task.CompletedTask;
-    private bool _reading;
+    private bool _reading, _paused;
     private string _applied = "";
     private string? _confirming;
     private Look _look = Look.For(null);
@@ -116,11 +116,18 @@ internal sealed class PaneView : Border
             Accept(earlier is null || earlier.Order == _order ? earlier ?? Listing.Empty : earlier.SortBy(_order), current, true);
             if (earlier is not null) first.SetResult();
         }
+        if (_paused)
+        {
+            // Nothing is read while the window is hidden; Resume reads this folder.
+            _reading = false;
+            ShowState();
+            return;
+        }
         if (first.Task.IsCompleted)
         {
             // Draws what was there before, and only then uses the processor for reading.
             await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
-            if (visit != _visit) return;
+            if (visit != _visit || _paused) return;
         }
         var order = _order;
         // A thread of its own, because a server that is gone can hold it for a minute.
@@ -158,6 +165,22 @@ internal sealed class PaneView : Border
         Filter.Text = "";
         (Folder, _path.Text) = ("", "測量中");
         Accept(listing.SortBy(_order), null, true);
+    }
+
+    /// <summary>Stops reading, and forgets that a program was about to be opened.</summary>
+    public void Pause()
+    {
+        _paused = true;
+        _stop.Cancel();
+        _reading = false;
+        Note = null;
+    }
+
+    /// <summary>Reads the folder again, with what was shown before staying until then.</summary>
+    public void Resume()
+    {
+        _paused = false;
+        _ = Refresh();
     }
 
     public Task Refresh() => Folder.Length > 0 ? Go(Folder) : Task.CompletedTask;

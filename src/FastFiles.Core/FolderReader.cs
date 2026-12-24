@@ -3,7 +3,7 @@ using System.IO.Enumeration;
 
 namespace FastFiles.Core;
 
-/// <summary>Reads folders, in parts when they take long. Only reads; nothing in this library changes a file.</summary>
+/// <summary>Reads folders, in parts when they take long. Only reads.</summary>
 public static class FolderReader
 {
     // Large, so that a folder on a server needs few round trips.

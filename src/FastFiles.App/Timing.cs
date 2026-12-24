@@ -52,6 +52,19 @@ internal static partial class Timing
     public static double HomeLookup { get; set; }
 
     /// <summary>
+    /// Marks inside the rest of the start: the set-up of the screen system is described, its first step begins, its
+    /// parts are ready, and the program object has its services. RuntimeServices is how long the first step took.
+    /// </summary>
+    public static double Configuring { get; set; }
+    public static double SetupBegun { get; set; }
+    public static double RuntimeServices { get; set; }
+    public static double SubsystemsReady { get; set; }
+    public static double Registered { get; set; }
+
+    /// <summary>Whether the part of Windows for folders was already loaded when the user's folder was looked up.</summary>
+    public static bool ShellWasLoaded { get; set; }
+
+    /// <summary>
     /// Windows normally wakes a program in steps of 15.6 ms. Pictures are due every 16.7 ms, so many of them would come
     /// a whole step late. Exact steps need a little more power, so they are on only while the window is in use.
     /// </summary>

@@ -1,10 +1,13 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.Principal;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
+using Microsoft.Win32.SafeHandles;
 
 namespace FastFiles.App;
 
@@ -42,14 +45,29 @@ internal static partial class Program
             }
             ProcessHardening.Apply();
         }
+        // Only a plain start: a request for folders or a measurement has a program of its own, which ends when it is closed.
+        // So does a program that was given more rights than an ordinary start has.
+        SingleInstance? instance = null;
+        if (OperatingSystem.IsWindows() && args.Length == 0 && !IsRaised())
+        {
+            instance = SingleInstance.Claim(out var handedOver);
+            if (handedOver) return 0;
+        }
         Timing.Checks = Stopwatch.GetElapsedTime(checks).TotalMilliseconds;
         var options = StartOptions.Parse(args);
         Timing.UseExactSteps(true);
-        var builder = AppBuilder.Configure(() => new FastFilesApp(options))
+        Timing.Configuring = Timing.SinceProcessStart;
+        var builder = AppBuilder.Configure(() => new FastFilesApp(options, instance))
             .UsePlatformDetect()
             .With(WindowsDrawing());
         // The same parts in the same order, each with a clock around it.
         return builder
+            .UseRuntimePlatformSubsystem(Timed(builder.RuntimePlatformServicesInitializer!, took =>
+            {
+                Timing.RuntimeServices = took;
+                Timing.SetupBegun = Timing.SinceProcessStart - took;
+            }), builder.RuntimePlatformServicesName!)
+            .AfterPlatformServicesSetup(_ => Timing.SubsystemsReady = Timing.SinceProcessStart)
             .UseWindowingSubsystem(Timed(builder.WindowingSubsystemInitializer!, took => Timing.Windowing = took), builder.WindowingSubsystemName!)
             .UseRenderingSubsystem(Timed(builder.RenderingSubsystemInitializer!, took => Timing.Rendering = took), builder.RenderingSubsystemName!)
             .UseTextShapingSubsystem(Timed(builder.TextShapingSubsystemInitializer!, took => Timing.TextShaping = took), builder.TextShapingSubsystemName!)
@@ -84,6 +102,23 @@ internal static partial class Program
         };
     }
 
+    /// <summary>
+    /// Whether this program got more rights than an ordinary start of the same user, by the question of Windows for an
+    /// administrator. Only then could an ordinary start call up a window that may do more than itself; where that
+    /// question is switched off, every start of the user has the same rights. When Windows does not say, yes.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static bool IsRaised()
+    {
+        // TOKEN_INFORMATION_CLASS.TokenElevationType and TOKEN_ELEVATION_TYPE.TokenElevationTypeFull of Windows.
+        const int elevationType = 18, full = 2;
+        using var user = WindowsIdentity.GetCurrent();
+        return GetTokenInformation(user.AccessToken, elevationType, out var type, sizeof(int), out _) == 0 || type == full;
+    }
+
+    [LibraryImport("advapi32")]
+    private static partial int GetTokenInformation(SafeAccessTokenHandle token, int kind, out int value, int size, out int needed);
+
     public static bool IsOnServer(string folder)
     {
         if (!OperatingSystem.IsWindows()) return false;
@@ -98,8 +133,14 @@ internal static partial class Program
     private static partial int MessageBoxW(nint window, string text, string title, uint kind);
 }
 
-internal sealed class FastFilesApp(StartOptions options) : Application
+internal sealed class FastFilesApp(StartOptions options, SingleInstance? instance) : Application
 {
+    public override void RegisterServices()
+    {
+        base.RegisterServices();
+        Timing.Registered = Timing.SinceProcessStart;
+    }
+
     public override void Initialize()
     {
         var at = Stopwatch.GetTimestamp();
@@ -114,7 +155,7 @@ internal sealed class FastFilesApp(StartOptions options) : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             Timing.WindowStarted = Timing.SinceProcessStart;
-            desktop.MainWindow = new MainWindow(options);
+            desktop.MainWindow = new MainWindow(options, instance);
         }
         base.OnFrameworkInitializationCompleted();
     }

@@ -15,6 +15,7 @@ internal static partial class Helper
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(8);
     private static Process? _menu;
     private static nint _job;
+    private static int _menuRound;
 
     public static string ShellProgram => Path.Combine(AppContext.BaseDirectory, "FastFiles.Shell.exe");
 
@@ -22,11 +23,15 @@ internal static partial class Helper
     public static async Task<string?> ShowMenu(string folder, string[] names, int x, int y)
     {
         // Only one menu at a time, also when the last one hangs.
-        End(_menu);
+        CloseMenu();
+        var round = _menuRound;
         Process? process = null;
         try
         {
-            process = _menu = await Start(["menu", $"{x}", $"{y}"], folder, names, true);
+            process = await Start(["menu", $"{x}", $"{y}"], folder, names, true);
+            // Closed, or followed by another menu, while Windows was still starting it.
+            if (round != _menuRound) return null;
+            _menu = process;
             using var waiting = new CancellationTokenSource(Patience);
             var answer = await process.StandardOutput.ReadLineAsync(waiting.Token);
             if (answer != "shown") return process == _menu ? "這個項目沒有右鍵選單。" : null;
@@ -43,6 +48,13 @@ internal static partial class Helper
             End(process);
             if (process == _menu) _menu = null;
         }
+    }
+
+    public static void CloseMenu()
+    {
+        _menuRound++;
+        End(_menu);
+        _menu = null;
     }
 
     /// <summary>Opens a file with its usual program. Windows may ask first. Returns a text for the user when it failed.</summary>
