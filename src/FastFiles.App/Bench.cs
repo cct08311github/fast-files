@@ -33,6 +33,7 @@ internal static class Bench
         var screen = window.Screens.ScreenFromWindow(window);
         Line($"螢幕 {screen?.Bounds.Width}×{screen?.Bounds.Height}，縮放 {screen?.Scaling * 100:F0}%，視窗 {window.ClientSize.Width * window.RenderScaling:F0}×{window.ClientSize.Height * window.RenderScaling:F0}，繪圖方式 {Program.Drawing}");
         Line($"啟動到看見第一個資料夾：{Timing.FirstFolder ?? 0:F0}（Windows 載入程式 {Timing.BeforeMain:F0}，準備好視窗 {Timing.WindowBuilt:F0}，視窗開啟 {Timing.WindowOpened:F0}）");
+        var verifying = VerifyingLookup();
         var drives = "超過 5 秒";
         try
         {
@@ -41,6 +42,11 @@ internal static class Bench
         }
         catch (TimeoutException) { }
         Line($"啟動各階段：Main 開始 {Timing.BeforeMain:F0}，畫面系統準備好 {Timing.FrameworkReady:F0}，開始建立視窗 {Timing.WindowStarted:F0}，視窗建好 {Timing.WindowBuilt:F0}，視窗開啟 {Timing.WindowOpened:F0}，讀到第一批內容 {Timing.FirstContent:F0}，畫好第一個資料夾 {Timing.FirstFolder ?? 0:F0}；磁碟機清單{drives}");
+        // The parts follow each other, so what is left of the whole is everything that has no clock of its own.
+        var total = Timing.WindowBuilt - Timing.BeforeMain;
+        var building = Timing.WindowBuilt - Timing.WindowStarted - Timing.HomeLookup;
+        var rest = total - Timing.Checks - Timing.Windowing - Timing.Rendering - Timing.TextShaping - Timing.Theme - building - Timing.HomeLookup;
+        Line($"主程式到視窗建好，各部分花費：繪圖前的檢查 {Timing.Checks:F0}，視窗系統 {Timing.Windowing:F0}，繪圖（Skia）{Timing.Rendering:F0}，文字排版（HarfBuzz）{Timing.TextShaping:F0}，佈景主題 {Timing.Theme:F0}，建立主視窗（不含下一項）{building:F0}，找使用者資料夾 {Timing.HomeLookup:F0}，其他 {rest:F0}；合計 {total:F0}。字型沒有另外計時。另外量：舊作法確認桌面和文件的位置{await verifying}");
         foreach (var folder in folders)
         {
             var first = new List<double>();
@@ -184,6 +190,88 @@ internal static class Bench
             text.AppendLine(CultureInfo.InvariantCulture, $"  {name}：啟動 {Middle(3):F0}（載入 {Middle(0):F0}，準備 {Middle(1):F0}，開啟 {Middle(2):F0}）；滾輪每格 {Middle(4):F1}，多數 {Middle(5):F1}，最久 {Middle(6):F1}；拖動多數 {Middle(7):F1}；篩選多數 {Middle(8):F1}");
         }
         return text.ToString();
+    }
+
+    /// <summary>
+    /// How long the start took when it still asked whether Desktop and Documents exist, which can mean asking a server.
+    /// </summary>
+    private static async Task<string> VerifyingLookup()
+    {
+        var lookup = Task.Factory.StartNew(() =>
+        {
+            var start = Stopwatch.GetTimestamp();
+            _ = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            _ = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            return Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            var took = await lookup.WaitAsync(TimeSpan.FromSeconds(5));
+            return string.Create(CultureInfo.InvariantCulture, $"花 {took:F0}");
+        }
+        catch (TimeoutException) { return "超過 5 秒"; }
+    }
+
+    /// <summary>
+    /// Starts a small program of Windows and both programs of FastFiles, which do nothing then, to see whether starting
+    /// any program is slow on this computer, or only one that is not signed, or only a large one.
+    /// </summary>
+    public static async Task<string> CompareStarts()
+    {
+        if (!OperatingSystem.IsWindows()) return "";
+        const int runs = 5;
+        var text = new StringBuilder($"\n啟動對照，每個啟動 {runs} 次取中間值：\n");
+        foreach (var (name, program, arguments, tellsMain) in ((string, string, string[], bool)[])[
+            ("Windows 的 sort", Path.Combine(Environment.SystemDirectory, "sort.exe"), ["/?"], false),
+            ("FastFiles 不開視窗", Environment.ProcessPath!, ["--start-only"], true),
+            // Without arguments it ends at once, before it loads anything for a menu.
+            ("FastFiles 選單小程式", Helper.ShellProgram, [], false)])
+        {
+            var results = new List<(double Call, double Main, double End)>();
+            for (var i = 0; i < runs; i++)
+                if (await Task.Run(() => TimeStart(program, arguments)) is { } result) results.Add(result);
+            if (results.Count == 0)
+            {
+                text.AppendLine($"  {name}：無法量測");
+                continue;
+            }
+            double Middle(Func<(double Call, double Main, double End), double> value) => At([.. results.Select(value)], 0.5);
+            var main = tellsMain ? string.Create(CultureInfo.InvariantCulture, $"，到主程式 {Middle(r => r.Main):F0}") : "";
+            text.AppendLine(CultureInfo.InvariantCulture, $"  {name}：呼叫啟動 {Middle(r => r.Call):F0}{main}，到結束 {Middle(r => r.End):F0}；{results.Count} 次正常結束");
+        }
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// Null unless the program ended by itself and did not crash. Main is its exit code, which only "--start-only" uses
+    /// for a time.
+    /// </summary>
+    private static (double Call, double Main, double End)? TimeStart(string program, string[] arguments)
+    {
+        var start = new ProcessStartInfo(program, arguments)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            WorkingDirectory = Path.GetDirectoryName(program)!,
+        };
+        try
+        {
+            var at = Stopwatch.GetTimestamp();
+            using var process = Process.Start(start)!;
+            var call = Stopwatch.GetElapsedTime(at).TotalMilliseconds;
+            // Disposing the process does not close these two.
+            using var output = process.StandardOutput;
+            using var error = process.StandardError;
+            // What it writes is read away, so that a full pipe cannot hold it up, and kept nowhere.
+            var read = Task.WhenAll(output.BaseStream.CopyToAsync(Stream.Null), error.BaseStream.CopyToAsync(Stream.Null));
+            var ended = process.WaitForExit(TimeSpan.FromSeconds(20));
+            if (!ended) process.Kill();
+            // A moment for what is left in the pipes, and no longer: another program could hold them open. Never throws.
+            Task.WaitAny([read], TimeSpan.FromSeconds(1));
+            // A crash gives a number far outside this range.
+            if (!ended || process.ExitCode is < 0 or > 60_000) return null;
+            return (call, process.ExitCode, (process.ExitTime - process.StartTime).TotalMilliseconds);
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException) { return null; }
     }
 
     private static double At(IReadOnlyList<double> times, double part) => times.Order().ElementAt((int)Math.Ceiling(part * times.Count) - 1);

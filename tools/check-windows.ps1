@@ -46,7 +46,8 @@ foreach ($drawing in 'software', 'graphics', 'composition') {
         Tee-Object "$Results/startup.txt" -Append
 }
 $env:FASTFILES_DRAWING = ''
-Invoke-Program '--bench' "$Results/bench.txt" @("$work/ten", "$work/hundred") 300
+($bench = Invoke-Program '--bench' "$Results/bench.txt" @("$work/ten", "$work/hundred") 300)
+if ([regex]::Matches($bench, '5 次正常結束').Count -ne 3) { throw 'The start comparison is missing or incomplete.' }
 Invoke-Program '--compare' "$Results/compare.txt" @() 500
 
 # Not a real network, but the same way through Windows as one.

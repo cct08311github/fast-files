@@ -16,6 +16,8 @@ internal static partial class Helper
     private static Process? _menu;
     private static nint _job;
 
+    public static string ShellProgram => Path.Combine(AppContext.BaseDirectory, "FastFiles.Shell.exe");
+
     /// <summary>Shows the menu. Returns a text for the user, or null when it was closed without a choice.</summary>
     public static async Task<string?> ShowMenu(string folder, string[] names, int x, int y)
     {
@@ -62,7 +64,7 @@ internal static partial class Helper
         if (!OperatingSystem.IsWindows()) throw new InvalidOperationException();
         var process = new Process
         {
-            StartInfo = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "FastFiles.Shell.exe"), arguments)
+            StartInfo = new ProcessStartInfo(ShellProgram, arguments)
             {
                 RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true,
                 StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = AppContext.BaseDirectory,

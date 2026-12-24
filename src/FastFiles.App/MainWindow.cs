@@ -76,7 +76,9 @@ internal sealed partial class MainWindow : Window
         AddPlaces();
         UseLook();
         // Not verified: a folder on a server must not hold up the window.
+        var lookup = Stopwatch.GetTimestamp();
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify);
+        Timing.HomeLookup = Stopwatch.GetElapsedTime(lookup).TotalMilliseconds;
         var folders = options.Folders;
         Timing.WindowBuilt = Timing.SinceProcessStart;
         if (options.BenchFile is null)
@@ -115,7 +117,7 @@ internal sealed partial class MainWindow : Window
             "--time-start" => $"{Timing.FirstFolder:F0}",
             "--drawing" => await Bench.Drawing(this),
             "--compare" => await Bench.CompareDrawing(),
-            _ => await Bench.Run(this, _options.Folders),
+            _ => await Bench.Run(this, _options.Folders) + await Bench.CompareStarts(),
         }); }
         catch (Exception e)
         {
@@ -145,7 +147,7 @@ internal sealed partial class MainWindow : Window
         try
         {
             _active.Note = "測量中，約兩分鐘。視窗會自動開關幾次，請先不要操作。";
-            var text = await Bench.Run(this, [folder]) + await Bench.CompareDrawing();
+            var text = await Bench.Run(this, [folder]) + await Bench.CompareDrawing() + await Bench.CompareStarts();
             var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastFiles", "測速結果.txt");
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             await File.WriteAllTextAsync(file, text);

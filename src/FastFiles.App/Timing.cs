@@ -13,8 +13,14 @@ internal static partial class Timing
     public static void MarkStart()
     {
         _mainAt = Stopwatch.GetTimestamp();
+        _beforeMain = Math.Max(0, SinceCreation());
+    }
+
+    /// <summary>Milliseconds since Windows created this process, asked from Windows each time.</summary>
+    public static double SinceCreation()
+    {
         using var process = Process.GetCurrentProcess();
-        _beforeMain = Math.Max(0, (DateTime.Now - process.StartTime).TotalMilliseconds);
+        return (DateTime.Now - process.StartTime).TotalMilliseconds;
     }
 
     /// <summary>Milliseconds since Windows created this process.</summary>
@@ -33,6 +39,17 @@ internal static partial class Timing
     public static double FirstContent { get; set; }
     public static double WindowOpened { get; set; }
     public static double? FirstFolder { get; set; }
+
+    /// <summary>
+    /// How long single parts took between Main and the finished window: the checks before drawing, the start of the
+    /// windowing system, of drawing and of text shaping, the theme, and finding the user's folder.
+    /// </summary>
+    public static double Checks { get; set; }
+    public static double Windowing { get; set; }
+    public static double Rendering { get; set; }
+    public static double TextShaping { get; set; }
+    public static double Theme { get; set; }
+    public static double HomeLookup { get; set; }
 
     /// <summary>
     /// Windows normally wakes a program in steps of 15.6 ms. Pictures are due every 16.7 ms, so many of them would come

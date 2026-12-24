@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -27,7 +28,10 @@ internal static partial class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // Before everything else: this start is only timed, and the number is all it gives back.
+        if (args is ["--start-only"]) return (int)Math.Clamp(Timing.SinceCreation(), 0, 60_000);
         Timing.MarkStart();
+        var checks = Stopwatch.GetTimestamp();
         if (OperatingSystem.IsWindows())
         {
             // From a server, others could replace parts of the program, and the protection against that stops it anyway.
@@ -38,13 +42,26 @@ internal static partial class Program
             }
             ProcessHardening.Apply();
         }
+        Timing.Checks = Stopwatch.GetElapsedTime(checks).TotalMilliseconds;
         var options = StartOptions.Parse(args);
         Timing.UseExactSteps(true);
-        return AppBuilder.Configure(() => new FastFilesApp(options))
+        var builder = AppBuilder.Configure(() => new FastFilesApp(options))
             .UsePlatformDetect()
-            .With(WindowsDrawing())
+            .With(WindowsDrawing());
+        // The same parts in the same order, each with a clock around it.
+        return builder
+            .UseWindowingSubsystem(Timed(builder.WindowingSubsystemInitializer!, took => Timing.Windowing = took), builder.WindowingSubsystemName!)
+            .UseRenderingSubsystem(Timed(builder.RenderingSubsystemInitializer!, took => Timing.Rendering = took), builder.RenderingSubsystemName!)
+            .UseTextShapingSubsystem(Timed(builder.TextShapingSubsystemInitializer!, took => Timing.TextShaping = took), builder.TextShapingSubsystemName!)
             .StartWithClassicDesktopLifetime([], ShutdownMode.OnMainWindowClose);
     }
+
+    private static Action Timed(Action start, Action<double> keep) => () =>
+    {
+        var at = Stopwatch.GetTimestamp();
+        start();
+        keep(Stopwatch.GetElapsedTime(at).TotalMilliseconds);
+    };
 
     /// <summary>
     /// Drawing without the graphics card starts faster on ordinary screens; very large ones need the card.
@@ -85,8 +102,10 @@ internal sealed class FastFilesApp(StartOptions options) : Application
 {
     public override void Initialize()
     {
+        var at = Stopwatch.GetTimestamp();
         RequestedThemeVariant = ThemeVariant.Default;
         Styles.Add(new FluentTheme());
+        Timing.Theme = Stopwatch.GetElapsedTime(at).TotalMilliseconds;
     }
 
     public override void OnFrameworkInitializationCompleted()
