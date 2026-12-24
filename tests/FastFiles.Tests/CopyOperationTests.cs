@@ -559,6 +559,117 @@ public sealed class CopyOperationTests
         Assert.DoesNotContain(In(disk, To), n => n.EndsWith(".hold", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(".hold")]
+    [InlineData("to")]
+    public void OnAServerAHandleThatIsLostIsNotTrustedByItsName(string lost)
+    {
+        var disk = Disk();
+        disk.MakeServer();
+        var faulty = new Faulty(disk, new MemoryJournal());
+        var done = false;
+        faulty.Meanwhile = call =>
+        {
+            // The anchor between two items, or the target folder during the first copy. The names still answer.
+            if (done || faulty.Names[call - 1] != "Copy") return;
+            var target = disk.Find(To)!;
+            var handles = lost == "to" ? target.Open
+                : target.Children.Single(c => c.Name.EndsWith(".hold", StringComparison.Ordinal)).Open;
+            foreach (var handle in handles) handle.Dead = true;
+            done = true;
+        };
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(new(OperationKind.Copy, disk.Choose(From, "a.txt", "b.txt"), To, null), default);
+        var held = faulty.Names.Count(n => n == "HoldFolder");
+        var result = operations.Execute(plan, Nothing, null, default);
+        Assert.Equal((Outcome.Done, Reason.None), (result.Items[1].Outcome, result.Items[1].Reason));
+        Assert.Equal(lost == "to" ? Outcome.Failed : Outcome.Done, result.Items[0].Outcome);
+        // Held twice for the source and the target, and once more for a folder that was not found to be itself.
+        Assert.Equal(lost == "to" ? 3 : 2, faulty.Names.Count(n => n == "HoldFolder") - held);
+        Assert.Equal(2, faulty.Names.Count(n => n == "CreateAnchor"));
+        Assert.DoesNotContain(In(disk, To), n => n.EndsWith(".hold", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WhetherTheTargetKeepsStreamsIsAskedAgainWhileItHasNotSaid()
+    {
+        var disk = Disk();
+        var faulty = new Faulty(disk, new MemoryJournal());
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(Copying(disk, "a.txt", "b.txt"), default);
+        var before = faulty.Calls;
+        Assert.All(operations.Execute(plan, Nothing, null, default).Items, i => Assert.Equal(Outcome.Done, i.Outcome));
+        Assert.Equal(1, faulty.Names.Skip(before).Count(n => n == "KeepsStreams"));
+        var at = faulty.Names.FindIndex(before, n => n == "KeepsStreams") + 1;
+
+        var again = Disk();
+        var failing = new Faulty(again, new MemoryJournal(), at, Fault.Refused);
+        var other = new FileOperations(failing, failing);
+        var second = other.Prepare(Copying(again, "a.txt", "b.txt"), default);
+        var result = other.Execute(second, Nothing, null, default);
+        // The first item has to ask the user, because it has a stream and nothing is known; the second asks the volume.
+        Assert.Equal([Outcome.Refused, Outcome.Done], result.Items.Select(i => i.Outcome));
+        Assert.Equal(2, failing.Names.Skip(before).Count(n => n == "KeepsStreams"));
+    }
+
+    [Fact]
+    public void ASourceWhoseTimeOfWritingIsNoDateIsNotCopied()
+    {
+        var disk = Disk();
+        disk.Find(From + @"\a.txt")!.Modified = 0;
+        var operations = Over(disk);
+        var plan = operations.Prepare(Copying(disk, "a.txt"), default);
+        Assert.Equal(Reason.NoValidTime, plan.Items[0].Refused);
+        var later = operations.Prepare(Copying(disk, "b.txt"), default);
+        disk.Find(From + @"\b.txt")!.Modified = 0;
+        var item = Assert.Single(operations.Execute(later, Nothing, null, default).Items);
+        Assert.NotEqual(Outcome.Done, item.Outcome);
+        Assert.Equal(["other.txt"], In(disk, To));
+    }
+
+    private sealed class Ticking : TimeProvider
+    {
+        public long Now;
+        public override long GetTimestamp() => ++Now;
+    }
+
+    private sealed class Listening(Action<OperationProgress> heard) : IProgress<OperationProgress>
+    {
+        public void Report(OperationProgress value) => heard(value);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACopyIsToldAsItStartsAndACancelAsSoonAsItIsAsked(bool silent)
+    {
+        var disk = Disk();
+        disk.Silent = silent;
+        var clock = new Ticking();
+        var faulty = new Faulty(disk, new MemoryJournal());
+        var operations = new FileOperations(faulty, faulty, clock);
+        var plan = operations.Prepare(Copying(disk, "a.txt"), default);
+        var heard = new List<OperationProgress>();
+        using var stop = new CancellationTokenSource();
+        var told = false;
+        faulty.Meanwhile = call =>
+        {
+            if (faulty.Names[call - 1] != "Copy") return;
+            Assert.Equal(OperationPhase.Copying, heard[^1].Phase);
+            stop.Cancel();
+            // Before the copy has returned, or said anything.
+            told = heard[^1].Phase == OperationPhase.Cancelling;
+        };
+        operations.Execute(plan, Nothing, new Listening(heard.Add), stop.Token);
+        Assert.True(told);
+        Assert.Equal(heard.Select(h => h.HeardAt).Order(), heard.Select(h => h.HeardAt));
+        Assert.All(heard, h => Assert.True(h.HeardAt > 0));
+        // Nothing says "copying" once cancelling was asked, and the end of the run is no sign of a copy.
+        var after = heard.SkipWhile(h => h.Phase != OperationPhase.Cancelling).ToList();
+        Assert.DoesNotContain(after, h => h.Phase == OperationPhase.Copying);
+        Assert.Equal(OperationPhase.Working, heard[^1].Phase);
+    }
+
     [Fact]
     public void AnAnchorThatAServerDroppedIsMadeAnew()
     {

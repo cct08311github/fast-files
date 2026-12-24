@@ -223,6 +223,9 @@ public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)
     /// permissions may not hold for what was moved.
     /// </summary>
     public bool TargetRightsChanged { get; init; }
+
+    /// <summary>After a move the access list of the target folder could not be read, so it is not known whether it changed.</summary>
+    public bool TargetRightsUnread { get; init; }
 }
 
 /// <summary>Holds no names, so that it can be shown and kept anywhere.</summary>

@@ -12,7 +12,11 @@ public sealed partial class FileOperations
     private readonly IFileSystem _files;
     private readonly IOperationJournal _journal;
 
-    internal FileOperations(IFileSystem files, IOperationJournal journal) => (_files, _journal) = (files, journal);
+    internal FileOperations(IFileSystem files, IOperationJournal journal, TimeProvider? clock = null) =>
+        (_files, _journal, _clock) = (files, journal, clock ?? TimeProvider.System);
+
+    // Only for saying when a run was last heard of; nothing is decided by it, and there is no timer.
+    private readonly TimeProvider _clock;
 
     [SupportedOSPlatform("windows")]
     public static FileOperations ForWindows(IOperationJournal journal) => new(new WindowsFileSystem(), journal);
@@ -34,6 +38,8 @@ public sealed partial class FileOperations
     {
         public IHeld Held { get; } = held;
         public FolderRef Ref { get; } = about;
+        /// <summary>Set when a folder on a server was no longer found to be itself; it is then held afresh.</summary>
+        public bool Lost { get; set; }
         public bool OnServer => Ref.Id.OnServer;
         public void Dispose() => Held.Dispose();
     }
@@ -48,7 +54,8 @@ public sealed partial class FileOperations
     }
 
     /// <summary>What is common to the items of one run, and what is held and looked up only once for all of them.</summary>
-    private sealed class Run(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
+    private sealed class Run(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, TimeProvider clock,
+        CancellationToken stop)
         : IDisposable
     {
         /// <summary>The folders, held from the first item that needs them to the end of the run.</summary>
@@ -56,8 +63,8 @@ public sealed partial class FileOperations
         /// <summary>The file that keeps the target folder from being empty, and its name.</summary>
         public IHeld? Anchor;
         public string AnchorName = "";
-        /// <summary>Whether the target keeps streams; null inside when the volume cannot say.</summary>
-        public (bool? Known, bool Asked) Streams;
+        /// <summary>Whether the target keeps streams; null while the volume has not said, so it is asked again.</summary>
+        public bool? Streams;
         /// <summary>The access list of the target and who moves, as they were when the first item was moved.</summary>
         public (AccessList? Target, Account? Me, bool Asked) Rights;
         /// <summary>The last two lists that were judged, and what came of it.</summary>
@@ -74,6 +81,8 @@ public sealed partial class FileOperations
         public Answers Answers { get; } = answers;
         public IProgress<OperationProgress>? Progress { get; } = progress;
         public CancellationToken Stop { get; } = stop;
+        /// <summary>The bytes last reported of the running copy, to repeat when it is cancelled.</summary>
+        public long Sofar;
         /// <summary>What is copied completely so far.</summary>
         public long Bytes, Files;
         /// <summary>Why nothing more is started: the server is gone, or the journal cannot be written.</summary>
@@ -87,9 +96,10 @@ public sealed partial class FileOperations
         public Step Now = new();
 
         /// <summary>Tells the window how far the run is. What it does with that can never harm the run.</summary>
-        public void Report(long bytes, int number)
+        public void Report(long bytes, int number, OperationPhase phase = OperationPhase.Working)
         {
-            try { Progress?.Report(new OperationProgress(bytes, Files, number)); }
+            if (phase == OperationPhase.Copying && Stop.IsCancellationRequested) phase = OperationPhase.Cancelling;
+            try { Progress?.Report(new OperationProgress(bytes, Files, number) { Phase = phase, HeardAt = clock.GetTimestamp() }); }
             catch (Exception) { }
         }
     }
@@ -126,7 +136,7 @@ public sealed partial class FileOperations
 
     public OperationResult Execute(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
     {
-        using var run = new Run(plan, answers, progress, stop);
+        using var run = new Run(plan, answers, progress, _clock, stop);
         var results = new List<ItemResult>(plan.Items.Count);
         foreach (var item in plan.Items)
         {
@@ -161,27 +171,47 @@ public sealed partial class FileOperations
             results.Add(result);
             run.Report(run.Bytes, item.Number);
         }
+        var (changed, unread) = RightsAfter(run);
         return new OperationResult(plan.Id, results)
         {
-            ServerChangesNotExcluded = run.FromServer, TargetRightsChanged = RightsChanged(run),
+            ServerChangesNotExcluded = run.FromServer, TargetRightsChanged = changed, TargetRightsUnread = unread,
         };
     }
 
-    private Folder SourceOf(Run run) =>
-        run.Source ??= HoldSource(run.Plan.Request.Items!.Folder, run.Plan.SourceFolder);
-
-    private Folder TargetOf(Run run) => run.Target ??= Hold(run.Plan.Request.TargetFolder, run.Plan.TargetFolder);
-
-    // Read once more when the run is over: a change on the way could not be asked about, so at least it is told.
-    private bool RightsChanged(Run run)
+    private Folder SourceOf(Run run)
     {
-        if (!run.Rights.Asked) return false;
+        if (run.Source is { Lost: true })
+        {
+            run.Source.Dispose();
+            run.Source = null;
+        }
+        return run.Source ??= HoldSource(run.Plan.Request.Items!.Folder, run.Plan.SourceFolder);
+    }
+
+    // A server that lost the session holds nothing: the folder is held and checked afresh, and a new anchor is made.
+    private Folder TargetOf(Run run)
+    {
+        if (run.Target is { Lost: true })
+        {
+            run.Anchor?.Dispose();
+            run.Anchor = null;
+            run.Target.Dispose();
+            run.Target = null;
+        }
+        return run.Target ??= Hold(run.Plan.Request.TargetFolder, run.Plan.TargetFolder);
+    }
+
+    // Read once more when the run is over: a change on the way could not be asked about, so at least it is told. A list
+    // that cannot be read, then or now, is told as that and not as a change.
+    private (bool Changed, bool Unread) RightsAfter(Run run)
+    {
+        if (!run.Rights.Asked) return default;
         try
         {
-            var now = _files.ReadAccess(run.Target!.Held);
-            return !(now is null ? run.Rights.Target is null : now.SameAs(run.Rights.Target));
+            var now = run.Target is null ? null : _files.ReadAccess(run.Target.Held);
+            return run.Rights.Target is { } was && now is not null ? (!now.SameAs(was), false) : (false, true);
         }
-        catch (Exception) { return true; }
+        catch (Exception) { return (false, true); }
     }
 
     private static ItemResult Faulted(Step at, int number, Exception e) =>
@@ -245,6 +275,16 @@ public sealed partial class FileOperations
     // A held folder that is empty can still be turned into a junction, so its tag is read again before it is used, and
     // on a server, where a lost session holds nothing, that it is still the same one.
     private void StillThatFolder(Folder folder, Reason gone = Reason.TargetChanged)
+    {
+        try { CheckFolder(folder, gone); }
+        catch
+        {
+            folder.Lost |= folder.OnServer;
+            throw;
+        }
+    }
+
+    private void CheckFolder(Folder folder, Reason gone)
     {
         var stamp = Read(folder.Held, "", folder.OnServer, gone);
         var path = folder.Ref.FinalPath;

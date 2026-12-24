@@ -77,6 +77,8 @@ internal sealed partial class FakeFiles : IFileSystem
         public Action? OnClose;
         /// <summary>Set for the handle that asked for its file to go when it is closed; no other handle does that.</summary>
         public bool DeletesOnClose;
+        /// <summary>A handle whose session a server has lost: it answers nothing any more, though names still do.</summary>
+        public bool Dead;
         /// <summary>The named stream it reads; sharing counts for each stream on its own.</summary>
         public string Stream = "";
         public void Dispose()
@@ -295,6 +297,8 @@ internal sealed partial class FakeFiles : IFileSystem
 
     public FsError Stamp(IHeld item, out ItemStamp? stamp)
     {
+        stamp = null;
+        if (((Handle)item).Dead) return Error(FsKind.Other);
         var node = Of(item);
         var id = node.Volume.GivesIds ? new FileIdentity(node.Volume.Serial, node.Id) : new FileIdentity(node.Volume.Serial, 0);
         stamp = new ItemStamp(id with { OnServer = node.Volume.OnServer }, node.IsFolder ? 0 : node.Data.Length, node.Modified,

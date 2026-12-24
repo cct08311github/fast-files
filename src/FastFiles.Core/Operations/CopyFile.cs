@@ -12,6 +12,13 @@ public sealed partial class FileOperations
         : (listed.Attributes & FileAttributes.Directory) != 0 ? Reason.NotSupported
         : Reason.None;
 
+    // Without a time of writing a change of the source could go unseen and the copy could not be checked. Refusing says
+    // so; a copy with whatever time Windows would give it would look checked.
+    private static void HasTime(ItemStamp stamp)
+    {
+        if (stamp.Modified == 0) throw Refuse(Reason.NoValidTime);
+    }
+
     // The file may have gone online only since it was listed.
     private static void StillLocal(ItemStamp stamp)
     {
@@ -68,6 +75,7 @@ public sealed partial class FileOperations
                         throw Refuse(Reason.UnsupportedLink);
                     }
                     StillLocal(stamp);
+                    HasTime(stamp);
                     var conflict = InTheWay(target, listed.Name, stamp);
                     if (stamp.Links > 1) warnings.Add(new(WarningKind.HardLinked, number));
                     if (keeps != true && StreamsOf(item, listed.Name, source.OnServer).Count > 0)
@@ -151,6 +159,7 @@ public sealed partial class FileOperations
             if (source is not null)
                 SourceDiffers |= !source.Id.Equals(expected.Id) || source.Modified != expected.Modified
                     || !source.Id.IsKnown && source.Changed != expected.Changed;
+            run.Report(run.Sofar, number, OperationPhase.Copying);
             return !SourceDiffers && !run.Stop.IsCancellationRequested;
         }
 
@@ -159,7 +168,7 @@ public sealed partial class FileOperations
 
         public bool Progress(long bytes)
         {
-            run.Report(run.Bytes + bytes, number);
+            run.Report(run.Sofar = run.Bytes + bytes, number, OperationPhase.Copying);
             return !run.Stop.IsCancellationRequested;
         }
     }
@@ -194,9 +203,9 @@ public sealed partial class FileOperations
         {
             if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
             StillLocal(stamp);
+            HasTime(stamp);
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
-            if (!run.Streams.Asked) run.Streams = (KeepsStreams(target), true);
-            var keeps = run.Streams.Known;
+            var keeps = run.Streams ??= KeepsStreams(target);
             var streams = StreamsOf(item, listed.Name, source.OnServer);
             if (keeps != true && streams.Count > 0 && !run.Answers.Confirms(Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
@@ -247,22 +256,37 @@ public sealed partial class FileOperations
 
     /// <summary>
     /// The one anchor of a run, made for its first item. A server that lost the session may have removed it without a
-    /// word, so there it is looked for by its name before each further item, and made anew when it is gone.
+    /// word, so there it is asked for by its own handle and by its name before each further item, because a client can
+    /// answer a name from what it remembers, and made anew when either does not have it.
     /// </summary>
     private void Anchored(Run run, Folder target)
     {
         if (run.Anchor is not null && target.OnServer)
         {
-            var error = _files.Open(target.Held, run.AnchorName, Use.Look, out var there);
-            there?.Dispose();
-            if (!error.Ok)
+            var own = _files.Stamp(run.Anchor, out _);
+            var named = default(FsError);
+            if (own.Ok)
+            {
+                named = _files.Open(target.Held, run.AnchorName, Use.Look, out var there);
+                there?.Dispose();
+            }
+            if (!own.Ok || !named.Ok)
             {
                 run.Anchor.Dispose();
                 run.Anchor = null;
-                if (error.Kind != FsKind.NotFound) throw Fail(error, run.AnchorName, true, Reason.TargetChanged);
+                if (!named.Ok && named.Kind != FsKind.NotFound)
+                {
+                    target.Lost = true;
+                    throw Fail(named, run.AnchorName, true, Reason.TargetChanged);
+                }
             }
         }
-        run.Anchor ??= Anchor(target, out run.AnchorName);
+        try { run.Anchor ??= Anchor(target, out run.AnchorName); }
+        catch
+        {
+            target.Lost |= target.OnServer;
+            throw;
+        }
     }
 
     // After a change through a held folder: it must still be that folder, or where the item went is not known.
@@ -279,7 +303,13 @@ public sealed partial class FileOperations
         Cancelled(run);
         var watch = new Watch(stamp, temp, run, number);
         temp.MayExist = true;
-        var error = _files.Copy(source.Held, name, target.Held, temp.Name, watch);
+        // The copy can be silent for long, and can then not be stopped before it speaks or returns. So the start is told,
+        // and so is a cancel as soon as it is asked for.
+        run.Sofar = run.Bytes;
+        run.Report(run.Sofar, number, OperationPhase.Copying);
+        FsError error;
+        using (run.Stop.Register(() => run.Report(run.Sofar, number, OperationPhase.Cancelling)))
+            error = _files.Copy(source.Held, name, target.Held, temp.Name, watch);
         // A name that was taken is not ours, whatever it is. A server can find its own file there when it sends the
         // request again, so there it is looked at; only the file that was seen being made is removed.
         if (error.Kind == FsKind.NameTaken && !target.OnServer) temp.MayExist = false;
