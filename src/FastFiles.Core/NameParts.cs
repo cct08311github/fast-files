@@ -235,7 +235,8 @@ internal sealed class NameParts
         if (notes is not null)
         {
             notes.Sort((a, b) => string.CompareOrdinal(a.Text, b.Text) is var order and not 0 ? order : a.Start - b.Start);
-            Notes = string.Join(';', notes.Select(n => n.Text));
+            // Joined by what no name can hold, so that two notes never read like one.
+            Notes = string.Join('\0', notes.Select(n => n.Text));
             NoteAt = [.. notes.Select(n => (n.Start, n.Text.Length))];
         }
         if (Number is null && parts.FindLast(p => p.Kind == Kind.Bare) is { Kind: Kind.Bare } bare)

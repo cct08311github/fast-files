@@ -165,6 +165,25 @@ public sealed class VersionTests
         var expected = string.Join(" | ", group.GroupBy(p => p.Value).Where(g => g.Count() > 1)
             .Select(g => string.Join(", ", g.Select(p => p.Key).Order(StringComparer.Ordinal))).Order(StringComparer.Ordinal));
         Assert.Equal(expected, Found(Files(names)).Stacks);
+
+        var listing = Files(names);
+        foreach (var file in Versions.Find(listing).Stacks.SelectMany(s => s.Files))
+        {
+            var length = listing[file.Index].Name.Length;
+            Assert.InRange(file.PartStart, 0, length);
+            Assert.InRange(file.PartLength, 0, length - file.PartStart);
+            Assert.All(file.Unlike, at => Assert.InRange(at, 0, length - 1));
+        }
+    }
+
+    [Theory]
+    [InlineData("甲乙(a)(b).txt", "甲乙(a;b).txt")]
+    [InlineData("甲乙(a)(b).txt", "甲乙(a；b).txt")]
+    public void NotesThatTogetherSpellAnotherNoteAreNotTheSame(string two, string one)
+    {
+        Assert.NotEqual(VersionVerdict.Same, Versions.Judge(two, one));
+        Assert.Empty(Versions.Find(Files(two, one)).Stacks);
+        Assert.Empty(Versions.Find(Files(one, two)).Stacks);
     }
 
     [Fact]
@@ -188,6 +207,17 @@ public sealed class VersionTests
         for (var round = 0; round < 100; round++)
         {
             string[] names = [.. Enumerable.Range(0, 30).Select(_ => Pick(stems) + Pick(marks) + Pick(numbers) + Pick(marks) + Pick(numbers) + Pick(endings)).Distinct()];
+            FindIsWhatTheJudgementJoins(names);
+        }
+        // Several notes, and what a note may contain: the signs that could be taken for a join, in both widths.
+        string[] notes =
+        [
+            "", "(a)", "(b)", "(a)(b)", "(b)(a)", "(a;b)", "(a；b)", "【a】(b)", "(a/b)", "(a／b)", "(a,b)", "(a+b)", "(a|b)", "（ａ）（ｂ）",
+            "(乾料)", "(幹料)(a)",
+        ];
+        for (var round = 0; round < 50; round++)
+        {
+            string[] names = [.. Enumerable.Range(0, 30).Select(_ => "甲乙" + Pick(notes) + Pick(numbers) + Pick(notes) + Pick(endings)).Distinct()];
             FindIsWhatTheJudgementJoins(names);
         }
     }
