@@ -21,7 +21,7 @@ internal sealed class FileList : Control
 
     private readonly ScrollBar _bar;
     private readonly HashSet<string> _marked = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string Text, double Width, int Brush), TextLayout> _texts = [];
+    private readonly RecentCache<(string Text, double Width, int Brush), TextLayout> _texts = new(300);
     private Listing _listing = Listing.Empty;
     private int[]? _shown;
     private double _offset;
@@ -246,7 +246,8 @@ internal sealed class FileList : Control
         Draw(context, Title("名稱", SortColumn.Name), nameWidth, 1, Margins, lift, false);
         Draw(context, Title("大小", SortColumn.Size), SizeWidth, 1, sizeRight, lift, true);
         Draw(context, Title("修改時間", SortColumn.Modified), TimeWidth, 1, timeRight, lift, true);
-        if (_texts.Count > 4000) ForgetTexts();
+        // Only here: what this picture draws must not be disposed while it is put together.
+        _texts.Trim();
         LastDrawing = Stopwatch.GetElapsedTime(start);
     }
 
@@ -283,19 +284,15 @@ internal sealed class FileList : Control
 
     private TextLayout Text(string text, double width, int brush)
     {
-        if (!_texts.TryGetValue((text, width, brush), out var layout))
-            _texts[(text, width, brush)] = layout = new TextLayout(SafeName(text), Face, FontSize, brush == 0 ? _look.Ink : _look.Muted,
-                textTrimming: TextTrimming.CharacterEllipsis, maxWidth: width, maxLines: 1);
+        if (!_texts.TryGet((text, width, brush), out var layout))
+            _texts.Add((text, width, brush), layout = new TextLayout(SafeName(text), Face, FontSize, brush == 0 ? _look.Ink : _look.Muted,
+                textTrimming: TextTrimming.CharacterEllipsis, maxWidth: width, maxLines: 1));
         return layout;
     }
 
     private static string SafeName(string text) => SafeNames.Shown(text);
 
-    private void ForgetTexts()
-    {
-        foreach (var text in _texts.Values) text.Dispose();
-        _texts.Clear();
-    }
+    private void ForgetTexts() => _texts.Clear();
 
     private void DrawIcon(DrawingContext context, FileEntry entry, double x, double y)
     {
