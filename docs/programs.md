@@ -80,5 +80,12 @@ A resident search program of the same family. Format settled on 2026-12-24, buil
 ## Shared data
 `shared/` holds, independent of any programming language, the classes of Traditional and Simplified characters (version, SHA-256, licence, description, test cases) and the rules for version names. FastEdit writes `version-names.json` with the test cases; FastFiles takes it as it is and writes none of its own. Two names are `same`, `possible` or `different`: only `same` forms a stack, `possible` is offered as a suggestion. Every program tests itself against the same files.
 
+## What fast-common provides
+As told by its makers on 2026-12-24, not checked here yet; it is read again when this step begins.
+- `protocol/csharp/Fast.Protocol.csproj` at commit 6970c99, with an example in `protocol/csharp.peer/Peer.cs`. Its samples and the exchange between both languages pass on Windows. It is **not yet reviewed** by Fable and Gemini and has never run as Native AOT. FastFiles pins one commit (a git submodule is proposed) and tests its own AOT build with it on Windows.
+- Receiving: `PipeServer`. A start with `--request`: `StandardRequest.Read`, then `Reply`, and only then a window. Sending: `PipeClient.Ask`; `StartWith` follows only after `Delivery.NotRunning`, never after anything else, with a limit of 15 s for the start.
+- `moved` also takes folders and answers `{"followed","kept"}`: FastFiles tells the user when tabs were kept, because a later save there would bring back the old name. `status` answers `closed` only when it is sure; everything else is shown as "無法確認".
+- FastRead, the reader for documents: starting it isolated works on GitHub's Windows computer and is unproven on the office PC. Until it is proven there, FastFiles does not connect it and **never runs it inside its own program**.
+
 ## Order
 With FastPdf, after the file operations: 1. the labels of pipes shown on Windows; 2. the layer, `open`, `reveal`, `collect`, `status`, `moved`; 3. names as text, `workspace`; 4. `results`, `replace`; 5. `compare`. That follows the order in which FastEdit offers them.
