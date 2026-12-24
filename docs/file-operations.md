@@ -320,16 +320,23 @@ Decided by the coordinator of the project on 2026-12-24. They are defaults, not 
 
 ## 11. What the tests on Windows showed
 
-GitHub's Windows runner, NTFS, first run (e0454a4). 24 of 32 facts ran on the local disk; everything that needs a share did not run because of a mistake in the test script, so **nothing about servers is proven yet** (F09, F10, F19-F21, F23, F31, F32 and the share half of the others).
+GitHub's Windows runner (f3cb3e7): all 32 facts in 67 cases ran on NTFS and through a share of the same computer. 353 checks hold, 9 differ. The share is served by Windows; **Samba and NAS devices are not covered.**
 
-Holds on the local disk:
-- A held folder and its parents cannot be renamed or removed (F01); a retargeted junction above does not move the handle (F04).
-- An empty held folder can become a junction, and the tag read again on the handle shows it (F05). A temporary file inside prevents it (F06). Creating a file through the held handle afterwards failed with 0xC0000280 instead of landing in the junction's target, but the final path still looked unchanged. So a path must never be derived from an empty target folder: temporary file first, then the tag, as in 2.1.
-- Odd names stay separate files (F07), also through derived paths (F26). Rename, move and delete act on the link itself (F14).
-- With the guard open nobody can write to the target, the classic replace is refused and the POSIX replace succeeds (F16). The guard is refused while another program uses the file (F17). Without a guard a POSIX replace takes a file that is open with delete sharing (F18), so the guard is required.
-- Permissions set on the temporary file survive the replace (F22). A copy takes the target folder's permissions (F27) and compression (F28).
-- `CopyFile2` keeps the internet mark, other streams, the modified time and the hidden attribute, also beyond 260 characters (F25).
-- Another volume is refused with 0xC00000D4 and the source stays (F29). A full disk fails with 0x80070070, leaves other files alone and left no partial file (F30).
+Holds, on the disk and through the share unless noted:
+- A held folder and its parents cannot be renamed or removed (F01). A retargeted junction above does not move the handle (F04). A temporary file inside keeps an empty target folder from becoming a junction (F06).
+- `a.txt.`, `a.txt ` and `CON.txt` stay separate files (F07), also through derived paths (F26). Rename, move and delete act on a link itself (F14). Moving with `RootDirectory` works over the share as well (F12).
+- The guard is refused while another program uses the file (F17), and with it open nobody can write to the target (F16, disk). A changed target is seen at once through the share by identity, size or time (F21).
+- Permissions set on the temporary file survive the replace (F22). A share that only allows changes refuses to set them (F23). Copies take the permissions of the target folder (F27).
+- `CopyFile2` keeps the internet mark, streams, modified time and the hidden attribute (F25). Volumes without streams are recognised before copying; there the mark would be lost silently (F31).
+- Another volume (F29) and a full disk (F30) fail clearly and leave other files alone.
 
-Differs:
-- F08: a full drive path opened with `OBJ_DONT_REPARSE` succeeded, where this document had assumed a refusal because of the drive letter. No step relied on that refusal. The test could not tell the flag from the program's own tag check, so more cases were added that measure each alone.
+What `OBJ_DONT_REPARSE` really does (F08): it refuses a junction or folder link **in the middle** of a path and a followed one at the end. It does **not** refuse a link that is opened itself with `FILE_OPEN_REPARSE_POINT`, which is how children are opened here. So for children the tag read from the handle is the only protection, and it was shown to refuse alone. Every step that opens a child must read the tag. A plain drive letter does not trip the flag, a `subst` drive does.
+
+Differs, and what follows:
+- F07: the server refuses to create, open or delete `NUL` and `COM1` with 0xC0000022, and nothing else is touched. Such names on a server are reported as not possible, never retried under another name.
+- F19: the POSIX replace over a share answers 0xC000000D instead of 0xC00000BB; the target stays the old one and the classic replace works. The program does not try the POSIX replace on servers, and treats **any** failure of it as "not replaced".
+
+Learned beside the expectations:
+- F32: when the connection broke, `CopyFile2` failed with 0x8007003B and left a temporary file on the server that already had the **full size** of the source (67108864 bytes). Size therefore never proves that a copy is complete. Only the successful return of the copy followed by the flush does. The journal must know the temporary name before the copy starts, and leftovers are never offered as a finished copy.
+- F32: the held folder answered again after the session was closed, because Windows reconnects by itself. During the gap nothing was held. On a server the identity of source, target and folder is read again right before the rename and before any source is deleted.
+- F31: FAT32 and exFAT, as on most USB sticks, give no file identity. "Unknown" means "may be the same file", so overwriting there is refused and "keep both" is offered, until section 10 has a decision on comparing by volume and final path.
