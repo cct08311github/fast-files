@@ -296,6 +296,55 @@ public sealed class CopyOperationTests
         }
     }
 
+    [Fact]
+    public void NobodyElseCanMoveOrDeleteTheAnchorOfARunningCopy()
+    {
+        var disk = Disk();
+        var resisted = 0;
+        disk.WhileCopying = () =>
+        {
+            var anchor = disk.Find(To)!.Children.Single(c => c.Name.EndsWith(".hold", StringComparison.Ordinal));
+            if (!FakeFiles.Allows(anchor, FakeFiles.Right.Delete)) resisted++;
+        };
+        Assert.Equal(Outcome.Done, Do(Over(disk), Copying(disk, "a.txt")).Items[0].Outcome);
+        Assert.Equal(1, resisted);
+    }
+
+    [Theory]
+    [InlineData(true, Outcome.Done, Reason.None)]
+    [InlineData(false, Outcome.Refused, Reason.CannotHoldTarget)]
+    public void AServerWhoseAnchorDoesNotResistGetsNothing(bool enforces, Outcome outcome, Reason reason)
+    {
+        var disk = OnAServer(enforces);
+        disk.AddFile(From, "c.txt", "new");
+        var item = Do(Over(disk), Copying(disk, "c.txt") with { TargetFolder = @"S:\from" }).Items[0];
+        Assert.Equal((outcome, reason, (string?)null), (item.Outcome, item.Reason, item.TempLeft));
+        Assert.Equal(enforces ? ["a.txt", "b.txt", "c.txt"] : ["a.txt", "b.txt"], In(disk, @"S:\from"));
+    }
+
+    [Fact]
+    public void ACopyThatGoesElsewhereIsStoppedAndItsPlaceTold()
+    {
+        var disk = Disk();
+        disk.AddFolder(@"C:\", "elsewhere");
+        var request = Copying(disk, "a.txt");
+        disk.Diverted = disk.Find(@"C:\elsewhere");
+        var item = Do(Over(disk), request).Items[0];
+        Assert.Equal((Outcome.Refused, Reason.TargetChanged), (item.Outcome, item.Reason));
+        Assert.StartsWith(@"C:\elsewhere\~ff-", item.TempLeft);
+        Assert.Empty(In(disk, @"C:\elsewhere"));
+        Assert.Equal(["other.txt"], In(disk, To));
+    }
+
+    [Fact]
+    public void ANamedStreamWhoseHandleSaysNothingIsStillCopied()
+    {
+        var disk = Disk();
+        disk.NamedStreamsUnreadable = true;
+        Assert.Equal(Outcome.Done, Do(Over(disk), Copying(disk, "a.txt")).Items[0].Outcome);
+        Assert.True(disk.Find(To + @"\a.txt")!.Streams.ContainsKey(Mark));
+    }
+
     private static void SourceWholeAndNoPartUnderTheName(Matrix.Run run, SortedDictionary<string, string> before)
     {
         var after = run.Disk.Snapshot();

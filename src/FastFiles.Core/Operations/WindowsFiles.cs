@@ -168,9 +168,13 @@ internal static unsafe class WindowsFiles
     /// What the open item is like. Returns a Windows error, 0 for success. A system that gives no file id leaves it
     /// unknown.
     /// </summary>
-    public static int ReadStamp(SafeFileHandle item, out ItemStamp? stamp)
+    public static int ReadStamp(SafeFileHandle item, out ItemStamp? stamp) => ReadStamp(item, out stamp, out _);
+
+    /// <summary>As the one before, and names the call that failed.</summary>
+    internal static int ReadStamp(SafeFileHandle item, out ItemStamp? stamp, out string failed)
     {
         stamp = null;
+        failed = "basic or standard information";
         Native.BasicInfo basic;
         Native.StandardInfo standard;
         Native.IdInfo id;
@@ -178,6 +182,7 @@ internal static unsafe class WindowsFiles
         if (!Native.GetFileInformationByHandleEx(item, Native.FileBasicInfo, &basic, (uint)sizeof(Native.BasicInfo))
             || !Native.GetFileInformationByHandleEx(item, Native.FileStandardInfo, &standard, (uint)sizeof(Native.StandardInfo)))
             return Marshal.GetLastPInvokeError();
+        failed = "attribute tag information";
         if ((basic.FileAttributes & (uint)FileAttributes.ReparsePoint) != 0
             && !Native.GetFileInformationByHandleEx(item, Native.FileAttributeTagInfo, &tag, (uint)sizeof(Native.AttributeTagInfo)))
             return Marshal.GetLastPInvokeError();
@@ -353,6 +358,18 @@ internal static unsafe class WindowsFiles
     {
         public ICopyWatch Watch { get; } = watch;
         public Exception? Failed;
+        public bool Started;
+        /// <summary>The Windows error with which the first stream could not be read, or 0.</summary>
+        public int Unread;
+    }
+
+    /// <summary>For the fact tests: told which call on a handle of a running copy failed. Null otherwise.</summary>
+    internal static Action<string>? CopyTrace;
+
+    private static bool Told(int stream, string handle, string call, int error)
+    {
+        if (error != 0) CopyTrace?.Invoke($"stream {stream}, {handle} handle, {call}: error {error}");
+        return error == 0;
     }
 
     /// <summary>
@@ -374,7 +391,8 @@ internal static unsafe class WindowsFiles
             };
             var result = Native.CopyFile2(from, to, &parameters);
             if (state.Failed is { } failed) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failed);
-            return result;
+            // What could not be read at the start is the error, not the cancelling that followed from it.
+            return state.Unread == 0 ? result : unchecked((int)0x8007_0000) | state.Unread;
         }
         finally
         {
@@ -394,10 +412,40 @@ internal static unsafe class WindowsFiles
             switch (*(int*)message)
             {
                 case streamStarted:
+                    // The stream number lies at 8. The first stream says which files the two are; a handle of a later,
+                    // named one need not let that be read.
+                    var stream = *(int*)(message + 8);
                     using (var source = new SafeFileHandle(*(nint*)(message + 16), false))
                     using (var copy = new SafeFileHandle(*(nint*)(message + 24), false))
-                        return ReadStamp(source, out var was) == 0 && ReadStamp(copy, out var made) == 0
-                            && state.Watch.Started(was!, made!) ? goOn : cancel;
+                    {
+                        var error = ReadStamp(source, out var was, out var call);
+                        var read = Told(stream, "source", call, error);
+                        if (state.Started)
+                        {
+                            // Only to learn what such a handle allows; nothing is decided by it.
+                            if (CopyTrace is not null) Told(stream, "copy", "stamp", ReadStamp(copy, out _, out var tried) is var no && no != 0 ? no : 0);
+                            return state.Watch.StreamStarted(read ? was : null) ? goOn : cancel;
+                        }
+                        state.Started = true;
+                        ItemStamp? made = null;
+                        var path = "";
+                        if (read)
+                        {
+                            error = ReadStamp(copy, out made, out call);
+                            read = Told(stream, "copy", call, error);
+                        }
+                        if (read)
+                        {
+                            error = FinalPath(copy, out path);
+                            read = Told(stream, "copy", "final path", error);
+                        }
+                        if (!read)
+                        {
+                            state.Unread = error;
+                            return cancel;
+                        }
+                        return state.Watch.Started(was!, made!, path) ? goOn : cancel;
+                    }
                 case chunkFinished:
                     return state.Watch.Progress(*(long*)(message + 72)) ? goOn : cancel;
                 case streamFinished:

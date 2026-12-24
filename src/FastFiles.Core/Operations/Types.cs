@@ -82,6 +82,8 @@ public enum Reason
     CopiedWhileOpen,
     /// <summary>As the one before, but whether anybody was writing could not be found out ("無法確認").</summary>
     WriterUnknown,
+    /// <summary>A server lets the target folder be changed under a copy, so nothing is copied into it.</summary>
+    CannotHoldTarget,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -171,7 +173,10 @@ public enum Outcome { Unknown = 0, Done, Skipped, Refused, Failed, Cancelled, Co
 
 public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo)
 {
-    /// <summary>The name of a temporary file in the target folder that could not be removed, or null.</summary>
+    /// <summary>
+    /// The name of a temporary file in the target folder that could not be removed, or null. When the copy was seen
+    /// going somewhere else than the target folder, its full path there.
+    /// </summary>
     public string? TempLeft { get; init; }
 
     /// <summary>The change was made but the journal could not be written. <see cref="Reason"/> may say something graver.</summary>

@@ -118,22 +118,40 @@ public sealed partial class FileOperations
         public bool MayExist;
         /// <summary>Which file it is, as soon as that was seen. Only that file is ever removed.</summary>
         public ItemStamp? Made;
+        /// <summary>Where the copy went when that was not the target folder.</summary>
+        public string? Elsewhere;
         public IHeld? Held;
     }
 
-    private sealed class Watch(ItemStamp expected, Temp temp, Run run) : ICopyWatch
+    private sealed class Watch(IFileSystem files, IHeld target, ItemStamp expected, Temp temp, Run run) : ICopyWatch
     {
         public bool SourceDiffers;
+        /// <summary>Set when the path of the held target could not be read, so where the copy is was not proven.</summary>
+        public FsError Unplaced;
 
-        public bool Started(ItemStamp source, ItemStamp copy)
+        public bool Started(ItemStamp source, ItemStamp copy, string copyPath)
         {
             temp.Made ??= copy;
-            // Told once for each stream, and the handle of a named one gives that stream's size; so the size is compared
-            // at the end, and here which file it is and its time.
-            SourceDiffers |= !source.Id.Equals(expected.Id) || source.Modified != expected.Modified
-                || !source.Id.IsKnown && source.Changed != expected.Changed;
+            // The second line behind the anchor: the copy was opened by a path, and that must have led into the folder
+            // that is held, whatever the path says by now.
+            Unplaced = files.FinalPath(target, out var folder);
+            if (!Unplaced.Ok) return false;
+            if (!IsDirectlyIn(copyPath, folder)) temp.Elsewhere = copyPath;
+            return temp.Elsewhere is null && StreamStarted(source);
+        }
+
+        public bool StreamStarted(ItemStamp? source)
+        {
+            // The handle of a named stream gives that stream's size; so the size is compared at the end, and here which
+            // file it is and its time.
+            if (source is not null)
+                SourceDiffers |= !source.Id.Equals(expected.Id) || source.Modified != expected.Modified
+                    || !source.Id.IsKnown && source.Changed != expected.Changed;
             return !SourceDiffers && !run.Stop.IsCancellationRequested;
         }
+
+        private static bool IsDirectlyIn(string path, string folder) =>
+            path.AsSpan(0, Math.Max(0, path.LastIndexOf('\\'))).Equals(folder.AsSpan().TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
 
         public bool Progress(long bytes)
         {
@@ -216,12 +234,22 @@ public sealed partial class FileOperations
         using (anchor)
         {
             StillThatFolder(target);
+            // A server has to show that the anchor resists: a second handle that asks to delete it must be refused.
+            if (target.OnServer)
+            {
+                var probe = _files.Open(target.Held, anchorName, Use.ProbeDelete, out var second);
+                second?.Dispose();
+                if (probe.Kind == FsKind.ConnectionLost) throw Fail(probe, anchorName, true);
+                if (probe.Kind != FsKind.InUse) throw Refuse(Reason.CannotHoldTarget);
+            }
             Cancelled(run);
-            var watch = new Watch(stamp, temp, run);
+            var watch = new Watch(_files, target.Held, stamp, temp, run);
             temp.MayExist = true;
             var error = _files.Copy(source.Held, name, target.Held, temp.Name, watch);
             // A name that was taken is not ours, whatever it is.
             if (error.Kind == FsKind.NameTaken) temp.MayExist = false;
+            if (temp.Elsewhere is not null) throw Refuse(Reason.TargetChanged);
+            if (!watch.Unplaced.Ok) throw Fail(watch.Unplaced, name, target.OnServer, Reason.TargetChanged);
             if (watch.SourceDiffers) throw new Halt(Outcome.Failed, Reason.SourceChanged);
             Cancelled(run);
             if (!error.Ok) throw Fail(error, name, target.OnServer);
@@ -297,6 +325,8 @@ public sealed partial class FileOperations
     {
         temp.Held?.Dispose();
         temp.Held = null;
+        // Outside the held folder nothing is touched; where it went is told, whether or not anything stayed there.
+        if (temp.Elsewhere is not null) return temp.Elsewhere;
         if (!temp.MayExist) return null;
         foreach (var use in (ReadOnlySpan<Use>)[Use.Attributes, Use.ChangeFile])
         {

@@ -202,6 +202,7 @@ internal sealed partial class FakeFiles : IFileSystem
         Use.ReadShared => (Right.Read, Right.All),
         Use.Finish => (Right.Write | Right.Delete, Right.Read),
         Use.ProbeRead => (Right.Read, Right.None),
+        Use.ProbeDelete => (Right.Delete, Right.All),
         _ => (Right.None, Right.All),
     };
 
@@ -236,7 +237,7 @@ internal sealed partial class FakeFiles : IFileSystem
         if (Child(parent, name) is not null) return Error(FsKind.NameTaken);
         var node = AddFile(parent.Path, name, "");
         node.DeleteOnClose = true;
-        return Take(node, Right.Delete, Right.All, out anchor);
+        return Take(node, Right.Delete, Right.Read | Right.Write, out anchor);
     }
 
     /// <summary>
@@ -252,9 +253,14 @@ internal sealed partial class FakeFiles : IFileSystem
     /// <summary>Runs in the middle of a copy, as another program would.</summary>
     public Action? WhileCopying;
 
+    /// <summary>The folder that the path of the target leads to by now, when that is not the held one.</summary>
+    public Node? Diverted;
+    /// <summary>True when the handles of named streams let nothing be read.</summary>
+    public bool NamedStreamsUnreadable;
+
     public FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch)
     {
-        var (from, into) = (Of(sourceFolder), Of(targetFolder));
+        var (from, into) = (Of(sourceFolder), Diverted ?? Of(targetFolder));
         if (Child(from, sourceName) is not { } source) return Error(FsKind.NotFound);
         if (!Allows(source, Right.Read)) return Error(FsKind.InUse);
         if (Refuses(into, targetName)) return Error(FsKind.AccessDenied);
@@ -270,11 +276,12 @@ internal sealed partial class FakeFiles : IFileSystem
             Remove(copy);
             return Error(kind);
         }
-        if (!watch.Started(was!, made!)) return Gone(FsKind.Cancelled);
+        if (!watch.Started(was!, made!, copy.Path)) return Gone(FsKind.Cancelled);
         // Windows reports each stream, with handles of the stream, whose size is its own.
         if (into.Volume.KeepsStreams)
             foreach (var bytes in source.Streams.Values)
-                if (!watch.Started(was! with { Size = bytes.Length }, made!)) return Gone(FsKind.Cancelled);
+                if (!watch.StreamStarted(NamedStreamsUnreadable ? null : was! with { Size = bytes.Length }))
+                    return Gone(FsKind.Cancelled);
         var data = source.Data;
         if (data.Length > into.Volume.Free) return Gone(FsKind.DiskFull);
         copy.Data = data[..(data.Length / 2)];

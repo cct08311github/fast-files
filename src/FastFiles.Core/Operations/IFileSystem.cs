@@ -35,6 +35,8 @@ internal enum Use
     /// enforced. Closed at once.
     /// </summary>
     ProbeRead,
+    /// <summary>Asks to delete the anchor that is held: it must be refused, or the anchor holds nothing.</summary>
+    ProbeDelete,
 }
 
 /// <summary>A named stream of a file, such as the internet mark, without the content of the file itself.</summary>
@@ -43,8 +45,17 @@ internal readonly record struct NamedStream(string Name, long Size);
 /// <summary>Told what a running copy does. False stops the copy, and what it made is removed.</summary>
 internal interface ICopyWatch
 {
-    /// <summary>Both files are open and nothing is copied yet: what the source is, and which file the new one is.</summary>
-    bool Started(ItemStamp source, ItemStamp copy);
+    /// <summary>
+    /// Both files are open and nothing is copied yet: what the source is, which file the new one is, and where it is by
+    /// the path of its handle. Told once, for the first stream.
+    /// </summary>
+    bool Started(ItemStamp source, ItemStamp copy, string copyPath);
+
+    /// <summary>
+    /// A further stream starts. Its handles need not let anything be read, so the source is null when it did not say;
+    /// it is compared again at the end.
+    /// </summary>
+    bool StreamStarted(ItemStamp? source);
 
     bool Progress(long bytes);
 }

@@ -48,6 +48,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
             Use.Finish => (Native.FileWriteData | Native.FileWriteAttributes | Native.FileReadAttributes | Native.Delete,
                 Native.ShareRead, Native.WriteThrough),
             Use.ProbeRead => (Native.FileReadData, Native.ShareNone, 0u),
+            Use.ProbeDelete => (Native.Delete | Native.FileReadAttributes, all, 0u),
             _ => (Native.FileReadAttributes, all, 0u),
         };
         var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options);
@@ -88,8 +89,9 @@ internal sealed partial class WindowsFileSystem : IFileSystem
 
     public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor)
     {
+        // Nobody else may move or delete it: with the anchor gone the folder could be turned into a junction.
         var status = WindowsFiles.Open(Of(folder), name, Native.Delete | Native.FileReadAttributes,
-            Native.ShareRead | Native.ShareWrite | Native.ShareDelete, out var handle, Native.FileCreate,
+            Native.ShareRead | Native.ShareWrite, out var handle, Native.FileCreate,
             Native.NonDirectoryFile | Native.DeleteOnClose);
         return Give(status, handle, out anchor);
     }
