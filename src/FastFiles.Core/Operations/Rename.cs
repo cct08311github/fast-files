@@ -88,9 +88,12 @@ public sealed partial class FileOperations
             catch (Halt halt)
             {
                 var removed = _files.Delete(made!).Ok;
-                TryLog(run.Now, record, removed ? JournalStep.Failed : JournalStep.Committed);
-                if (removed) throw;
-                // The folder is there or may be, so "failed" would not be true.
+                if (removed)
+                {
+                    TryLog(run.Now, record, JournalStep.Failed);
+                    throw;
+                }
+                // The folder is there or may be: neither "failed" nor "committed" would be known to be true.
                 throw new Halt(Outcome.Unknown, halt.Reason, halt.Code);
             }
             return Done(run.Now, planned.Number, record, OperationKind.CreateFolder, made!);

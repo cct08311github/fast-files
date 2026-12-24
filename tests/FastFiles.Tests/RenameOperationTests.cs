@@ -393,4 +393,53 @@ public sealed class RenameOperationTests
         Assert.Equal(Outcome.Cancelled, operations.Execute(plan, Nothing, null, new CancellationToken(true)).Items[0].Outcome);
         Assert.Equal(before, disk.Snapshot());
     }
+
+    [Fact]
+    public void ANewFolderThatMayBeElsewhereIsNeverRecordedAsDone()
+    {
+        var disk = new FakeFiles();
+        disk.AddFolder(@"C:\", "to");
+        disk.AddFolder(@"C:\", "elsewhere");
+        var journal = new MemoryJournal();
+        var faulty = new Faulty(disk, journal);
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(new(OperationKind.CreateFolder, null, @"C:\to", "new"), default);
+        var made = false;
+        faulty.Meanwhile = call =>
+        {
+            // The look after the new folder finds a junction, and removing it fails.
+            if (made && faulty.Names[call - 1] == "Stamp") disk.MakeJunction(disk.Find(@"C:\to")!, disk.Find(@"C:\elsewhere")!);
+            if (faulty.Names[call - 1] == "CreateFolder") made = true;
+            if (faulty.Names[call - 1] == "Delete") disk.AddFile(@"C:\to\new", "inside");
+        };
+        var item = operations.Execute(plan, new(new Dictionary<int, ConflictChoice>()), null, default).Items[0];
+        Assert.Equal(Outcome.Unknown, item.Outcome);
+        Assert.Equal([JournalStep.Intended], journal.Records.Select(r => r.Step));
+    }
+
+    // The time of a folder may or may not have moved by the time of the undo, so both ways are forced here.
+    [Theory]
+    [InlineData(true, false)] // the time differs, the folder is empty
+    [InlineData(true, true)] // both
+    [InlineData(false, true)] // the time is as it was, the folder is not empty
+    public void ANewFolderThatWasChangedIsRefusedForOneReasonHoweverThatIsSeen(bool timeMoved, bool hasAFile)
+    {
+        var disk = new FakeFiles();
+        disk.AddFolder(@"C:\", "to");
+        var journal = new MemoryJournal();
+        var faulty = new Faulty(disk, journal);
+        var operations = new FileOperations(faulty, faulty);
+        var plan = operations.Prepare(new(OperationKind.CreateFolder, null, @"C:\to", "new"), default);
+        var undo = operations.Execute(plan, new(new Dictionary<int, ConflictChoice>()), null, default).Items[0].Undo!;
+        var made = disk.Find(@"C:\to\new")!;
+        var (modified, changed) = (made.Modified, made.Changed);
+        if (hasAFile) disk.AddFile(@"C:\to\new", "inside");
+        (made.Modified, made.Changed) = timeMoved ? (modified + 1, changed + 1) : (modified, changed);
+        var mark = faulty.Calls;
+        var item = operations.Undo(undo, default).Items[0];
+        Assert.Equal((Outcome.Refused, Reason.SourceChanged), (item.Outcome, item.Reason));
+        // With the time as it was only Windows notices, when it is asked to delete.
+        Assert.Equal(!timeMoved, faulty.Names.Skip(mark).Contains("Delete"));
+        Assert.NotNull(disk.Find(@"C:\to\new"));
+    }
 }
