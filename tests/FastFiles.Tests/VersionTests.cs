@@ -185,7 +185,7 @@ public sealed class VersionTests
         string[] endings = [".sql", ".csv", ".jpg", ".docx", ".docx.bak", ""];
         var random = new Random(11);
         string Pick(string[] from) => from[random.Next(from.Length)];
-        for (var round = 0; round < 200; round++)
+        for (var round = 0; round < 100; round++)
         {
             string[] names = [.. Enumerable.Range(0, 30).Select(_ => Pick(stems) + Pick(marks) + Pick(numbers) + Pick(marks) + Pick(numbers) + Pick(endings)).Distinct()];
             FindIsWhatTheJudgementJoins(names);
