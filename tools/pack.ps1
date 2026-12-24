@@ -10,6 +10,7 @@ foreach ($project in 'FastFiles.App', 'FastFiles.Shell') {
 Remove-Item "$folder/*.pdb"
 Copy-Item "$root/tools/使用說明.txt" $folder
 Copy-Item "$root/licenses" "$folder/licenses" -Recurse -Force
+Copy-Item "$root/LICENSE" "$folder/LICENSE.txt" -Force
 $version = ([xml](Get-Content "$root/Directory.Build.props")).Project.PropertyGroup.Version
 $zip = "$Output/FastFiles-$version-win-x64.zip"
 Compress-Archive $folder $zip -Force
