@@ -8,4 +8,8 @@
     <PackageReference Include="xunit.v3" Version="4.0.4" />
     <ProjectReference Include="../../src/FastFiles.Core/FastFiles.Core.csproj" />
   </ItemGroup>
+  <!-- The data and the cases that FastEdit uses too. -->
+  <ItemGroup>
+    <None Include="../../shared/**" Link="shared/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
