@@ -105,12 +105,12 @@ public sealed partial class FileOperations
             if ((warned || KeepsOldPermissions(item, stamp, target)) && !run.Answers.Confirms(Confirmed.KeepsOldPermissions))
                 throw Refuse(Reason.NotConfirmed);
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp);
-            Log(record, JournalStep.Intended);
+            Log(run.Now, record, JournalStep.Intended);
             StillThatFolder(target);
             if (!Unchanged(Read(item, listed.Name, source.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
             if (run.Stop.IsCancellationRequested) return new(planned.Number, Outcome.Cancelled, Reason.Cancelled, 0, null);
-            Commit(record, item, target, true, listed.Name, stamp.Id);
-            return Done(planned.Number, record, OperationKind.Move, item);
+            Commit(run.Now, record, item, target, true, listed.Name, stamp.Id);
+            return Done(run.Now, planned.Number, record, OperationKind.Move, item);
         }
     }
 }

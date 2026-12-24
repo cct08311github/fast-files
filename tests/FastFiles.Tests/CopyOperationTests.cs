@@ -346,6 +346,45 @@ public sealed class CopyOperationTests
         Assert.True(disk.Find(To + @"\a.txt")!.Streams.ContainsKey(Mark));
     }
 
+    private sealed class Recording(List<OperationProgress> reports, bool throws) : IProgress<OperationProgress>
+    {
+        public void Report(OperationProgress value)
+        {
+            reports.Add(value);
+            if (throws) throw new InvalidOperationException("The window is gone.");
+        }
+    }
+
+    [Fact]
+    public void AProgressReceiverThatThrowsLosesNothing()
+    {
+        var disk = Disk();
+        var journal = new MemoryJournal();
+        List<OperationProgress> reports = [];
+        var items = Do(new FileOperations(disk, journal), Copying(disk, "a.txt", "b.txt"), progress: new Recording(reports, true)).Items;
+        Assert.All(items, i => Assert.Equal((Outcome.Done, (string?)null), (i.Outcome, i.TempLeft)));
+        Assert.Equal(["a.txt", "b.txt", "other.txt"], In(disk, To));
+        Assert.Equal(2, journal.Records.Count(r => r.Step == JournalStep.Committed));
+        // Each report says which item it is about.
+        Assert.Equal([0, 1], reports.Select(r => r.Number).Distinct());
+        Assert.Equal((23, 2), (reports[^1].Bytes, reports[^1].Files));
+    }
+
+    [Fact]
+    public void AnUnexpectedFaultEndsItsItemCleansUpAndKeepsTheOthers()
+    {
+        var disk = Disk();
+        var journal = new MemoryJournal();
+        var calls = 0;
+        disk.WhileCopying = () => { if (++calls == 2) throw new InvalidOperationException("Unforeseen."); };
+        var items = Do(new FileOperations(disk, journal), Copying(disk, "a.txt", "b.txt")).Items;
+        Assert.Equal(Outcome.Done, items[0].Outcome);
+        Assert.Equal((Outcome.Failed, Reason.SystemError), (items[1].Outcome, items[1].Reason));
+        // The fake leaves what it had made, as CopyFile2 would not have to: it is removed or told.
+        Assert.Equal(["a.txt", "other.txt"], In(disk, To).Where(n => n != items[1].TempLeft));
+        Assert.Equal(JournalStep.Failed, journal.Records[^1].Step);
+    }
+
     private static void SourceWholeAndNoPartUnderTheName(Matrix.Run run, SortedDictionary<string, string> before)
     {
         var after = run.Disk.Snapshot();

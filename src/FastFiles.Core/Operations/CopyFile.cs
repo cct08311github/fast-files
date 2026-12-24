@@ -123,7 +123,8 @@ public sealed partial class FileOperations
         public IHeld? Held;
     }
 
-    private sealed class Watch(IFileSystem files, IHeld target, ItemStamp expected, Temp temp, Run run) : ICopyWatch
+    private sealed class Watch(IFileSystem files, IHeld target, ItemStamp expected, Temp temp, Run run, int number)
+        : ICopyWatch
     {
         public bool SourceDiffers;
         /// <summary>Set when the path of the held target could not be read, so where the copy is was not proven.</summary>
@@ -155,7 +156,7 @@ public sealed partial class FileOperations
 
         public bool Progress(long bytes)
         {
-            run.Progress?.Report(new OperationProgress(run.Bytes + bytes, run.Files, 0));
+            run.Report(run.Bytes + bytes, number);
             return !run.Stop.IsCancellationRequested;
         }
     }
@@ -197,26 +198,26 @@ public sealed partial class FileOperations
             var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp) with { TempName = temp.Name };
             // The name is on record before there is a file of that name.
-            Log(record, JournalStep.Intended);
+            Log(run.Now, record, JournalStep.Intended);
             try
             {
-                Fill(run, source, target, item, stamp, temp, listed.Name);
+                Fill(run, source, target, item, stamp, temp, listed.Name, planned.Number);
                 Check(source, target, item, stamp, temp, listed.Name, keeps ? streams : []);
                 Cancelled(run);
-                Log(record, JournalStep.TempComplete);
-                Commit(record, temp.Held!, target, false, listed.Name, temp.Made!.Id);
+                Log(run.Now, record, JournalStep.TempComplete);
+                Commit(run.Now, record, temp.Held!, target, false, listed.Name, temp.Made!.Id);
                 run.Bytes += stamp.Size;
                 run.Files++;
-                run.Progress?.Report(new OperationProgress(run.Bytes, run.Files, planned.Number));
                 // A copy is not offered to be taken back.
-                return Done(planned.Number, record, OperationKind.Copy, temp.Held!, doubt) with { Undo = null };
+                return Done(run.Now, planned.Number, record, OperationKind.Copy, temp.Held!, doubt) with { Undo = null };
             }
-            catch (Halt halt)
+            catch (Exception e)
             {
+                var result = e is Halt halt
+                    ? new ItemResult(planned.Number, halt.Outcome, halt.Reason, halt.Code, null)
+                    : Faulted(run.Now, planned.Number, e);
                 // After a rename whose answer was lost the file may already have its name, so nothing is touched.
-                var left = halt.Outcome == Outcome.Unknown ? temp.Name : Remove(target, temp);
-                if (halt.Outcome != Outcome.Unknown) TryLog(record, JournalStep.Failed);
-                return new ItemResult(planned.Number, halt.Outcome, halt.Reason, halt.Code, null) { TempLeft = left };
+                return result with { TempLeft = result.Outcome == Outcome.Unknown ? temp.Name : TryRemove(target, temp) };
             }
             finally
             {
@@ -225,7 +226,8 @@ public sealed partial class FileOperations
         }
     }
 
-    private void Fill(Run run, Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name)
+    private void Fill(Run run, Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name,
+        int number)
     {
         // A path is made from the target folder only while something in it keeps it from becoming a junction.
         var anchorName = $"~ff-{Guid.NewGuid():N}.hold";
@@ -243,7 +245,7 @@ public sealed partial class FileOperations
                 if (probe.Kind != FsKind.InUse) throw Refuse(Reason.CannotHoldTarget);
             }
             Cancelled(run);
-            var watch = new Watch(_files, target.Held, stamp, temp, run);
+            var watch = new Watch(_files, target.Held, stamp, temp, run, number);
             temp.MayExist = true;
             var error = _files.Copy(source.Held, name, target.Held, temp.Name, watch);
             // A name that was taken is not ours, whatever it is. A server can find its own file there when it sends the
@@ -316,6 +318,13 @@ public sealed partial class FileOperations
             throw new Halt(Outcome.Failed, Reason.SystemError);
         StillThatFolder(source);
         StillThatFolder(target);
+    }
+
+    // Cleaning up after a fault can fail the same way; then the file is told as left.
+    private string? TryRemove(Folder target, Temp temp)
+    {
+        try { return Remove(target, temp); }
+        catch (Exception) { return temp.Elsewhere ?? temp.Name; }
     }
 
     /// <summary>

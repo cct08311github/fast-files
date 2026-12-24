@@ -26,6 +26,9 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
 {
     private bool _crashed;
 
+    /// <summary>The program ended, also if somebody caught that on the way out.</summary>
+    public bool Crashed => _crashed;
+
     public int Calls { get; private set; }
     public List<string> Names { get; } = [];
     /// <summary>Runs before the call of that number, as another program would at that moment.</summary>

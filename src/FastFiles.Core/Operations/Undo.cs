@@ -10,11 +10,14 @@ public sealed partial class FileOperations
     {
         var id = Guid.NewGuid();
         ItemResult result;
+        var at = new Step();
         try
         {
-            result = stop.IsCancellationRequested ? new(0, Outcome.Cancelled, Reason.Cancelled, 0, null) : TakeBack(id, record);
+            result = stop.IsCancellationRequested ? new(0, Outcome.Cancelled, Reason.Cancelled, 0, null) : TakeBack(at, id, record);
         }
         catch (Halt halt) { result = new(0, halt.Outcome, halt.Reason, halt.Code, null); }
+        catch (Exception e) { result = Faulted(at, 0, e); }
+        End(at, result.Outcome);
         return new OperationResult(id, [result]);
     }
 
@@ -28,7 +31,7 @@ public sealed partial class FileOperations
         && (now.IsFolder || now.Size == left.Size && now.Modified == left.Modified
             && (now.Attributes & ~SetByRenaming) == (left.Attributes & ~SetByRenaming) && now.Links == left.Links);
 
-    private ItemResult TakeBack(Guid id, UndoRecord undo)
+    private ItemResult TakeBack(Step at, Guid id, UndoRecord undo)
     {
         if (undo.Kind is not (OperationKind.Rename or OperationKind.Move or OperationKind.CreateFolder))
             throw Refuse(Reason.NotSupported);
@@ -52,26 +55,26 @@ public sealed partial class FileOperations
             if (undo.Kind == OperationKind.CreateFolder)
             {
                 if (!folderItself) throw Refuse(Reason.SourceChanged);
-                Log(record, JournalStep.Intended);
+                Log(at, record, JournalStep.Intended);
+                at.Changing = true;
                 // Windows refuses to delete a folder that has something in it.
                 var refused = _files.Delete(item!);
                 if (!refused.Ok)
                 {
                     if (MayHaveHappened(refused, now.OnServer))
                         throw new Halt(Outcome.Unknown, Why(refused, undo.TargetName, now.OnServer), refused.Code);
-                    TryLog(record, JournalStep.Failed);
                     throw Fail(refused, undo.TargetName, now.OnServer);
                 }
-                return new(0, Outcome.Done, TryLog(record, JournalStep.Finished) ? Reason.None : Reason.JournalFailed, 0, null);
+                return new(0, Outcome.Done, TryLog(at, record, JournalStep.Finished) ? Reason.None : Reason.JournalFailed, 0, null);
             }
 
             if (back is not null || !OnlyCase(undo.TargetName, undo.SourceName)) MustBeFree(back ?? now, undo.SourceName, stamp);
-            Log(record, JournalStep.Intended);
+            Log(at, record, JournalStep.Intended);
             if (back is not null) StillThatFolder(back);
             if (!AsLeft(Read(item!, undo.TargetName, now.OnServer), undo.Result)) throw Refuse(Reason.SourceChanged);
-            Commit(record, item!, back ?? now, back is not null, undo.SourceName, stamp.Id);
+            Commit(at, record, item!, back ?? now, back is not null, undo.SourceName, stamp.Id);
             // Taking back is not itself offered to be taken back.
-            return Done(0, record, undo.Kind, item!) with { Undo = null };
+            return Done(at, 0, record, undo.Kind, item!) with { Undo = null };
         }
     }
 }

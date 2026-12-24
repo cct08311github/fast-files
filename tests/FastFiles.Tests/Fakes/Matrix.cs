@@ -40,6 +40,8 @@ internal static class Matrix
                 OperationResult? result = null;
                 try { result = operate(disk, new FileOperations(faulty, faulty)); }
                 catch (Crash) { }
+                // A program that ended tells nothing, whatever the code did with the exception meanwhile.
+                if (faulty.Crashed) result = null;
                 var run = new Run(disk, result, journal, fault, at, faulty.Names[at - 1]);
                 var outcome = result is null ? "crash" : string.Join(",", result.Items.Select(i => $"{i.Outcome}/{i.Reason}"));
                 lines.Add($"MATRIX {what} | {fault} | {at} {run.Call} | {outcome}");

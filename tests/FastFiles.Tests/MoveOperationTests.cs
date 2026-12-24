@@ -73,6 +73,30 @@ public sealed class MoveOperationTests
     }
 
     [Theory]
+    [InlineData(OperationKind.Move)]
+    [InlineData(OperationKind.Rename)]
+    public void EveryWayOutAfterIntendedEndsOnTheJournal(OperationKind kind)
+    {
+        var disk = Disk();
+        var journal = new MemoryJournal();
+        var operations = new FileOperations(disk, new Changing(journal, disk.Find(From + @"\a.txt")!));
+        var request = Moving(disk, To, "a.txt");
+        if (kind == OperationKind.Rename) request = new(kind, request.Items, null, "b.txt");
+        Assert.Equal(Reason.SourceChanged, Do(operations, request).Items[0].Reason);
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], journal.Records.Select(r => r.Step));
+    }
+
+    /// <summary>The file changes while "intended" is written.</summary>
+    private sealed class Changing(MemoryJournal journal, FakeFiles.Node file) : IOperationJournal
+    {
+        public void Write(JournalRecord record)
+        {
+            journal.Write(record);
+            if (record.Step == JournalStep.Intended) file.Modified++;
+        }
+    }
+
+    [Theory]
     [InlineData(ConflictChoice.Unanswered, true, Outcome.Skipped, Reason.NoAnswer)]
     [InlineData(ConflictChoice.Skip, true, Outcome.Skipped, Reason.None)]
     [InlineData(ConflictChoice.Overwrite, true, Outcome.Refused, Reason.NotSupported)]

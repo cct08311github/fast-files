@@ -46,10 +46,10 @@ public sealed partial class FileOperations
             if (listed.Name == name) return new ItemResult(planned.Number, Outcome.Skipped, Reason.None, 0, null);
             if (!OnlyCase(listed.Name, name)) MustBeFree(folder, name, stamp);
             var record = Record(run.Plan.Id, planned.Number, folder, folder, listed.Name, name, stamp);
-            Log(record, JournalStep.Intended);
+            Log(run.Now, record, JournalStep.Intended);
             if (!Unchanged(Read(item, listed.Name, folder.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
-            Commit(record, item, folder, false, name, stamp.Id);
-            return Done(planned.Number, record, OperationKind.Rename, item);
+            Commit(run.Now, record, item, folder, false, name, stamp.Id);
+            return Done(run.Now, planned.Number, record, OperationKind.Rename, item);
         }
     }
 
@@ -67,15 +67,15 @@ public sealed partial class FileOperations
         var name = NewName(run.Plan.Request);
         using var parent = Hold(run.Plan.Request.TargetFolder, run.Plan.TargetFolder);
         var record = Record(run.Plan.Id, planned.Number, parent, parent, name, name, planned.Source);
-        Log(record, JournalStep.Intended);
+        Log(run.Now, record, JournalStep.Intended);
         StillThatFolder(parent);
+        run.Now.Changing = true;
         var error = _files.CreateFolder(parent.Held, name, out var made);
         if (!error.Ok)
         {
             // A new folder has no identity to know it by, so a server that finds the name taken may have made it itself.
             if (MayHaveHappened(error, parent.OnServer) || error.Kind == FsKind.NameTaken && parent.OnServer)
                 throw new Halt(Outcome.Unknown, Why(error, name, parent.OnServer, Reason.TargetChanged), error.Code);
-            TryLog(record, JournalStep.Failed);
             throw Fail(error, name, parent.OnServer, Reason.TargetChanged);
         }
         using (made)
@@ -88,12 +88,12 @@ public sealed partial class FileOperations
             catch (Halt halt)
             {
                 var removed = _files.Delete(made!).Ok;
-                TryLog(record, removed ? JournalStep.Failed : JournalStep.Committed);
+                TryLog(run.Now, record, removed ? JournalStep.Failed : JournalStep.Committed);
                 if (removed) throw;
                 // The folder is there or may be, so "failed" would not be true.
                 throw new Halt(Outcome.Unknown, halt.Reason, halt.Code);
             }
-            return Done(planned.Number, record, OperationKind.CreateFolder, made!);
+            return Done(run.Now, planned.Number, record, OperationKind.CreateFolder, made!);
         }
     }
 }

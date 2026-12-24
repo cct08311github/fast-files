@@ -38,6 +38,15 @@ public sealed partial class FileOperations
         public void Dispose() => Held.Dispose();
     }
 
+    /// <summary>How far one item came with what has to be told or written down however it ends.</summary>
+    private sealed class Step
+    {
+        /// <summary>The record of a step that is on the journal as intended and has no end there yet.</summary>
+        public JournalRecord? Unfinished;
+        /// <summary>True from just before a call that changes what is under a name that the user sees.</summary>
+        public bool Changing;
+    }
+
     /// <summary>What is common to the items of one run.</summary>
     private sealed class Run(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
     {
@@ -51,6 +60,15 @@ public sealed partial class FileOperations
         public Reason Broken;
         /// <summary>Whether the server of the source folder enforces sharing, once it has shown it.</summary>
         public bool? SharingEnforced;
+        /// <summary>The item that is running.</summary>
+        public Step Now = new();
+
+        /// <summary>Tells the window how far the run is. What it does with that can never harm the run.</summary>
+        public void Report(long bytes, int number)
+        {
+            try { Progress?.Report(new OperationProgress(bytes, Files, number)); }
+            catch (Exception) { }
+        }
     }
 
     public OperationPlan Prepare(OperationRequest request, CancellationToken stop)
@@ -95,6 +113,7 @@ public sealed partial class FileOperations
             else if (run.Broken != Reason.None) result = new(item.Number, Outcome.Failed, run.Broken, 0, null);
             else
             {
+                run.Now = new Step();
                 try
                 {
                     result = plan.Request.Kind switch
@@ -110,12 +129,25 @@ public sealed partial class FileOperations
                 {
                     result = new(item.Number, halt.Outcome, halt.Reason, halt.Code, null);
                 }
+                // Anything else is a fault of the program or of the system. It ends this item, not what came before.
+                catch (Exception e) { result = Faulted(run.Now, item.Number, e); }
+                End(run.Now, result.Outcome);
             }
             if (result.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = result.Reason;
             else if (result.NotRecorded) run.Broken = Reason.JournalFailed;
             results.Add(result);
+            run.Report(run.Bytes, item.Number);
         }
         return new OperationResult(plan.Id, results);
+    }
+
+    private static ItemResult Faulted(Step at, int number, Exception e) =>
+        new(number, at.Changing ? Outcome.Unknown : Outcome.Failed, Reason.SystemError, e.HResult, null);
+
+    // Every way out after "intended" has an end on the journal, except the one where nothing is known.
+    private void End(Step at, Outcome outcome)
+    {
+        if (at.Unfinished is { } record && outcome != Outcome.Unknown) TryLog(at, record, JournalStep.Failed);
     }
 
     // Errors as reasons. A server of Windows keeps the names of devices to itself, which is its answer "access denied".
@@ -244,19 +276,22 @@ public sealed partial class FileOperations
             || source.Ref.Id.Volume != 0 && source.Ref.Id.Volume == target.Ref.Id.Volume);
 
     /// <summary>Writes the step. When that fails nothing more is done.</summary>
-    private bool TryLog(JournalRecord record, JournalStep step)
+    private bool TryLog(Step at, JournalRecord record, JournalStep step)
     {
+        // Whether or not an end can be written, it is written only once.
+        if (step is JournalStep.Committed or JournalStep.Finished or JournalStep.Failed) at.Unfinished = null;
         try
         {
             _journal.Write(record with { Step = step, Utc = DateTime.UtcNow });
+            if (step == JournalStep.Intended) at.Unfinished = record;
             return true;
         }
         catch (Exception) { return false; } // Whatever the journal throws, the step is not safely written.
     }
 
-    private void Log(JournalRecord record, JournalStep step)
+    private void Log(Step at, JournalRecord record, JournalStep step)
     {
-        if (!TryLog(record, step)) throw new Halt(Outcome.Failed, Reason.JournalFailed);
+        if (!TryLog(at, record, step)) throw new Halt(Outcome.Failed, Reason.JournalFailed);
     }
 
     /// <summary>
@@ -274,8 +309,9 @@ public sealed partial class FileOperations
     /// When it may have happened although an error came back, the name is looked at once, and only the file itself
     /// under it makes it done. Else nothing is claimed.
     /// </summary>
-    private void Commit(JournalRecord record, IHeld item, Folder into, bool move, string name, FileIdentity ours)
+    private void Commit(Step at, JournalRecord record, IHeld item, Folder into, bool move, string name, FileIdentity ours)
     {
+        at.Changing = true;
         var error = _files.Rename(item, move ? into.Held : null, name);
         if (error.Ok) return;
         var unknown = MayHaveHappened(error, into.OnServer);
@@ -292,7 +328,6 @@ public sealed partial class FileOperations
             }
         }
         if (unknown) throw new Halt(Outcome.Unknown, Why(error, name, into.OnServer), error.Code);
-        TryLog(record, JournalStep.Failed);
         throw Fail(error, name, into.OnServer);
     }
 
@@ -303,11 +338,14 @@ public sealed partial class FileOperations
     }
 
     /// <summary>After the change: it is done whatever the journal says, and can be undone when the file has a number.</summary>
-    private ItemResult Done(int number, JournalRecord record, OperationKind kind, IHeld item, Reason doubt = Reason.None)
+    private ItemResult Done(Step at, int number, JournalRecord record, OperationKind kind, IHeld item, Reason doubt = Reason.None)
     {
-        var after = _files.Stamp(item, out var stamp).Ok ? stamp : null;
+        ItemStamp? after = null;
+        // The change is made, so nothing here may turn the item into anything but done.
+        try { if (_files.Stamp(item, out var stamp).Ok) after = stamp; }
+        catch (Exception) { }
         var written = record with { Result = after };
-        var recorded = TryLog(written, JournalStep.Committed) && TryLog(written, JournalStep.Finished);
+        var recorded = TryLog(at, written, JournalStep.Committed) && TryLog(at, written, JournalStep.Finished);
         var reason = doubt != Reason.None ? doubt : recorded ? Reason.None : Reason.JournalFailed;
         var undo = after is { Id.IsKnown: true } && record.SourceFolder.Id.IsKnown && record.TargetFolder.Id.IsKnown
             ? new UndoRecord(kind, record.SourceFolder, record.TargetFolder, record.SourceName, record.TargetName, after)
