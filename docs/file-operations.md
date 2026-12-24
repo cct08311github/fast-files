@@ -188,7 +188,7 @@ A link inside a tree being moved across volumes is not copied, so its source fol
 2. Do 2.4 steps 1 to 6. The source must be opened without write sharing, with no fallback, and a file that somebody has open for writing is refused (`MayRemoveSourceAfterCopy`). The source is compared as in 3.1.
 3. Rename, then `FlushFileBuffers` again on the same handle. Without this, the source removal could reach its disk before the target's rename reaches the other.
 4. Close and reopen the target by name. Check ID, size, streams and time. Write `Committed`.
-5. Remove the source through the handle that was held since before the copy (3.1). [T; if `CopyFile2` cannot read the file while a handle with the right to delete is open: close and reopen it with `DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES`, share READ, and say so here.]
+5. Remove the source through the handle that was held since before the copy (3.1). Shown by F50.
 6. Compare ID, size, modified and changed time with the stamp taken before the copy.
 7. Equal: clear read-only if set, then `FileDispositionInformation`. Different, or not openable: keep the source, `CopiedSourceKept`.
 8. Remove source folders bottom-up, only when empty, never recursively. A folder with its own named streams is kept and reported.
@@ -210,7 +210,7 @@ What decides is whether the last good copy of something could be lost (decided o
 
 **When a move compares:** the copy gets its final name first and can be used from then on; then it is compared, then the source is removed. The window shows the three steps "複製", "核對", "移除來源". Cancelling while it compares keeps both files and says so. When the copy was changed by somebody meanwhile, the source stays. A move that **replaces** a file compares before the replacing rename instead, so that the old file is still there if they differ; the handles stay open from there until the source is removed.
 
-1. The handle of the source stays open from before the copy until the end. It has the right to delete, so that the source is removed through this same handle and never by its name. [T: whether `CopyFile2` can read the file meanwhile]
+1. The handle of the source stays open from before the copy until the end. It has the right to delete, so that the source is removed through this same handle and never by its name. `CopyFile2` can read the file meanwhile (F50).
 2. After the flush both files are read and compared byte by byte, named streams too. The source is read past the cache of this computer (`FILE_NO_INTERMEDIATE_BUFFERING`); reading it from the cache would only compare the first reading with itself. A source on this computer is read through the cache, which shows the same pages as a mapping. A copy on a server is read past the cache as well, because the cache only knows what was sent. A copy on this computer is read through the cache: that proves what was written, and the flush brings it to the disk.
 3. Then identity, size and times are compared again, and only then the source is removed or the file replaced.
 4. If reading past the cache is not possible, reading fails, a byte differs or the user cancels, the source and the existing file stay.
@@ -355,7 +355,7 @@ Decided by the coordinator of the project on 2026-12-24. They are defaults, not 
 6. **Links inside copied folders:** skipped and listed.
 7. **Files that are only online:** not handled yet; the reason is shown.
 8. **Every copied file is flushed to the disk.** Many small files are compared with robocopy; a large difference is reported, not removed by relaxing this.
-9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. When the source is on a server, the contents are compared byte by byte, for every source. Replacing a file by a copy compares only when the source is not on local NTFS (table in 3.1).
+9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. The contents are compared byte by byte, wherever the source is. Replacing a file by a copy compares only when the source is not on local NTFS (table in 3.1).
 10. **Items too large for the recycle bin:** rely on the question of Windows if the tests prove that it always appears; otherwise do not recycle above a fixed size and ask for a permanent delete.
 11. **The target folder must not be exchanged during a copy:** the anchor and the checks after it are always used. On a server it cannot be proven that they hold, which is said in the manual. The risk that remains needs somebody who may already write in that target folder, and a server that does not keep to the rules of sharing: then a temporary file with a random name can land elsewhere. The folder is read again after the copy, and on any difference the operation stops and gives no final name.
 
