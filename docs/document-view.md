@@ -109,4 +109,4 @@ Text is only text. Control and direction characters are replaced for showing onl
 1. In `fast-common`: the restricted process and the first five rows of section 7. **A gate**, run with the published NativeAOT program at its real place. Order of trying: win32k off with LPAC, win32k off with an ordinary container. If neither holds, nothing after it is built. Measured here as well: a container without a profile, memory limits, and the time to start; if that is long, one reader may be started ahead and wait for its single document.
 2. Text. 3. docx, xlsx, pptx. 4. Comparing. 5. PDF pages and pictures, with a design and review of their own, still before the version for testing.
 
-Open until the office PC: whether its security software allows an unsigned program to use a container, and whether files are encrypted for programs it does not know.
+Open until tried on computers with strict security software: whether it allows an unsigned program to use a container, and whether it encrypts files for programs it does not know.
