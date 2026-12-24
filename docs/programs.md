@@ -9,7 +9,7 @@ Each program works alone. Each job is built once:
 |---|---|---|---|
 | Quick look, read only | text, Office | | |
 | Change text, encodings, line ends | | yes | |
-| Compare | docx, xlsx, pptx | text, SQL, code | pdf |
+| Compare | docx, xlsx, pptx; never sent to FastEdit | text, SQL, code, csv | pdf |
 | Find text in many files | finds and lists | opens at the line | PDF folders |
 | Replace in many files | hands over files and terms | preview, replace, undo | |
 | Copy, move, rename, delete | yes | asks FastFiles to show the file | asks FastFiles to show the file |
@@ -35,7 +35,7 @@ One JSON object in UTF-8, at most 1 MB, the same text and the same reader for bo
 | `compare` | FastEdit, FastPdf | two files, older first |
 | `results` | FastEdit | hits with line and column, `total`, `truncated`; above 1 MB cut and marked, not sent in parts |
 | `replace` | FastEdit | files, search and replacement text, `regex`, `match_case`, `whole_word`, all false unless given. Only fills in; **the user presses replace in FastEdit** |
-| `workspace` | FastEdit | switches FastEdit to the working set of that name; when there is none it says so and changes nothing |
+| `workspace` | FastEdit, later FastFiles | switches to the working set (in FastFiles the tabs) of that name; when there is none it says so and changes nothing. FastFiles never ends a running operation for it |
 | `status` | FastEdit | up to as many entries as fit in 1 MB, each a path with volume serial number and file id; one of `closed`, `open`, `dirty`, `unknown` out for each. No content, no other names. **Path or identity** is enough for a match, so a file opened through another drive letter or link is found. For a folder: the strongest state of anything open below it. What was not asked for lack of room is `unknown` (S9) |
 | `moved` | FastEdit | `from`, `to`, and volume serial number and file id of both, if known. FastEdit checks with what it noted when it opened the file: on the same volume the id of `to` is the one it noted; across volumes size and time agree; with an unknown id (FAT, exFAT) the tab never follows. No hash (S11). When the check fails it keeps the tab and says so. After a move across volumes FastEdit compares the content by itself and does not overwrite directly before it matches |
 | `reveal` | FastFiles | show the folder with the file selected |
@@ -81,6 +81,12 @@ FastEdit does not lock the file it shows. Before FastFiles overwrites, moves, re
 4. Reading: an ordinary file, no link, limited size, strict UTF-8, one BOM removed, lines end with CRLF or LF, one empty line at the very end ignored, no Unicode normalisation. The number of lines must be the same, otherwise nothing is renamed. Refused with the line number: forbidden, control and direction characters, and equal names, ignoring case, **also against files of the folder that are not in the list**.
 5. The list of old and new names is shown. After the user confirms, the ordinary batch rename does it, with its checks and undo. Each file is compared again with its identity from the time the list was made.
 6. The text file is removed after the renaming, on 取消, at the end of FastFiles and at the next start after a crash. The manual says that names lie on the disk for that time.
+
+## FastHub (later, details open, not to be built yet)
+A resident search program of the same family. It will ask FastFiles with `search`: words in, at most 20 hits out, each with a number, a name and a kind.
+- Only what is in memory already: the listings of open tabs. No index, no reading of a disk or server for it. So the listings must stay searchable from outside the window's thread, as unchanging snapshots with their folded names.
+- To be settled before building: it is the first action that gives out **names** to any program of the same user, so it needs a threat list of its own and a way to switch it off.
+- When FastHub is installed FastFiles leaves Ctrl+Alt+Space to it; without it nothing changes.
 
 ## Shared data
 `shared/` holds, independent of any programming language, the classes of Traditional and Simplified characters (version, SHA-256, licence, description, test cases) and the rules for version names. FastEdit writes `version-names.json` with the test cases; FastFiles takes it as it is and writes none of its own. Two names are `same`, `possible` or `different`: only `same` forms a stack, `possible` is offered as a suggestion. Every program tests itself against the same files.

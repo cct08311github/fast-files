@@ -58,3 +58,6 @@ Added and removed also differ by a sign, selected rows also by a mark at the edg
 ## Movement and words
 - Things move only as an answer to an action and only to show where something went (a stack opening), under 120 ms, and not at all when Windows says so.
 - Messages say what happened and what to do next. A command has the same name in the list, on the bar and in the question before it runs.
+
+## One family
+These colours, sizes and spaces are the base for all tools of the family. In the program they are defined in **one file** and nowhere else; later that file is made from shared data. Ctrl K opens the commands, and Ctrl Shift P does the same.
