@@ -41,6 +41,19 @@ internal static unsafe partial class Other
 
     public static int DeleteFile(string path) => DeleteFileW(Exact(path)) ? 0 : Marshal.GetLastPInvokeError();
 
+    /// <summary>Deletes by handle so that the name goes at once, also while the file is open elsewhere.</summary>
+    public static int DeletePosix(string path)
+    {
+        var error = Open(path, 0x0001_0000, All, out var handle); // DELETE
+        using (handle)
+        {
+            if (error != 0) return error;
+            uint flags = 0x1 | 0x2; // FILE_DISPOSITION_FLAG_DELETE and _POSIX_SEMANTICS
+            const int dispositionInfoEx = 21;
+            return SetFileInformationByHandle(handle, dispositionInfoEx, &flags, sizeof(uint)) ? 0 : Marshal.GetLastPInvokeError();
+        }
+    }
+
     public static void HardLink(string name, string existing)
     {
         if (!CreateHardLinkW(Exact(name), Exact(existing), 0))
@@ -195,6 +208,9 @@ internal static unsafe partial class Other
     [return: MarshalAs(UnmanagedType.Bool)] private static partial bool DeleteFileW(string path);
     [LibraryImport("kernel32", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [return: MarshalAs(UnmanagedType.Bool)] private static partial bool CreateHardLinkW(string name, string existing, nint security);
+    [LibraryImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetFileInformationByHandle(SafeFileHandle handle, int kind, void* information, uint size);
     [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool DeviceIoControl(SafeFileHandle handle, uint code, void* input, uint inputSize, void* output, uint outputSize, uint* returned, nint overlapped);
