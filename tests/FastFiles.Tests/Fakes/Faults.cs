@@ -166,6 +166,30 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch) =>
         Do(nameof(Copy), () => files.Copy(sourceFolder, sourceName, targetFolder, targetName, new Watched(this, watch)));
 
+    // Every read counts as a call too.
+    private sealed class Reading(Faulty owner, IContent content) : IContent
+    {
+        public FsError Read(Span<byte> into, out int read)
+        {
+            // The buffer of the caller is read into, so that its place in memory is what the files see.
+            var error = content.Read(into, out var got);
+            var answer = owner.Do("Read", () => error);
+            read = answer.Ok ? got : 0;
+            return answer;
+        }
+
+        public void Dispose() => content.Dispose();
+    }
+
+    public FsError OpenContent(IHeld file, string stream, bool pastCache, out IContent? content)
+    {
+        IContent? got = null;
+        var error = Do(pastCache ? "OpenContent past cache" : "OpenContent", () => files.OpenContent(file, stream, pastCache, out got));
+        if (!error.Ok) got?.Dispose();
+        content = error.Ok && got is not null ? new Reading(this, got) : null;
+        return error;
+    }
+
     public FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams)
     {
         IReadOnlyList<NamedStream> got = [];

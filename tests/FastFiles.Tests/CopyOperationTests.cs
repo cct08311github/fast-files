@@ -181,6 +181,16 @@ public sealed class CopyOperationTests
         Assert.Equal((Outcome.Done, Reason.CopiedWhileOpen), (item.Outcome, item.Reason));
     }
 
+    private static IHeld Held(FakeFiles disk, string folder, string name)
+    {
+        disk.HoldFolder(folder, out var held);
+        using (held)
+        {
+            disk.Open(held!, name, Use.Read, out var item);
+            return item!;
+        }
+    }
+
     private static FakeFiles OnAServer()
     {
         var disk = Disk();
@@ -217,11 +227,19 @@ public sealed class CopyOperationTests
     [InlineData(Reason.CopiedWhileOpen)]
     public void ACopyInDoubtReplacesNothingAndIsNoMove(Reason doubt)
     {
-        Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, doubt));
-        Assert.Equal(ConflictChoice.Skip, FileOperations.BeforeReplacing(ConflictChoice.Skip, doubt));
-        Assert.Equal(ConflictChoice.Overwrite, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, Reason.None));
-        Assert.False(FileOperations.MayMoveAcross(doubt));
-        Assert.True(FileOperations.MayMoveAcross(Reason.None));
+        var (open, alone) = (FileOperations.Writers.From(new(FsKind.InUse)), FileOperations.Writers.From(default));
+        Assert.Equal((doubt, Reason.None), (open.Doubt, alone.Doubt));
+        var disk = Disk();
+        var (source, copy) = (Held(disk, From, "a.txt"), Held(disk, From, "a.txt"));
+        using var _ = source;
+        using var __ = copy;
+        disk.Stamp(source, out var stamp);
+        var proof = RemovalProof.Compare(disk, source, stamp!, copy, true, default, null, default).Proof!;
+        Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, open, proof));
+        Assert.Equal(ConflictChoice.Skip, FileOperations.BeforeReplacing(ConflictChoice.Skip, open, proof));
+        Assert.Equal(ConflictChoice.Overwrite, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof));
+        Assert.False(FileOperations.MayRemoveSourceAfterCopy(open, proof));
+        Assert.True(FileOperations.MayRemoveSourceAfterCopy(alone, proof));
     }
 
     [Fact]

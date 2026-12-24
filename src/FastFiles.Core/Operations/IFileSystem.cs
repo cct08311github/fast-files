@@ -56,6 +56,13 @@ internal interface ICopyWatch
 /// <summary>An open item. It stays that item, whatever happens to its name.</summary>
 internal interface IHeld : IDisposable;
 
+/// <summary>The content of a file or of one of its streams, read from first to last.</summary>
+internal interface IContent : IDisposable
+{
+    /// <summary>Reads on. 0 bytes at the end.</summary>
+    FsError Read(Span<byte> into, out int read);
+}
+
 /// <summary>
 /// Everything the operations do to files, by held folders and single names. A link is always opened itself. Nothing
 /// throws for what Windows refuses; the error is returned.
@@ -98,6 +105,13 @@ internal interface IFileSystem
 
     /// <summary>Copies a file of a held folder to a new name in another. Never takes a name that is there.</summary>
     FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch);
+
+    /// <summary>
+    /// Opens a held file once more, by its handle and not by a name, to read its content ("") or one of its streams
+    /// (":name:$DATA"). Past the cache the bytes come from where the file is, and every buffer that is read into must
+    /// begin and be long in multiples of the sector size.
+    /// </summary>
+    FsError OpenContent(IHeld file, string stream, bool pastCache, out IContent? content);
 
     FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams);
 

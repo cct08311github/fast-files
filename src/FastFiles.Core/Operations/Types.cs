@@ -204,7 +204,13 @@ public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)
 }
 
 /// <summary>Holds no names, so that it can be shown and kept anywhere.</summary>
-public readonly record struct OperationProgress(long Bytes, long Files, int Number);
+public readonly record struct OperationProgress(long Bytes, long Files, int Number)
+{
+    public OperationPhase Phase { get; init; }
+}
+
+/// <summary>What is being done. While contents are compared the window says "正在核對".</summary>
+public enum OperationPhase { Working, Comparing }
 
 /// <summary>A folder by the path Windows gives for its handle, and by which folder it is.</summary>
 public sealed record FolderRef(string FinalPath, FileIdentity Id);

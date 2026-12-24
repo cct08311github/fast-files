@@ -131,6 +131,33 @@ internal static unsafe class WindowsFiles
     }
 
     /// <summary>
+    /// Opens a held file, or a stream of it, once more relative to its handle, so that no name is looked up. Past the
+    /// cache every read takes a buffer, a place and a length in multiples of the sector size.
+    /// </summary>
+    public static uint OpenContent(SafeFileHandle file, string stream, bool pastCache, out SafeFileHandle content)
+    {
+        if (stream.Length > 0 && (stream[0] != ':' || stream.AsSpan().ContainsAny('\\', '/')))
+            throw new ArgumentException("Not the name of a stream.", nameof(stream));
+        RequireOpen(file);
+        var options = Native.NonDirectoryFile | Native.SequentialOnly | (pastCache ? Native.NoIntermediateBuffering : 0);
+        return Create(file, stream, Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
+            Native.ShareRead | Native.ShareWrite | Native.ShareDelete, Native.FileOpen, options,
+            Native.ObjectCaseInsensitive, out content);
+    }
+
+    /// <summary>Reads on from where the handle stands. Returns a Windows error, 0 for success and at the end.</summary>
+    public static int Read(SafeFileHandle content, Span<byte> into, out int read)
+    {
+        uint got = 0;
+        bool done;
+        fixed (byte* start = into) done = Native.ReadFile(content, start, (uint)into.Length, &got, null);
+        read = (int)got;
+        if (done) return 0;
+        var error = Marshal.GetLastPInvokeError();
+        return error == 38 ? 0 : error; // 38: the end of the file.
+    }
+
+    /// <summary>
     /// Opens an item by its path only to see it: shares everything, and follows links unless
     /// <paramref name="options"/> says to open the link itself.
     /// </summary>

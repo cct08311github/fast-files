@@ -80,18 +80,40 @@ public sealed partial class FileOperations
     }
 
     /// <summary>
-    /// What an answered conflict comes to for a copy in doubt: it never takes the place of a file, and both are kept.
-    /// Replacing must ask this right before the rename that replaces, with the doubt of the copy just made, because the
-    /// plan can be older than the writer.
+    /// What was seen of writers when a source was opened. There is no value to begin with: it is made from the answer to
+    /// opening the source so that nobody can write to it.
     /// </summary>
-    internal static ConflictChoice BeforeReplacing(ConflictChoice answer, Reason doubt) =>
-        answer == ConflictChoice.Overwrite && doubt != Reason.None ? ConflictChoice.KeepBoth : answer;
+    internal sealed class Writers
+    {
+        private Writers(Reason doubt) => Doubt = doubt;
+
+        public Reason Doubt { get; }
+
+        public static Writers From(FsError sharingOnlyReading) =>
+            new(sharingOnlyReading.Ok ? Reason.None : Reason.CopiedWhileOpen);
+    }
 
     /// <summary>
-    /// A move across volumes removes its source, so it takes only a file that nobody can be writing. It refuses any
-    /// other before copying, and never opens it with <see cref="Use.ReadShared"/>.
+    /// What an answered conflict comes to for a copy in doubt: it never takes the place of a file, and both are kept.
+    /// Replacing must ask this right before the rename that replaces, with what was seen of the copy just made, because
+    /// the plan can be older than the writer. A source on a server has a proof only after it was compared.
     /// </summary>
-    internal static bool MayMoveAcross(Reason doubt) => doubt == Reason.None;
+    internal static ConflictChoice BeforeReplacing(ConflictChoice answer, Writers writers, ReplaceProof source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return answer == ConflictChoice.Overwrite && writers.Doubt != Reason.None ? ConflictChoice.KeepBoth : answer;
+    }
+
+    /// <summary>
+    /// Whether a move to another volume, or a move that replaces a file, may remove its source after copying it: only a
+    /// file that nobody can be writing. It refuses any other before copying, and never opens it with
+    /// <see cref="Use.ReadShared"/>.
+    /// </summary>
+    internal static bool MayRemoveSourceAfterCopy(Writers writers, RemovalProof source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return writers.Doubt == Reason.None;
+    }
 
     /// <summary>The temporary file of one copy, as far as it came.</summary>
     private sealed class Temp(string name)
@@ -160,15 +182,16 @@ public sealed partial class FileOperations
         CopyPlaces(source, target);
         IHeld item;
         ItemStamp stamp;
-        var doubt = Reason.None;
+        var sharing = default(FsError);
         try { (item, stamp) = Chosen(source, listed, Use.Read, planned.Source); }
         // Another program has it open: it may be copied, and the copy is thrown away if it changes meanwhile. A write
         // in place need not change the time until that program closes the file, so the copy is never a plain "done".
         catch (Halt halt) when (halt.Reason == Reason.InUse)
         {
             (item, stamp) = Chosen(source, listed, Use.ReadShared, planned.Source);
-            doubt = Reason.CopiedWhileOpen;
+            sharing = new(FsKind.InUse, halt.Code);
         }
+        var doubt = Writers.From(sharing).Doubt;
         using (item)
         {
             if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);

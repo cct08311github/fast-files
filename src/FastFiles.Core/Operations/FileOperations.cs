@@ -233,7 +233,7 @@ public sealed partial class FileOperations
             : now.Size == listed.Size && now.Modified == listed.Modified);
 
     // Without a complete identity the size and both times decide, for folders too.
-    private static bool Unchanged(ItemStamp now, ItemStamp before) =>
+    internal static bool Unchanged(ItemStamp now, ItemStamp before) =>
         now.Id.Equals(before.Id) && now.IsFolder == before.IsFolder && now.ReparseTag == before.ReparseTag
         && (now.IsFolder && now.Id.IsKnown || now.Size == before.Size && now.Modified == before.Modified)
         && (now.Id.IsKnown || now.Changed == before.Changed);

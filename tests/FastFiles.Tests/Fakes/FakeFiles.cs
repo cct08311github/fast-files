@@ -346,6 +346,47 @@ internal sealed partial class FakeFiles : IFileSystem
         return watch.Progress(copy.Data.Length) ? default : Gone(FsKind.Cancelled);
     }
 
+    /// <summary>The most that one read gives, to be read in parts.</summary>
+    public int ReadsAtMost = int.MaxValue;
+    /// <summary>What a read through the cache gives instead of what the file holds by now.</summary>
+    public readonly Dictionary<Node, byte[]> Cached = [];
+
+    private sealed class Content(FakeFiles disk, Handle handle, byte[] data, bool pastCache) : IContent
+    {
+        private int _at;
+
+        public FsError Read(Span<byte> into, out int read)
+        {
+            read = 0;
+            // What Windows asks of a read past the cache.
+            if (pastCache && (into.Length % 4096 != 0 || Address(into) % 4096 != 0 || _at % 4096 != 0))
+                return Error(FsKind.Other);
+            read = Math.Min(Math.Min(into.Length, disk.ReadsAtMost), Math.Max(0, data.Length - _at));
+            data.AsSpan(_at, read).CopyTo(into);
+            _at += read;
+            return default;
+        }
+
+        private static unsafe nint Address(Span<byte> of)
+        {
+            fixed (byte* start = of) return (nint)start;
+        }
+
+        public void Dispose() => handle.Dispose();
+    }
+
+    public FsError OpenContent(IHeld file, string stream, bool pastCache, out IContent? content)
+    {
+        content = null;
+        var node = Of(file);
+        byte[]? data = stream.Length == 0 ? node.Data : node.Streams.GetValueOrDefault(stream);
+        if (data is null) return Error(FsKind.NotFound);
+        if (!pastCache && stream.Length == 0 && Cached.TryGetValue(node, out var old)) data = old;
+        var taken = Take(node, Right.Read, Right.All, out var held);
+        if (taken.Ok) content = new Content(this, (Handle)held!, data, pastCache);
+        return taken;
+    }
+
     public FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams)
     {
         streams = [.. Of(item).Streams.Select(s => new NamedStream(s.Key, s.Value.Length))];
