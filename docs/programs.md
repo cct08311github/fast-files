@@ -26,7 +26,7 @@ Takes: `reveal`, `collect`, `find`, `workspace`, `search`, `open_item`. Sends: `
 | `reveal` | Shows the folder with the file selected. A path on a server asks first unless **that server and share** is open in a pane or tab of this FastFiles now (S13). That is stricter than SPEC.md, on purpose. Reading the table of mapped drives must not touch the server; a test shows it. Known limit: a local folder that is itself a link to a server is recognised only when it is opened as the link, as in `file-operations.md` |
 | `collect` | Adds to the basket, asks nothing, and does not look the entries up until the user uses them |
 | `find` | Opens the search window with the words filled in; the user starts it |
-| `workspace` | Switches to the tabs of that name; when there is none it says so and changes nothing. Never ends a running operation |
+| `workspace` | Switches to the tabs of that name. Without such a name, and without usable folders or files in the request, nothing changes, no window opens and the caller is told by the answer (code 8 is proposed; SPEC.md decides). Never ends a running operation |
 | `search`, `open_item` | See FastHub below |
 | Sending `results` | Cut to fit the size and marked `truncated`, never sent in parts |
 | Sending `status` | As many entries as fit; what was not asked for lack of room counts as `unknown` (S9) |
