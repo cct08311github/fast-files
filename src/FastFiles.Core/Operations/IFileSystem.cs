@@ -116,11 +116,11 @@ internal interface ICopyWatch
 /// <summary>An open item. It stays that item, whatever happens to its name.</summary>
 internal interface IHeld : IDisposable;
 
-/// <summary>The content of a file or of one of its streams, read from first to last.</summary>
+/// <summary>The content of a file or of one of its streams.</summary>
 internal interface IContent : IDisposable
 {
-    /// <summary>Reads on. 0 bytes at the end.</summary>
-    FsError Read(Span<byte> into, out int read);
+    /// <summary>Reads from a place. It may give less than asked; 0 bytes at the end.</summary>
+    FsError Read(long at, Span<byte> into, out int read);
 }
 
 /// <summary>
@@ -169,9 +169,14 @@ internal interface IFileSystem
     /// <summary>
     /// Opens a held file once more, by its handle and not by a name, to read its content ("") or one of its streams
     /// (":name:$DATA"). Past the cache the bytes come from where the file is, and every buffer that is read into must
-    /// begin and be long in multiples of the sector size.
+    /// begin and be long in multiples of the sector size, as must the place read from. With
+    /// <paramref name="noWriters"/> nobody can write to that stream while it is open, and it is refused as in use when
+    /// somebody has it open to write.
     /// </summary>
-    FsError OpenContent(IHeld file, string stream, bool pastCache, out IContent? content);
+    FsError OpenContent(IHeld file, string stream, bool pastCache, bool noWriters, out IContent? content);
+
+    /// <summary>The name of the file system an item is on, such as "NTFS" or "exFAT".</summary>
+    FsError FileSystem(IHeld item, out string name);
 
     FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams);
 

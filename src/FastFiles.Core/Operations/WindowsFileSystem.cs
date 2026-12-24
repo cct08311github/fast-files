@@ -112,13 +112,16 @@ internal sealed partial class WindowsFileSystem : IFileSystem
 
     private sealed class Content(SafeFileHandle handle) : IContent
     {
-        public FsError Read(Span<byte> into, out int read) => FsError.OfWin32(WindowsFiles.Read(handle, into, out read));
+        public FsError Read(long at, Span<byte> into, out int read) => FsError.OfWin32(WindowsFiles.Read(handle, at, into, out read));
         public void Dispose() => handle.Dispose();
     }
 
-    public FsError OpenContent(IHeld file, string stream, bool pastCache, out IContent? content)
+    public FsError FileSystem(IHeld item, out string name) =>
+        FsError.OfWin32(WindowsFiles.FileSystemName(Of(item), out name));
+
+    public FsError OpenContent(IHeld file, string stream, bool pastCache, bool noWriters, out IContent? content)
     {
-        var status = WindowsFiles.OpenContent(Of(file), stream, pastCache, out var handle);
+        var status = WindowsFiles.OpenContent(Of(file), stream, pastCache, noWriters, out var handle);
         if (NtStatus.Ok(status))
         {
             content = new Content(handle);

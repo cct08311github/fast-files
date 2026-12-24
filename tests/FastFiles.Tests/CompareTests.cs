@@ -13,11 +13,13 @@ public sealed class CompareTests
     {
         public readonly FakeFiles Disk = new();
         public readonly IHeld Source, Copy;
-        public readonly ItemStamp Before;
+        public readonly ItemStamp Before, Made;
         public FakeFiles.Node From => Disk.Find(CompareTests.From + @"\a")!;
         public FakeFiles.Node To => Disk.Find(CompareTests.To + @"\a")!;
 
-        public Pair(int length, bool server = false)
+        public Pair(int length, bool server = false) : this(length, server, server) { }
+
+        public Pair(int length, bool sourceThere, bool copyThere)
         {
             Disk.AddFolder(@"C:\", "from");
             Disk.AddFolder(@"C:\", "to");
@@ -29,11 +31,14 @@ public sealed class CompareTests
                 file.Data = [.. content];
                 file.Streams[Mark] = [1, 2, 3];
             }
-            if (server) Disk.MakeServer();
+            if (sourceThere) Disk.MakeServer(CompareTests.From);
+            if (copyThere) Disk.MakeServer(CompareTests.To);
             Source = Open(CompareTests.From, Use.Read);
             Copy = Open(CompareTests.To, Use.Finish);
             Disk.Stamp(Source, out var stamp);
             Before = stamp!;
+            Disk.Stamp(Copy, out var made);
+            Made = made!;
         }
 
         private IHeld Open(string folder, Use use)
@@ -46,12 +51,20 @@ public sealed class CompareTests
             }
         }
 
+        // Proofs hold streams open, so they are all let go of before the handles are counted.
+        private readonly List<IDisposable> _proofs = [];
+
         public (RemovalProof? Proof, Reason Why) Compare(IFileSystem? files = null, bool streamsKept = true,
-            IProgress<OperationProgress>? progress = null, CancellationToken stop = default) =>
-            RemovalProof.Compare(files ?? Disk, Source, Before, Copy, streamsKept, new(100, 2, 7), progress, stop);
+            IProgress<OperationProgress>? progress = null, CancellationToken stop = default)
+        {
+            var result = RemovalProof.Compare(files ?? Disk, Source, Before, Copy, streamsKept, new(100, 2, 7), progress, stop);
+            if (result.Proof is not null) _proofs.Add(result.Proof);
+            return result;
+        }
 
         public void Dispose()
         {
+            foreach (var proof in _proofs) proof.Dispose();
             Source.Dispose();
             Copy.Dispose();
             Assert.Equal(0, Disk.OpenHandles);
@@ -117,29 +130,137 @@ public sealed class CompareTests
         Assert.Equal(Reason.None, pair.Compare(streamsKept: false).Why);
     }
 
-    [Fact]
-    public void AServerSourceIsReadPastTheCacheAndOneHereThroughIt()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AFileOnAServerIsReadPastTheCacheAndOneHereThroughIt(bool sourceThere, bool copyThere)
     {
-        foreach (var server in new[] { true, false })
+        using var pair = new Pair(5000, sourceThere, copyThere);
+        var faulty = new Faulty(pair.Disk, new MemoryJournal());
+        Assert.Equal(Reason.None, pair.Compare(faulty).Why);
+        // The source and then its copy, for the content and for the stream.
+        var opened = faulty.Names.Where(n => n.StartsWith("OpenContent", StringComparison.Ordinal));
+        string source = sourceThere ? "OpenContent past cache" : "OpenContent", copy = copyThere ? "OpenContent past cache" : "OpenContent";
+        Assert.Equal([source, copy, source, copy], opened);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AChangeThatOnlyTheCacheDoesNotShowIsFoundOnAServer(bool inTheCopy)
+    {
+        using var pair = new Pair(5000, !inTheCopy, inTheCopy);
+        var changed = inTheCopy ? pair.To : pair.From;
+        // The cache still holds what was read or written the first time.
+        pair.Disk.Cached[changed] = [.. changed.Data];
+        Flip(changed, 17);
+        Assert.Equal((null, Reason.ContentsDiffer), pair.Compare());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadsThatGiveLessThanAskedAreJoinedAtWholeSectors(bool server)
+    {
+        foreach (var most in new[] { 4096, 4097, 5000, 12_345 })
         {
-            using var pair = new Pair(5000, server);
-            var faulty = new Faulty(pair.Disk, new MemoryJournal());
-            Assert.Equal(Reason.None, pair.Compare(faulty).Why);
-            // The source and then its copy, for the content and for the stream.
-            var opened = faulty.Names.Where(n => n.StartsWith("OpenContent", StringComparison.Ordinal));
-            var first = server ? "OpenContent past cache" : "OpenContent";
-            Assert.Equal([first, "OpenContent", first, "OpenContent"], opened);
+            using var pair = new Pair((1 << 20) + 4097, server);
+            pair.Disk.ReadsAtMost = most;
+            Assert.Equal(Reason.None, pair.Compare().Why);
+            Flip(pair.To, (1 << 20) + 4096);
+            Assert.Equal((null, Reason.ContentsDiffer), pair.Compare());
         }
+        // Less than a sector at a time cannot be read on past the cache, and then there is no proof.
+        using var short_ = new Pair(5000, server);
+        short_.Disk.ReadsAtMost = 100;
+        Assert.Equal(server ? Reason.ContentsDiffer : Reason.None, short_.Compare().Why);
     }
 
     [Fact]
-    public void AChangeThatOnlyTheCacheDoesNotShowIsFoundOnAServer()
+    public void AFileIsNotComparedWithItself()
     {
-        using var pair = new Pair(5000, server: true);
-        // The cache still holds what was read the first time, which is what was copied.
-        pair.Disk.Cached[pair.From] = [.. pair.From.Data];
-        Flip(pair.From, 17);
-        Assert.Equal((null, Reason.ContentsDiffer), pair.Compare());
+        using var pair = new Pair(10);
+        var (proof, why) = RemovalProof.Compare(pair.Disk, pair.Source, pair.Before, pair.Source, true, default, null, default);
+        Assert.Equal((null, Reason.SameFile), (proof, why));
+        foreach (var root in new[] { pair.From.Volume }) root.GivesIds = false;
+        pair.Disk.Stamp(pair.Source, out var unknown);
+        Assert.Equal(Reason.UnknownIdentity,
+            RemovalProof.Compare(pair.Disk, pair.Source, unknown!, pair.Copy, true, default, null, default).Why);
+    }
+
+    [Fact]
+    public void AProofKeepsWritersOfTheStreamsOutUntilItIsDisposed()
+    {
+        using var pair = new Pair(10);
+        var (source, copy) = (CompareTests.From + @"\a", CompareTests.To + @"\a");
+        Assert.True(pair.Disk.MayWrite(source, Mark));
+        using (var proof = pair.Compare().Proof!)
+        {
+            Assert.False(pair.Disk.MayWrite(source));
+            Assert.False(pair.Disk.MayWrite(source, Mark));
+            Assert.False(pair.Disk.MayWrite(copy, Mark));
+        }
+        Assert.True(pair.Disk.MayWrite(source, Mark));
+        Assert.True(pair.Disk.MayWrite(copy, Mark));
+    }
+
+    [Theory]
+    [InlineData(":new:$DATA")]
+    [InlineData(Mark)]
+    public void AStreamThatAppearsOrGrowsWhileItIsComparedGivesNoProof(string stream)
+    {
+        using var pair = new Pair(3 << 20);
+        // Held streams refuse a writer through their own handles; a new one, or a mapping, is seen in the list.
+        var (proof, why) = pair.Compare(progress: new Heard(h =>
+        {
+            // After the last byte was compared.
+            if (h.Bytes == 100 + (3 << 20) + 3) pair.From.Streams[stream] = [1, 2, 3, 4];
+        }));
+        Assert.Null(proof);
+        Assert.Equal(Reason.SourceChanged, why);
+    }
+
+    [Theory]
+    [InlineData("NTFS", false, true)]
+    [InlineData("ntfs", false, true)]
+    [InlineData("NTFS", true, false)]
+    [InlineData("FAT32", false, false)]
+    [InlineData("exFAT", false, false)]
+    [InlineData("", false, false)]
+    public void OnlyASourceOnLocalNtfsReplacesWithoutComparing(string fileSystem, bool server, bool may)
+    {
+        using var pair = new Pair(10, server, false);
+        pair.From.Volume.FileSystem = fileSystem;
+        using var proof = ReplaceProof.WithoutComparing(pair.Disk, pair.Source, pair.Before, pair.Made);
+        Assert.Equal(may, proof is not null);
+        Assert.Equal(!may, pair.Disk.MayWrite(CompareTests.From + @"\a", Mark));
+        if (proof is not null) Assert.True(proof.IsFor(pair.Before, pair.Made));
+    }
+
+    [Fact]
+    public void AnyDoubtOnTheWayLeavesNoProofWithoutComparing()
+    {
+        using (var whole = new Pair(10))
+        {
+            var counting = new Faulty(whole.Disk, new MemoryJournal());
+            using (var proof = ReplaceProof.WithoutComparing(counting, whole.Source, whole.Before, whole.Made))
+                Assert.NotNull(proof);
+            for (var at = 1; at <= counting.Calls; at++)
+            {
+                using var pair = new Pair(10);
+                Assert.Null(ReplaceProof.WithoutComparing(
+                    new Faulty(pair.Disk, new MemoryJournal(), at, Fault.Refused), pair.Source, pair.Before, pair.Made));
+            }
+        }
+        using var changed = new Pair(10);
+        changed.From.Modified++;
+        Assert.Null(ReplaceProof.WithoutComparing(changed.Disk, changed.Source, changed.Before, changed.Made));
+        using var writing = new Pair(10);
+        using var writer = new FakeFiles.Handle(writing.From, FakeFiles.Right.Write, FakeFiles.Right.All) { Stream = Mark };
+        Assert.Null(ReplaceProof.WithoutComparing(writing.Disk, writing.Source, writing.Before, writing.Made));
+        Assert.Equal((null, Reason.InUse), writing.Compare());
     }
 
     [Fact]
@@ -187,14 +308,4 @@ public sealed class CompareTests
         Assert.Equal(Reason.None, pair.Compare(progress: new Heard(_ => throw new InvalidOperationException())).Why);
     }
 
-    [Fact]
-    public void ASourceThatAsksForComparingHasNoProofWithoutIt()
-    {
-        using var server = new Pair(1, server: true);
-        using var local = new Pair(1);
-        Assert.Null(ReplaceProof.WithoutComparing(server.Before));
-        Assert.Null(RemovalProof.WithoutComparing(server.Before));
-        Assert.NotNull(ReplaceProof.WithoutComparing(local.Before));
-        Assert.Equal(RemovalProof.LocalSourcesMustBeCompared, RemovalProof.WithoutComparing(local.Before) is null);
-    }
 }

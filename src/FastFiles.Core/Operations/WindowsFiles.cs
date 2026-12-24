@@ -134,23 +134,25 @@ internal static unsafe class WindowsFiles
     /// Opens a held file, or a stream of it, once more relative to its handle, so that no name is looked up. Past the
     /// cache every read takes a buffer, a place and a length in multiples of the sector size.
     /// </summary>
-    public static uint OpenContent(SafeFileHandle file, string stream, bool pastCache, out SafeFileHandle content)
+    public static uint OpenContent(SafeFileHandle file, string stream, bool pastCache, bool noWriters, out SafeFileHandle content)
     {
         if (stream.Length > 0 && (stream[0] != ':' || stream.AsSpan().ContainsAny('\\', '/')))
             throw new ArgumentException("Not the name of a stream.", nameof(stream));
         RequireOpen(file);
         var options = Native.NonDirectoryFile | Native.SequentialOnly | (pastCache ? Native.NoIntermediateBuffering : 0);
         return Create(file, stream, Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
-            Native.ShareRead | Native.ShareWrite | Native.ShareDelete, Native.FileOpen, options,
+            Native.ShareRead | Native.ShareDelete | (noWriters ? 0 : Native.ShareWrite), Native.FileOpen, options,
             Native.ObjectCaseInsensitive, out content);
     }
 
     /// <summary>Reads on from where the handle stands. Returns a Windows error, 0 for success and at the end.</summary>
-    public static int Read(SafeFileHandle content, Span<byte> into, out int read)
+    public static int Read(SafeFileHandle content, long at, Span<byte> into, out int read)
     {
         uint got = 0;
         bool done;
-        fixed (byte* start = into) done = Native.ReadFile(content, start, (uint)into.Length, &got, null);
+        // On a handle that waits for each call, this structure only says where to read from.
+        var place = new NativeOverlapped { OffsetLow = unchecked((int)at), OffsetHigh = (int)(at >> 32) };
+        fixed (byte* start = into) done = Native.ReadFile(content, start, (uint)into.Length, &got, &place);
         read = (int)got;
         if (done) return 0;
         var error = Marshal.GetLastPInvokeError();
@@ -505,6 +507,15 @@ internal static unsafe class WindowsFiles
         uint flags;
         var read = Native.GetVolumeInformationByHandleW(item, null, 0, null, null, &flags, null, 0);
         keeps = read && (flags & Native.FileNamedStreams) != 0;
+        return read ? 0 : Marshal.GetLastPInvokeError();
+    }
+
+    public static int FileSystemName(SafeFileHandle item, out string name)
+    {
+        const int longest = 261; // MAX_PATH + 1
+        var text = stackalloc char[longest];
+        var read = Native.GetVolumeInformationByHandleW(item, null, 0, null, null, null, text, longest);
+        name = read ? new string(text) : "";
         return read ? 0 : Marshal.GetLastPInvokeError();
     }
 }

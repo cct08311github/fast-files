@@ -96,10 +96,17 @@ public enum Reason
     /// which does not prove that there was none, so it may be half old and half new.
     /// </summary>
     CopiedWhileOpen,
-    /// <summary>The target folder lets folders but no files be made, and a file is needed to keep it from being exchanged.</summary>
+    /// <summary>
+    /// Files cannot be made in the target folder, such as one that is read-only or that lets only folders be made. A file
+    /// is needed there to keep it from being exchanged.
+    /// </summary>
     TargetTakesNoFiles,
     /// <summary>The copy was read back against its source and was not found equal.</summary>
     ContentsDiffer,
+    /// <summary>With <see cref="Outcome.CopiedSourceKept"/>: cancelled while the copy was compared, so both stay.</summary>
+    ComparisonCancelled,
+    /// <summary>The time of writing of the source is no date, so whether it changes and what a copy keeps cannot be checked.</summary>
+    NoValidTime,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -222,10 +229,19 @@ public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)
 public readonly record struct OperationProgress(long Bytes, long Files, int Number)
 {
     public OperationPhase Phase { get; init; }
+
+    /// <summary>
+    /// When there was last a sign of life, as a timestamp of the engine's clock. A copy can be silent for long, so a
+    /// window that has heard nothing for more than a second says "仍在進行"; the run is over only when it returns.
+    /// </summary>
+    public long HeardAt { get; init; }
 }
 
-/// <summary>What is being done. While contents are compared the window says "正在核對".</summary>
-public enum OperationPhase { Working, Comparing }
+/// <summary>
+/// What is being done: the window says "複製", "核對" and "移除來源". <see cref="Cancelling"/> from the moment cancelling
+/// is asked until the copy has really stopped, when the window says "正在取消".
+/// </summary>
+public enum OperationPhase { Working, Copying, Comparing, RemovingSource, Cancelling }
 
 /// <summary>A folder by the path Windows gives for its handle, and by which folder it is.</summary>
 public sealed record FolderRef(string FinalPath, FileIdentity Id);

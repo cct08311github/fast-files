@@ -230,16 +230,26 @@ public sealed class CopyOperationTests
         var (open, alone) = (FileOperations.Writers.From(new(FsKind.InUse)), FileOperations.Writers.From(default));
         Assert.Equal((doubt, Reason.None), (open.Doubt, alone.Doubt));
         var disk = Disk();
-        var (source, copy) = (Held(disk, From, "a.txt"), Held(disk, From, "a.txt"));
+        var copied = disk.AddFile(To, "a.txt");
+        copied.Data = [.. disk.Find(From + @"\a.txt")!.Data];
+        copied.Streams[Mark] = [1, 2, 3];
+        var (source, copy) = (Held(disk, From, "a.txt"), Held(disk, To, "a.txt"));
         using var _ = source;
         using var __ = copy;
         disk.Stamp(source, out var stamp);
-        var proof = RemovalProof.Compare(disk, source, stamp!, copy, true, default, null, default).Proof!;
-        Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, open, proof));
-        Assert.Equal(ConflictChoice.Skip, FileOperations.BeforeReplacing(ConflictChoice.Skip, open, proof));
-        Assert.Equal(ConflictChoice.Overwrite, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof));
-        Assert.False(FileOperations.MayRemoveSourceAfterCopy(open, proof));
-        Assert.True(FileOperations.MayRemoveSourceAfterCopy(alone, proof));
+        disk.Stamp(copy, out var made);
+        using var proof = RemovalProof.Compare(disk, source, stamp!, copy, true, default, null, default).Proof!;
+        Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, open, proof, stamp!, made!));
+        Assert.Equal(ConflictChoice.Skip, FileOperations.BeforeReplacing(ConflictChoice.Skip, open, proof, stamp!, made!));
+        Assert.Equal(ConflictChoice.Overwrite, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, stamp!, made!));
+        Assert.False(FileOperations.MayRemoveSourceAfterCopy(open, proof, stamp!, made!));
+        Assert.True(FileOperations.MayRemoveSourceAfterCopy(alone, proof, stamp!, made!));
+        // A proof is for its own source and copy and for nothing else.
+        foreach (var (source1, copy1) in new[] { (made!, stamp!), (stamp!, stamp!), (made!, made!) })
+        {
+            Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, source1, copy1));
+            Assert.False(FileOperations.MayRemoveSourceAfterCopy(alone, proof, source1, copy1));
+        }
     }
 
     [Fact]

@@ -5,120 +5,211 @@ namespace FastFiles.Core.Operations;
 /// <summary>
 /// That the source of a copy may be taken to be what the copy holds, well enough to put the copy in the place of a
 /// file. A <see cref="RemovalProof"/> is also good enough to remove the source. Whoever replaces or removes has to be
-/// given one, so that it cannot be built without the comparison.
+/// given one, so that neither can be built without the check, and keeps it until that is done: it holds the streams that
+/// were looked at against writers. It is for one source and one copy only.
 /// </summary>
-internal class ReplaceProof
+internal class ReplaceProof : IDisposable
 {
-    private protected ReplaceProof() { }
+    private readonly IReadOnlyList<IContent> _held;
 
-    /// <summary>A source on this computer is held against writers. Null for one on a server, which must be compared.</summary>
-    public static ReplaceProof? WithoutComparing(ItemStamp source) => source.Id.OnServer ? null : new ReplaceProof();
+    private protected ReplaceProof(FileIdentity source, FileIdentity copy, IReadOnlyList<IContent> held) =>
+        (Source, Copy, _held) = (source, copy, held);
+
+    public FileIdentity Source { get; }
+    public FileIdentity Copy { get; }
+
+    public bool IsFor(ItemStamp source, ItemStamp copy) => Source.Equals(source.Id) && Copy.Equals(copy.Id);
+
+    public void Dispose()
+    {
+        foreach (var held in _held) held.Dispose();
+    }
+
+    /// <summary>
+    /// The proof for replacing a file without reading anything back, which only a source on local NTFS has: there the
+    /// held handle keeps writers out, and the source stays, so the copy can be made again. Sharing counts for each stream
+    /// on its own, so the named streams are held one by one. Null for a source on a server, on FAT, exFAT or anything
+    /// that does not say what it is, and on any doubt; then it has to be compared.
+    /// </summary>
+    public static ReplaceProof? WithoutComparing(IFileSystem files, IHeld source, ItemStamp before, ItemStamp copy)
+    {
+        if (before.Id.OnServer || before.Id.MayBeSameAs(copy.Id)) return null;
+        var held = new List<IContent>();
+        ReplaceProof? proof = null;
+        try
+        {
+            if (!files.FileSystem(source, out var name).Ok || !name.Equals("NTFS", StringComparison.OrdinalIgnoreCase))
+                return null;
+            if (!files.Streams(source, out var streams).Ok) return null;
+            foreach (var stream in streams)
+            {
+                var error = files.OpenContent(source, stream.Name, false, true, out var content);
+                if (!error.Ok) return null;
+                held.Add(content!);
+            }
+            // Once more, now that they are held: what changed before that would not be seen later.
+            if (!files.Streams(source, out var still).Ok || !SameStreams(streams, still)) return null;
+            if (!files.Stamp(source, out var now).Ok || !FileOperations.Unchanged(now!, before) || now!.Changed != before.Changed)
+                return null;
+            return proof = new ReplaceProof(before.Id, copy.Id, held);
+        }
+        catch (Exception) { return null; }
+        finally
+        {
+            if (proof is null)
+                foreach (var content in held) content.Dispose();
+        }
+    }
+
+    private protected static bool SameStreams(IEnumerable<NamedStream> one, IEnumerable<NamedStream> other) =>
+        one.OrderBy(s => s.Name, StringComparer.Ordinal).SequenceEqual(other.OrderBy(s => s.Name, StringComparer.Ordinal));
 }
 
-/// <summary>That the source of a copy may be removed.</summary>
+/// <summary>That the source of a copy may be removed. Only comparing the two gives one.</summary>
 internal sealed class RemovalProof : ReplaceProof
 {
-    /// <summary>
-    /// A writer through a mapping whose handles are closed may get past the sharing that a copy asks for, and changes
-    /// no time. Until a test on Windows shows that it is refused (F44), a source on this computer is compared as well.
-    /// </summary>
-    public static readonly bool LocalSourcesMustBeCompared = true;
-
     // Large enough for a server, and a multiple of every sector size, which reading past the cache asks for.
     private const int Chunk = 1 << 20, Sector = 4096;
 
-    private RemovalProof() { }
-
-    /// <summary>Null when the source has to be compared before it is removed.</summary>
-    public static new RemovalProof? WithoutComparing(ItemStamp source) =>
-        source.Id.OnServer || LocalSourcesMustBeCompared ? null : new RemovalProof();
+    private RemovalProof(FileIdentity source, FileIdentity copy, IReadOnlyList<IContent> held) : base(source, copy, held) { }
 
     /// <summary>
-    /// Reads the source a second time and compares it byte by byte with the flushed copy, named streams too; a source on
-    /// a server past the cache of this computer, which would only give the first reading again. One on this computer is
-    /// read through the cache, which shows the same pages as a mapping. Then identity, size and times are compared with
-    /// <paramref name="before"/>. Gives a proof only when all of it holds; every failure and doubt gives the reason
-    /// instead, and then the source and any file in the way stay.
+    /// Reads the source a second time and compares it byte by byte with the flushed copy, named streams too. A file on a
+    /// server is read past the cache of this computer, which only knows what was read or sent; one here through it, which
+    /// shows the same pages as a mapping. Then identity, size, times and the list of streams of both are looked at again.
+    /// Gives a proof only when all of it holds; every failure and doubt gives the reason instead, and then the source and
+    /// any file in the way stay. Named streams of both stay held until the proof is disposed; the content of the copy is
+    /// held by the caller's handle, which lets nobody else write.
     /// </summary>
     /// <param name="streamsKept">False when the target keeps no streams, which the user has agreed to.</param>
     /// <param name="so">Where the run stands; the bytes compared are added to it and reported.</param>
     public static (RemovalProof? Proof, Reason Why) Compare(IFileSystem files, IHeld source, ItemStamp before, IHeld copy,
-        bool streamsKept, OperationProgress so, IProgress<OperationProgress>? progress, CancellationToken stop)
+        bool streamsKept, OperationProgress so, IProgress<OperationProgress>? progress, CancellationToken stop,
+        TimeProvider? clock = null)
     {
+        var held = new List<IContent>();
+        RemovalProof? proof = null;
         try
         {
-            var error = files.Streams(source, out var expected);
+            var error = files.Stamp(copy, out var made);
+            if (!error.Ok) return (null, Of(error));
+            // A file compared with itself is always equal, and would be removed with its "copy".
+            if (before.Id.MayBeSameAs(made!.Id))
+                return (null, before.Id.IsKnown && made.Id.IsKnown ? Reason.SameFile : Reason.UnknownIdentity);
+            error = files.Streams(source, out var expected);
             if (!error.Ok) return (null, Of(error));
             error = files.Streams(copy, out var found);
             if (!error.Ok) return (null, Of(error));
             var names = (streamsKept ? expected : []).OrderBy(s => s.Name, StringComparer.Ordinal).ToArray();
-            if (!names.SequenceEqual(found.OrderBy(s => s.Name, StringComparer.Ordinal))) return (null, Reason.ContentsDiffer);
+            if (!SameStreams(names, found)) return (null, Reason.ContentsDiffer);
 
             long compared = 0;
             void Count(int bytes)
             {
                 compared += bytes;
                 // What the window does with it can never make two files equal or unequal.
-                try { progress?.Report(so with { Bytes = so.Bytes + compared, Phase = OperationPhase.Comparing }); }
+                try
+                {
+                    progress?.Report(so with
+                    {
+                        Bytes = so.Bytes + compared, Phase = OperationPhase.Comparing,
+                        HeardAt = (clock ?? TimeProvider.System).GetTimestamp(),
+                    });
+                }
                 catch (Exception) { }
             }
-            var past = before.Id.OnServer;
-            var why = SameBytes(files, source, copy, "", before.Size, past, Count, stop);
+
+            Reason Stream(string name, long size)
+            {
+                var opened = files.OpenContent(source, name, before.Id.OnServer, true, out var first);
+                if (!opened.Ok) return Of(opened);
+                held.Add(first!);
+                // The caller's handle has the content of the copy open for writing, so only a named stream is held here.
+                opened = files.OpenContent(copy, name, made.Id.OnServer, name.Length > 0, out var second);
+                if (!opened.Ok) return Of(opened);
+                if (name.Length > 0) held.Add(second!);
+                try
+                {
+                    return SameBytes(first!, second!, size, before.Id.OnServer, made.Id.OnServer, Count, stop);
+                }
+                finally
+                {
+                    if (name.Length == 0) second!.Dispose();
+                }
+            }
+
+            var why = Stream("", before.Size);
             foreach (var stream in names)
-                if (why == Reason.None)
-                    why = SameBytes(files, source, copy, stream.Name, stream.Size, past, Count, stop);
+                if (why == Reason.None) why = Stream(stream.Name, stream.Size);
             if (why != Reason.None) return (null, why);
 
             error = files.Stamp(source, out var now);
             if (!error.Ok) return (null, Of(error));
             if (!FileOperations.Unchanged(now!, before) || now!.Changed != before.Changed) return (null, Reason.SourceChanged);
+            // A stream that was added or grew since the first look is not in what was compared.
+            error = files.Streams(source, out var still);
+            if (!error.Ok) return (null, Of(error));
+            if (!SameStreams(expected, still)) return (null, Reason.SourceChanged);
             error = files.Stamp(copy, out var written);
             if (!error.Ok) return (null, Of(error));
-            return written!.Size == before.Size ? (new RemovalProof(), Reason.None) : (null, Reason.ContentsDiffer);
+            error = files.Streams(copy, out var kept);
+            if (!error.Ok) return (null, Of(error));
+            if (written!.Size != before.Size || written.Modified != made.Modified || !SameStreams(found, kept))
+                return (null, Reason.ContentsDiffer);
+            return (proof = new RemovalProof(before.Id, made.Id, held), Reason.None);
         }
         catch (Exception) { return (null, Reason.SystemError); }
+        finally
+        {
+            if (proof is null)
+                foreach (var content in held) content.Dispose();
+        }
     }
 
-    private static Reason Of(FsError error) =>
-        error.Kind == FsKind.ConnectionLost ? Reason.ConnectionLost : Reason.SystemError;
+    private static Reason Of(FsError error) => error.Kind switch
+    {
+        FsKind.ConnectionLost => Reason.ConnectionLost,
+        // Somebody has a stream open for writing.
+        FsKind.InUse => Reason.InUse,
+        _ => Reason.SystemError,
+    };
 
-    private static Reason SameBytes(IFileSystem files, IHeld source, IHeld copy, string stream, long size, bool past,
+    private static Reason SameBytes(IContent first, IContent second, long size, bool firstPast, bool secondPast,
         Action<int> count, CancellationToken stop)
     {
-        var error = files.OpenContent(source, stream, past, out var first);
-        using (first)
+        var length = (int)Math.Clamp((size + Sector - 1) / Sector * Sector, Sector, Chunk);
+        var one = Aligned(length);
+        var other = Aligned(length);
+        for (long at = 0; at < size; at += length)
         {
+            if (stop.IsCancellationRequested) return Reason.Cancelled;
+            var want = (int)Math.Min(size - at, length);
+            var error = Fill(first, at, one, want, firstPast, out var read);
             if (!error.Ok) return Of(error);
-            error = files.OpenContent(copy, stream, false, out var second);
-            using (second)
-            {
-                if (!error.Ok) return Of(error);
-                var length = (int)Math.Clamp((size + Sector - 1) / Sector * Sector, Sector, Chunk);
-                var one = Aligned(length);
-                var other = Aligned(length);
-                for (long at = 0; at < size;)
-                {
-                    if (stop.IsCancellationRequested) return Reason.Cancelled;
-                    error = first!.Read(one.Span, out var read);
-                    if (!error.Ok) return Of(error);
-                    // Shorter or longer than it was.
-                    if (read <= 0 || read > size - at) return Reason.ContentsDiffer;
-                    for (var done = 0; done < read;)
-                    {
-                        error = second!.Read(other.Span[done..read], out var more);
-                        if (!error.Ok) return Of(error);
-                        if (more <= 0) return Reason.ContentsDiffer;
-                        done += more;
-                    }
-                    if (!one.Span[..read].SequenceEqual(other.Span[..read])) return Reason.ContentsDiffer;
-                    at += read;
-                    count(read);
-                }
-                // The source is not asked past its end, which reading past the cache would refuse; its stamp is.
-                error = second!.Read(other.Span[..Sector], out var rest);
-                return !error.Ok ? Of(error) : rest == 0 ? Reason.None : Reason.ContentsDiffer;
-            }
+            error = Fill(second, at, other, want, secondPast, out var found);
+            if (!error.Ok) return Of(error);
+            // One of them is shorter or longer than the source was.
+            if (read != want || found != want) return Reason.ContentsDiffer;
+            if (!one.Span[..want].SequenceEqual(other.Span[..want])) return Reason.ContentsDiffer;
+            count(want);
         }
+        return Reason.None;
+    }
+
+    // A read may give less than was asked. Past the cache the next one has to start on a sector again, so what lies
+    // between is read once more; a read that brings nothing new ends it, and the block counts as too short.
+    private static FsError Fill(IContent content, long at, Memory<byte> into, int want, bool past, out int got)
+    {
+        got = 0;
+        while (got < want)
+        {
+            var from = past ? got / Sector * Sector : got;
+            var error = content.Read(at + from, into.Span[from..], out var read);
+            if (!error.Ok) return error;
+            if (from + read <= got) break;
+            got = from + read;
+        }
+        return default;
     }
 
     // Reading past the cache takes only a buffer whose address is a multiple of the sector size.

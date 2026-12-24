@@ -169,10 +169,10 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     // Every read counts as a call too.
     private sealed class Reading(Faulty owner, IContent content) : IContent
     {
-        public FsError Read(Span<byte> into, out int read)
+        public FsError Read(long at, Span<byte> into, out int read)
         {
             // The buffer of the caller is read into, so that its place in memory is what the files see.
-            var error = content.Read(into, out var got);
+            var error = content.Read(at, into, out var got);
             var answer = owner.Do("Read", () => error);
             read = answer.Ok ? got : 0;
             return answer;
@@ -181,12 +181,20 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         public void Dispose() => content.Dispose();
     }
 
-    public FsError OpenContent(IHeld file, string stream, bool pastCache, out IContent? content)
+    public FsError OpenContent(IHeld file, string stream, bool pastCache, bool noWriters, out IContent? content)
     {
         IContent? got = null;
-        var error = Do(pastCache ? "OpenContent past cache" : "OpenContent", () => files.OpenContent(file, stream, pastCache, out got));
+        var error = Do(pastCache ? "OpenContent past cache" : "OpenContent", () => files.OpenContent(file, stream, pastCache, noWriters, out got));
         if (!error.Ok) got?.Dispose();
         content = error.Ok && got is not null ? new Reading(this, got) : null;
+        return error;
+    }
+
+    public FsError FileSystem(IHeld item, out string name)
+    {
+        var got = "";
+        var error = Do(nameof(FileSystem), () => files.FileSystem(item, out got));
+        name = error.Ok ? got : "";
         return error;
     }
 

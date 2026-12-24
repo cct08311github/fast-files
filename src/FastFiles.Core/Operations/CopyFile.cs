@@ -97,23 +97,25 @@ public sealed partial class FileOperations
     /// <summary>
     /// What an answered conflict comes to for a copy in doubt: it never takes the place of a file, and both are kept.
     /// Replacing must ask this right before the rename that replaces, with what was seen of the copy just made, because
-    /// the plan can be older than the writer. A source on a server has a proof only after it was compared.
+    /// the plan can be older than the writer. A proof of another source or copy counts as doubt too.
     /// </summary>
-    internal static ConflictChoice BeforeReplacing(ConflictChoice answer, Writers writers, ReplaceProof source)
+    internal static ConflictChoice BeforeReplacing(ConflictChoice answer, Writers writers, ReplaceProof proof,
+        ItemStamp source, ItemStamp copy)
     {
-        ArgumentNullException.ThrowIfNull(source);
-        return answer == ConflictChoice.Overwrite && writers.Doubt != Reason.None ? ConflictChoice.KeepBoth : answer;
+        ArgumentNullException.ThrowIfNull(proof);
+        return answer == ConflictChoice.Overwrite && (writers.Doubt != Reason.None || !proof.IsFor(source, copy))
+            ? ConflictChoice.KeepBoth : answer;
     }
 
     /// <summary>
     /// Whether a move to another volume, or a move that replaces a file, may remove its source after copying it: only a
-    /// file that nobody can be writing. It refuses any other before copying, and never opens it with
-    /// <see cref="Use.ReadShared"/>.
+    /// file that nobody can be writing, and that was compared with this copy. It refuses any other before copying, and
+    /// never opens it with <see cref="Use.ReadShared"/>.
     /// </summary>
-    internal static bool MayRemoveSourceAfterCopy(Writers writers, RemovalProof source)
+    internal static bool MayRemoveSourceAfterCopy(Writers writers, RemovalProof proof, ItemStamp source, ItemStamp copy)
     {
-        ArgumentNullException.ThrowIfNull(source);
-        return writers.Doubt == Reason.None;
+        ArgumentNullException.ThrowIfNull(proof);
+        return writers.Doubt == Reason.None && proof.IsFor(source, copy);
     }
 
     /// <summary>The temporary file of one copy, as far as it came.</summary>

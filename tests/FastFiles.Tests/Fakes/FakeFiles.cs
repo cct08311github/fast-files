@@ -18,6 +18,7 @@ internal sealed partial class FakeFiles : IFileSystem
         public readonly ulong Serial = serial;
         public bool OnServer, GivesIds = true, KeepsStreams = true;
         public long Free = long.MaxValue;
+        public string FileSystem = "NTFS";
         /// <summary>Names that this server refuses with "access denied".</summary>
         public string[] Refused = [];
     }
@@ -76,6 +77,8 @@ internal sealed partial class FakeFiles : IFileSystem
         public Action? OnClose;
         /// <summary>Set for the handle that asked for its file to go when it is closed; no other handle does that.</summary>
         public bool DeletesOnClose;
+        /// <summary>The named stream it reads; sharing counts for each stream on its own.</summary>
+        public string Stream = "";
         public void Dispose()
         {
             if (!Node.Open.Remove(this)) return;
@@ -105,6 +108,19 @@ internal sealed partial class FakeFiles : IFileSystem
     public void MakeServer()
     {
         foreach (var root in _roots) root.Volume.OnServer = true;
+    }
+
+    /// <summary>Puts one folder and what is in it on a server of its own.</summary>
+    public void MakeServer(string folder)
+    {
+        var top = Find(folder)!;
+        var there = new Volume(top.Volume.Root, top.Volume.Serial) { OnServer = true };
+        void Move(Node node)
+        {
+            node.Body.Volume = there;
+            foreach (var child in node.Children) Move(child);
+        }
+        Move(top);
     }
 
     public long Now() => _time += 10_000_000;
@@ -199,13 +215,14 @@ internal sealed partial class FakeFiles : IFileSystem
 
     private static FsError Error(FsKind kind) => new(kind, (int)kind);
 
-    private static FsError Take(Node node, Right access, Right share, out IHeld? held, Use? use = null)
+    private static FsError Take(Node node, Right access, Right share, out IHeld? held, Use? use = null, string stream = "")
     {
         held = null;
         // Opens that ask for neither data nor delete are not checked by Windows.
-        if (access != Right.None && node.Open.Any(h => h.Access != Right.None && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
+        if (access != Right.None && node.Open.Any(h => h.Stream == stream && h.Access != Right.None
+            && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
             return Error(FsKind.InUse);
-        held = new Handle(node, access, share, use);
+        held = new Handle(node, access, share, use) { Stream = stream };
         return default;
     }
 
@@ -264,6 +281,16 @@ internal sealed partial class FakeFiles : IFileSystem
         if (Refuses(parent, name)) return Error(FsKind.AccessDenied);
         if (Child(parent, name) is not null) return Error(FsKind.NameTaken);
         return Take(AddFolder(parent.Path, name), Right.Delete, Right.Read | Right.Write, out made);
+    }
+
+    /// <summary>Whether another program could open this stream of a file to write to it now.</summary>
+    public bool MayWrite(string path, string stream = "") =>
+        !Find(path)!.Open.Any(h => h.Stream == stream && h.Access != Right.None && !h.Share.HasFlag(Right.Write));
+
+    public FsError FileSystem(IHeld item, out string name)
+    {
+        name = Of(item).Volume.FileSystem;
+        return default;
     }
 
     public FsError Stamp(IHeld item, out ItemStamp? stamp)
@@ -359,17 +386,15 @@ internal sealed partial class FakeFiles : IFileSystem
 
     private sealed class Content(FakeFiles disk, Handle handle, byte[] data, bool pastCache) : IContent
     {
-        private int _at;
-
-        public FsError Read(Span<byte> into, out int read)
+        public FsError Read(long at, Span<byte> into, out int read)
         {
             read = 0;
             // What Windows asks of a read past the cache.
-            if (pastCache && (into.Length % 4096 != 0 || Address(into) % 4096 != 0 || _at % 4096 != 0))
+            if (pastCache && (into.Length % 4096 != 0 || Address(into) % 4096 != 0 || at % 4096 != 0))
                 return Error(FsKind.Other);
-            read = Math.Min(Math.Min(into.Length, disk.ReadsAtMost), Math.Max(0, data.Length - _at));
-            data.AsSpan(_at, read).CopyTo(into);
-            _at += read;
+            var from = (int)Math.Min(at, data.Length);
+            read = Math.Min(Math.Min(into.Length, disk.ReadsAtMost), data.Length - from);
+            data.AsSpan(from, read).CopyTo(into);
             return default;
         }
 
@@ -381,14 +406,14 @@ internal sealed partial class FakeFiles : IFileSystem
         public void Dispose() => handle.Dispose();
     }
 
-    public FsError OpenContent(IHeld file, string stream, bool pastCache, out IContent? content)
+    public FsError OpenContent(IHeld file, string stream, bool pastCache, bool noWriters, out IContent? content)
     {
         content = null;
         var node = Of(file);
         byte[]? data = stream.Length == 0 ? node.Data : node.Streams.GetValueOrDefault(stream);
         if (data is null) return Error(FsKind.NotFound);
         if (!pastCache && stream.Length == 0 && Cached.TryGetValue(node, out var old)) data = old;
-        var taken = Take(node, Right.Read, Right.All, out var held);
+        var taken = Take(node, Right.Read, noWriters ? Right.Read | Right.Delete : Right.All, out var held, stream: stream);
         if (taken.Ok) content = new Content(this, (Handle)held!, data, pastCache);
         return taken;
     }

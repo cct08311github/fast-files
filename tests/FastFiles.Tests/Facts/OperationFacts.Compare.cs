@@ -29,7 +29,7 @@ public sealed partial class OperationFacts
     // Read past the cache into a buffer as that asks for. Null with the error when it does not work.
     private static (byte[]? Bytes, int Error) PastCache(IHeld file, string stream = "")
     {
-        var error = Files.OpenContent(file, stream, true, out var content);
+        var error = Files.OpenContent(file, stream, true, false, out var content);
         if (!error.Ok) return (null, error.Code);
         using (content)
         {
@@ -38,7 +38,7 @@ public sealed partial class OperationFacts
             using var bytes = new MemoryStream();
             while (true)
             {
-                error = content!.Read(buffer, out var read);
+                error = content!.Read(bytes.Length, buffer, out var read);
                 if (!error.Ok) return (null, error.Code);
                 bytes.Write(buffer[..read]);
                 // Past the end of a file of an odd length nothing more may be asked for.
