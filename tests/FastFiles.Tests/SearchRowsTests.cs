@@ -86,7 +86,7 @@ public class SearchRowsTests
     [Fact]
     public void Every_way_of_closing_the_box_forgets_its_rows()
     {
-        var box = File.ReadAllText(Path.Combine(Source.App, "CommandBox.cs"));
+        var box = File.ReadAllText(Path.Combine(Source.App, "CommandBox.cs")).ReplaceLineEndings("\n");
         // The one place that closes the popup also forgets, and so does the popup when it closes by itself.
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(box, @"IsOpen = false"));
         Assert.Contains("_popup.IsOpen = false;\n        Forget();", box, StringComparison.Ordinal);
