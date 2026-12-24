@@ -232,8 +232,12 @@ internal static class FindFoldingTable
 """
     summary = f"{len(data)} classes, {len(pairs)} pairs, SHA-256 {digest}"
     if "--check" in options:
+        # The day and the machine say nothing about the data.
+        def data_of(text):
+            return re.sub(r"(?m)^# made: .*\n", "", text)
+
         for target, text in ((SHARED, head + body), (TABLE, table)):
-            if not target.exists() or target.read_text(encoding="utf-8") != text:
+            if not target.exists() or data_of(target.read_text(encoding="utf-8")) != data_of(text):
                 raise SystemExit(f"{target} differs from what the script makes now ({summary}).")
         print(f"Both files are what the script makes: {summary}")
     else:
