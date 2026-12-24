@@ -11,6 +11,10 @@ public sealed class RenameByExampleTests
         return RenameByExample.Propose(rules[0], [.. rules.Skip(1)], files, existing ?? files);
     }
 
+    // The likeliest rule, as after the user chose it.
+    private static IReadOnlyList<RenameProposal> Chosen(string from, string to, string[] files, string[]? existing = null) =>
+        RenameByExample.Propose(RenameByExample.Rules(from, to)[0], [], files, existing ?? files);
+
     [Theory]
     // Reorder, delete, insert.
     [InlineData("台北_月報_王小明.docx", "王小明-台北月報.docx", "高雄_週報_李大同.docx", "李大同-高雄週報.docx")]
@@ -28,7 +32,7 @@ public sealed class RenameByExampleTests
     [InlineData("備份_甲", "甲_備份", "備份_乙", "乙_備份")]
     public void TheExampleIsAppliedToOtherNames(string from, string to, string other, string expected)
     {
-        var proposals = Propose(from, to, [from, other]);
+        var proposals = Chosen(from, to, [from, other]);
         Assert.Equal(to, proposals[0].NewName);
         Assert.Equal((expected, RenameCertainty.Certain), (proposals[1].NewName, proposals[1].Certainty));
     }
@@ -47,7 +51,7 @@ public sealed class RenameByExampleTests
     [Fact]
     public void DroppingAnotherWordIsUnsure()
     {
-        var proposals = Propose("會議_1224.docx", "紀錄_1224.docx", ["會議_1201.docx", "合約_1202.docx"]);
+        var proposals = Chosen("會議_1224.docx", "紀錄_1224.docx", ["會議_1201.docx", "合約_1202.docx"]);
         Assert.Equal(RenameCertainty.Certain, proposals[0].Certainty);
         Assert.Equal(("紀錄_1202.docx", RenameCertainty.Unsure), (proposals[1].NewName, proposals[1].Certainty));
     }
@@ -118,14 +122,14 @@ public sealed class RenameByExampleTests
     }
 
     [Fact]
-    public void ANumberTypedOnceIsAlsoOfferedAsTypedWithoutMakingRenumberingUnsure()
+    public void ANumberTypedOnceMayBeMeantAsTypedUntilTheUserChose()
     {
         var rules = RenameByExample.Rules("報表_12.xlsx", "12月報表.xlsx");
         Assert.Contains("原名的「12」", rules[0].Description, StringComparison.Ordinal);
         var typed = Assert.Single(rules.Skip(1), r => r.Description.Contains("固定文字「12月」", StringComparison.Ordinal));
 
         var likely = RenameByExample.Propose(rules[0], [.. rules.Skip(1)], ["報表_3.xlsx"], [])[0];
-        Assert.Equal(("3月報表.xlsx", RenameCertainty.Certain), (likely.NewName, likely.Certainty));
+        Assert.Equal(("3月報表.xlsx", RenameCertainty.Unsure, "12月報表.xlsx"), (likely.NewName, likely.Certainty, likely.OtherName));
         Assert.Equal("12月報表.xlsx", RenameByExample.Propose(typed, [], ["報表_3.xlsx"], [])[0].NewName);
     }
 
@@ -176,7 +180,7 @@ public sealed class RenameByExampleTests
     [InlineData("第12課.txt", RenameCertainty.Certain)]
     public void PaddingDoesNotDropZerosThatTheExampleKept(string file, RenameCertainty certainty)
     {
-        var proposal = Propose("第7課.txt", "第007課.txt", [file])[0];
+        var proposal = Chosen("第7課.txt", "第007課.txt", [file])[0];
         Assert.Equal(("第012課.txt", certainty), (proposal.NewName, proposal.Certainty));
     }
 
@@ -219,19 +223,19 @@ public sealed class RenameByExampleTests
     [Fact]
     public void ClashesAreUnsureIgnoringCaseButNotTheWriting()
     {
-        var same = Propose("甲_001.txt", "甲.txt", ["甲_001.txt", "甲_002.txt"]);
+        var same = Chosen("甲_001.txt", "甲.txt", ["甲_001.txt", "甲_002.txt"]);
         Assert.All(same, p => Assert.Equal(RenameCertainty.Unsure, p.Certainty));
-        var taken = Propose("note_1.txt", "Memo_1.txt", ["note_2.txt"], ["note_2.txt", "memo_2.TXT"]);
+        var taken = Chosen("note_1.txt", "Memo_1.txt", ["note_2.txt"], ["note_2.txt", "memo_2.TXT"]);
         Assert.Equal(RenameCertainty.Unsure, taken[0].Certainty);
         // Another writing is another name.
-        Assert.Equal(RenameCertainty.Certain, Propose("帳_1.txt", "账_1.txt", ["帳_2.txt"], ["帳_2.txt", "賬_2.txt"])[0].Certainty);
+        Assert.Equal(RenameCertainty.Certain, Chosen("帳_1.txt", "账_1.txt", ["帳_2.txt"], ["帳_2.txt", "賬_2.txt"])[0].Certainty);
         // Only the case of its own name is changed.
-        Assert.Equal(RenameCertainty.Certain, Propose("report_1.txt", "Report_1.txt", ["report_2.txt"])[0].Certainty);
+        Assert.Equal(RenameCertainty.Certain, Chosen("report_1.txt", "Report_1.txt", ["report_2.txt"])[0].Certainty);
     }
 
     [Fact]
     public void ANameThatStaysIsUnchanged() =>
-        Assert.Equal(RenameCertainty.Unchanged, Propose("合約_01.pdf", "合約_1.pdf", ["合約_5.pdf"])[0].Certainty);
+        Assert.Equal(RenameCertainty.Unchanged, Chosen("合約_01.pdf", "合約_1.pdf", ["合約_5.pdf"])[0].Certainty);
 
     [Theory]
     [InlineData("a.txt", "b.txt.")]

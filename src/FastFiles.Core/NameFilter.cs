@@ -12,7 +12,7 @@ public sealed class NameFilter
     private readonly string[] _words;
 
     public NameFilter(string text) =>
-        _words = FindFolding.Fold(text).Split((char[])[' ', '\u3000'], StringSplitOptions.RemoveEmptyEntries);
+        _words = FindFolding.Fold(text).Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
     public bool IsEmpty => _words.Length == 0;
 

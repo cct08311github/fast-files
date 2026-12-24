@@ -69,7 +69,7 @@ public sealed class OperationTests
 
     [Fact]
     public void HiddenCharactersAreShownAsBoxes() =>
-        Assert.Equal("a\u25A1b\u25A1c\u25A1\u200D", SafeNames.Shown("a\u200Bb\u2060c\uFEFF\u200D"));
+        Assert.Equal("a\u25A1b\u25A1c\u25A1\u25A1", SafeNames.Shown("a\u200Bb\u2060c\uFEFF\u200D"));
 
     [Theory]
     [InlineData(-1)]

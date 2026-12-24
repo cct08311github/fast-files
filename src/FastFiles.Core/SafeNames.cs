@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace FastFiles.Core;
 
 /// <summary>Rules for names and paths that Windows would understand in another way than they look.</summary>
@@ -8,26 +10,91 @@ public static class SafeNames
         ".appref-ms", ".application", ".appx", ".appxbundle", ".bat", ".cmd", ".chm", ".com", ".cpl", ".exe", ".gadget", ".hta", ".inf", ".iso",
         ".img", ".jar", ".jnlp", ".js", ".jse", ".library-ms", ".lnk", ".msc", ".msi", ".msix", ".msixbundle", ".msp", ".pif", ".ps1", ".psm1", ".py",
         ".pyw", ".rdp", ".reg", ".scf", ".scr", ".search-ms", ".settingcontent-ms", ".sh", ".url", ".vb", ".vbe", ".vbs", ".vhd", ".vhdx", ".wsf", ".wsh",
+        ".accde", ".ade", ".appinstaller", ".diagcab", ".hlp", ".mde", ".msu", ".mst", ".pyz", ".pyzw", ".sct", ".searchconnector-ms", ".theme",
+        ".themepack", ".website", ".ws", ".wsb", ".wsc", ".xbap", ".xlam", ".xll",
     };
 
     internal static IEnumerable<string> ProgramEndings => Programs;
 
     /// <summary>
     /// A name as it may be drawn. Marks that turn the direction of text can make a program look like a document ("exe.pdf"),
-    /// and marks that start a new line cut off what follows them, the ending too. They are shown as a box.
+    /// marks that start a new line cut off what follows them, the ending too, and characters that draw nothing make two
+    /// names look alike. They are shown as a box, the joiners and the emoji selector too.
     /// </summary>
     public static string Shown(string name)
     {
+        var doubtful = false;
         foreach (var c in name)
-            if (IsHidden(c)) return string.Concat(name.Select(x => IsHidden(x) ? '\u25A1' : x));
-        return name;
+            if (IsBoxed(c) || char.IsHighSurrogate(c)) { doubtful = true; break; }
+        if (!doubtful) return name;
+        var shown = name.ToCharArray();
+        // Tag characters spell the flags of England and others after a black flag, and are nothing anywhere else.
+        var flag = false;
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (char.IsHighSurrogate(name[i]) && i + 1 < name.Length && char.IsLowSurrogate(name[i + 1]))
+            {
+                var code = char.ConvertToUtf32(name[i], name[i + 1]);
+                var tag = code is >= 0xE0000 and <= 0xE007F;
+                if ((tag && !flag) || (!tag && CharUnicodeInfo.GetUnicodeCategory(code) == UnicodeCategory.Format)) shown[i] = shown[i + 1] = Box;
+                flag = code == 0x1F3F4 || (tag && flag);
+                i++;
+                continue;
+            }
+            flag = false;
+            if (IsBoxed(name[i])) shown[i] = Box;
+        }
+        return name.AsSpan().SequenceEqual(shown) ? name : new string(shown);
     }
 
-    /// <summary>Characters that cannot be seen or that turn the direction of the text, and so can make a name look like another.</summary>
+    private const char Box = '\u25A1';
+
+    /// <summary>Marks that turn the direction of text, so that what is read is not what is there.</summary>
+    public static bool TurnsText(char c) => c is >= '\u202A' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F' or '\u061C';
+
+    /// <summary>
+    /// Characters that cannot be seen or that turn the direction of the text, and so can make a name look like
+    /// another. Not those that normal names use to shape what is seen: the joiners (U+200C, U+200D, in emoji and
+    /// some scripts) and the variation selectors (emoji, and the forms of Chinese characters in names of people).
+    /// </summary>
     private static bool IsHidden(char c) =>
-        char.IsControl(c) || c is >= '\u2028' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F' or '\u061C'
-            // Zero width. Not U+200D, which joins the parts of many emoji.
-            or '\u200B' or '\u2060' or '\uFEFF';
+        char.IsControl(c) || TurnsText(c) || c is '\u2028' or '\u2029'
+            or '\u034F' or '\u115F' or '\u1160' or '\u17B4' or '\u17B5' or >= '\u180B' and <= '\u180F' or '\u2800'
+            or >= '\u2060' and <= '\u206F' or '\u3164' or '\uFFA0' or >= '\uFFF0' and <= '\uFFFB'
+            || (c is not ('\u200C' or '\u200D') && char.GetUnicodeCategory(c) == UnicodeCategory.Format);
+
+    // Shown as a box although names may hold them.
+    private static bool IsBoxed(char c) => IsHidden(c) || c is '\u200C' or '\u200D' or '\uFE0F';
+
+    // For a name that is given: also what draws nothing and takes two halves.
+    private static bool HasUnseen(string name)
+    {
+        for (var i = 0; i < name.Length; i++)
+        {
+            if (IsHidden(name[i])) return true;
+            if (!char.IsHighSurrogate(name[i]) || i + 1 == name.Length || !char.IsLowSurrogate(name[i + 1])) continue;
+            var code = char.ConvertToUtf32(name[i], name[i + 1]);
+            if (code is >= 0xE0000 and <= 0xE007F || CharUnicodeInfo.GetUnicodeCategory(code) == UnicodeCategory.Format) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Everything that draws nothing of its own.</summary>
+    private static string Seen(string name)
+    {
+        var seen = new System.Text.StringBuilder(name.Length);
+        foreach (var rune in name.EnumerateRunes())
+        {
+            var c = rune.Value;
+            if (c <= char.MaxValue && (IsBoxed((char)c) || c is >= 0xFE00 and <= 0xFE0F)) continue;
+            if (c is >= 0x1BCA0 and <= 0x1BCA3 or >= 0x1D173 and <= 0x1D17A or >= 0xE0000 and <= 0xE0FFF) continue;
+            seen.Append(rune.ToString());
+        }
+        return seen.ToString();
+    }
+
+    /// <summary>The names that stand for one file each in a path, the only ones to hand to Windows or another program.</summary>
+    public static string[] Reachable(IEnumerable<string> names) => [.. names.Where(n => IsExact(n) && IsOneName(n))];
 
     /// <summary>The ending with its dot, as Windows sees it.</summary>
     public static string EndingOf(string name) => Path.GetExtension(name);
@@ -40,6 +107,14 @@ public static class SafeNames
 
     /// <summary>True for a file that can do something by itself when it is opened.</summary>
     public static bool IsProgram(string name) => Programs.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Path.GetExtension(name.AsSpan()));
+
+    private static readonly HashSet<string> Documents = new(StringComparer.OrdinalIgnoreCase)
+        { ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".odt", ".txt", ".rtf", ".msg", ".jpg", ".jpeg", ".png", ".gif", ".zip" };
+
+    /// <summary>A program dressed up as a document, such as "說明.pdf.exe": the one case that is marked as a warning.</summary>
+    public static bool IsDisguised(string name) =>
+        // What stands before the real ending is judged by what can be seen of it.
+        IsProgram(name) && Documents.Contains(Path.GetExtension(Seen(name[..^EndingOf(name).Length]).TrimEnd()));
 
     /// <summary>
     /// False for names that Windows changes on the way: "a.txt." would open "a.txt", and "nul" is a device.
@@ -82,8 +157,7 @@ public static class SafeNames
     public static bool IsNewName(string name)
     {
         if (name.Length > 255 || !IsOneName(name) || !IsExact(name) || name.AsSpan().IndexOfAny("*?\"<>|") >= 0) return false;
-        foreach (var c in name)
-            if (IsHidden(c)) return false;
+        if (HasUnseen(name)) return false;
         // Half of a character pair cannot be shown or written elsewhere.
         for (var i = 0; i < name.Length; i++)
         {

@@ -299,6 +299,7 @@ public sealed class VersionTests
         [
             new string('9', 250) + ".txt", "報告_v" + new string('9', 200) + ".docx", "報告_" + new string('1', 200), new string('(', 250),
             new string(')', 250), new string('_', 250), "v", ".", "..", "", " ", "第版", "第十十十版", "a\u0000b_v1", "\uD800_v1.txt", "x" + new string('版', 250),
+            "規格書 v1.\uFF12", "規格書_v2.\u2460", "報告V.1\uFF0E2", "報告_v\uFF11\uFF0E\uFF12.docx", "甲乙\uFF08\uFF11\uFF09.docx",
             string.Concat(Enumerable.Repeat("_v1", 80)), string.Concat(Enumerable.Repeat(" - 複製", 30)) + ".docx", new string('長', 300),
         ];
         Versions.Find(Files(names));

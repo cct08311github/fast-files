@@ -18,7 +18,8 @@ public enum RenameCertainty
 /// Why the file is unsure, for the user; empty otherwise. It can contain text of the file's name, so whoever shows it
 /// uses <see cref="SafeNames.Shown"/>.
 /// </param>
-public readonly record struct RenameProposal(string Name, string? NewName, RenameCertainty Certainty, string Reason);
+/// <param name="OtherName">What another reading of the example would name the file, when one of them differs.</param>
+public readonly record struct RenameProposal(string Name, string? NewName, RenameCertainty Certainty, string Reason, string? OtherName = null);
 
 /// <summary>One way to read an example: which pieces of a name are kept, rewritten or added.</summary>
 public sealed class RenameRule
@@ -45,9 +46,6 @@ public sealed class RenameRule
 
     /// <summary>Digits were typed that look like a part of a date but are no writing of it.</summary>
     internal bool DateDoubt { get; init; }
-
-    /// <summary>A number or a part of a date of the example taken as typed: offered for choosing, not held against the likely reading.</summary>
-    internal bool AsTyped { get; init; }
 
     /// <summary>
     /// The rule in words, for choosing between several. It contains text of the names, so whoever shows it uses
@@ -189,7 +187,7 @@ public static class RenameByExample
                 steps.RemoveAt(i);
             }
         var source = (List<Piece>)rule.Example;
-        return new RenameRule(source, steps, rule.Ending, rule.EndingChanged, Describe(source, steps)) { AsTyped = true, DateDoubt = rule.DateDoubt };
+        return new RenameRule(source, steps, rule.Ending, rule.EndingChanged, Describe(source, steps)) { DateDoubt = rule.DateDoubt };
     }
 
     // Which of year, month and day a form of a date writes.
@@ -251,7 +249,7 @@ public static class RenameByExample
                         break;
                     }
                     foreach (var form in DateForms)
-                        if (Written(piece.Date, form) is { } date && rest.StartsWith(date, StringComparison.Ordinal) && Bounded(body, at, date.Length)
+                        if (Written(piece.Date, form) is var date && rest.StartsWith(date, StringComparison.Ordinal) && Bounded(body, at, date.Length)
                             && !options.Exists(o => o.Step.Piece == i && o.Length == date.Length && o.Step.Does == RenameRule.Does.Date
                                 && Written(Probe, o.Step.Text) == Written(Probe, form)))
                             options.Add((new RenameRule.Step(RenameRule.Does.Date, i, form), date.Length));
@@ -265,8 +263,7 @@ public static class RenameByExample
     // A day on which forms that differ for some dates also differ.
     private static readonly DateOnly Probe = new(2026, 1, 2);
 
-    private static string? Written(DateOnly date, string form) => form.Contains("{3}", StringComparison.Ordinal) && date.Year < 1912 ? null
-        : string.Format(CultureInfo.InvariantCulture, form, date.Year, date.Month, date.Day, date.Year - 1911);
+    private static string Written(DateOnly date, string form) => string.Format(CultureInfo.InvariantCulture, form, date.Year, date.Month, date.Day, date.Year - 1911);
 
     private static int Occurs(string text, string part)
     {
@@ -307,7 +304,7 @@ public static class RenameByExample
         var pieces = new List<Piece>();
         for (var at = 0; at < name.Length;)
         {
-            if (char.IsAsciiDigit(name[at]) && DateAt(name, at) is var (date, length) && !(at + length < name.Length && IsMark(name[at + length])))
+            if (char.IsAsciiDigit(name[at]) && DateText.At(name, at) is var (date, length) && !(at + length < name.Length && IsMark(name[at + length])))
             {
                 pieces.Add(new Piece(Kind.Date, name.Substring(at, length), date));
                 at += length;
@@ -331,50 +328,9 @@ public static class RenameByExample
     private static bool IsMark(char c) => char.GetUnicodeCategory(c)
         is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
 
-    private static (DateOnly, int)? DateAt(string name, int at)
-    {
-        Span<int> runs = stackalloc int[3];
-        var first = Run(name, at);
-        if (first is 7 or 8)
-            return Day(Number(name, at, first - 4), Number(name, at + first - 4, 2), Number(name, at + first - 2, 2), first == 7) is { } whole
-                ? (whole, first) : null;
-        if (first is not (3 or 4) || at + first >= name.Length) return null;
-        var gap = name[at + first];
-        if (gap is not ('-' or '.' or '_' or '年')) return null;
-        var next = at + first + 1;
-        var month = Run(name, next);
-        if (month is < 1 or > 2 || next + month >= name.Length || name[next + month] != (gap == '年' ? '月' : gap)) return null;
-        var third = next + month + 1;
-        var day = Run(name, third);
-        if (day is < 1 or > 2 || gap != '年' && (month != 2 || day != 2)) return null;
-        var end = third + day;
-        if (gap == '年')
-        {
-            if (end >= name.Length || name[end] != '日') return null;
-            end++;
-        }
-        return Day(Number(name, at, first), Number(name, next, month), Number(name, third, day), first == 3) is { } date ? (date, end - at) : null;
-    }
-
-    private static int Run(string name, int at)
-    {
-        var end = at;
-        while (end < name.Length && char.IsAsciiDigit(name[end])) end++;
-        return end - at;
-    }
-
-    private static int Number(string name, int at, int length) => int.Parse(name.AsSpan(at, length), CultureInfo.InvariantCulture);
-
-    private static DateOnly? Day(int year, int month, int day, bool republic)
-    {
-        if (republic) year = year is >= 100 and <= 199 ? year + 1911 : 0;
-        return year is >= 1990 and <= 2099 && month is >= 1 and <= 12 && day >= 1 && day <= DateTime.DaysInMonth(year, month)
-            ? new DateOnly(year, month, day) : null;
-    }
-
     /// <summary>
     /// Proposes a name for each file by one rule. A file for which one of the other rules would give another name is
-    /// unsure; pass none when the user has chosen the rule.
+    /// unsure, and the other name is given with it; pass none when the user has chosen the rule.
     /// </summary>
     /// <param name="existing">All names of the folder, so that no proposal takes one of them.</param>
     public static IReadOnlyList<RenameProposal> Propose(RenameRule rule, IReadOnlyList<RenameRule> others, IReadOnlyList<string> files,
@@ -386,9 +342,18 @@ public static class RenameByExample
             stop.ThrowIfCancellationRequested();
             var name = files[i];
             var (newName, reason) = Apply(rule, name);
-            if (newName is not null && reason.Length == 0 && others.Any(o => !o.AsTyped && Apply(o, name).Name != newName)) reason = "範例有不只一種解讀";
+            string? otherName = null;
+            var differs = false;
+            foreach (var other in others)
+            {
+                var (given, _) = Apply(other, name);
+                if (newName is null || given == newName) continue;
+                (differs, otherName) = (true, given);
+                if (given is not null) break;
+            }
+            if (differs && reason.Length == 0) reason = "範例有不只一種解讀";
             var certainty = reason.Length > 0 ? RenameCertainty.Unsure : newName == name ? RenameCertainty.Unchanged : RenameCertainty.Certain;
-            proposals[i] = new RenameProposal(name, newName, certainty, reason);
+            proposals[i] = new RenameProposal(name, newName, certainty, reason, otherName);
         }
 
         // Upper and lower case only, as Windows does: folding must never decide whether two names are one.
@@ -397,7 +362,8 @@ public static class RenameByExample
         // A folder can hold names that differ only in case, so only the file's own name, as it is, does not count.
         var taken = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var present = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var name in existing)
+        // The files are of the folder too, also when the caller's list of names does not hold them.
+        foreach (var name in existing.Concat(files))
             if (present.Add(name)) taken[name] = taken.GetValueOrDefault(name) + 1;
         for (var i = 0; i < proposals.Length; i++)
         {
@@ -435,8 +401,7 @@ public static class RenameByExample
             if (step.Does == RenameRule.Does.Keep) result.Append(piece.Text);
             else if (step.Does == RenameRule.Does.Pad)
                 result.Append(piece.Text.TrimStart('0').PadLeft(int.Parse(step.Text, CultureInfo.InvariantCulture), '0'));
-            else if (Written(piece.Date, step.Text) is { } date) result.Append(date);
-            else return (null, "日期早於民國元年");
+            else result.Append(Written(piece.Date, step.Text));
         }
         result.Append(rule.EndingChanged ? rule.Ending : name[end..]);
 

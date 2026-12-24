@@ -7,6 +7,7 @@ files. `.gitattributes` keeps Git from changing their line ends, because files a
 |---|---|
 | `folding.txt` | Characters that are found as the same. Its header has version, date, sources, licences, counts and SHA-256. |
 | `folding-cases.json` | Pairs of texts that must fold to the same (`equal`) or not (`unequal`). |
+| `runnable-endings.txt` | Endings of files that run or install something, one per line. A test compares it with the list in the program. |
 | `version-names.json` | Cases and main rules for names of versions. Written by FastEdit's project, not changed here. |
 
 ## Folding
@@ -31,6 +32,10 @@ Made by `tools/make-folding.py` on a Mac (no download). `--check` makes it again
 `../licenses/FastPdf-folding.txt` (MIT) and `../licenses/Unicode.txt` (Unicode License v3).
 
 ## Names of versions
+
+> **Not up to date (2026-12-24).** The rules in the program changed after the review in
+> `docs/reviews/2026-12-24-name-tools.md`; this section still describes the ones before. Until it is rewritten, the
+> cases in `version-names.json`, the table of decisions in that review and the code win over it.
 
 `version-names.json` wins over this text. Each case: `id`, `a`, `b`, `expect` (`same`, `possible`, `different`), `why`;
 the answer is the same with `a` and `b` swapped. Run all cases both ways.

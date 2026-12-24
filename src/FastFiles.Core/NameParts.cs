@@ -20,10 +20,25 @@ internal sealed class NameParts
     /// <summary>The ending, with what a backup put behind it.</summary>
     public string Ending { get; private set; } = "";
 
-    /// <summary>The name without the endings of backups, and whether there was one.</summary>
-    public string Core { get; private set; } = "";
+    /// <summary>The name as it is.</summary>
+    public string Name { get; private set; } = "";
 
     public bool IsBackup { get; private set; }
+
+    /// <summary>The folded name without the endings of backups; only kept for a backup.</summary>
+    public string Core { get; private set; } = "";
+
+    /// <summary>The length of the name without the endings of backups.</summary>
+    public int CoreLength { get; private set; }
+
+    /// <summary>True when the name has any mark: of a version, a date, a number, a copy or a backup.</summary>
+    public bool Marked { get; private set; }
+
+    /// <summary>
+    /// The marks that clearly tell versions apart: version number, version words and their count, copy marks and their
+    /// number, endings of backups. Empty when the name has none.
+    /// </summary>
+    public string Clear { get; private set; } = "";
 
     public string Notes { get; private set; } = "";
 
@@ -41,7 +56,8 @@ internal sealed class NameParts
     /// <summary>A number that may as well count different things, and how far two of them may be apart.</summary>
     public int? Series { get; private set; }
 
-    public int SeriesGap { get; private set; }
+    /// <summary>How far apart two numbers behind an underscore may be and still count one document.</summary>
+    public const int SeriesGap = 5;
 
     /// <summary>The numbers of a version, to order by. Null when the name has none.</summary>
     public int[]? Number { get; private set; }
@@ -68,13 +84,14 @@ internal sealed class NameParts
     private readonly record struct Part(Kind Kind, int Start, int End, string Value = "", int NumberStart = 0, int NumberEnd = 0, bool Chinese = false);
 
     private const string Separators = " _-.\u2013\u2014";
-    private const string ChineseDigits = "一二三四五六七八九";
+    public const string ChineseDigits = "一二三四五六七八九";
 
     private static string[] Folds(params string[] words) => [.. words.Select(FindFolding.Fold).Distinct().OrderByDescending(w => w.Length)];
 
     private static HashSet<string> Set(params string[] words) => new(words.Select(FindFolding.Fold), StringComparer.Ordinal);
 
-    private static readonly string[] CopyWords = Folds("複製", "副本", "拷貝", "copy");
+    /// <summary>The words for a copy, folded.</summary>
+    public static readonly string[] CopyWords = Folds("複製", "副本", "拷貝", "copy");
 
     // "old" comes before "new"; drafts before revisions, and revisions before the final one.
     private static readonly (int Stage, string[] Words)[] Staged =
@@ -82,6 +99,9 @@ internal sealed class NameParts
         (0, Folds("old")), (1, Folds("初稿", "草稿", "draft")), (2, Folds("new", "修正版", "修訂版", "修正", "修訂", "重跑", "rerun")),
         (3, Folds("最終版", "最終", "定稿", "定版", "final")),
     ];
+
+    // These are marks wherever they stand; every other word must be set apart.
+    private static readonly string[] Free = Folds("最終版", "最終", "定稿", "定版", "修正版", "修訂版", "初稿", "草稿");
 
     private static readonly string[] Words = [.. Staged.SelectMany(s => s.Words).OrderByDescending(w => w.Length)];
     private static readonly string[] Prefixes = Folds("copy of ", "副本 ", "複製 ");
@@ -118,48 +138,45 @@ internal sealed class NameParts
 
     public static NameParts Read(string name)
     {
-        var parts = new NameParts();
+        var parts = new NameParts { Name = name };
         // Names that cannot be shown or written as they are stay alone.
-        if (SafeNames.IsNewName(name) && !name.StartsWith("~$", StringComparison.Ordinal)) parts.Parse(FindFolding.Fold(name));
+        if (!SafeNames.IsNewName(name) || name.StartsWith("~$", StringComparison.Ordinal)) return parts;
+        // Folded here and not into a text of its own: most of it is not kept.
+        Span<char> folded = stackalloc char[256];
+        FindFolding.Fold(name, folded);
+        parts.Parse(folded[..name.Length]);
         return parts;
     }
 
     /// <summary>Where the ending starts; the length of the name when it has none.</summary>
-    internal static int EndingStart(string name, int end)
+    internal static int EndingStart(ReadOnlySpan<char> name, int end)
     {
-        var dot = name.AsSpan(0, end).LastIndexOf('.');
+        var dot = name[..end].LastIndexOf('.');
         if (dot <= 0 || end - dot is < 2 or > 17) return end;
-        var ending = name.AsSpan(dot + 1, end - dot - 1);
+        var ending = name.Slice(dot + 1, end - dot - 1);
         // Digits behind a dot belong to a number or a date, words with spaces to a sentence.
         return ending.Contains(' ') || ending.IndexOfAnyExceptInRange('0', '9') < 0 || ending[0] is >= '0' and <= '9' && ending.Contains('-') ? end : dot;
     }
 
-    private void Parse(string name)
+    private void Parse(ReadOnlySpan<char> name)
     {
-        // "app.log.1" is the older half of a log, not a version of anything.
-        var last = name.LastIndexOf('.');
-        if (last > 0 && last < name.Length - 1 && name.AsSpan(last + 1).IndexOfAnyExceptInRange('0', '9') < 0)
-        {
-            var before = name.LastIndexOf('.', last - 1);
-            if (before > 0 && name.AsSpan(before + 1, last - before - 1) is { Length: > 0 and <= 5 } word && IsLetters(word)) return;
-        }
-
         var end = name.Length;
         for (var found = true; found;)
         {
             found = false;
             foreach (var backup in BackupEndings)
-                if (end > backup.Length && name.AsSpan(0, end).EndsWith(backup, StringComparison.Ordinal))
+                if (end > backup.Length && name[..end].EndsWith(backup, StringComparison.Ordinal))
                 {
                     (end, found, IsBackup) = (end - backup.Length, true, true);
                     break;
                 }
         }
-        Core = name[..end];
+        CoreLength = end;
+        if (IsBackup) Core = name[..end].ToString();
         var ending = EndingStart(name, end);
-        var plain = Endings.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name.AsSpan(ending, end - ending), out var known)
-            ? known : name[ending..end];
-        Ending = IsBackup ? name[ending..] : plain;
+        var plain = Endings.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(name[ending..end], out var known)
+            ? known : name[ending..end].ToString();
+        Ending = IsBackup ? name[ending..].ToString() : plain;
         DateIsVersion = Code.Contains(plain) || Documents.Contains(plain);
 
         var prefix = 0;
@@ -187,7 +204,7 @@ internal sealed class NameParts
             parts.RemoveRange(0, parts.FindLastIndex(p => p is { Kind: Kind.Date, Value.Length: 4 }) + 1);
 
         var stemEnd = Trim(name, prefix, parts.Count > 0 ? parts[0].Start : ending);
-        Stem = name[prefix..stemEnd];
+        Stem = name[prefix..stemEnd].ToString();
         StemStart = prefix;
         var characters = 0;
         foreach (var c in Stem)
@@ -195,31 +212,37 @@ internal sealed class NameParts
         LooseStem = WithoutInnerVersions(Stem);
 
         List<(string Text, int Start)>? notes = null;
+        List<string>? clear = null;
         for (var i = 0; i < parts.Count; i++)
         {
             var part = parts[i];
             switch (part.Kind)
             {
                 case Kind.Word:
-                    var written = name.AsSpan(part.NumberStart, part.NumberEnd - part.NumberStart);
+                    var written = name[part.NumberStart..part.NumberEnd];
                     var word = (StageOf(part.Value), written.IsEmpty ? 1 : Digits(written));
                     if (Stage is null || word.CompareTo(Stage.Value) > 0) Stage = word;
+                    (clear ??= []).Add($"W{part.Value}{word.Item2}");
                     break;
                 case Kind.Version:
                     Number = Numbers(part.Value);
                     NumberAt = (part.NumberStart, part.NumberEnd, part.Chinese);
+                    // "v2" and "v2.0" are one version.
+                    (clear ??= []).Add("V" + string.Join('.', Number.AsSpan().TrimEnd(0).ToArray()));
                     break;
                 case Kind.Bare:
-                    (Series, SeriesGap) = (int.Parse(part.Value), 5);
+                    Series = int.Parse(part.Value);
                     break;
                 case Kind.Copy:
                     Copies++;
+                    (clear ??= []).Add("C");
                     break;
                 case Kind.CopyNumber:
                     Copies++;
                     // The rule for "(n)", here alone: the number of a copy only behind a word that says so. A download
                     // of the same name, or pictures renamed together, are numbered too and may be different files.
                     if (prefix == 0 && (i == 0 || parts[i - 1].Kind != Kind.Copy)) Numbered = And(Numbered, part.Value);
+                    else (clear ??= []).Add("C" + part.Value);
                     break;
                 case Kind.Date:
                     Date = And(Date, part.Value);
@@ -228,13 +251,12 @@ internal sealed class NameParts
                     Period = And(Period, part.Value);
                     break;
                 case Kind.Note:
-                    (notes ??= []).Add((part.Value, name.IndexOf(part.Value, part.Start + 1, StringComparison.Ordinal)));
+                    (notes ??= []).Add((part.Value, part.Start + 1 + name[(part.Start + 1)..].IndexOf(part.Value, StringComparison.Ordinal)));
                     break;
             }
         }
         if (notes is not null)
         {
-            notes.Sort((a, b) => string.CompareOrdinal(a.Text, b.Text) is var order and not 0 ? order : a.Start - b.Start);
             // Joined by what no name can hold, so that two notes never read like one.
             Notes = string.Join('\0', notes.Select(n => n.Text));
             NoteAt = [.. notes.Select(n => (n.Start, n.Text.Length))];
@@ -248,6 +270,17 @@ internal sealed class NameParts
         if (parts.Count > 0) Differs = (parts[0].Start, Trim(name, parts[0].Start, ending) - parts[0].Start);
         else if (prefix > 0) Differs = (0, prefix);
         else Differs = IsBackup ? (end, name.Length - end) : (stemEnd, 0);
+
+        Marked = prefix > 0 || IsBackup;
+        foreach (var part in parts) Marked |= part.Kind != Kind.Note;
+        if (prefix > 0) (clear ??= []).Add("C");
+        if (IsBackup) (clear ??= []).Add("B" + name[end..].ToString());
+        if (clear is not null)
+        {
+            // Marks in another order are the same marks.
+            clear.Sort(StringComparer.Ordinal);
+            Clear = string.Join('\0', clear.Distinct());
+        }
         // The marks are read in any case, for the next version; these two only keep a name out of pairs.
         Eligible = characters >= 2 && (Code.Contains(plain) || !Programs.Contains(plain));
     }
@@ -270,48 +303,50 @@ internal sealed class NameParts
         return numbers;
     }
 
-    private static bool IsLetters(ReadOnlySpan<char> text)
+    // A word is a mark of its own when it cannot be read as the end of the name's last word.
+    private static bool SetApart(ReadOnlySpan<char> name, int from, int start, string word)
     {
-        foreach (var c in text)
-            if (!char.IsAsciiLetter(c)) return false;
-        return true;
+        if (Array.IndexOf(Free, word) >= 0 || start == from) return true;
+        var (i, sign) = (start, false);
+        while (i > from && Separators.Contains(name[i - 1])) sign |= name[--i] != ' ';
+        // A space alone is how English words follow each other.
+        return char.IsAsciiLetter(word[0]) ? sign : i < start;
     }
 
-    private static int Trim(string name, int from, int end)
+    private static int Trim(ReadOnlySpan<char> name, int from, int end)
     {
         while (end > from && Separators.Contains(name[end - 1])) end--;
         return end;
     }
 
-    private static bool Bracket(string name, int from, int end, List<Part> parts)
+    private static bool Bracket(ReadOnlySpan<char> name, int from, int end, List<Part> parts)
     {
         var open = name[end - 1] switch { ')' => '(', ']' => '[', '】' => '【', '〕' => '〔', _ => '\0' };
         if (open == '\0') return false;
-        var start = name.LastIndexOf(open, end - 1, Math.Min(end - from, 24));
+        var start = from + name[from..end].LastIndexOf(open);
         if (start < from || start + 2 > end - 1) return false;
         var inner = name[(start + 1)..(end - 1)];
         // An inner bracket would make this one something else.
-        if (inner.AsSpan().IndexOfAny("()[]") >= 0) return false;
-        if (inner.Length <= 3 && inner.AsSpan().IndexOfAnyExceptInRange('0', '9') < 0)
+        if (inner.IndexOfAny("()[]") >= 0) return false;
+        if (inner.Length <= 3 && inner.IndexOfAnyExceptInRange('0', '9') < 0)
         {
-            parts.Add(new Part(Kind.CopyNumber, start, end, inner));
+            parts.Add(new Part(Kind.CopyNumber, start, end, inner.ToString()));
             return true;
         }
-        if (Environments.GetAlternateLookup<ReadOnlySpan<char>>().Contains(inner.AsSpan().TrimEnd("0123456789 _-"))) return false;
+        if (Environments.GetAlternateLookup<ReadOnlySpan<char>>().Contains(inner.TrimEnd("0123456789 _-"))) return false;
         var inside = new List<Part>();
         var at = inner.Length;
         while (inside.Count < 3 && Trim(inner, 0, at) is var stop and > 0 && Plain(inner, 0, stop, inside, false)) at = inside[^1].Start;
         if (inside.Count > 0 && Trim(inner, 0, at) == 0)
             // Places inside the brackets are places in the name.
             foreach (var part in inside) parts.Add(part with { Start = start, End = end, NumberStart = start + 1 + part.NumberStart, NumberEnd = start + 1 + part.NumberEnd });
-        else parts.Add(new Part(Kind.Note, start, end, inner.Trim()));
+        else parts.Add(new Part(Kind.Note, start, end, inner.Trim().ToString()));
         return true;
     }
 
     /// <summary>One mark that ends at the given place. Adds it, and returns false when there is none.</summary>
-    private static bool Plain(string name, int from, int end, List<Part> parts, bool media)
+    private static bool Plain(ReadOnlySpan<char> name, int from, int end, List<Part> parts, bool media)
     {
-        var text = name.AsSpan(from, end - from);
         if (ReadDate(name, from, end, parts)) return true;
 
         var digits = end;
@@ -324,8 +359,7 @@ internal sealed class NameParts
             foreach (var word in words)
             {
                 var start = wordEnd - word.Length;
-                if (start < from || !name.AsSpan(start, word.Length).SequenceEqual(word)) continue;
-                if (char.IsAsciiLetter(word[0]) && start > from && char.IsAsciiLetter(name[start - 1])) continue;
+                if (start < from || !name.Slice(start, word.Length).SequenceEqual(word) || !SetApart(name, from, start, word)) continue;
                 parts.Add(new Part(kind, start, end, word, start + word.Length, end));
                 return true;
             }
@@ -336,32 +370,34 @@ internal sealed class NameParts
         var numbers = digits;
         while (numbers > from && (name[numbers - 1] is >= '0' and <= '9' || name[numbers - 1] == '.')) numbers--;
         while (name[numbers] == '.') numbers++;
-        var before = numbers;
-        while (before > from && numbers - before < 2 && name[before - 1] is ' ' or '.') before--;
-        if (IsVersionNumber(name.AsSpan(numbers, end - numbers)))
+        if (IsVersionNumber(name[numbers..end]))
         {
             foreach (var mark in (ReadOnlySpan<string>)["VERSION", "版本", "VER", "V"])
             {
-                var start = before - mark.Length;
-                if (start < from || !name.AsSpan(start, mark.Length).SequenceEqual(mark)) continue;
+                var start = numbers - mark.Length;
+                if (start < from || !name.Slice(start, mark.Length).SequenceEqual(mark)) continue;
                 if (mark[0] == 'V' && start > from && char.IsAsciiLetter(name[start - 1])) continue;
-                parts.Add(new Part(Kind.Version, start, end, name[numbers..end], name.LastIndexOf('.', end - 1, end - numbers) is var dot and >= 0 ? dot + 1 : numbers, end));
+                var dot = name[numbers..end].LastIndexOf('.');
+                parts.Add(new Part(Kind.Version, start, end, name[numbers..end].ToString(), dot >= 0 ? numbers + dot + 1 : numbers, end));
                 return true;
             }
         }
 
         // "_8": a small number behind an underscore.
-        if (count <= 2 && !media && digits - 1 > from && name[digits - 1] == '_' && !CountsThings(name.AsSpan(from, digits - 1 - from)))
+        if (count <= 2 && !media && digits - 1 > from && name[digits - 1] == '_' && !CountsThings(name[from..(digits - 1)]))
         {
-            parts.Add(new Part(Kind.Bare, digits - 1, end, name[digits..end], digits, end));
+            parts.Add(new Part(Kind.Bare, digits - 1, end, name[digits..end].ToString(), digits, end));
             return true;
         }
         // "copy 2"
-        if (count <= 3 && digits > from && name[digits - 1] == ' ' && CopyWords.Any(w => name.AsSpan(from, digits - 1 - from).EndsWith(w)))
-        {
-            parts.Add(new Part(Kind.CopyNumber, digits, end, name[digits..end]));
-            return true;
-        }
+        if (count <= 3 && digits > from && name[digits - 1] == ' ')
+            foreach (var word in CopyWords)
+            {
+                var start = digits - 1 - word.Length;
+                if (start < from || !name.Slice(start, word.Length).SequenceEqual(word) || !SetApart(name, from, start, word)) continue;
+                parts.Add(new Part(Kind.CopyNumber, digits, end, name[digits..end].ToString()));
+                return true;
+            }
         return false;
     }
 
@@ -385,12 +421,12 @@ internal sealed class NameParts
     }
 
     /// <summary>"第2版" and "第二版".</summary>
-    private static bool Edition(string name, int from, int end, List<Part> parts)
+    private static bool Edition(ReadOnlySpan<char> name, int from, int end, List<Part> parts)
     {
         var start = end - 1;
         while (start > from && end - start <= 4 && (name[start - 1] is >= '0' and <= '9' || name[start - 1] == '十' || ChineseDigits.Contains(name[start - 1]))) start--;
         if (start == end - 1 || start <= from || name[start - 1] != '第') return false;
-        var written = name.AsSpan(start, end - 1 - start);
+        var written = name[start..(end - 1)];
         var chinese = written.IndexOfAnyExceptInRange('0', '9') >= 0;
         var value = 0;
         if (!chinese) value = int.Parse(written);
@@ -408,15 +444,15 @@ internal sealed class NameParts
     }
 
     /// <summary>A full date, with a time or without; a year and month; a year; or a month and day.</summary>
-    private static bool ReadDate(string name, int from, int end, List<Part> parts)
+    private static bool ReadDate(ReadOnlySpan<char> name, int from, int end, List<Part> parts)
     {
         // A time counts only behind a date.
         foreach (var length in (ReadOnlySpan<int>)[6, 4])
         {
             var start = end - length;
-            if (start - 1 <= from || name[start - 1] is not ('_' or ' ' or '-') || !IsTime(name.AsSpan(start, length))) continue;
+            if (start - 1 <= from || name[start - 1] != '_' || !IsTime(name.Slice(start, length))) continue;
             if (FullDate(name, from, start - 1) is not { } date) continue;
-            parts.Add(new Part(Kind.Date, date.Start, end, date.Value + "+" + name[start..end]));
+            parts.Add(new Part(Kind.Date, date.Start, end, date.Value + "+" + name[start..end].ToString()));
             return true;
         }
         if (FullDate(name, from, end) is { } full)
@@ -428,7 +464,7 @@ internal sealed class NameParts
         {
             var start = end - length;
             if (start < from || start > from && name[start - 1] is >= '0' and <= '9') continue;
-            var text = name.AsSpan(start, length);
+            var text = name.Slice(start, length);
             var year = Digits(text[..Math.Min(4, length)]);
             var month = length == 4 ? 0 : Digits(text[^2..]);
             if (length == 7 && text[4] is not ('-' or '.' or '_')) continue;
@@ -447,21 +483,14 @@ internal sealed class NameParts
         return false;
     }
 
-    /// <summary>"20261224", "2026-12-24", and the years of the Republic "1151224" and "115.12.24".</summary>
-    private static (int Start, string Value)? FullDate(string name, int from, int end)
+    // A date of DateText that ends at the given place.
+    private static (int Start, string Value)? FullDate(ReadOnlySpan<char> name, int from, int end)
     {
-        foreach (var (length, years, separated) in (ReadOnlySpan<(int, int, bool)>)[(10, 4, true), (9, 3, true), (8, 4, false), (7, 3, false)])
+        for (var start = Math.Max(from, end - DateText.Longest); start < end; start++)
         {
-            var start = end - length;
-            if (start < from || start > from && name[start - 1] is >= '0' and <= '9') continue;
-            var text = name.AsSpan(start, length);
-            var gap = separated ? 1 : 0;
-            if (separated && (text[years] is not ('-' or '.' or '_') || text[years + 3] != text[years])) continue;
-            var year = Digits(text[..years]);
-            var month = Digits(text.Slice(years + gap, 2));
-            var day = Digits(text[^2..]);
-            if (years == 3) year = year is >= 100 and <= 199 ? year + 1911 : -1;
-            if (year is >= 1990 and <= 2099 && IsDay(year, month, day)) return (start, $"{year}{month:00}{day:00}");
+            if (start > from && char.IsAsciiDigit(name[start - 1])) continue;
+            if (DateText.At(name[..end], start) is var (date, length) && length == end - start)
+                return (start, date.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture));
         }
         return null;
     }
@@ -501,6 +530,6 @@ internal sealed class NameParts
             }
             kept.Append(stem[i]);
         }
-        return kept.ToString();
+        return kept.Length == stem.Length ? stem : kept.ToString();
     }
 }
