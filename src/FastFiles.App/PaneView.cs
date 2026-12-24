@@ -16,6 +16,7 @@ internal sealed class PaneView : Border
 
     private readonly TextBlock _path = new() { FontSize = 14, TextTrimming = TextTrimming.PrefixCharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _state = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _note = new() { FontSize = 13, Padding = new Thickness(14, 8), TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly Border _foot = new() { Height = 40, Padding = new Thickness(14, 0, 8, 0), BorderThickness = new Thickness(0, 1, 0, 0) };
     private readonly Stack<string> _back = new();
     private CancellationTokenSource _stop = new();
@@ -43,8 +44,9 @@ internal sealed class PaneView : Border
         var body = new DockPanel();
         DockPanel.SetDock(head, Dock.Top);
         DockPanel.SetDock(_foot, Dock.Bottom);
+        DockPanel.SetDock(_note, Dock.Bottom);
         DockPanel.SetDock(bar, Dock.Right);
-        body.Children.AddRange([head, _foot, bar, List]);
+        body.Children.AddRange([head, _foot, _note, bar, List]);
         Child = body;
 
         Filter.TextChanged += (_, _) => { if ((Filter.Text ?? "") != _applied) ApplyFilter(); };
@@ -76,6 +78,7 @@ internal sealed class PaneView : Border
         Background = look.Pane;
         _path.Foreground = look.Ink;
         _state.Foreground = look.Muted;
+        _note.Foreground = look.Warning;
         _foot.BorderBrush = look.Line;
         List.UseLook(look);
         Filter.Resources["TextControlBorderBrushFocused"] = look.Accent;
@@ -217,9 +220,9 @@ internal sealed class PaneView : Border
     private void ShowState()
     {
         var (files, size) = List.MarkedTotal();
-        _state.Foreground = Note is null && _listing.Problem is null ? _look.Muted : _look.Warning;
-        _state.Text = Note ?? _listing.Problem
-            ?? (files > 0 ? $"已選 {files:N0} 個，{FileList.ShowSize(size)}"
+        _note.Text = Note ?? _listing.Problem;
+        _note.IsVisible = _note.Text is not null;
+        _state.Text = (files > 0 ? $"已選 {files:N0} 個，{FileList.ShowSize(size)}"
                 : (List.Count == _listing.Count ? $"共 {_listing.Count:N0} 項" : $"符合 {List.Count:N0} 項，共 {_listing.Count:N0} 項")
                 + (!_reading ? "" : _listing.Count == 0 ? "　讀取中" : "　更新中，內容可能是舊的"));
     }

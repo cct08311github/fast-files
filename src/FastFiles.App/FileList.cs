@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
@@ -208,8 +209,12 @@ internal sealed class FileList : Control
         InvalidateVisual();
     }
 
+    /// <summary>How long the last picture took to put together, without the time until the screen shows it.</summary>
+    public TimeSpan LastDrawing { get; private set; }
+
     public override void Render(DrawingContext context)
     {
+        var start = Stopwatch.GetTimestamp();
         var width = Bounds.Width;
         context.FillRectangle(_look.Pane, new Rect(Bounds.Size));
         var nameWidth = Math.Max(40, width - Margins * 2 - IconWidth - SizeWidth - TimeWidth);
@@ -242,10 +247,12 @@ internal sealed class FileList : Control
         Draw(context, Title("大小", SortColumn.Size), SizeWidth, 1, sizeRight, lift, true);
         Draw(context, Title("修改時間", SortColumn.Modified), TimeWidth, 1, timeRight, lift, true);
         if (_texts.Count > 4000) ForgetTexts();
+        LastDrawing = Stopwatch.GetElapsedTime(start);
     }
 
     /// <summary>
-    /// A name that is too long is cut before its ending, never in it: "report.pdf          .exe" must show the ".exe".
+    /// A name that is too long is cut before its last letters, never in its ending: "report.pdf          .exe" must show
+    /// the ".exe", and numbers at the end tell files apart.
     /// </summary>
     private void DrawName(DrawingContext context, string name, double width, double x, double top)
     {
@@ -256,8 +263,11 @@ internal sealed class FileList : Control
             Place(context, whole, x, top);
             return;
         }
-        var end = Text(ending, width, 0);
-        var start = Text(name[..^ending.Length], Math.Max(20, width - end.Width), 0);
+        const int kept = 4;
+        var cut = Math.Max(0, name.Length - ending.Length - kept);
+        if (cut > 0 && char.IsLowSurrogate(name[cut])) cut--;
+        var end = Text(name[cut..], width, 0);
+        var start = Text(name[..cut], Math.Max(20, width - end.Width), 0);
         Place(context, start, x, top);
         Place(context, end, x + start.Width, top);
     }

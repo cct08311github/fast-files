@@ -89,7 +89,7 @@ internal static class Bench
                 if (pane.List.MaxOffset <= 0) break;
                 // Slow is three lines for each picture, like a mouse wheel that turns without a pause.
                 var step = fast ? Math.Max(FileList.RowHeight * 20, pane.List.MaxOffset / 300) : FileList.RowHeight * 3;
-                var frames = new List<double>();
+                var (frames, drawings) = (new List<double>(), new List<double>());
                 pane.List.Offset = 0;
                 await Rendered(pane);
                 var last = Stopwatch.GetTimestamp();
@@ -100,9 +100,10 @@ internal static class Bench
                     await Rendered(pane);
                     var now = Stopwatch.GetTimestamp();
                     frames.Add(Stopwatch.GetElapsedTime(last, now).TotalMilliseconds);
+                    drawings.Add(pane.List.LastDrawing.TotalMilliseconds);
                     last = now;
                 }
-                Line($"  {(fast ? "拖動捲軸" : "滾輪捲動")}，每格畫面：{Show(frames)}");
+                Line($"  {(fast ? "拖動捲軸" : "滾輪捲動")}，每格畫面：{Show(frames)}（其中程式計算：{Show(drawings)}）");
             }
         }
         Line($"");
