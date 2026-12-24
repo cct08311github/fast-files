@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
 namespace FastFiles.Core.Operations;
@@ -85,6 +86,15 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         if (WindowsFiles.FinalPath(Of(item), out var path) != 0) return null;
         var status = WindowsFiles.LookAt(path, Native.ReadControl, out var again);
         using (again) return NtStatus.Ok(status) ? WindowsFiles.ReadAccess(again) : null;
+    }
+
+    public string? CurrentUser()
+    {
+        using var me = WindowsIdentity.GetCurrent();
+        if (me.User is not { } user) return null;
+        var sid = new byte[user.BinaryLength];
+        user.GetBinaryForm(sid, 0);
+        return Convert.ToHexString(sid);
     }
 
     public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor)

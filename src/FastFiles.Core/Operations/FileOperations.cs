@@ -60,6 +60,9 @@ public sealed partial class FileOperations
         public Reason Broken;
         /// <summary>Whether the server of the source folder enforces sharing, once it has shown it.</summary>
         public bool? SharingEnforced;
+        /// <summary>The items whose move was asked about, looked up once for each item.</summary>
+        public HashSet<int> KeptPermissions { get; } =
+            [.. plan.Warnings.Where(w => w.Kind == WarningKind.KeepsOldPermissions).Select(w => w.Number)];
         /// <summary>The item that is running.</summary>
         public Step Now = new();
 

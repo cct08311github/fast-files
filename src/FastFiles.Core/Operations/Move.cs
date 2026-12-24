@@ -57,8 +57,8 @@ public sealed partial class FileOperations
         if (SurelyApart(source, target)) throw Refuse(Reason.OtherVolume);
     }
 
-    private bool KeepsOldPermissions(IHeld item, ItemStamp stamp, Folder target) =>
-        AccessList.MayKeepMore(_files.ReadAccess(item), _files.ReadAccess(target.Held), stamp.IsFolder);
+    private bool KeepsOldPermissions(IHeld item, ItemStamp stamp, AccessList? target, string? me) =>
+        AccessList.MayKeepMore(_files.ReadAccess(item), target, stamp.IsFolder, me);
 
     private void PlanMove(OperationRequest request, List<PlannedItem> items, List<Warning> warnings, ref FolderRef? sourceRef,
         ref FolderRef? targetRef, CancellationToken stop)
@@ -68,6 +68,8 @@ public sealed partial class FileOperations
         using var target = Hold(request.TargetFolder);
         (sourceRef, targetRef) = (source.Ref, target.Ref);
         Movable(source, target);
+        // Once for all items, which may be very many.
+        var (there, me) = (_files.ReadAccess(target.Held), _files.CurrentUser());
         for (var number = 0; number < chosen.Count; number++)
         {
             stop.ThrowIfCancellationRequested();
@@ -79,7 +81,7 @@ public sealed partial class FileOperations
                 {
                     if (IntoItself(item, stamp, target)) throw Refuse(Reason.IntoItself);
                     var conflict = InTheWay(target, listed.Name, stamp);
-                    if (KeepsOldPermissions(item, stamp, target)) warnings.Add(new(WarningKind.KeepsOldPermissions, number));
+                    if (KeepsOldPermissions(item, stamp, there, me)) warnings.Add(new(WarningKind.KeepsOldPermissions, number));
                     items.Add(new PlannedItem(number, listed.Name, stamp, conflict, Reason.None));
                 }
             }
@@ -101,8 +103,9 @@ public sealed partial class FileOperations
             if (IntoItself(item, stamp, target)) throw Refuse(Reason.IntoItself);
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
             // Looked at again, so that a warning that became due since the question is not passed over.
-            var warned = run.Plan.Warnings.Any(w => w.Kind == WarningKind.KeepsOldPermissions && w.Number == planned.Number);
-            if ((warned || KeepsOldPermissions(item, stamp, target)) && !run.Answers.Confirms(Confirmed.KeepsOldPermissions))
+            if ((run.KeptPermissions.Contains(planned.Number)
+                    || KeepsOldPermissions(item, stamp, _files.ReadAccess(target.Held), _files.CurrentUser()))
+                && !run.Answers.Confirms(Confirmed.KeepsOldPermissions))
                 throw Refuse(Reason.NotConfirmed);
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp);
             Log(run.Now, record, JournalStep.Intended);

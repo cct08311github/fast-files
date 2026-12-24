@@ -356,6 +356,9 @@ internal sealed partial class FakeFiles : IFileSystem
 
     public AccessList? ReadAccess(IHeld item) => Of(item).Access;
 
+    public string? User = Owner;
+    public string? CurrentUser() => User;
+
     public FsError Delete(IHeld item)
     {
         var node = Of(item);

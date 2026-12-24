@@ -151,7 +151,7 @@ public sealed class MoveOperationTests
     {
         var item = new AccessList("O", [new Ace(false, 0, has, who)]);
         var folder = new AccessList("X", [new Ace(false, AccessList.ObjectInherit, would, "S")]);
-        Assert.Equal(more, AccessList.MayKeepMore(item, folder, false));
+        Assert.Equal(more, AccessList.MayKeepMore(item, folder, false, "O"));
     }
 
     [Fact]
@@ -159,12 +159,61 @@ public sealed class MoveOperationTests
     {
         var item = new AccessList("O", [new Ace(false, 0, 0x120089, "O")]);
         var creator = new AccessList("X", [new Ace(false, AccessList.ObjectInherit, 0x1F01FF, AccessList.CreatorOwner)]);
-        Assert.False(AccessList.MayKeepMore(item, creator, false));
-        Assert.True(AccessList.MayKeepMore(item, creator, true)); // Passed to files only.
+        Assert.False(AccessList.MayKeepMore(item, creator, false, "O"));
+        Assert.True(AccessList.MayKeepMore(item, creator, true, "O")); // Passed to files only.
         var refusing = new AccessList("X", [.. creator.Aces, new Ace(true, AccessList.ObjectInherit, 0x2, "O")]);
-        Assert.True(AccessList.MayKeepMore(item, refusing, false)); // The refusal would be new.
-        Assert.True(AccessList.MayKeepMore(null, creator, false));
-        Assert.True(AccessList.MayKeepMore(item, null, false));
+        Assert.True(AccessList.MayKeepMore(item, refusing, false, "O")); // The refusal would be new.
+        Assert.True(AccessList.MayKeepMore(null, creator, false, "O"));
+        Assert.True(AccessList.MayKeepMore(item, null, false, "O"));
+        Assert.True(AccessList.MayKeepMore(item, creator, false, null));
+    }
+
+    [Fact]
+    public void WhatAFolderPassesOnIsComparedToo()
+    {
+        const byte both = AccessList.ObjectInherit | AccessList.ContainerInherit;
+        var same = new Ace(false, both, 0x120089, "S");
+        var target = new AccessList("O", [same]);
+        // It only passes this on; on the folder itself the line does nothing.
+        var item = new AccessList("O", [same, new Ace(false, both | AccessList.InheritOnly, 0x1F01FF, "T")]);
+        Assert.True(AccessList.MayKeepMore(item, target, true, "O"));
+        Assert.False(AccessList.MayKeepMore(new AccessList("O", [same]), target, true, "O"));
+        // A line that the new place gives the folder but does not have it pass on.
+        var once = new AccessList("O", [new Ace(false, both | AccessList.NoPropagate, 0x120089, "S")]);
+        Assert.True(AccessList.MayKeepMore(new AccessList("O", [same]), once, true, "O"));
+    }
+
+    [Fact]
+    public void AnotherOwnerIsSaidAndCreatorOwnerIsWhoeverMoves()
+    {
+        var item = new AccessList("A", [new Ace(false, 0, 0x1F01FF, "A")]);
+        var creator = new AccessList("X", [new Ace(false, AccessList.ObjectInherit, 0x1F01FF, AccessList.CreatorOwner)]);
+        // A new file there would be of the one who makes it, not of the owner of this one.
+        Assert.True(AccessList.MayKeepMore(item, creator, false, "me"));
+        Assert.True(AccessList.MayKeepMore(new AccessList("A", []), creator, false, "me"));
+        Assert.False(AccessList.MayKeepMore(item, creator, false, "A"));
+    }
+
+    [Fact]
+    public void AnAllowOfItsOwnBesideAnInheritedRefusalIsSaid()
+    {
+        const byte files = AccessList.ObjectInherit;
+        var target = new AccessList("O", [new Ace(true, files, 0x2, "S"), new Ace(false, files, 0x3, "S")]);
+        var inherited = new AccessList("O",
+            [new Ace(true, AccessList.Inherited, 0x2, "S"), new Ace(false, AccessList.Inherited, 0x3, "S")]);
+        Assert.False(AccessList.MayKeepMore(inherited, target, false, "O"));
+        var own = new AccessList("O", [new Ace(false, 0, 0x3, "S"), new Ace(true, AccessList.Inherited, 0x2, "S")]);
+        Assert.True(AccessList.MayKeepMore(own, target, false, "O"));
+    }
+
+    [Fact]
+    public void TheTargetsListIsReadOnceForThePlan()
+    {
+        var disk = Disk();
+        disk.AddFile(From, "b.txt", "two");
+        var faulty = new Faulty(disk, new MemoryJournal());
+        new FileOperations(faulty, faulty).Prepare(Moving(disk, To, "a.txt", "b.txt"), default);
+        Assert.Equal(3, faulty.Names.Count(n => n == "ReadAccess"));
     }
 
     [Fact]

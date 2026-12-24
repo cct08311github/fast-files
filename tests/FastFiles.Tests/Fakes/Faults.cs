@@ -129,6 +129,17 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         return error.Ok ? got : null;
     }
 
+    public string? CurrentUser()
+    {
+        string? got = null;
+        var error = Do(nameof(CurrentUser), () =>
+        {
+            got = files.CurrentUser();
+            return default;
+        });
+        return error.Ok ? got : null;
+    }
+
     public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor) =>
         Do(nameof(CreateAnchor), () => (files.CreateAnchor(folder, name, out var h), h), out anchor);
 
