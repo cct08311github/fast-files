@@ -37,6 +37,21 @@ public sealed class RenameRule
 
     internal bool EndingChanged { get; }
 
+    /// <summary>There are readings of the example beyond those that are offered.</summary>
+    internal bool Cut { get; set; }
+
+    /// <summary>Digits were typed that look like a part of a date but are no writing of it.</summary>
+    internal bool DateDoubt { get; init; }
+
+    /// <summary>Pieces whose digits are typed more than once, so that one of the places may be meant as typed.</summary>
+    internal IReadOnlyList<int> TypedTwice { get; set; } = [];
+
+    /// <summary>For each piece of the example the first piece that is like it.</summary>
+    internal IReadOnlyList<int> FirstAlike { get; set; } = [];
+
+    /// <summary>A number of the example taken as typed: offered for choosing, not held against the likely reading.</summary>
+    internal bool AsTyped { get; init; }
+
     /// <summary>The rule in words, for choosing between several.</summary>
     public string Description { get; }
 }
@@ -59,6 +74,9 @@ public static class RenameByExample
         "{0}{1:00}{2:00}", "{0}-{1:00}-{2:00}", "{0}.{1:00}.{2:00}", "{0}_{1:00}_{2:00}", "{3}{1:00}{2:00}", "{3}.{1:00}.{2:00}",
         "{3}-{1:00}-{2:00}", "{3}_{1:00}_{2:00}", "{0}年{1}月{2}日", "{0}年{1:00}月{2:00}日", "{3}年{1}月{2}日", "{3}年{1:00}月{2:00}日",
         "{1:00}{2:00}", "{1}月{2}日", "{1:00}月{2:00}日",
+        // A year, and a year with its month.
+        "{0}", "{3}", "{0}{1:00}", "{0}-{1:00}", "{0}.{1:00}", "{0}_{1:00}", "{3}{1:00}", "{3}.{1:00}", "{3}-{1:00}", "{3}_{1:00}",
+        "{0}年{1}月", "{0}年{1:00}月", "{3}年{1}月", "{3}年{1:00}月",
     ];
 
     /// <summary>
@@ -75,16 +93,32 @@ public static class RenameByExample
         var rules = new List<RenameRule>();
         var steps = new List<RenameRule.Step>();
         var used = new int[source.Count];
+        var (cut, doubts) = (false, 0);
         Explain(0);
+        var twice = Enumerable.Range(0, source.Count)
+            .Where(i => source[i].Kind is Kind.Number or Kind.Date && Occurs(body, source[i].Text) > 1).ToArray();
+        if (rules.Count > 0)
+        {
+            var likely = rules[0];
+            for (var i = 0; i < likely.Steps.Count && rules.Count < MostRules; i++)
+                if (AsTypedAt(likely, i, body) is { } typed) rules.Add(typed);
+        }
+        var alike = source.Select((p, i) => source.FindIndex(q => Alike(p, q))).ToArray();
+        foreach (var rule in rules) (rule.Cut, rule.TypedTwice, rule.FirstAlike) = (cut, twice, alike);
         return rules;
 
         // Goes through the typed name and tries what can stand at each place, the likeliest first.
         void Explain(int at)
         {
-            if (rules.Count == MostRules) return;
+            // Every way through the typed name ends in a rule, so one more way means one more reading.
+            if (rules.Count == MostRules)
+            {
+                cut = true;
+                return;
+            }
             if (at == body.Length)
             {
-                rules.Add(new RenameRule(source, [.. steps], ending, changed, Describe(source, steps)));
+                rules.Add(new RenameRule(source, [.. steps], ending, changed, Describe(source, steps)) { DateDoubt = doubts > 0 });
                 return;
             }
 
@@ -94,7 +128,10 @@ public static class RenameByExample
                 // Digits and Latin words are added whole, Chinese character by character, so that "新報告" still finds 報告.
                 var end = at + 1;
                 while (end < body.Length && SameRun(body[at], body[end])) end++;
+                var doubt = char.IsAsciiDigit(body[at]) && source.Exists(p => p.Kind == Kind.Date && PartOfDate(p, body[at..end])) ? 1 : 0;
+                doubts += doubt;
                 Literal(at, end);
+                doubts -= doubt;
                 return;
             }
             var longest = options.Max(o => o.Length);
@@ -119,6 +156,37 @@ public static class RenameByExample
             if (before is not null) steps[^1] = steps[^1] with { Text = before };
             else steps.RemoveAt(steps.Count - 1);
         }
+    }
+
+    private static bool Alike(Piece a, Piece b) => a.Kind == b.Kind
+        && (a.Kind == Kind.Number ? a.Text.AsSpan().TrimStart('0').SequenceEqual(b.Text.AsSpan().TrimStart('0')) : a.Text == b.Text);
+
+    // "12月報表" may mean month 12 for every file, though the 12 also stands in the name.
+    private static RenameRule? AsTypedAt(RenameRule rule, int at, string body)
+    {
+        var step = rule.Steps[at];
+        if (step.Does is not (RenameRule.Does.Keep or RenameRule.Does.Pad) || rule.Example[step.Piece] is not { Kind: Kind.Number } piece) return null;
+        var text = step.Does == RenameRule.Does.Keep ? piece.Text : piece.Text.TrimStart('0').PadLeft(int.Parse(step.Text, CultureInfo.InvariantCulture), '0');
+        if (Occurs(body, text) > 1) return null;
+
+        var steps = new List<RenameRule.Step>(rule.Steps);
+        steps[at] = new RenameRule.Step(RenameRule.Does.Literal, -1, text);
+        for (var i = Math.Min(at + 1, steps.Count - 1); i > 0; i--)
+            if (steps[i].Does == RenameRule.Does.Literal && steps[i - 1].Does == RenameRule.Does.Literal)
+            {
+                steps[i - 1] = steps[i - 1] with { Text = steps[i - 1].Text + steps[i].Text };
+                steps.RemoveAt(i);
+            }
+        var source = (List<Piece>)rule.Example;
+        return new RenameRule(source, steps, rule.Ending, rule.EndingChanged, Describe(source, steps)) { AsTyped = true, DateDoubt = rule.DateDoubt };
+    }
+
+    private static bool PartOfDate(Piece piece, string digits)
+    {
+        var date = piece.Date;
+        foreach (var value in (ReadOnlySpan<int>)[date.Year, date.Year % 100, date.Month, date.Day, date.Year - 1911])
+            if (digits == value.ToString(CultureInfo.InvariantCulture) || digits == value.ToString("00", CultureInfo.InvariantCulture)) return true;
+        return digits.Length > 1 && string.Concat(piece.Text.Where(char.IsAsciiDigit)).Contains(digits, StringComparison.Ordinal);
     }
 
     private static List<(RenameRule.Step Step, int Length)> Options(List<Piece> source, int[] used, string body, int at)
@@ -204,7 +272,7 @@ public static class RenameByExample
         var pieces = new List<Piece>();
         for (var at = 0; at < name.Length;)
         {
-            if (char.IsAsciiDigit(name[at]) && DateAt(name, at) is var (date, length))
+            if (char.IsAsciiDigit(name[at]) && DateAt(name, at) is var (date, length) && !(at + length < name.Length && IsMark(name[at + length])))
             {
                 pieces.Add(new Piece(Kind.Date, name.Substring(at, length), date));
                 at += length;
@@ -212,17 +280,21 @@ public static class RenameByExample
             }
             var kind = KindOf(name[at]);
             var end = at + 1;
-            while (end < name.Length && KindOf(name[end]) == kind && (kind != Kind.Text || IsLatin(name[at]) == IsLatin(name[end]))) end++;
+            while (end < name.Length && (IsMark(name[end])
+                || KindOf(name[end]) == kind && (kind != Kind.Text || IsLatin(name[at]) == IsLatin(name[end])))) end++;
             pieces.Add(new Piece(kind, name[at..end]));
             at = end;
         }
         return pieces;
     }
 
-    // Halves of a character pair are mostly Chinese characters; marks belong to the letter before them.
+    // Halves of a character pair are mostly Chinese characters. A combining mark stays with what it stands behind.
     private static Kind KindOf(char c) => char.IsAsciiDigit(c) ? Kind.Number
-        : char.IsLetter(c) || char.IsSurrogate(c) || char.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark ? Kind.Text
+        : char.IsLetter(c) || char.IsSurrogate(c) || IsMark(c) ? Kind.Text
         : Kind.Separator;
+
+    private static bool IsMark(char c) => char.GetUnicodeCategory(c)
+        is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark;
 
     private static (DateOnly, int)? DateAt(string name, int at)
     {
@@ -279,7 +351,7 @@ public static class RenameByExample
             stop.ThrowIfCancellationRequested();
             var name = files[i];
             var (newName, reason) = Apply(rule, name);
-            if (newName is not null && reason.Length == 0 && others.Any(o => Apply(o, name).Name != newName)) reason = "範例有不只一種解讀";
+            if (newName is not null && reason.Length == 0 && others.Any(o => !o.AsTyped && Apply(o, name).Name != newName)) reason = "範例有不只一種解讀";
             var certainty = reason.Length > 0 ? RenameCertainty.Unsure : newName == name ? RenameCertainty.Unchanged : RenameCertainty.Certain;
             proposals[i] = new RenameProposal(name, newName, certainty, reason);
         }
@@ -287,13 +359,18 @@ public static class RenameByExample
         // Upper and lower case only, as Windows does: folding must never decide whether two names are one.
         var wanted = proposals.Where(p => p.NewName is not null).GroupBy(p => p.NewName!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
-        var taken = new HashSet<string>(existing, StringComparer.OrdinalIgnoreCase);
+        // A folder can hold names that differ only in case, so only the file's own name, as it is, does not count.
+        var taken = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var name in existing)
+            if (present.Add(name)) taken[name] = taken.GetValueOrDefault(name) + 1;
         for (var i = 0; i < proposals.Length; i++)
         {
             var p = proposals[i];
             if (p.NewName is null || p.NewName == p.Name) continue;
             var clash = wanted[p.NewName] > 1 ? "和另一個檔案的新名稱相同"
-                : taken.Contains(p.NewName) && !p.NewName.Equals(p.Name, StringComparison.OrdinalIgnoreCase) ? "資料夾裡已經有這個名稱"
+                : taken.GetValueOrDefault(p.NewName) > (p.NewName.Equals(p.Name, StringComparison.OrdinalIgnoreCase) && present.Contains(p.Name) ? 1 : 0)
+                    ? "資料夾裡已經有這個名稱"
                 : null;
             if (clash is not null) proposals[i] = p with { Certainty = RenameCertainty.Unsure, Reason = clash };
         }
@@ -330,11 +407,30 @@ public static class RenameByExample
 
         var newName = result.ToString();
         if (!SafeNames.IsNewName(newName)) return (null, "新名稱無法使用");
-        if (rule.EndingChanged) return (newName, "副檔名會改變");
-        // What the example dropped was one word; a file that has another word there would lose something else.
+        if (SafeNames.IsProgram(newName) && !SafeNames.IsProgram(name)) return (null, "新名稱會變成可以執行的檔案");
+
+        var reasons = new List<string>();
+        // By what Windows takes as the ending, whatever this class takes as one.
+        if (rule.EndingChanged || !string.Equals(Path.GetExtension(name), Path.GetExtension(newName), StringComparison.Ordinal))
+            reasons.Add("副檔名會改變");
+        if (rule.Cut && ReadingsDiffer(rule, pieces)) reasons.Add("範例還有更多解讀，沒有全部列出");
+        if (rule.DateDoubt) reasons.Add("輸入的數字像是日期的一部分，但看不出寫法");
+        // What the example dropped was one thing; a file that has another there would lose something else.
         for (var i = 0; i < pieces.Count; i++)
-            if (!kept[i] && pieces[i].Kind == Kind.Text && pieces[i].Text != rule.Example[i].Text)
-                return (newName, $"會去掉和範例不同的文字「{pieces[i].Text}」");
-        return (newName, "");
+            if (!kept[i] && pieces[i].Kind != Kind.Separator && pieces[i].Text != rule.Example[i].Text)
+            {
+                reasons.Add($"會去掉和範例不同的內容「{pieces[i].Text}」");
+                break;
+            }
+        return (newName, string.Join('；', reasons));
+    }
+
+    // Where pieces that are alike in the example differ in a file, the readings that are not listed may differ too.
+    private static bool ReadingsDiffer(RenameRule rule, List<Piece> pieces)
+    {
+        if (rule.TypedTwice.Any(i => !Alike(rule.Example[i], pieces[i]))) return true;
+        for (var i = 0; i < pieces.Count; i++)
+            if (pieces[i].Kind != Kind.Separator && !Alike(pieces[rule.FirstAlike[i]], pieces[i])) return true;
+        return false;
     }
 }

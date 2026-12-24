@@ -52,6 +52,98 @@ public sealed class RenameByExampleTests
         Assert.Equal(("紀錄_1202.docx", RenameCertainty.Unsure), (proposals[1].NewName, proposals[1].Certainty));
     }
 
+    [Theory]
+    [InlineData("照片_2024.jpg", "照片.jpg", "合照_2019.jpg", "合照.jpg")]
+    [InlineData("甲_20260105.txt", "甲.txt", "乙_20250301.txt", "乙.txt")]
+    public void DroppingAnotherNumberOrDateIsUnsure(string from, string to, string other, string expected)
+    {
+        var proposal = Propose(from, to, [other])[0];
+        Assert.Equal((expected, RenameCertainty.Unsure), (proposal.NewName, proposal.Certainty));
+    }
+
+    [Theory]
+    [InlineData("2026_報告.txt", "2025_計畫.txt")]
+    [InlineData("115_報告.txt", "114_計畫.txt")]
+    [InlineData("202601_報告.txt", "202503_計畫.txt")]
+    [InlineData("2026-01 報告.txt", "2025-03 計畫.txt")]
+    [InlineData("115.01_報告.txt", "114.03_計畫.txt")]
+    [InlineData("2026年1月報告.txt", "2025年3月計畫.txt")]
+    [InlineData("115年01月報告.txt", "114年03月計畫.txt")]
+    public void AYearOrMonthOfADateIsTakenFromEachFile(string to, string expected)
+    {
+        var proposals = Propose("報告_20260105.txt", to, ["計畫_20250301.txt"]);
+        Assert.Equal(expected, proposals[0].NewName);
+    }
+
+    [Theory]
+    [InlineData("26_報告.txt")]
+    [InlineData("1月報告.txt")]
+    public void DigitsOfADateInNoKnownWritingMakeEveryFileUnsure(string to)
+    {
+        var proposals = Propose("報告_20260105.txt", to, ["報告_20260105.txt", "報告_20250301.txt"]);
+        Assert.All(proposals, p => Assert.Equal(RenameCertainty.Unsure, p.Certainty));
+    }
+
+    [Theory]
+    [InlineData("1_2_3_4.txt")]
+    [InlineData("1_1_2_2_3_3_4_4_完.txt")]
+    public void ReadingsThatWereCutOffAreSaidAlsoForAChosenRule(string to)
+    {
+        var rules = RenameByExample.Rules("1_1_2_2_3_3_4_4.txt", to);
+        Assert.Equal(8, rules.Count);
+        foreach (var rule in rules)
+        {
+            var proposal = RenameByExample.Propose(rule, [], ["5_6_2_2_3_3_4_4.txt"], [])[0];
+            Assert.Equal(RenameCertainty.Unsure, proposal.Certainty);
+            Assert.Contains("更多解讀", proposal.Reason, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("甲.settingcontent-ms", "甲", "乙.settingcontent-ms", "乙")]
+    [InlineData("甲.001", "甲", "乙.001", "乙")]
+    [InlineData("甲.001", "甲.002", "甲.001", "甲.002")]
+    public void AnEndingThatWindowsSeesMayNotChangeUnnoticed(string from, string to, string file, string expected)
+    {
+        var proposal = Propose(from, to, [file])[0];
+        Assert.Equal((expected, RenameCertainty.Unsure), (proposal.NewName, proposal.Certainty));
+        Assert.Contains("副檔名會改變", proposal.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NoNameThatTurnsAFileIntoAProgramIsGiven()
+    {
+        var proposal = Propose("hosts", "hosts.example.com", ["hosts"])[0];
+        Assert.Equal((null, RenameCertainty.Unsure), (proposal.NewName, proposal.Certainty));
+    }
+
+    [Fact]
+    public void ANumberTypedOnceIsAlsoOfferedAsTypedWithoutMakingRenumberingUnsure()
+    {
+        var rules = RenameByExample.Rules("報表_12.xlsx", "12月報表.xlsx");
+        Assert.Contains("原名的「12」", rules[0].Description, StringComparison.Ordinal);
+        var typed = Assert.Single(rules.Skip(1), r => r.Description.Contains("固定文字「12月」", StringComparison.Ordinal));
+
+        var likely = RenameByExample.Propose(rules[0], [.. rules.Skip(1)], ["報表_3.xlsx"], [])[0];
+        Assert.Equal(("3月報表.xlsx", RenameCertainty.Certain), (likely.NewName, likely.Certainty));
+        Assert.Equal("12月報表.xlsx", RenameByExample.Propose(typed, [], ["報表_3.xlsx"], [])[0].NewName);
+    }
+
+    [Fact]
+    public void ACombiningMarkStaysWithItsLetter()
+    {
+        var proposal = Propose("cafe\u0301_1.txt", "1_cafe\u0301.txt", ["the_2.txt"])[0];
+        Assert.Equal("2_the.txt", proposal.NewName);
+    }
+
+    [Fact]
+    public void AnotherNameThatDiffersOnlyInCaseIsAClash()
+    {
+        var proposal = Propose("a_1.txt", "A_1.txt", ["a_1.txt"], ["a_1.txt", "A_1.txt"])[0];
+        Assert.Equal(RenameCertainty.Unsure, proposal.Certainty);
+        Assert.Equal(RenameCertainty.Certain, Propose("a_1.txt", "A_1.txt", ["a_1.txt"])[0].Certainty);
+    }
+
     [Fact]
     public void AChangedEndingMakesEverythingUnsure()
     {
@@ -107,20 +199,36 @@ public sealed class RenameByExampleTests
     [Fact]
     public void HostileNamesDoNotFailOrLeadElsewhere()
     {
+        var many = string.Concat(Enumerable.Repeat("1_", 120));
+        var pairs = new (string From, string To)[]
+        {
+            (new string('1', 250), new string('1', 100)), (new string('長', 250) + ".txt", "長.txt"), ("a" + new string('_', 200), "a"),
+            (many, many[..80]), (many, "20260105_" + new string('1', 100)), ("𠮷_20260105.txt", "20260105_𠮷.txt"),
+            ("2026年", "2026"), ("2026-13-45", "45-13"), ("a_1.txt", "..\\..\\1"), ("a_1.txt", "1:a"), ("a_1.txt", "con_1"),
+        };
         string[] names =
         [
-            new string('1', 250), new string('長', 250) + ".txt", "a" + new string('_', 200), "\uD800.txt", "a\u0000b", "..", "", "2026年", "2026-13-45",
-            string.Concat(Enumerable.Repeat("1_", 120)), "𠮷_20260105.txt",
+            new string('1', 250), new string('長', 250) + ".txt", "a" + new string('_', 200), "\uD800.txt", "a\u0000b", "..", "", many, "𠮷_20250301.txt",
+            "2025年", "a_2.txt",
         ];
-        foreach (var from in names)
-            foreach (var to in (string[])["甲1甲1甲1.txt", "20260105_" + new string('1', 100), "x"])
+        var files = Enumerable.Repeat(names, 200).SelectMany(n => n).ToArray();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var given = 0;
+        foreach (var (from, to) in pairs)
+        {
+            var rules = RenameByExample.Rules(from, to);
+            Assert.InRange(rules.Count, SafeNames.IsNewName(to) ? 1 : 0, 8);
+            if (rules.Count == 0) continue;
+            var proposals = RenameByExample.Propose(rules[0], [.. rules.Skip(1)], files, names);
+            Assert.Equal(files.Length, proposals.Count);
+            foreach (var p in proposals)
             {
-                var rules = RenameByExample.Rules(from, to);
-                if (rules.Count == 0) continue;
-                Assert.True(rules.Count <= 8);
-                foreach (var p in RenameByExample.Propose(rules[0], [.. rules.Skip(1)], names, names))
-                    Assert.True(p.NewName is null || SafeNames.IsNewName(p.NewName));
+                Assert.True(p.NewName is null || SafeNames.IsNewName(p.NewName));
+                if (p.NewName is not null) given++;
             }
+        }
+        Assert.True(given > 0);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"{watch.Elapsed}");
     }
 
     [Fact]
