@@ -43,3 +43,6 @@
 - 只能在實機驗證：檔案伺服器速度、防毒影響、注音與倉頡、拖到 Outlook、和 Total Commander 比較。
 - 前往 FastPdf 的比較、合併、轉 Word 等動作，要等 FastPdf 1.8 有 `--capabilities`。
 - 隔離讀取程式要等 fast-common 的 FastProbe 在目標電腦證實可用，才能接上。
+- 自動安全審查（2026-12-25，8a4d7f4）的兩項低風險，已對照程式確認屬實，還沒修。兩項都沒有跨越權限，不急，但正式版之前要做：
+  - `FastFiles.Shell` 自己也要檢查從標準輸入收到的資料夾與檔名（`IsOneName`、`IsExact`），不可只靠呼叫端。
+  - `--bench`、`--time-start`、`--drawing`、`--compare` 會寫入呼叫者指定的路徑。正式版不要帶這些參數，量測改用另外的建置。
