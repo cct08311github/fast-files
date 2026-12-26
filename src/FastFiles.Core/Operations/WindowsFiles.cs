@@ -128,17 +128,22 @@ internal static unsafe class WindowsFiles
                     error = FinalPath(first, Native.VolumeNameNt, out var now);
                     return Reject(now.Equals(path, StringComparison.OrdinalIgnoreCase) ? "path case or mapping" : "final path", (uint)error);
                 }
-                const uint noRecall = 0x0010_0000; // FILE_FLAG_OPEN_NO_RECALL, not the NT create option.
-                var item = Native.ReOpenFile(first, Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
-                    share, Native.OpenReparsePoint | noRecall);
-                error = item.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
-                if (!item.IsInvalid && Native.GetFileType(item) == disk
+                status = ReopenPreview(first, out var item);
+                if (NtStatus.Ok(status) && !item.IsInvalid && Native.GetFileType(item) == disk
                     && (error = ReadStamp(item, out var reopened)) == 0 && reopened == seen && !reopened!.Id.OnServer) return item;
                 item.Dispose();
-                return Reject("data handle", (uint)error);
+                return Reject("data handle", NtStatus.Ok(status) ? (uint)error : status);
             }
         }
     }
+
+    // An empty relative name requests the held file itself. Keep the NT no-recall flag on both opens.
+    // F59 renames the held file and fills its old place before asking for this second handle.
+    internal static uint ReopenPreview(SafeFileHandle first, out SafeFileHandle item) =>
+        Create(first, string.Empty, Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
+            Native.ShareRead | Native.ShareWrite | Native.ShareDelete, Native.FileOpen,
+            Native.NonDirectoryFile | Native.OpenReparsePoint | Native.OpenNoRecall,
+            Native.ObjectCaseInsensitive | Native.ObjectDontReparse, out item);
 
     internal static bool PreviewPathStillMatches(SafeFileHandle item, string folder, string name, string expected) =>
         PreviewDirectory(folder) is { } directory && Join(directory, name) == expected

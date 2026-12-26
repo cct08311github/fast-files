@@ -157,6 +157,19 @@ public sealed class PreviewFacts : WindowsFacts
             var error = WindowsFiles.Read(handle, 0, bytes, out var read);
             Expect("still on the first object", "original data", $"{read} bytes, error {error}",
                 error == 0 && read == 4 && bytes.AsSpan().SequenceEqual("xxxx"u8));
+            var status = WindowsFiles.ReopenPreview(handle, out var reopened);
+            using (reopened)
+            {
+                ExpectStatus("reopen after rename", NtStatus.Success, status);
+                if (NtStatus.Ok(status))
+                {
+                    Array.Clear(bytes);
+                    error = WindowsFiles.Read(reopened, 0, bytes, out read);
+                    Expect("reopened original", "same identity and bytes", $"{read} bytes, error {error}",
+                        error == 0 && read == 4 && bytes.AsSpan().SequenceEqual("xxxx"u8)
+                        && Stamp(reopened).Id.IsSameAs(page.Stamp.Id));
+                }
+            }
         }
         var replacement = List(folder);
         var next = PreviewFile.Read(replacement, Entry(replacement, name), 256, page.Stamp, TestContext.Current.CancellationToken);
