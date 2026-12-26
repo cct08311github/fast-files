@@ -23,6 +23,8 @@ public static class Tokens
     public const string ChineseFont = "Microsoft JhengHei UI", WholeNameFont = "Microsoft YaHei UI";
     public const string Fonts = "Segoe UI, " + ChineseFont + ", " + WholeNameFont + ", Noto Sans CJK TC";
 
+    public const string ByteFonts = "Consolas, Cascadia Mono, Courier New, monospace";
+
     public const double Text = 13, Small = 12;
 
     public const double Row = 17, RoomyRow = 24, HeadRow = 20;
@@ -44,5 +46,7 @@ public static class Tokens
     // Windows and boxes.
     public const double Window = 1280, WindowHigh = 760, LeastWindow = 760, LeastWindowHigh = 420, TitleBar = 40;
     public const double PromptWidth = 420, SettingsWidth = 460, NoticeWidth = 380, ResultWidth = 680, ResultHeight = 460, ChoiceWidth = 240;
+    public const double PreviewWidth = 760, PreviewHeight = 540, PreviewWide = 590;
+    public const double PreviewMinimum = 380, PreviewShort = 260;
     public const double DocumentLine = 24, Sign = 20, WorkspaceWidth = 360;
 }

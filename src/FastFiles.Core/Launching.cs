@@ -48,11 +48,12 @@ public static class Launching
     public static bool StartsProgram(string command, bool onFile) => command switch
     {
         "file.open" => onFile,
-        // The menu of Windows and the measurement run small programs; viewing and editing will.
-        "file.menu" or "file.view" or "file.edit" or "tools.measure" => true,
+        // Both previews are internal and still refuse to read as administrator.
+        "file.menu" or "file.edit" or "tools.measure" => true,
         _ => false,
     };
 
     /// <summary>Why this may not be done, or null when it may.</summary>
-    public static string? Refusal(bool raised, string command, bool onFile) => raised && StartsProgram(command, onFile) ? RaisedReason : null;
+    public static string? Refusal(bool raised, string command, bool onFile) =>
+        raised && (command is "file.view" or "view.quick" || StartsProgram(command, onFile)) ? RaisedReason : null;
 }

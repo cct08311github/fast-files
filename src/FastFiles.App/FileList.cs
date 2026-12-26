@@ -119,6 +119,7 @@ internal sealed class FileList : Control
             Resize();
             Reveal();
             InvalidateVisual();
+            ViewportChanged?.Invoke();
         };
         Avalonia.Automation.AutomationProperties.SetName(this, "檔案清單");
         Avalonia.Automation.AutomationProperties.SetLiveSetting(this, Avalonia.Automation.AutomationLiveSetting.Polite);
@@ -130,6 +131,9 @@ internal sealed class FileList : Control
     public event Action<SortColumn>? HeadPressed;
     public event Action? Opened;
     public event Action? CurrentChanged;
+    public event Action? ViewportChanged;
+
+    public PreviewTarget Preview() => _rows.Preview(ViewHeight > 0 && Bounds.Width > 0 && CursorSeen);
 
     public MarkSet Marks => _rows.Marks;
     public Listing Listing => _rows.Listing;
@@ -178,6 +182,7 @@ internal sealed class FileList : Control
             _offset = limited;
             _bar.Value = limited;
             InvalidateVisual();
+            ViewportChanged?.Invoke();
         }
     }
 
@@ -381,6 +386,7 @@ internal sealed class FileList : Control
         _texts.Clear();
         Resize();
         Reveal();
+        ViewportChanged?.Invoke();
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)

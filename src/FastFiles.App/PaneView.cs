@@ -103,6 +103,12 @@ internal sealed partial class PaneView : Border
     public event Action<PaneView>? TabMenuAsked;
     /// <summary>The folder, the tabs or their order changed: what is remembered is no longer current.</summary>
     public event Action? TabsChanged;
+    public event Action? PreviewInvalidated;
+
+    public PreviewTarget Preview() =>
+        _reading || _paused || List.Listing.Folder != Folder
+            ? new PreviewTarget(List.Listing, null, _reading ? "正在更新清單…" : PreviewFile.Changed)
+            : List.Preview();
 
     /// <summary>Text for the user that is not about the folder, until the next key.</summary>
     public string? Note { get; set { field = value; _confirming = null; ShowState(); } }
@@ -230,6 +236,7 @@ internal sealed partial class PaneView : Border
         _path.FontFamily = Look.FaceOf(folder).FontFamily;
         _path.Text = SafeNames.Shown(folder);
         _reading = true;
+        PreviewInvalidated?.Invoke();
         if (newFolder || search)
         {
             _only = ShowOnly.All;
@@ -388,6 +395,7 @@ internal sealed partial class PaneView : Border
     public void Pause()
     {
         _paused = true;
+        PreviewInvalidated?.Invoke();
         _stop.Cancel();
         _reading = false;
         Note = null;

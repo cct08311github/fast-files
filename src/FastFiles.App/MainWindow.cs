@@ -96,6 +96,10 @@ internal sealed partial class MainWindow : Window
                 // Before the list handles the press. A press on the same row keeps a question that waits for an answer.
                 if (pane.List.RowAt(e.GetPosition(pane.List)) != pane.List.Current) pane.Note = null;
             }, RoutingStrategies.Tunnel);
+            void Changed() { if (pane == _active) _preview?.Update(); }
+            pane.List.CurrentChanged += Changed;
+            pane.List.ViewportChanged += Changed;
+            pane.PreviewInvalidated += Changed;
             pane.List.PointerPressed += (_, e) => Pressed(pane, e);
             pane.List.PointerMoved += (_, e) => Moved(pane, e);
             pane.List.PointerReleased += (_, e) => Released(pane, e);
@@ -209,6 +213,7 @@ internal sealed partial class MainWindow : Window
         // Saved before: the measurement moves about, and none of that is to be remembered.
         SaveState();
         // Closing during a measurement ends the program, as without the background.
+        CloseQuick();
         _measuring = true;
         try
         {
@@ -238,6 +243,7 @@ internal sealed partial class MainWindow : Window
         _left.UseLook(look);
         _right.UseLook(look);
         _command.UseLook(look);
+        _preview?.UseLook(look);
         _keyBar.UseLook(look);
         _settingsWord.UseLook(look);
         _workspace.Foreground = look.Quiet;
@@ -253,6 +259,7 @@ internal sealed partial class MainWindow : Window
             : [new RowDefinition(GridLength.Star)];
         Grid.SetColumn(_right, stacked ? 0 : 2);
         Grid.SetRow(_right, stacked ? 2 : 0);
+        PlaceQuick();
     }
 
     private void Activate(PaneView pane)
@@ -266,6 +273,8 @@ internal sealed partial class MainWindow : Window
         _active = pane;
         _left.Active = pane == _left;
         _right.Active = pane == _right;
+        PlaceQuick();
+        _preview?.Update();
         ShowTitle();
     }
 
@@ -350,7 +359,7 @@ internal sealed partial class MainWindow : Window
 
     private bool UsesCursor(string id) =>
         id is "file.open" or "file.menu" or "select.toggle" or "select.space" or "select.ext" or "select.stack" or "go.into"
-        || id.StartsWith("copy.", StringComparison.Ordinal) && _active.List.Marks.Count == 0;
+        || (id == "file.view" || id.StartsWith("copy.", StringComparison.Ordinal)) && _active.List.Marks.Count == 0;
 
     /// <summary>What the press is about is taken down now: the list can be sorted or left before the pointer moves.</summary>
     private void Pressed(PaneView pane, PointerPressedEventArgs e)

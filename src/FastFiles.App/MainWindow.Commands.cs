@@ -52,6 +52,8 @@ internal sealed partial class MainWindow
             Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify) is { Length: > 0 } found ? Path.Combine(found, below) : "");
 
         On("file.open", () => _active.OpenCurrent(), () => List().OnParent || OnEntry());
+        On("file.view", () => Run(ViewFile()), PreviewAllowed);
+        On("view.quick", ToggleQuick, PreviewAllowed);
         On("file.menu", () => _ = ShowMenu(_active, List().ChooseAt(List().Current), List().CurrentPoint), OnEntry);
         On("app.quit", Quit);
         On("select.toggle", () =>
@@ -121,7 +123,7 @@ internal sealed partial class MainWindow
         On("view.bar", () => { _keyBar.IsVisible = !_keyBar.IsVisible; TabsChanged(); });
         On("view.stacked", () => { Arrange(!_stacked); TabsChanged(); });
         On("view.theme", NextTheme);
-        On("pane.switch", () => Other.Filter.Focus());
+        On("pane.switch", () => FocusPane(Other));
         On("pane.swap", () =>
         {
             var (left, right) = (_left.Folder, _right.Folder);
@@ -205,7 +207,7 @@ internal sealed partial class MainWindow
     /// </summary>
     private void ShowDriveMenu(PaneView pane)
     {
-        pane.Filter.Focus();
+        FocusPane(pane);
         var flyout = new MenuFlyout();
         var shown = _drives;
         void Go(string folder)

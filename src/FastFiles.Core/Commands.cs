@@ -59,7 +59,7 @@ public static class Commands
     public static readonly CommandInfo[] All =
     [
         C("file.open", "開啟", "檔案", "Enter"),
-        Later("file.view", "檢視", "F3"),
+        C("file.view", "檢視", "檔案", "F3"),
         Later("file.edit", "編輯", "F4"),
         Later("file.copy", "複製", "F5"),
         Later("file.move", "移動", "F6"),
@@ -106,6 +106,7 @@ public static class Commands
         C("tab.previous", "上一個頁籤", "頁籤", "Ctrl+Shift+Tab"),
         C("tab.lock", "鎖定或解除頁籤", "頁籤", "Ctrl+Shift+L"),
 
+        C("view.quick", "切換快速預覽", "顯示", "Ctrl+Q"),
         C("view.brief", "簡短清單", "顯示", "Ctrl+F1"),
         C("view.full", "完整清單", "顯示", "Ctrl+F2"),
         C("sort.name", "依名稱排序", "顯示", "Ctrl+F3"),

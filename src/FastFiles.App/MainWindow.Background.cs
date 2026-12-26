@@ -97,6 +97,7 @@ internal sealed partial class MainWindow
         if (_closed) return;
         SaveState(closing: true);
         _closed = true;
+        EndPreview();
         _instance?.Dispose();
         UnregisterKey();
         if (_tray is not null) _tray.IsVisible = false;
@@ -108,6 +109,7 @@ internal sealed partial class MainWindow
     {
         SaveState();
         _hidden = true;
+        EndPreview();
         foreach (var window in OwnedWindows.ToArray()) window.Close();
         _command.Reset();
         Helper.CloseMenu();

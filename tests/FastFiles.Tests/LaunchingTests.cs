@@ -85,6 +85,9 @@ public class LaunchingTests
     [InlineData("file.menu", false)]
     [InlineData("file.edit", true)]
     [InlineData("file.view", true)]
+    [InlineData("file.view", false)]
+    [InlineData("view.quick", true)]
+    [InlineData("view.quick", false)]
     [InlineData("tools.measure", false)]
     public void A_raised_window_starts_no_program(string command, bool onFile) =>
         Assert.Equal(Launching.RaisedReason, Launching.Refusal(true, command, onFile));
@@ -95,6 +98,20 @@ public class LaunchingTests
     [InlineData("copy.names", true)]
     [InlineData("tab.new", false)]
     public void Folders_and_the_rest_work_when_raised(string command, bool onFile) => Assert.Null(Launching.Refusal(true, command, onFile));
+
+    [Theory]
+    [InlineData("file.view", "F3")]
+    [InlineData("view.quick", "Ctrl+Q")]
+    public void Preview_commands_are_enabled_on_their_own_keys_without_launching_anything(string command, string key)
+    {
+        var map = new Keymap();
+        var found = map.Find(KeyChord.Parse(key)!.Value);
+        Assert.Equal(command, found?.Id);
+        Assert.False(found!.NotYet);
+        Assert.False(Launching.StartsProgram(command, true));
+        Assert.Null(Launching.Refusal(false, command, true));
+        Assert.Empty(map.Conflicts);
+    }
 
     [Fact]
     public void An_ordinary_window_is_refused_nothing()

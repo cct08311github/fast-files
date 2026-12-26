@@ -8,6 +8,7 @@ Add-Type -Namespace FastFilesCheck -Name Input -MemberDefinition @'
 [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
 [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
 [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
+[DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
 [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
@@ -22,6 +23,18 @@ static bool BelongsTo(IntPtr window, int process) =>
     GetWindowThreadProcessId(window, out var id) != 0 && id == process;
 
 public static bool InFront(int process) => BelongsTo(GetForegroundWindow(), process);
+public static IntPtr Front(int process)
+{
+    var window = GetForegroundWindow();
+    return BelongsTo(window, process) ? window : IntPtr.Zero;
+}
+
+public static bool Size(IntPtr window, int process, int width, int height)
+{
+    var scale = GetDpiForWindow(window) / 96.0;
+    return scale > 0 && Front(process) == window && BelongsTo(window, process) &&
+        SetWindowPos(window, IntPtr.Zero, 0, 0, (int)(scale * width), (int)(scale * height), 0x16);
+}
 
 public static bool ClickLeftPane(IntPtr window, int process)
 {
@@ -63,8 +76,9 @@ static bool Click(IntPtr window, int process, Point point)
 }
 '@
 
-function Send-Key([string]$Keys, [int]$Delay = 200) {
+function Send-Key([string]$Keys, [int]$Delay = 200, [IntPtr]$Target = [IntPtr]::Zero) {
     if ($app.HasExited -or ![FastFilesCheck.Input]::InFront($app.Id)) { throw 'FastFiles lost the foreground.' }
+    if ($Target -ne [IntPtr]::Zero -and [FastFilesCheck.Input]::Front($app.Id) -ne $Target) { throw 'The input target changed.' }
     [System.Windows.Forms.SendKeys]::SendWait($Keys)
     Start-Sleep -Milliseconds $Delay
 }
@@ -291,5 +305,6 @@ Assert-NoFileName 'The marked-only view retained a file after clearing the marks
 Send-Key '^{F10}'
 Assert-Names $cedar 'The full list did not return after leaving marked-only view.' '{HOME}{DOWN}'
 'Clearing marks updated the marked-only view.' | Tee-Object "$Results/startup.txt" -Append
+& "$PSScriptRoot/check-preview.ps1" -Folder (Join-Path $root "BytePreview")
 Close-Window $app
 if (!$app.WaitForExit(5000)) { throw 'The command box test window did not close.' }
