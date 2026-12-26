@@ -118,7 +118,7 @@ public sealed partial class FileOperations
             var there = _files.ReadAccess(target.Held);
             if (!run.Rights.Asked) run.Rights = (there, _files.CurrentUser(), true);
             if ((run.KeptPermissions.Contains(planned.Number) || DueNow(run, item, stamp, there))
-                && !run.Answers.Confirms(Confirmed.KeepsOldPermissions))
+                && !run.Answers.ConfirmsFor(planned.Number, Confirmed.KeepsOldPermissions))
                 throw Refuse(Reason.NotConfirmed);
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp);
             // The anchor keeps the empty target from becoming a junction between the look at it and the rename.

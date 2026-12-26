@@ -1,3 +1,6 @@
+using System.Collections.Frozen;
+using System.Collections.Immutable;
+
 namespace FastFiles.Core.Operations;
 
 // Plain data of file operations. Every enum starts at its most careful value, so that a value nobody set never
@@ -122,7 +125,7 @@ public sealed record SelectedItem(string Name, long Size, long Modified, FileAtt
 /// </summary>
 public sealed class Selection
 {
-    private Selection(string folder, SelectedItem[] items) => (Folder, Items) = (folder, Array.AsReadOnly(items));
+    private Selection(string folder, ImmutableArray<SelectedItem> items) => (Folder, Items) = (folder, items);
 
     public string Folder { get; }
     public IReadOnlyList<SelectedItem> Items { get; }
@@ -145,18 +148,18 @@ public sealed class Selection
         var spellings = new Dictionary<string, int>(listing.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var entry in listing.Entries) spellings[entry.Name] = spellings.GetValueOrDefault(entry.Name) + 1;
 
-        var items = new SelectedItem[chosen.Length];
-        for (var i = 0; i < items.Length; i++)
+        var items = ImmutableArray.CreateBuilder<SelectedItem>(chosen.Length);
+        foreach (var index in chosen)
         {
-            ref readonly var entry = ref listing[chosen[i]];
+            ref readonly var entry = ref listing[index];
             if (!SafeNames.IsOneName(entry.Name))
             {
                 why = Reason.InvalidName;
                 return null;
             }
-            items[i] = new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1) { Created = entry.Created };
+            items.Add(new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1) { Created = entry.Created });
         }
-        return new Selection(folder!, items);
+        return new Selection(folder!, items.MoveToImmutable());
     }
 }
 
@@ -172,6 +175,49 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
     /// <summary>Which folders were looked at; a run refuses when the paths lead elsewhere by then.</summary>
     public FolderRef? SourceFolder { get; init; }
     public FolderRef? TargetFolder { get; init; }
+
+    // Only the exact plan that the engine handed to the caller can receive confirmation.
+    // A record copy shares this ticket but is not its owner.
+    private sealed class Ticket(OperationPlan original)
+    {
+        private readonly Lock _gate = new();
+        private Answers? _answer;
+        private bool _started;
+
+        public void Bind(OperationPlan plan, Answers answer)
+        {
+            if (!ReferenceEquals(plan, original)) return;
+            lock (_gate)
+                if (!_started) _answer ??= answer;
+        }
+
+        public bool Accept(OperationPlan plan, Answers answers)
+        {
+            if (!ReferenceEquals(plan, original)) return false;
+            lock (_gate)
+            {
+                // Plain runs can be retried after a missing confirmation. They can never gain conflict rights.
+                if (_answer is null)
+                {
+                    if (answers.Bound) return false;
+                }
+                else if (_started || !ReferenceEquals(answers, _answer)) return false;
+                _started = true;
+                return true;
+            }
+        }
+    }
+
+    private Ticket? _ticket;
+
+    internal OperationPlan Issue()
+    {
+        _ticket = new(this);
+        return this;
+    }
+
+    internal void Bind(Answers answers) => _ticket?.Bind(this, answers);
+    internal bool Accept(Answers answers) => _ticket?.Accept(this, answers) == true;
 }
 
 public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Source, Conflict? Conflict, Reason Refused);
@@ -190,6 +236,39 @@ public enum Confirmed { None = 0, PermanentDelete = 1, KeepsOldPermissions = 2, 
 /// <summary>What the user answered before the run. A missing answer never overwrites.</summary>
 public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts, Confirmed Confirmed = Confirmed.None)
 {
+    // The dictionary may come from a live dialog. Keep exactly the choices and warnings that were accepted.
+    private FrozenDictionary<int, Confirmed>? Accepted { get; init; }
+    internal bool Bound => Accepted is not null;
+
+    /// <summary>Confirm this plan once. Preparing it again always requires fresh answers.</summary>
+    public static Answers ForPlan(OperationPlan plan, IReadOnlyDictionary<int, ConflictChoice> conflicts,
+        Confirmed confirmed = Confirmed.None)
+    {
+        var byItem = new Dictionary<int, Confirmed>();
+        var shown = Confirmed.None;
+        foreach (var warning in plan.Warnings)
+        {
+            var permission = confirmed & (warning.Kind switch
+            {
+                WarningKind.KeepsOldPermissions => Confirmed.KeepsOldPermissions,
+                WarningKind.LosesStreams => Confirmed.LosesStreams,
+                WarningKind.PermanentDelete => Confirmed.PermanentDelete,
+                _ => Confirmed.None,
+            });
+            if (permission == Confirmed.None) continue;
+            byItem[warning.Number] = byItem.GetValueOrDefault(warning.Number) | permission;
+            shown |= permission;
+        }
+        var answers = new Answers(conflicts.ToFrozenDictionary(), shown) { Accepted = byItem.ToFrozenDictionary() };
+        plan.Bind(answers);
+        return answers;
+    }
+
+    internal Answers Snapshot() => Bound ? this : this with { Conflicts = Conflicts.ToFrozenDictionary() };
+
+    internal bool ConfirmsFor(int number, Confirmed needed) => Accepted is null
+        ? Confirms(needed) : (Accepted.GetValueOrDefault(number) & needed) == needed;
+
     public ConflictChoice For(int number) => Conflicts.GetValueOrDefault(number, ConflictChoice.Unanswered);
 
     /// <summary>True only when every needed confirmation was given.</summary>

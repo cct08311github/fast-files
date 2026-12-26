@@ -219,7 +219,7 @@ public sealed partial class FileOperations
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
             var keeps = run.Streams ??= KeepsStreams(target);
             var streams = StreamsOf(item, listed.Name, source.OnServer);
-            if (keeps != true && streams.Count > 0 && !run.Answers.Confirms(Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
+            if (keeps != true && streams.Count > 0 && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
             var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp) with { TempName = temp.Name };

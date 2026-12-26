@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Runtime.Versioning;
 
 namespace FastFiles.Core.Operations;
@@ -128,15 +129,17 @@ public sealed partial class FileOperations
             var names = request.Items?.Items.Select(i => i.Name).ToArray() ?? [request.NewName ?? ""];
             for (var i = 0; i < names.Length; i++) items.Add(new PlannedItem(i, names[i], NoStamp, null, halt.Reason));
         }
-        return new OperationPlan(Guid.NewGuid(), request, items,
+        return new OperationPlan(Guid.NewGuid(), request, items.ToImmutableArray(),
             items.Count(i => i.Refused == Reason.None && !i.Source.IsFolder),
-            items.Where(i => i.Refused == Reason.None).Sum(i => i.Source.Size), warnings)
-        { SourceFolder = source, TargetFolder = target };
+            items.Where(i => i.Refused == Reason.None).Sum(i => i.Source.Size), warnings.ToImmutableArray())
+        { SourceFolder = source, TargetFolder = target }.Issue();
     }
 
     public OperationResult Execute(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
     {
-        using var run = new Run(plan, answers, progress, _clock, stop);
+        if (!plan.Accept(answers))
+            return new(plan.Id, plan.Items.Select(i => new ItemResult(i.Number, Outcome.Refused, Reason.NotConfirmed, 0, null)).ToArray());
+        using var run = new Run(plan, answers.Snapshot(), progress, _clock, stop);
         var results = new List<ItemResult>(plan.Items.Count);
         foreach (var item in plan.Items)
         {
@@ -144,6 +147,13 @@ public sealed partial class FileOperations
             if (item.Refused != Reason.None) result = new(item.Number, Outcome.Refused, item.Refused, 0, null);
             else if (stop.IsCancellationRequested) result = new(item.Number, Outcome.Cancelled, Reason.Cancelled, 0, null);
             else if (run.Broken != Reason.None) result = new(item.Number, Outcome.Failed, run.Broken, 0, null);
+            else if (item.Conflict is { } conflict && !run.Answers.Bound
+                && run.Answers.For(item.Number) is ConflictChoice.Overwrite or ConflictChoice.KeepBoth)
+            {
+                var why = run.Answers.For(item.Number) == ConflictChoice.Overwrite && conflict.WhyNot == Reason.UnknownIdentity
+                    ? Reason.UnknownIdentity : Reason.NotSupported;
+                result = new(item.Number, Outcome.Refused, why, 0, null);
+            }
             else
             {
                 run.Now = new Step();

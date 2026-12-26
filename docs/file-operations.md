@@ -57,6 +57,8 @@ sealed class FileOperations(IFileSystem files, IRecycler recycler, IOperationJou
 
 **Rules**
 - `Selection.From` returns null when `Listing.Complete` is false. That covers "old content cannot be deleted or overwritten".
+- Ask for each name conflict before writing. Offer overwrite only when allowed, a new name to keep both files, skip and cancel. The user can apply the same choice to remaining eligible conflicts in this batch. Never remember an overwrite for a future batch or use it for a newly appeared file.
+- Use `Answers.ForPlan` with the exact plan that was shown. Selection, items and warnings are immutable. Only the first confirmation can be used, once. Warning consent is limited to each item and kind that appeared in the plan. Plain answers cannot grant overwrite or keep-both rights.
 - `Unanswered` gives `Skipped`, reason `NoAnswer`. A missing confirmation gives `Refused`.
 - An `Overwrite` answer is valid only for the target stamp in the plan. If the target's ID, size or time changed, the result is `Refused(TargetChanged)`.
 - `KeepBoth` tries `name (2).ext` onwards, always without replace.
