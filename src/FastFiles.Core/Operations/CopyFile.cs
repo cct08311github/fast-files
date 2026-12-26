@@ -120,7 +120,7 @@ public sealed partial class FileOperations
     /// file that nobody can be writing, and that was compared with this copy. It refuses any other before copying, and
     /// never opens it with <see cref="Use.ReadShared"/>.
     /// </summary>
-    internal static bool MayRemoveSourceAfterCopy(Writers writers, RemovalProof proof, IHeld source, IHeld copy)
+    internal static bool MayRemoveSourceAfterCopy(Writers writers, ReplaceProof.RemovalProof proof, IHeld source, IHeld copy)
     {
         ArgumentNullException.ThrowIfNull(proof);
         return writers.Doubt == Reason.None && proof.IsFor(source, copy);

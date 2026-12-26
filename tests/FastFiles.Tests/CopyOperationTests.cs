@@ -2,6 +2,7 @@ using System.Text;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Fakes;
 using Xunit;
+using RemovalProof = FastFiles.Core.Operations.ReplaceProof.RemovalProof;
 
 namespace FastFiles.Tests;
 

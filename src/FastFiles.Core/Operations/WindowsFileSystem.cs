@@ -9,19 +9,21 @@ namespace FastFiles.Core.Operations;
 internal sealed partial class WindowsFileSystem : IFileSystem
 {
     /// <summary>Open to the fact tests, which open with rights that no operation asks for yet.</summary>
-    internal sealed class Held(SafeFileHandle handle) : IHeld
+    internal sealed class Held(SafeFileHandle handle, uint access = 0, uint share = 0) : IHeld
     {
         public SafeFileHandle Handle { get; } = handle;
+        public bool KeepsWritersOut => !Handle.IsClosed && !Handle.IsInvalid && share == Native.ShareRead
+            && (access & (Native.FileReadData | Native.FileWriteData)) != 0;
         public void Dispose() => Handle.Dispose();
     }
 
     private static SafeFileHandle Of(IHeld item) => ((Held)item).Handle;
 
-    private static FsError Give(uint status, SafeFileHandle handle, out IHeld? item)
+    private static FsError Give(uint status, SafeFileHandle handle, out IHeld? item, uint access = 0, uint share = 0)
     {
         if (NtStatus.Ok(status))
         {
-            item = new Held(handle);
+            item = new Held(handle, access, share);
             return default;
         }
         handle.Dispose();
@@ -52,7 +54,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
             _ => (Native.FileReadAttributes, all, 0u),
         };
         var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options);
-        return Give(status, handle, out item);
+        return Give(status, handle, out item, access, share);
     }
 
     public FsError CreateFolder(IHeld folder, string name, out IHeld? made)

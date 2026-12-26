@@ -1,6 +1,7 @@
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Fakes;
 using Xunit;
+using RemovalProof = FastFiles.Core.Operations.ReplaceProof.RemovalProof;
 
 namespace FastFiles.Tests;
 
@@ -126,7 +127,9 @@ public sealed class CompareTests
         Assert.Equal((null, Reason.ContentsDiffer), pair.Compare());
         pair.To.Streams.Remove(Mark);
         Assert.Equal((null, Reason.ContentsDiffer), pair.Compare());
-        // A target that keeps no streams has none to compare.
+        // Agreeing to a plain copy without streams cannot authorise losing them in a move.
+        Assert.Equal((null, Reason.CannotKeepStreams), pair.Compare(streamsKept: false));
+        pair.From.Streams.Clear();
         Assert.Equal(Reason.None, pair.Compare(streamsKept: false).Why);
     }
 
@@ -169,8 +172,10 @@ public sealed class CompareTests
             using var pair = new Pair((1 << 20) + 4097, server);
             pair.Disk.ReadsAtMost = most;
             Assert.Equal(Reason.None, pair.Compare().Why);
-            Flip(pair.To, (1 << 20) + 4096);
-            Assert.Equal((null, Reason.ContentsDiffer), pair.Compare());
+            using var changed = new Pair((1 << 20) + 4097, server);
+            changed.Disk.ReadsAtMost = most;
+            Flip(changed.To, (1 << 20) + 4096);
+            Assert.Equal((null, Reason.ContentsDiffer), changed.Compare());
         }
         // Less than a sector at a time cannot be read on past the cache, and then there is no proof.
         using var short_ = new Pair(5000, server);
@@ -234,7 +239,7 @@ public sealed class CompareTests
         Assert.Equal(pair.Before, other.Before);
         Assert.Equal(pair.Made, other.Made);
         using var proof = compare ? pair.Compare().Proof
-            : ReplaceProof.WithoutComparing(pair.Disk, pair.Source, pair.Before, pair.Copy);
+            : ReplaceProof.WithoutComparing(pair.Disk, pair.Source, pair.Before, pair.Copy, default);
         Assert.NotNull(proof);
         var alone = FileOperations.Writers.From(default);
         Assert.True(proof.IsFor(pair.Source, pair.Copy));
@@ -252,6 +257,270 @@ public sealed class CompareTests
         }
     }
 
+    private static ReplaceProof? Prove(Pair pair, bool compare, IFileSystem? files = null) =>
+        compare ? pair.Compare(files).Proof
+            : ReplaceProof.WithoutComparing(files ?? pair.Disk, pair.Source, pair.Before, pair.Copy, default);
+
+    private static void AssertRefused(Pair pair, ReplaceProof proof)
+    {
+        var alone = FileOperations.Writers.From(default);
+        Assert.False(proof.IsFor(pair.Source, pair.Copy));
+        Assert.Equal(ConflictChoice.KeepBoth,
+            FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, pair.Source, pair.Copy));
+        if (proof is RemovalProof removal)
+            Assert.False(FileOperations.MayRemoveSourceAfterCopy(alone, removal, pair.Source, pair.Copy));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProofOwnsTheCopyAndStopsWorkingAsSoonAsItIsReleased(bool compare)
+    {
+        using var pair = new Pair(5);
+        using var proof = Prove(pair, compare);
+        Assert.NotNull(proof);
+        Assert.True(proof.IsFor(pair.Source, pair.Copy));
+        foreach (string name in new[] { From, To })
+            foreach (var stream in new[] { "", Mark })
+                Assert.False(pair.Disk.MayWrite(name + @"\a", stream));
+        proof.Dispose();
+        proof.Dispose();
+        AssertRefused(pair, proof);
+        Assert.True(pair.Disk.MayWrite(To + @"\a"));
+        Assert.True(pair.Disk.MayWrite(To + @"\a", Mark));
+        Assert.True(pair.Disk.MayWrite(From + @"\a", Mark));
+        Assert.False(pair.Disk.MayWrite(From + @"\a"));
+        Assert.Equal(1, pair.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProofRequiresBothOriginalHandlesToStayOpenAndExcludeWriters(bool compare)
+    {
+        foreach (var source in new[] { true, false })
+        {
+            foreach (var use in new[] { Use.Look, Use.Attributes, Use.ReadShared })
+            {
+                using var loose = new Pair(5);
+                (source ? loose.Source : loose.Copy).Dispose();
+                using var other = loose.Open(source ? From : To, use);
+                var a = source ? other : loose.Source;
+                var b = source ? loose.Copy : other;
+                Assert.True(loose.Disk.MayWrite((source ? From : To) + @"\a"));
+                if (compare)
+                    Assert.Equal((null, Reason.InUse), RemovalProof.Compare(loose.Disk, a, loose.Before, b, true, default, null, default));
+                else Assert.Null(ReplaceProof.WithoutComparing(loose.Disk, a, loose.Before, b, default));
+                Assert.Equal(2, loose.Disk.OpenHandles);
+            }
+
+            using var pair = new Pair(5);
+            using var proof = Prove(pair, compare);
+            Assert.NotNull(proof);
+            (source ? pair.Source : pair.Copy).Dispose();
+            AssertRefused(pair, proof);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AChangeSinceProofOrFailureToCheckAgainKeepsBothFiles(bool compare)
+    {
+        foreach (var source in new[] { true, false })
+            foreach (Action<FakeFiles.Node> change in new Action<FakeFiles.Node>[]
+            {
+                n => n.Modified++, n => n.Changed++, n => n.Id++, n => n.Data = [.. n.Data, 1],
+                n => n.Streams[Mark] = [1], n => n.Streams.Remove(Mark), n => n.Streams[":new:$DATA"] = [],
+            })
+            {
+                using var pair = new Pair(5);
+                using var proof = Prove(pair, compare);
+                Assert.NotNull(proof);
+                change(source ? pair.From : pair.To);
+                AssertRefused(pair, proof);
+            }
+
+        using var whole = new Pair(5);
+        var counting = new Faulty(whole.Disk, new MemoryJournal());
+        using var good = Prove(whole, compare, counting);
+        Assert.NotNull(good);
+        var before = counting.Calls;
+        Assert.True(good.IsFor(whole.Source, whole.Copy));
+        Assert.Equal(2, counting.Names.Skip(before).Count(n => n == "Stamp"));
+        Assert.Equal(2, counting.Names.Skip(before).Count(n => n == "Streams"));
+        for (var at = before + 1; at <= counting.Calls; at++)
+        {
+            using var pair = new Pair(5);
+            using var proof = Prove(pair, compare, new Faulty(pair.Disk, new MemoryJournal(), at, Fault.LostFrom));
+            Assert.NotNull(proof);
+            AssertRefused(pair, proof);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALastInstantCancellationCannotGiveAProofEvenForEmptyFiles(bool compare)
+    {
+        using var pair = new Pair(0);
+        pair.From.Streams.Clear();
+        pair.To.Streams.Clear();
+        var counting = new Faulty(pair.Disk, new MemoryJournal());
+        using var good = Prove(pair, compare, counting);
+        Assert.NotNull(good);
+        using var stop = new CancellationTokenSource();
+        using var cancelled = new Pair(0);
+        cancelled.From.Streams.Clear();
+        cancelled.To.Streams.Clear();
+        var files = new Faulty(cancelled.Disk, new MemoryJournal())
+        {
+            Meanwhile = at => { if (at == counting.Calls) stop.Cancel(); },
+        };
+        if (compare)
+            Assert.Equal((null, Reason.Cancelled), cancelled.Compare(files, stop: stop.Token));
+        else
+            Assert.Null(ReplaceProof.WithoutComparing(files, cancelled.Source, cancelled.Before, cancelled.Copy, stop.Token));
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal(2, cancelled.Disk.OpenHandles);
+        Assert.Null(ReplaceProof.WithoutComparing(cancelled.Disk, cancelled.Source, cancelled.Before, cancelled.Copy, stop.Token));
+        Assert.Equal((null, Reason.Cancelled), cancelled.Compare(stop: stop.Token));
+    }
+
+    [Fact]
+    public void CancellingAtTheLastByteOfTheLastStreamKeepsBoth()
+    {
+        using var pair = new Pair(5);
+        using var stop = new CancellationTokenSource();
+        Assert.Equal((null, Reason.Cancelled), pair.Compare(progress: new Heard(h =>
+        {
+            if (h.Bytes == 108) stop.Cancel();
+        }), stop: stop.Token));
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal(2, pair.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4096)]
+    [InlineData(5000)]
+    [InlineData(1 << 20)]
+    [InlineData((1 << 20) + 4096)]
+    [InlineData(2 << 20)]
+    public void BothReadsMustEndAtExactlyTheSizeReported(int length)
+    {
+        foreach (var source in new[] { true, false })
+        {
+            using var pair = new Pair(length);
+            var node = source ? pair.From : pair.To;
+            // The bytes read have a tail even though both stamps say the same length.
+            pair.Disk.Cached[node] = [.. node.Data, 1];
+            if (length == 5000) pair.Disk.ReadsAtMost = length;
+            Assert.Equal((null, Reason.ContentsDiffer), pair.Compare());
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4096)]
+    [InlineData(5000)]
+    [InlineData(1 << 20)]
+    public void TheNamedStreamsAlsoHaveToEndThereWhenReadPastTheCache(int length)
+    {
+        foreach (var source in new[] { true, false })
+        {
+            using var pair = new Pair(1, server: true);
+            var node = source ? pair.From : pair.To;
+            pair.From.Streams[Mark] = pair.To.Streams[Mark] = new byte[length];
+            var original = node.Streams[Mark];
+            var files = new Faulty(pair.Disk, new MemoryJournal());
+            // The extra byte is visible only in the read, not in either list of streams.
+            var opens = 0;
+            files.Meanwhile = _ =>
+            {
+                node.Streams[Mark] = original;
+                if (files.Names[^1] == "OpenContent past cache" && ++opens == (source ? 3 : 4))
+                    node.Streams[Mark] = [.. original, 0];
+            };
+            if (length == 5000) pair.Disk.ReadsAtMost = length;
+            Assert.Equal((null, Reason.ContentsDiffer), pair.Compare(files));
+            Assert.Same(original, node.Streams[Mark]);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CancellationAfterTheProofAlsoKeepsBothFiles(bool compare)
+    {
+        using var pair = new Pair(4);
+        using var stop = new CancellationTokenSource();
+        using var proof = compare ? pair.Compare(stop: stop.Token).Proof
+            : ReplaceProof.WithoutComparing(pair.Disk, pair.Source, pair.Before, pair.Copy, stop.Token);
+        Assert.NotNull(proof);
+        stop.Cancel();
+        AssertRefused(pair, proof);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClosingEitherHandleDuringTheFinalCheckInvalidatesTheProof(bool compare)
+    {
+        foreach (var source in new[] { true, false })
+        {
+            using var pair = new Pair(5);
+            var files = new Faulty(pair.Disk, new MemoryJournal());
+            using var proof = Prove(pair, compare, files);
+            Assert.NotNull(proof);
+            var stamps = 0;
+            files.Meanwhile = _ =>
+            {
+                if (files.Names[^1] == "Stamp" && ++stamps == 2) (source ? pair.Source : pair.Copy).Dispose();
+            };
+            AssertRefused(pair, proof);
+            Assert.Equal(2, stamps);
+        }
+    }
+
+    [Fact]
+    public void ARenameThatChangesTheStampRequiresAnotherComparison()
+    {
+        using var pair = new Pair(5);
+        using var proof = pair.Compare().Proof;
+        Assert.NotNull(proof);
+        Assert.True(pair.Disk.Rename(pair.Copy, null, "finished").Ok);
+        AssertRefused(pair, proof);
+        Assert.NotNull(pair.From);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NoProofIfTheCopyIsShortOrItsStreamIsOpenForWriting(bool compare)
+    {
+        using var shortCopy = new Pair(5);
+        shortCopy.To.Data = [1];
+        Assert.Null(Prove(shortCopy, compare));
+        Assert.Equal(2, shortCopy.Disk.OpenHandles);
+        using var writing = new Pair(5);
+        using var writer = new FakeFiles.Handle(writing.To, FakeFiles.Right.Write, FakeFiles.Right.All) { Stream = Mark };
+        Assert.Null(Prove(writing, compare));
+        Assert.Equal(3, writing.Disk.OpenHandles);
+        Assert.True(writing.Disk.MayWrite(From + @"\a", Mark));
+    }
+
+    [Fact]
+    public void OnlyTheTwoKindsOfProofCanBeMadeAndOnlyByTheirFactories()
+    {
+        const System.Reflection.BindingFlags constructors = System.Reflection.BindingFlags.NonPublic
+            | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance;
+        Assert.True(typeof(RemovalProof).IsSealed);
+        Assert.True(typeof(RemovalProof).IsSubclassOf(typeof(ReplaceProof)));
+        foreach (var type in new[] { typeof(ReplaceProof), typeof(RemovalProof) })
+            Assert.All(type.GetConstructors(constructors), c => Assert.True(c.IsPrivate));
+    }
+
     [Fact]
     public void NoProofWhenNeitherFileHasANumber()
     {
@@ -261,7 +530,7 @@ public sealed class CompareTests
         Assert.True(pair.Disk.Stamp(pair.Copy, out var copy).Ok);
         Assert.Equal(default, source!.Id);
         Assert.Equal(default, copy!.Id);
-        Assert.Null(ReplaceProof.WithoutComparing(pair.Disk, pair.Source, source, pair.Copy));
+        Assert.Null(ReplaceProof.WithoutComparing(pair.Disk, pair.Source, source, pair.Copy, default));
         Assert.Equal((null, Reason.UnknownIdentity), RemovalProof.Compare(pair.Disk, pair.Source, source, pair.Copy, true, default, null, default));
     }
 
@@ -276,7 +545,7 @@ public sealed class CompareTests
     {
         using var pair = new Pair(10, server, false);
         pair.From.Volume.FileSystem = fileSystem;
-        using var proof = ReplaceProof.WithoutComparing(pair.Disk, pair.Source, pair.Before, pair.Copy);
+        using var proof = ReplaceProof.WithoutComparing(pair.Disk, pair.Source, pair.Before, pair.Copy, default);
         Assert.Equal(may, proof is not null);
         Assert.Equal(!may, pair.Disk.MayWrite(CompareTests.From + @"\a", Mark));
         if (proof is not null) Assert.True(proof.IsFor(pair.Source, pair.Copy));
@@ -288,21 +557,21 @@ public sealed class CompareTests
         using (var whole = new Pair(10))
         {
             var counting = new Faulty(whole.Disk, new MemoryJournal());
-            using (var proof = ReplaceProof.WithoutComparing(counting, whole.Source, whole.Before, whole.Copy))
+            using (var proof = ReplaceProof.WithoutComparing(counting, whole.Source, whole.Before, whole.Copy, default))
                 Assert.NotNull(proof);
             for (var at = 1; at <= counting.Calls; at++)
             {
                 using var pair = new Pair(10);
                 Assert.Null(ReplaceProof.WithoutComparing(
-                    new Faulty(pair.Disk, new MemoryJournal(), at, Fault.Refused), pair.Source, pair.Before, pair.Copy));
+                    new Faulty(pair.Disk, new MemoryJournal(), at, Fault.Refused), pair.Source, pair.Before, pair.Copy, default));
             }
         }
         using var changed = new Pair(10);
         changed.From.Modified++;
-        Assert.Null(ReplaceProof.WithoutComparing(changed.Disk, changed.Source, changed.Before, changed.Copy));
+        Assert.Null(ReplaceProof.WithoutComparing(changed.Disk, changed.Source, changed.Before, changed.Copy, default));
         using var writing = new Pair(10);
         using var writer = new FakeFiles.Handle(writing.From, FakeFiles.Right.Write, FakeFiles.Right.All) { Stream = Mark };
-        Assert.Null(ReplaceProof.WithoutComparing(writing.Disk, writing.Source, writing.Before, writing.Copy));
+        Assert.Null(ReplaceProof.WithoutComparing(writing.Disk, writing.Source, writing.Before, writing.Copy, default));
         Assert.Equal((null, Reason.InUse), writing.Compare());
     }
 
@@ -346,9 +615,10 @@ public sealed class CompareTests
         Assert.All(heard, h => Assert.Equal((OperationPhase.Comparing, 2L, 7), (h.Phase, h.Files, h.Number)));
         Assert.Equal(100 + (3 << 20) + 3, heard[^1].Bytes);
         using var stop = new CancellationTokenSource();
-        Assert.Equal((null, Reason.Cancelled), pair.Compare(progress: new Heard(_ => stop.Cancel()), stop: stop.Token));
+        using var next = new Pair(3 << 20);
+        Assert.Equal((null, Reason.Cancelled), next.Compare(progress: new Heard(_ => stop.Cancel()), stop: stop.Token));
         // What the window does with the report changes nothing.
-        Assert.Equal(Reason.None, pair.Compare(progress: new Heard(_ => throw new InvalidOperationException())).Why);
+        Assert.Equal(Reason.None, next.Compare(progress: new Heard(_ => throw new InvalidOperationException())).Why);
     }
 
 }

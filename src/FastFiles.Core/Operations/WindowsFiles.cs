@@ -359,8 +359,9 @@ internal static unsafe class WindowsFiles
                 }
             }
             var error = Marshal.GetLastPInvokeError();
-            // No stream at all, or a volume that has no streams to tell of (handle at its end, not supported).
-            if (error is 38 or 1 or 50 or 87) return 0;
+            if (error == 38) return 0; // FileStreamInfo at the end of its list.
+            // A refused query is not an empty list. Only a volume known to have no streams can do without it.
+            if (error is 1 or 50 or 87 && KeepsStreams(item, out var keeps) == 0 && !keeps) return 0;
             if (error is not (234 or 122) || buffer.Length >= 1 << 17) return error;
             buffer = new long[buffer.Length * 4];
         }

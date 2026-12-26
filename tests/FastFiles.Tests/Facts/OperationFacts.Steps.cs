@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using FastFiles.Core.Operations;
 using Xunit;
+using RemovalProof = FastFiles.Core.Operations.ReplaceProof.RemovalProof;
 
 namespace FastFiles.Tests.Facts;
 
@@ -119,10 +120,10 @@ public sealed partial class OperationFacts
                     writer.Write(bytes);
                 }
                 // As the source of a move is held: read and delete, sharing only reading.
-                var status = WindowsFiles.Open(((WindowsFileSystem.Held)there).Handle, name,
-                    Native.FileReadData | Native.FileReadAttributes | Native.ReadControl | Native.Delete, Native.ShareRead, out var handle);
+                const uint access = Native.FileReadData | Native.FileReadAttributes | Native.ReadControl | Native.Delete;
+                var status = WindowsFiles.Open(((WindowsFileSystem.Held)there).Handle, name, access, Native.ShareRead, out var handle);
                 ExpectStatus($"{name}: opening the source", 0, status);
-                using var source = new WindowsFileSystem.Held(handle);
+                using var source = new WindowsFileSystem.Held(handle, access, Native.ShareRead);
                 var opened = Files.Open(target, name, Use.Finish, out var copy);
                 Assert.True(opened.Ok, $"Could not open the copy: error {opened.Code}");
                 using (copy)
@@ -134,6 +135,8 @@ public sealed partial class OperationFacts
                     if (proof is null) continue;
                     using (proof)
                     {
+                        var matches = proof.IsFor(source, copy!);
+                        Expect($"{name}: the original handles still match", "yes", matches ? "yes" : "no", matches);
                         ExpectError($"{name}: a writer of the source's named stream", 32, Other.TryOpen(Path.Combine(seen, "from", name) + ":extra", Native.FileWriteData));
                         ExpectError($"{name}: a writer of the copy's named stream", 32, Other.TryOpen(Path.Combine(seen, "to", name) + ":extra", Native.FileWriteData));
                         // What a move that replaces does next: rename the copy, and then remove the source, all held.
@@ -153,7 +156,7 @@ public sealed partial class OperationFacts
         var plain = Item(there, "plain.txt", Use.Read);
         Box.File(to, "plain.txt", "content");
         var other = Item(target, "plain.txt", Use.Finish);
-        using var without = ReplaceProof.WithoutComparing(Files, plain, Stamp(plain, Files), other);
+        using var without = ReplaceProof.WithoutComparing(Files, plain, Stamp(plain, Files), other, default);
         Expect("a proof without comparing", share ? "none" : "given", without is null ? "none" : "given", without is null == share);
         if (!share)
         {

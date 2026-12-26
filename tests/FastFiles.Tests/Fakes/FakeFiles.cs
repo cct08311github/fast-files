@@ -79,6 +79,8 @@ internal sealed partial class FakeFiles : IFileSystem
         public bool DeletesOnClose;
         /// <summary>A handle whose session a server has lost: it answers nothing any more, though names still do.</summary>
         public bool Dead;
+        public bool KeepsWritersOut => !Dead && Node.Open.Contains(this) && Stream.Length == 0 && Share == Right.Read
+            && (Access & (Right.Read | Right.Write)) != 0;
         /// <summary>The named stream it reads; sharing counts for each stream on its own.</summary>
         public string Stream = "";
         public void Dispose()

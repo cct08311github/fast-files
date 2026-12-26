@@ -114,7 +114,11 @@ internal interface ICopyWatch
 }
 
 /// <summary>An open item. It stays that item, whatever happens to its name.</summary>
-internal interface IHeld : IDisposable;
+internal interface IHeld : IDisposable
+{
+    /// <summary>Still open for data, sharing only reads. An attributes-only handle cannot exclude writers.</summary>
+    bool KeepsWritersOut { get; }
+}
 
 /// <summary>The content of a file or of one of its streams.</summary>
 internal interface IContent : IDisposable

@@ -216,6 +216,10 @@ What decides is whether the last good copy of something could be lost (decided o
 4. If reading past the cache is not possible, reading fails, a byte differs or the user cancels, the source and the existing file stay.
 5. The window says "正在核對", and the bytes of the comparison count in the progress.
 
+**Lifetime of the check.** Both proofs require the original two handles, in order, open for data and sharing only reads. On success the proof owns the copy and holds the named streams of both files. The caller keeps the source open. A failed check leaves both handles with the caller. Only the byte comparison of all streams can give a removal proof. A confirmed ordinary copy that loses a stream never gives one.
+
+Before use, check both stamps and stream lists again. Cancellation, disposal, a different handle (even a new handle for the same file), or a changed stamp invalidates the check. If the final rename changes a stamp, compare again before any removal. A lookup by name cannot substitute for the held pair. These checks are tested in isolation. The operations that replace or remove after copying are still design.
+
 **From this computer to a server:** before the source is removed the flush and the closing must have succeeded, and the file is opened again by its final name and compared by identity, size, times and list of streams. Its contents are read back from the server. How long that takes on a slow server is measured; it is not left out without a decision.
 
 **What is a server:** mapped drives and UNC paths alike, asked from the open handle and not from the path. When that gives no clear answer it is taken as a server.
