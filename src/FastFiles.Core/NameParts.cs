@@ -20,6 +20,18 @@ internal sealed class NameParts
     /// <summary>The ending, with what a backup put behind it.</summary>
     public string Ending { get; private set; } = "";
 
+    /// <summary>The ending Windows sees, after removing only backup endings present in the original writing.</summary>
+    public ReadOnlySpan<char> OriginalEnding
+    {
+        get
+        {
+            var text = Name.AsSpan();
+            while (text.Length > CoreLength && BackupEnding(text, StringComparison.OrdinalIgnoreCase) is { } backup)
+                text = text[..^backup.Length];
+            return Path.GetExtension(text);
+        }
+    }
+
     /// <summary>The name as it is.</summary>
     public string Name { get; private set; } = "";
 
@@ -67,7 +79,7 @@ internal sealed class NameParts
 
     public int Copies { get; private set; }
 
-    /// <summary>Numbers in brackets that no copy word stands before. Names that differ in them are never the same.</summary>
+    /// <summary>Numbers in brackets without a copy word, and any series before the last. These must agree exactly.</summary>
     public string Numbered { get; private set; } = "";
 
     /// <summary>Where the stem starts in the name, behind "Copy of ".</summary>
@@ -156,6 +168,13 @@ internal sealed class NameParts
         return ending.Contains(' ') || ending.IndexOfAnyExceptInRange('0', '9') < 0 || ending[0] is >= '0' and <= '9' && ending.Contains('-') ? end : dot;
     }
 
+    private static string? BackupEnding(ReadOnlySpan<char> name, StringComparison comparison)
+    {
+        foreach (var backup in BackupEndings)
+            if (name.Length > backup.Length && name.EndsWith(backup, comparison)) return backup;
+        return null;
+    }
+
     private void Parse(ReadOnlySpan<char> name)
     {
         // A single mark is common. Only collect and sort when there are distinct marks.
@@ -171,16 +190,11 @@ internal sealed class NameParts
         }
 
         var end = name.Length;
-        for (var found = true; found;)
+        while (BackupEnding(name[..end], StringComparison.Ordinal) is { } backup)
         {
-            found = false;
-            foreach (var backup in BackupEndings)
-                if (end > backup.Length && name[..end].EndsWith(backup, StringComparison.Ordinal))
-                {
-                    Mark("B" + backup);
-                    (end, found, IsBackup) = (end - backup.Length, true, true);
-                    break;
-                }
+            Mark("B" + backup);
+            end -= backup.Length;
+            IsBackup = true;
         }
         CoreLength = end;
         if (IsBackup) Core = name[..end].ToString();
@@ -213,7 +227,12 @@ internal sealed class NameParts
         // A bare month and day counts only next to a mark that is clearly one of a version. Where it does not, it is
         // part of the stem, and so is all that stands before it.
         if (!parts.Any(p => p.Kind is Kind.Version or Kind.Word or Kind.Copy))
-            parts.RemoveRange(0, parts.FindLastIndex(p => p is { Kind: Kind.Date, Value.Length: 4 }) + 1);
+        {
+            var keep = parts.FindLastIndex(p => p is { Kind: Kind.Date, Value.Length: 4 }) + 1;
+            // Marks inside one bracket share a start. A later mark must not cut the date out of the stem.
+            while (keep > 0 && keep < parts.Count && parts[keep].Start == parts[keep - 1].Start) keep++;
+            parts.RemoveRange(0, keep);
+        }
 
         var stemEnd = Trim(name, prefix, parts.Count > 0 ? parts[0].Start : ending);
         Stem = name[prefix..stemEnd].ToString();
@@ -224,6 +243,7 @@ internal sealed class NameParts
         LooseStem = WithoutInnerVersions(Stem);
 
         List<(string Text, int Start)>? notes = null;
+        var lastSeries = -1;
         for (var i = 0; i < parts.Count; i++)
         {
             var part = parts[i];
@@ -242,7 +262,10 @@ internal sealed class NameParts
                     Mark("V" + string.Join('.', Number.AsSpan().TrimEnd(0).ToArray()));
                     break;
                 case Kind.Bare:
-                    Series = int.Parse(part.Value);
+                    // Only the last number may vary as a version. Distinguish earlier ones from bracketed numbers.
+                    if (lastSeries < 0) lastSeries = parts.FindLastIndex(p => p.Kind == Kind.Bare);
+                    if (i == lastSeries) Series = int.Parse(part.Value);
+                    else Numbered = And(Numbered, "_" + part.Value);
                     break;
                 case Kind.Copy:
                     Copies++;
@@ -272,9 +295,10 @@ internal sealed class NameParts
             Notes = string.Join('\0', notes.Select(n => n.Text));
             NoteAt = [.. notes.Select(n => (n.Start, n.Text.Length))];
         }
-        if (Number is null && parts.FindLast(p => p.Kind == Kind.Bare) is { Kind: Kind.Bare } bare)
+        if (Number is null && lastSeries >= 0)
         {
-            Number = [int.Parse(bare.Value)];
+            var bare = parts[lastSeries];
+            Number = [Series!.Value];
             NumberAt = (bare.NumberStart, bare.NumberEnd, false);
         }
 
@@ -446,6 +470,7 @@ internal sealed class NameParts
         if (!chinese) value = int.Parse(written);
         else
         {
+            if (written.IndexOfAnyInRange('0', '9') >= 0 || written.Count('十') > 1) return false;
             var ten = written.IndexOf('十');
             if (ten < 0 && written.Length == 1) value = ChineseDigits.IndexOf(written[0]) + 1;
             else if (ten is 0 or 1 && written.Length - ten <= 2)

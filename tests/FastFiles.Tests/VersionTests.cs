@@ -211,6 +211,19 @@ public sealed class VersionTests
     }
 
     [Fact]
+    public void OnlyTheLastSeriesCanBridgeNearbyVersions()
+    {
+        string[] names =
+        [
+            "清單_1_5.sql", "清單_1_10.sql", "清單_1_15.sql", "清單_2_5.sql", "清單_2_10.sql",
+            "清單(1)_5.sql", "清單(1)_10.sql", "清單_1_5.sql.bak", "清單_1_5.sql.old",
+        ];
+        Assert.Equal(3, Versions.Find(Files(names)).Stacks.Count);
+        FindIsWhatTheJudgementJoins(names);
+        FindIsWhatTheJudgementJoins([.. names.Reverse()]);
+    }
+
+    [Fact]
     public void GeneratedNamesAreStackedAsTheyAreJudged()
     {
         string[] stems = ["報表", "报表", "Plan", "plan b", "Copy of 報表"];
@@ -368,6 +381,12 @@ public sealed class VersionTests
     [InlineData("報告_v2.docx", "報告_v3.docx")]
     [InlineData("報告_V09.docx", "報告_V10.docx")]
     [InlineData("報告 第二版.docx", "報告 第三版.docx")]
+    [InlineData("報告第十版.docx", "報告第十一版.docx")]
+    [InlineData("報告第十九版.docx", "報告第二十版.docx")]
+    [InlineData("報告第九十九版.docx", "報告第100版.docx")]
+    [InlineData("報告_1_5.sql", "報告_1_6.sql")]
+    [InlineData("甲乙(1224_8).txt", "甲乙(1224_8)_v2.txt")]
+    [InlineData("甲乙(1224_8)_3.sql", "甲乙(1224_8)_4.sql")]
     [InlineData("手冊第19版.pdf", "手冊第20版.pdf")]
     [InlineData("規格版本2", "規格版本3")]
     [InlineData("對帳程序_8.sql", "對帳程序_9.sql")]
@@ -386,6 +405,18 @@ public sealed class VersionTests
     [InlineData("setup_v1.exe", "setup_v2.exe")]
     [InlineData("報告_v9999.docx", null)]
     public void TheNextVersion(string name, string? next) => Assert.Equal(next, Versions.NextVersion(name, []));
+
+    [Theory]
+    [InlineData("範例_v1.exe - Copy")]
+    [InlineData("範例_v1.exe - Copy (2)")]
+    [InlineData("範例_v1.ps1 - 複製")]
+    [InlineData("範例_v1.cmd - 副本 - Copy (3)")]
+    public void RemovingCopyMarksCannotTurnANonProgramIntoAProgram(string name)
+    {
+        Assert.False(SafeNames.IsProgram(name));
+        var next = Versions.NextVersion(name, []);
+        Assert.True(next is null || !SafeNames.IsProgram(next));
+    }
 
     [Fact]
     public void TheNextVersionStepsOverNamesThatExist()

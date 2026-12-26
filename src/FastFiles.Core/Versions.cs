@@ -263,12 +263,24 @@ public static class Versions
             return result != 0 ? result : string.CompareOrdinal(listing[a].Name, listing[b].Name);
         });
         var unlike = Unlike(listing, read, group);
-        var marks = new HashSet<string>(group.Count, StringComparer.Ordinal);
-        var firm = Array.TrueForAll(unlike, u => u.Count == 0) && group.TrueForAll(i => marks.Add(read[i]!.Clear));
+        var firm = Array.TrueForAll(unlike, u => u.Count == 0) && CanClose(read, group);
         return new VersionStack([.. group.Select((i, k) => new VersionFile(i, read[i]!.Differs.Start, read[i]!.Differs.Length, unlike[k]))], unclear)
         {
             Firm = firm,
         };
+    }
+
+    // A folded dot or letter can make two different Windows endings look the same to the parser.
+    private static bool CanClose(NameParts?[] read, List<int> group)
+    {
+        var ending = read[group[0]]!.OriginalEnding;
+        var marks = new HashSet<string>(group.Count, StringComparer.Ordinal);
+        foreach (var i in group)
+        {
+            var file = read[i]!;
+            if (!marks.Add(file.Clear) || !file.OriginalEnding.Equals(ending, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
     }
 
     // A later date in the name of an older file.
@@ -378,7 +390,10 @@ public static class Versions
             var candidate = stop > start
                 ? stem[..start] + (chinese && next <= 99 ? Chinese(next) : next.ToString().PadLeft(stop - start, '0')) + stem[stop..] + ending
                 : $"{stem}_v{next}{ending}";
-            if (!taken.Contains(candidate)) return SafeNames.IsNewName(candidate) ? candidate : null;
+            if (taken.Contains(candidate)) continue;
+            // Removing " - Copy" can expose an ending that did not run before.
+            if (SafeNames.IsProgram(candidate) && !SafeNames.IsProgram(name)) return null;
+            return SafeNames.IsNewName(candidate) ? candidate : null;
         }
         return null;
     }

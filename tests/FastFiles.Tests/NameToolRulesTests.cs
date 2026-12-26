@@ -41,6 +41,12 @@ public sealed class NameToolRulesTests
     [InlineData("甲乙_v2_final.docx", "甲乙_v2_final - 複製.docx")]
     [InlineData("甲乙.docx.bak", "甲乙.docx.old")]
     [InlineData("甲乙(v1_8).sql", "甲乙(v2_8).sql")]
+    [InlineData("甲乙_v1.docx", "甲乙_v2.DOCX")]
+    [InlineData("甲乙.docx", "甲乙.DOCX.BaK.oLd")]
+    [InlineData("甲乙_1_5_v1.sql", "甲乙_1_10_v2.sql")]
+    [InlineData("甲乙_1_5_v1.pdf", "甲乙_1_5_v2.pdf")]
+    [InlineData("甲乙(1224_8)_v1.docx", "甲乙(1225_8)_v2.docx")]
+    [InlineData("甲乙(1224_8).txt", "Copy of 甲乙(1224_8).txt")]
     public void FilesThatDifferByAClearMarkMakeAFirmStack(string a, string b) => Assert.True(Stack((a, 1), (b, 2)).Firm);
 
     [Theory]
@@ -141,6 +147,59 @@ public sealed class NameToolRulesTests
     {
         Assert.Equal(VersionVerdict.Possible, Versions.Judge(a, b));
         Assert.Empty(Versions.Find(Files((a, 1), (b, 2))).Stacks);
+    }
+
+    [Theory]
+    [InlineData("清單_1_5_v1.pdf", "清單_2_5_v2.pdf")]
+    [InlineData("清單_1_5.pdf", "清單_2_5.pdf")]
+    [InlineData("清單_1_5_v1.pdf", "清單_5_v2.pdf")]
+    [InlineData("清單_1_3_5_v1.xlsx", "清單_1_4_5_v2.xlsx")]
+    [InlineData("清單_1_5_v1.sql", "清單_90_5_v2.sql")]
+    [InlineData("清單_1_5_v1.sql", "清單(1)_5_v2.sql")]
+    [InlineData("清單_1_5_v1.sql", "清單_1_11_v2.sql")]
+    public void AnotherSeriesBeforeTheLastOneIsNotForgotten(string a, string b)
+    {
+        Assert.Equal(VersionVerdict.Possible, Versions.Judge(a, b));
+        Assert.Equal(VersionVerdict.Possible, Versions.Judge(b, a));
+        var found = Versions.Find(Files((a, 1), (b, 2)));
+        Assert.Empty(found.Stacks);
+        Assert.Equal(new[] { 0, 1 }, Assert.Single(found.Suggestions));
+    }
+
+    [Theory]
+    [InlineData("甲乙(1224_8).txt", "甲乙(1225_8).txt")]
+    [InlineData("Copy of 甲乙(1224_8).txt", "甲乙(1225_8).txt")]
+    [InlineData("甲乙【1224_8_9】.docx", "甲乙【1225_8_9】.docx")]
+    public void KeepingAMonthAndDayInTheStemKeepsTheirWholeBracket(string a, string b)
+    {
+        Assert.Equal(VersionVerdict.Different, Versions.Judge(a, b));
+        Assert.Equal(VersionVerdict.Different, Versions.Judge(b, a));
+        Assert.Empty(Versions.Find(Files((a, 1), (b, 2))).Stacks);
+    }
+
+    [Theory]
+    [InlineData("甲乙第十2版.docx")]
+    [InlineData("甲乙第3十七版.docx")]
+    [InlineData("甲乙第十十版.docx")]
+    [InlineData("甲乙第四十2版.docx")]
+    public void AnInvalidChineseEditionStaysInTheName(string name)
+    {
+        Assert.Equal(VersionVerdict.Different, Versions.Judge(name, "甲乙.docx"));
+        Assert.Empty(Versions.Find(Files((name, 1), ("甲乙.docx", 2))).Stacks);
+        Assert.Equal(name[..^5] + "_v2.docx", Versions.NextVersion(name, []));
+    }
+
+    [Theory]
+    [InlineData("甲乙_v1．docx", "甲乙_v2.docx")]
+    [InlineData("甲乙_v1.ｄｏｃｘ", "甲乙_v2.docx")]
+    [InlineData("甲乙_v1.頭髮", "甲乙_v2.頭發")]
+    [InlineData("甲乙.docx．bak", "甲乙.docx")]
+    public void FoldingCannotHideADifferentOriginalEnding(string a, string b)
+    {
+        var listing = Files((a, 1), (b, 2));
+        var groups = Versions.Find(listing);
+        Assert.False(Assert.Single(groups.Stacks).Firm);
+        Assert.Equal(2, StackView.Arrange(listing, groups, new HashSet<string>()).Rows.Length);
     }
 
     [Fact]

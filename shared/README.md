@@ -65,6 +65,8 @@ answer describes how the names look. It never proves identity, equal contents or
 
 Check dates and periods before version numbers. For example, the years in `甲乙_v2025.docx` and
 `甲乙_v2026.docx` make the pair `possible`. A bare month and day in `甲乙_v1224.docx` stays in the stem.
+If that date shares brackets with other marks, keep the whole bracket in the stem. A Chinese edition uses
+either Arabic numerals or Chinese numerals. A mixture of both or a repeated tens sign is not an edition.
 The media exception for series numbers also applies inside brackets. A dot or spaces alone before an English word
 do not make it a mark. For example, `leaf.copy.docx` and `leaf.docx` are different. A trailing `.old` is still a backup.
 
@@ -88,7 +90,9 @@ longer word. For example, `part_1.sql` counts things and `notepart_1.sql` can ca
 3. If stems differ, return `possible` when removing internal version marks such as `_v1_` makes them agree.
    Otherwise return `different`.
 4. Return `possible` for different endings (including backup endings), ordered notes, periods or numbers in
-   brackets without a copy word. A missing value on one side counts as a difference.
+   brackets without a copy word. Only the last series number can vary under rule 5. Compare all earlier
+   series in order, including their written digits, keeping them distinct from bracketed numbers.
+   A missing value on one side counts as a difference.
 5. Outside documents and code, return `possible` for different dates, times or series numbers. In documents and
    code, return `possible` when both series numbers are present and more than five apart.
 6. If neither name has a mark, a copy prefix or a backup ending, and only folding makes them alike, return
@@ -105,6 +109,8 @@ component remains. Apply the 200-file limit to each stack and to the whole sugge
 
 A stack may start closed only when `Firm` is true. Every file must have an empty `Unlike` list, and each pair
 must differ in its set of explicit version numbers, version words with counts, copy marks or backup endings.
+The original extensions must match, ignoring case, after removing only backup endings present in the
+original spelling. Folding cannot supply a missing dot or change an extension to make a stack close.
 Order and repeated marks make no difference. Neither do trailing zero components in a version (`v2` and `v2.0`).
 Dates and series numbers alone never justify closing. `Unlike` marks original stem or note positions that differ
 apart from case, even when folding makes them match.

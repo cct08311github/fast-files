@@ -134,6 +134,29 @@ public sealed class RenameByExampleTests
     }
 
     [Fact]
+    public void AReadingOfTheFourthNumberCannotBeLostSilently()
+    {
+        var proposal = Assert.Single(Propose("甲_1_2_3_4.txt", "新版甲_1_2_3_4.txt", ["乙_1_2_3_9.txt"]));
+        Assert.Equal(("新版乙_1_2_3_9.txt", RenameCertainty.Unsure), (proposal.NewName, proposal.Certainty));
+        Assert.Contains("更多解讀", proposal.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ThreeTypedReadingsThatAgreeAreStillCertain()
+    {
+        var proposal = Assert.Single(Propose("甲_1_2_3.txt", "新版甲_1_2_3.txt", ["乙_1_2_3.txt"]));
+        Assert.Equal(("新版乙_1_2_3.txt", RenameCertainty.Certain), (proposal.NewName, proposal.Certainty));
+    }
+
+    [Fact]
+    public void AnInvalidFirstReadingStillOffersTheValidAlternative()
+    {
+        var proposal = Assert.Single(Propose("報表_12.txt", "COM12.txt", ["報表_1.txt"]));
+        Assert.Null(proposal.NewName);
+        Assert.Equal((RenameCertainty.Unsure, "新名稱無法使用", "COM12.txt"), (proposal.Certainty, proposal.Reason, proposal.OtherName));
+    }
+
+    [Fact]
     public void AValidExampleCanMakeAReservedNameForAnotherFile()
     {
         var proposal = Assert.Single(Chosen("甲_乙.txt", "甲乙.txt", ["CO_N.txt"]));

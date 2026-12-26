@@ -100,7 +100,12 @@ public static class RenameByExample
         {
             var likely = rules[0];
             var typed = Enumerable.Range(0, likely.Steps.Count).Select(i => AsTypedAt(likely, i, body)).OfType<RenameRule>()
-                .Take(MostTyped).ToList();
+                .Take(MostTyped + 1).ToList();
+            if (typed.Count > MostTyped)
+            {
+                typed.RemoveAt(MostTyped);
+                cut = true;
+            }
             // They are part of what the user can choose from, so room is made for them.
             if (rules.Count + typed.Count > MostRules)
             {
@@ -356,7 +361,7 @@ public static class RenameByExample
             foreach (var other in others)
             {
                 var (given, _) = Apply(other, name);
-                if (newName is null || given == newName) continue;
+                if (given == newName) continue;
                 (differs, otherName) = (true, given);
                 if (given is not null) break;
             }
