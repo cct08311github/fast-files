@@ -124,6 +124,15 @@ public sealed partial class OperationFacts
         File.WriteAllBytes(file, content);
         // Held so that others may still write, which is what a server that ignores sharing comes to.
         var held = Item(HeldFolder(seen), "a.bin", Use.ReadShared);
+        var opened = Files.OpenContent(held, "", true, false, out var unbuffered);
+        Assert.True(opened.Ok, $"Opening past the cache failed: {opened.Code}");
+        using (unbuffered)
+        {
+            var block = GC.AllocateUninitializedArray<byte>(8192, pinned: true);
+            var aligned = block.AsSpan((int)(-Marshal.UnsafeAddrOfPinnedArrayElement(block, 0) & 4095), 4096);
+            ExpectError("unaligned length past the cache", 87, unbuffered!.Read(0, aligned[..4095], out _).Code);
+            ExpectError("unaligned offset past the cache", 87, unbuffered.Read(1, aligned, out _).Code);
+        }
         var first = File.ReadAllBytes(Path.Combine(seen, "a.bin"));
         using (var writer = new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
         {

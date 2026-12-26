@@ -406,4 +406,19 @@ Second run (2aea69d), with the expectations changed to the behaviour above: 372 
 - **The false warnings had the cause that was guessed:** what an elevated program makes belongs to the group of administrators. They are gone.
 - **A writer with only a mapping left** (F44): on the disk and on the share of the same computer, a file cannot be opened sharing only reading while such a writer exists (error 32). It therefore counts as in use. FAT and exFAT were not tried.
 - **Step 5 of section 3 works** (F50): a source held with the right to delete can be copied, read again and removed through the same handle.
-- **A copy inside one server** is done by the server itself. 5 MB came in a single step, so progress is coarse and cancelling may take effect late. How coarse is being measured (F53). The window must therefore say "仍在進行" when there has been no news for a second, and "正在取消" until the copy has really stopped.
+- **A copy inside one server** can be done by the server itself. 5 MB came in a single step. That cannot show how fast cancellation between steps is.
+
+### Progress, cancellation and comparison
+
+GitHub Windows runs 51595796664 (`0aa5a47`) and 51916230376 (`cec97a0`). The share was on the same computer. The figures include no separate NAS or network link.
+
+- In the first run F53 reported 16 MiB steps inside the share and 1 MiB in the other three directions. Cancellation during those steps took 1–12 ms to return. After the last step the flush gave no further progress for about 0.24 s at 64 MiB and 0.96 s at 256 MiB. A cancellation there still had to wait. Show "仍在進行" after a second without news and keep "正在取消" until the operation returns.
+- F54 could rename the copy and remove the source while the named streams were held. A rename can change a timestamp. Recheck the proof before removal and compare again if needed.
+- F55 timed the copy including its flush, then a byte comparison. Each cell gives copy / comparison in milliseconds. These are individual observations. Even if comparison takes longer than copying, a move to another volume always requires it.
+
+| Run | Destination | One 512 MiB file | 1,000 files of 4 KiB |
+|---|---|---:|---:|
+| 51595796664 | local | 2,568 / 132 | 912 / 133 |
+| 51595796664 | share | 3,283 / 3,657 | 4,570 / 1,939 |
+| 51916230376 | local | 2,269 / 122 | 966 / 126 |
+| 51916230376 | share | 2,672 / 1,052 | 4,692 / 2,024 |

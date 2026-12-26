@@ -242,28 +242,30 @@ public sealed partial class OperationFacts
         new Random(4).NextBytes(content);
         var patch = new byte[4096];
         var file = Path.Combine(from, "a.bin");
+        var path = Path.Combine(seen, "from", "a.bin");
+        var copy = Path.Combine(to, "a.bin");
         var request = () => Copying(Path.Combine(seen, "from"), Path.Combine(seen, "to"), "a.bin");
 
         foreach (var mapped in new[] { false, true })
         {
             var how = mapped ? "a mapping with only its view left" : "a handle that stays open";
-            File.Delete(Path.Combine(to, "a.bin"));
+            File.Delete(copy);
             File.WriteAllBytes(file, content);
-            var path = Path.Combine(seen, "from", "a.bin");
             var view = mapped ? new Mapping(path) : null;
             var writer = mapped ? null : new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
             if (mapped)
             {
-                // Whether such a writer is refused decides whether a source on this computer must be compared.
+                // This open must report the mapped writer even after its original handle was closed.
                 var alone = Other.TryOpen(path, Native.FileReadData, Native.ShareRead);
                 ExpectError("opening it sharing only reading while only a view writes", 32, alone);
             }
-            var (before, during) = (Times(file), "not reached");
+            var before = Times(file);
+            string? during = null;
             var once = new Once(() =>
             {
-                if (mapped)
+                if (view is not null)
                 {
-                    view!.Write(content.Length - patch.Length, patch);
+                    view.Write(content.Length - patch.Length, patch);
                 }
                 else
                 {
@@ -273,34 +275,38 @@ public sealed partial class OperationFacts
                 }
                 during = Times(file);
             });
-            var item = Operations.Execute(Plan(request()), Nothing, once, default).Items[0];
-            view?.Dispose();
-            writer?.Dispose();
-            Note($"times before, after the write during the copy, and after closing ({how})", $"{before} | {during} | {Times(file)}");
-            var copy = Path.Combine(to, "a.bin");
+            ItemResult item;
+            try { item = Operations.Execute(Plan(request()), Nothing, once, default).Items[0]; }
+            finally
+            {
+                view?.Dispose();
+                writer?.Dispose();
+            }
+            Note($"times ({how})", $"before: {before}, written: {during}, closed: {Times(file)}");
             var holds = !File.Exists(copy) ? "no copy"
                 : Same(file, copy) ? "the new content" : File.ReadAllBytes(copy).AsSpan().SequenceEqual(content) ? "the old content" : "a mixture";
-            Expect($"the write during the copy happened ({how})", "yes", during == "not reached" ? "no" : "yes", during != "not reached");
-            var changed = !File.ReadAllBytes(file).AsSpan().SequenceEqual(content);
-            Expect($"and changed the source ({how})", "yes", changed ? "yes" : "no", changed);
+            Expect($"the write during the copy happened ({how})", "yes", during is null ? "no" : "yes", during is not null);
+            var after = File.ReadAllBytes(file);
+            var changed = !after.AsSpan().SequenceEqual(content) && after.Length == content.Length
+                && after.AsSpan(0, after.Length - patch.Length).SequenceEqual(content.AsSpan(0, content.Length - patch.Length))
+                && after.AsSpan(after.Length - patch.Length).SequenceEqual(patch);
+            Expect($"source changed only at the written tail ({how})", "yes", changed ? "yes" : "no", changed);
             var observed = $"{item.Outcome}, {item.Reason}, {holds}";
-            // Nothing keeps a mapping without a handle out of the sharing that is asked for, so that case is only noted.
-            if (mapped) Note($"copy while written through {how}", observed);
-            else Expect($"never plainly done with {how}", "not plainly done", observed, item is not { Outcome: Outcome.Done, Reason: Reason.None });
+            Expect($"never plainly done with {how}", "not plainly done", observed, item is not { Outcome: Outcome.Done, Reason: Reason.None });
         }
 
         // The other order: the source of a copy is held first, then somebody tries to get to write.
-        File.WriteAllBytes(file, content);
-        var there = Path.Combine(seen, "from", "a.bin");
-        Item(HeldFolder(Path.Combine(seen, "from")), "a.bin", Use.Read);
-        ExpectError("opening a held source to write to it", 32, Other.TryOpen(there, Native.FileWriteData));
+        Box.File(from, "held.bin", "held");
+        var held = Path.Combine(seen, "from", "held.bin");
+        Item(HeldFolder(Path.Combine(seen, "from")), "held.bin", Use.Read);
+        ExpectError("opening a held source to write to it", 32, Other.TryOpen(held, Native.FileWriteData));
         string mapping;
         try
         {
-            using var view = new Mapping(there);
+            using var view = new Mapping(held);
             mapping = "made";
         }
-        catch (IOException) { mapping = "refused"; }
+        catch (IOException error) when ((error.HResult & 0xffff) == 32) { mapping = "refused"; }
         Expect("a writable mapping of a held source", "refused", mapping, mapping == "refused");
     }
 
@@ -404,7 +410,7 @@ public sealed partial class OperationFacts
         public void Report(OperationProgress value)
         {
             // The start of a copy is told before any byte; this waits for one that the copy itself reports.
-            if (_done || value.Bytes == 0) return;
+            if (_done || value.Phase != OperationPhase.Copying || value.Bytes == 0) return;
             _done = true;
             action();
         }
