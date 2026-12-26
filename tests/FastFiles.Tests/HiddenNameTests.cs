@@ -29,12 +29,51 @@ public class HiddenNameTests
     [InlineData("愛\u2764\uFE0F.txt")]
     [InlineData("家\U0001F468\u200D\U0001F469\u200D\U0001F467.jpg")]
     [InlineData("葛\U000E0100城.docx")]
-    [InlineData("旗\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F.png")]
+    [InlineData("工作\U0001F469\U0001F3FD\u200D\U0001F4BB.txt")]
+    [InlineData("彩虹\U0001F3F3\uFE0F\u200D\U0001F308.txt")]
+    [InlineData("按鍵1\uFE0F\u20E3.jpg")]
+    [InlineData("冰\U0001F43B\u200D\u2744\uFE0F.txt")]
+    [InlineData("冰\U0001F43B\u200D\u2744.txt")]
     public void Names_that_use_such_characters_to_shape_what_is_seen_stay_as_they_are(string name)
     {
         Assert.Same(name, SafeNames.Shown(name));
         Assert.True(SafeNames.IsNewName(name));
         Assert.False(SafeNames.IsDisguised(name));
+    }
+
+    [Theory]
+    [InlineData("\U000E0065\U000E006E\U000E0067")]
+    [InlineData("\U000E0073\U000E0063\U000E0074")]
+    [InlineData("\U000E0077\U000E006C\U000E0073")]
+    public void Complete_flags_are_shown_but_tags_are_never_given_to_new_files(string region)
+    {
+        var flag = "\U0001F3F4\U000E0067\U000E0062" + region + "\U000E007F";
+        var name = $"旗{flag}.png";
+        Assert.Same(name, SafeNames.Shown(name));
+        Assert.False(SafeNames.IsDisguised(name));
+        Assert.False(SafeNames.IsNewName(name));
+        Assert.True(SafeNames.IsExact(name) && SafeNames.IsOneName(name));
+        Assert.Equal(flag + "□□", SafeNames.Shown(flag + "\U000E0061"));
+        Assert.Equal("\U0001F3F4" + new string('□', 10), SafeNames.Shown(flag[..^2]));
+    }
+
+    [Theory]
+    [InlineData("a\u200Db", "a□b")]
+    [InlineData("甲\u200D乙", "甲□乙")]
+    [InlineData("a\uFE0Fb", "a□b")]
+    [InlineData("甲\uFE0F乙", "甲□乙")]
+    [InlineData("甲\U000E0061乙", "甲□□乙")]
+    [InlineData("\u200D\uFE0F", "□□")]
+    [InlineData("\u2764\uFE0F\uFE0F", "\u2764\uFE0F□")]
+    [InlineData("家\U0001F468\u200D文", "家\U0001F468□文")]
+    [InlineData("\U0001F600\u200D\U0001F600", "\U0001F600□\U0001F600")]
+    [InlineData("\U0001F3F4\U000E0041\U000E007F", "\U0001F3F4□□□□")]
+    [InlineData("\U0001F3F4\U000E0078\U000E0079\U000E007F", "\U0001F3F4□□□□□□")]
+    [InlineData("\u200C\u2764\uFE0F\u200D.txt", "□\u2764\uFE0F□.txt")]
+    public void Marks_outside_an_emoji_are_boxed_without_moving_the_ending(string text, string expected)
+    {
+        Assert.Equal(expected, SafeNames.Shown(text));
+        Assert.Equal(text.Length, expected.Length);
     }
 
     [Fact]
@@ -43,6 +82,7 @@ public class HiddenNameTests
         Assert.Equal("a□□.txt", SafeNames.Shown("a\U000E0041.txt"));
         Assert.True(SafeNames.IsDisguised("a.pdf\U000E0041.exe"));
         Assert.True(SafeNames.IsDisguised("a.pdf\uFE0F.exe"));
+        Assert.True(SafeNames.IsDisguised("提案.p\u200Ddf.exe"));
         Assert.True(SafeNames.IsDisguised("a.pdf\u2800\u2800.exe"));
     }
 

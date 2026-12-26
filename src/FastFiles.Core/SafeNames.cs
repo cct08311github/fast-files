@@ -19,32 +19,51 @@ public static class SafeNames
     /// <summary>
     /// A name as it may be drawn. Marks that turn the direction of text can make a program look like a document ("exe.pdf"),
     /// marks that start a new line cut off what follows them, the ending too, and characters that draw nothing make two
-    /// names look alike. They are shown as a box, the joiners and the emoji selector too.
+    /// names look alike. Only a recognised emoji keeps its joiners, VS16 and tags. Each box replaces one UTF-16
+    /// unit, so the places of the ending and version marks stay the same.
     /// </summary>
     public static string Shown(string name)
     {
-        var doubtful = false;
-        foreach (var c in name)
-            if (IsBoxed(c) || char.IsHighSurrogate(c)) { doubtful = true; break; }
-        if (!doubtful) return name;
-        var shown = name.ToCharArray();
-        // Tag characters spell the flags of England and others after a black flag, and are nothing anywhere else.
-        var flag = false;
+        char[]? shown = null;
+        var mayHaveEmoji = name.AsSpan().IndexOfAny('\u200D', '\uFE0F', '\uDB40') >= 0;
         for (var i = 0; i < name.Length; i++)
         {
-            if (char.IsHighSurrogate(name[i]) && i + 1 < name.Length && char.IsLowSurrogate(name[i + 1]))
+            if (mayHaveEmoji && EmojiLength(name.AsSpan(i)) is var length and > 0)
             {
-                var code = char.ConvertToUtf32(name[i], name[i + 1]);
-                var tag = code is >= 0xE0000 and <= 0xE007F;
-                if ((tag && !flag) || (!tag && CharUnicodeInfo.GetUnicodeCategory(code) == UnicodeCategory.Format)) shown[i] = shown[i + 1] = Box;
-                flag = code == 0x1F3F4 || (tag && flag);
-                i++;
+                i += length - 1;
                 continue;
             }
-            flag = false;
-            if (IsBoxed(name[i])) shown[i] = Box;
+            if (char.IsSurrogatePair(name, i))
+            {
+                var code = char.ConvertToUtf32(name, i);
+                if (code is >= 0xE0000 and <= 0xE007F || CharUnicodeInfo.GetUnicodeCategory(code) == UnicodeCategory.Format)
+                {
+                    shown ??= name.ToCharArray();
+                    shown[i] = shown[i + 1] = Box;
+                }
+                i++;
+            }
+            else if (IsBoxed(name[i])) (shown ??= name.ToCharArray())[i] = Box;
         }
-        return name.AsSpan().SequenceEqual(shown) ? name : new string(shown);
+        return shown is null ? name : new string(shown);
+    }
+
+    // Keep only the longest complete match. An extra joiner or another tag after it must still be visible.
+    private static int EmojiLength(ReadOnlySpan<char> text)
+    {
+        var nodes = EmojiTable.Nodes;
+        var node = EmojiTable.Root;
+        var length = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            // The low bit marks a complete sequence. Then come the sorted UTF-16 units and their child offsets.
+            var count = nodes[node] >> 1;
+            var next = nodes.Slice(node + 1, count).BinarySearch((ushort)text[i]);
+            if (next < 0) break;
+            node = nodes[node + 1 + count + next];
+            if ((nodes[node] & 1) != 0) length = i + 1;
+        }
+        return length;
     }
 
     private const char Box = '\u25A1';
