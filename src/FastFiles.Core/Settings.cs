@@ -15,6 +15,9 @@ public sealed record Settings(bool Background = true, HotKey HotKey = HotKey.Ctr
     /// <summary>Far more than the program writes; a larger file is not its own and is not read.</summary>
     public const int MostBytes = 4096;
 
+    // Recognise a UTF-8 preamble without switching to a decoder that silently replaces invalid bytes.
+    internal static readonly UTF8Encoding StrictUtf8 = new(true, true);
+
     // What the file says, what the user sees, and MOD_ and VK_ numbers of Windows.
     private static readonly (string Saved, string Shown, uint Modifiers, uint Key)[] Keys =
     [
@@ -69,7 +72,7 @@ public sealed record Settings(bool Background = true, HotKey HotKey = HotKey.Ctr
         {
             using var stream = File.OpenRead(file);
             if (stream.Length > most) return null;
-            using var reader = new StreamReader(stream, Encoding.UTF8);
+            using var reader = new StreamReader(stream, StrictUtf8, detectEncodingFromByteOrderMarks: false);
             return reader.ReadToEnd();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
@@ -83,13 +86,16 @@ public sealed record Settings(bool Background = true, HotKey HotKey = HotKey.Ctr
     /// </summary>
     public static bool TryWrite(string file, string text)
     {
+        if (!SafeNames.IsWellFormedUtf16(text)) return false;
         var next = $"{file}.{Guid.NewGuid():N}.tmp";
+        var created = false;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(file))!);
             using (var stream = new FileStream(next, FileMode.CreateNew, FileAccess.Write))
             {
-                stream.Write(Encoding.UTF8.GetBytes(text));
+                created = true;
+                stream.Write(StrictUtf8.GetBytes(text));
                 stream.Flush(true);
             }
             File.Move(next, file, true);
@@ -97,6 +103,7 @@ public sealed record Settings(bool Background = true, HotKey HotKey = HotKey.Ctr
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
+            if (!created) return false;
             try { File.Delete(next); }
             catch (Exception again) when (again is IOException or UnauthorizedAccessException) { }
             return false;

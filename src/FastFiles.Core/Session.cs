@@ -67,13 +67,10 @@ public sealed record Session
     public static bool CanRemember(string path)
     {
         if (path.Length is 0 or > MostPath || path.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029')) return false;
-        if (!SafeNames.IsOrdinaryPath(path)) return false;
         if (!OperatingSystem.IsWindows() && path[0] == '/')
-            return !path.StartsWith("//", StringComparison.Ordinal) && path.Split('/', StringSplitOptions.RemoveEmptyEntries).All(SafeNames.IsExact);
-        // A share needs its name.
-        if (path.StartsWith(@"\\", StringComparison.Ordinal) && path.Split('\\') is not [_, _, _, { Length: > 0 }, ..]) return false;
-        // Nothing that Windows would read otherwise than it is written is kept.
-        return SafeNames.IsExactFolder(path);
+            return !path.StartsWith("//", StringComparison.Ordinal) && SafeNames.IsWellFormedUtf16(path)
+                && path.Split('/', StringSplitOptions.RemoveEmptyEntries).All(SafeNames.IsExact);
+        return Launching.CanSendFolder(path);
     }
 
     public static Session Parse(string text) => Parse(text, out _);

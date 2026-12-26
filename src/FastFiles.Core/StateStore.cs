@@ -37,11 +37,12 @@ public sealed class StateStore(string file)
                 result = StateRead.Damaged;
                 return new Session();
             }
-            using var reader = new StreamReader(stream);
+            using var reader = new StreamReader(stream, Settings.StrictUtf8, detectEncodingFromByteOrderMarks: false);
             var session = Session.Parse(reader.ReadToEnd(), out var understood);
             result = understood ? StateRead.Read : StateRead.Damaged;
             return session;
         }
+        catch (System.Text.DecoderFallbackException) { result = StateRead.Damaged; }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { result = StateRead.Missing; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { result = StateRead.Busy; }
         return new Session();

@@ -15,15 +15,31 @@ public static class Launching
     /// </summary>
     public static string? NoSettings(string command, bool stays) => command == "tools.settings" && !stays ? NoSettingsReason : null;
 
-    /// <summary>
-    /// What a small program is told, one line each: a folder or a name with a line break or a nul in it could be read
-    /// as more lines or as another path, so it is refused.
-    /// </summary>
+    /// <summary>Only an ordinary, complete folder which Windows will use as written can leave the pane.</summary>
+    public static bool CanSendFolder(string folder)
+    {
+        if (!SafeNames.IsWellFormedUtf16(folder) || !SafeNames.IsOrdinaryPath(folder) || !SafeNames.IsExactFolder(folder))
+            return false;
+        var windows = folder.Replace('/', '\\');
+        if (windows.StartsWith(@"\\", StringComparison.Ordinal) && windows.Split('\\') is not [_, _, _, { Length: > 0 }, ..])
+            return false;
+        var path = windows.AsSpan();
+        if (path.Length >= 2 && path[1] == ':') path = path[2..];
+        if (path.IndexOfAny(":*?\"<>|") >= 0) return false;
+        foreach (var c in path)
+            if (char.IsControl(c)) return false;
+        return true;
+    }
+
+    /// <summary>One folder and one name per line. Refuse anything that could arrive as a different path.</summary>
     public static string[] Lines(string folder, IReadOnlyList<string> names)
     {
-        if (folder.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0 || names.Any(n => !SafeNames.IsOneName(n) || !SafeNames.IsExact(n)))
-            throw new InvalidOperationException();
-        return [folder, .. names];
+        if (!CanSendFolder(folder)) throw new InvalidOperationException();
+        // Check the exact snapshot that will be sent, before the helper can receive even its first line.
+        string[] lines = [folder, .. names];
+        for (var i = 1; i < lines.Length; i++)
+            if (!SafeNames.IsReachable(lines[i])) throw new InvalidOperationException();
+        return lines;
     }
 
     /// <summary>

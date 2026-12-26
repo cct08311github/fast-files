@@ -14,6 +14,7 @@ namespace FastFiles.App;
 internal static partial class Helper
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(8);
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static Process? _menu;
     private static nint _job;
     private static int _menuRound;
@@ -43,11 +44,12 @@ internal static partial class Helper
             return chosen.Length == 0 ? null : $"你選了「{SafeNames.Shown(chosen)}」。試作版只顯示選單，不會執行。";
         }
         catch (OperationCanceledException) { return "右鍵選單太久沒有回應，已經關掉。"; }
-        catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException) { return "右鍵選單無法開啟。"; }
+        catch (Exception e) when (Failed(e)) { return "右鍵選單無法開啟。"; }
         finally
         {
             End(process);
             if (process == _menu) _menu = null;
+            process?.Dispose();
         }
     }
 
@@ -67,8 +69,11 @@ internal static partial class Helper
             await process.WaitForExitAsync();
             return process.ExitCode is 0 or Cancelled ? null : "無法開啟這個檔案。";
         }
-        catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException) { return "無法開啟這個檔案。"; }
+        catch (Exception e) when (Failed(e)) { return "無法開啟這個檔案。"; }
     }
+
+    private static bool Failed(Exception e) =>
+        e is Win32Exception or IOException or InvalidOperationException or EncoderFallbackException or DecoderFallbackException;
 
     private const int Cancelled = 20;
 
@@ -83,17 +88,30 @@ internal static partial class Helper
             StartInfo = new ProcessStartInfo(ShellProgram, arguments)
             {
                 RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true,
-                StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, WorkingDirectory = AppContext.BaseDirectory,
+                StandardInputEncoding = StrictUtf8, StandardOutputEncoding = StrictUtf8, WorkingDirectory = AppContext.BaseDirectory,
             },
         };
-        // An antivirus program can take its time before it lets a program start.
-        await Task.Run(process.Start);
-        if (endWithWindow) TieToThisProcess(process);
-        // Without this, Windows does not let the menu close when somebody clicks elsewhere.
-        _ = AllowSetForegroundWindow(process.Id);
-        foreach (var line in lines) await process.StandardInput.WriteLineAsync(line);
-        process.StandardInput.Close();
-        return process;
+        StreamWriter? input = null;
+        try
+        {
+            // An antivirus program can take its time before it lets a program start.
+            if (!await Task.Run(process.Start)) throw new InvalidOperationException();
+            if (endWithWindow) TieToThisProcess(process);
+            // Without this, Windows does not let the menu close when somebody clicks elsewhere.
+            _ = AllowSetForegroundWindow(process.Id);
+            input = process.StandardInput;
+            foreach (var line in lines) await input.WriteLineAsync(line);
+            input.Close();
+            return process;
+        }
+        catch
+        {
+            // The helper acts at end of input. Stop it before closing a pipe with a partial request.
+            End(process);
+            try { input?.BaseStream.Dispose(); }
+            finally { process.Dispose(); }
+            throw;
+        }
     }
 
     private static void End(Process? process)

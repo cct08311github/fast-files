@@ -406,6 +406,48 @@ public sealed class SessionTests : IDisposable
     };
 
     [Fact]
+    public void An_unpaired_surrogate_is_never_saved_as_another_folder()
+    {
+        const string invalid = "C:\\卷\uD800", valid = "C:\\卷\uFFFD";
+        Assert.False(Session.CanRemember(invalid));
+        Assert.True(Session.CanRemember(valid));
+        var session = new Session { Left = new SavedPane([new(invalid, SortColumn.Name, false, false), new(valid, SortColumn.Name, false, false)]) };
+        var text = session.Write();
+        Assert.DoesNotContain(invalid, text, StringComparison.Ordinal);
+        Assert.Equal(valid, Assert.Single(Session.Parse(text).Left.Tabs).Folder);
+        var file = Path.Combine(_folder, "state.txt");
+        Assert.True(Settings.TryWrite(file, text));
+        Assert.False(Settings.TryWrite(file, invalid));
+        Assert.Equal(text, File.ReadAllText(file));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_invalid_byte_cannot_restore_a_different_tab(bool bom)
+    {
+        var file = Path.Combine(_folder, "state.txt");
+        var prefix = "fastfiles-state=1\nleft.tab=name,asc,free,C:\\map"u8;
+        byte[] bytes = [.. (bom ? System.Text.Encoding.UTF8.GetPreamble() : []), .. prefix, 0xFF, 0x0A];
+        File.WriteAllBytes(file, bytes);
+        var store = new StateStore(file);
+        Assert.Empty(store.Load(out var result).Left.Tabs);
+        Assert.Equal(StateRead.Damaged, result);
+        store.SaveNow(Sample.Write());
+        Assert.Equal(bytes, File.ReadAllBytes(file + ".bak"));
+    }
+
+    [Fact]
+    public void A_valid_UTF8_preamble_is_recognised()
+    {
+        var file = Path.Combine(_folder, "state.txt");
+        File.WriteAllText(file, Sample.Write(), System.Text.Encoding.UTF8);
+        var session = new StateStore(file).Load(out var result);
+        Assert.Equal(StateRead.Read, result);
+        Assert.Equal(Sample.Write(), session.Write());
+    }
+
+    [Fact]
     public void WhatIsWrittenIsReadBack()
     {
         var file = Path.Combine(_folder, "state.txt");
