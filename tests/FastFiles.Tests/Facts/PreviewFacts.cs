@@ -143,6 +143,12 @@ public sealed class PreviewFacts : WindowsFacts
                 read.Problem is null && read.Bytes.Length == 44);
         }
         var moved = path + ".old";
+        var opened = WindowsFiles.LookAt(path, Native.FileReadAttributes, out var metadata,
+            Native.NonDirectoryFile | Native.OpenReparsePoint | Native.OpenNoRecall);
+        using var attributesOnly = metadata;
+        ExpectStatus("metadata only", NtStatus.Success, opened);
+        Assert.True(NtStatus.Ok(opened));
+        Assert.True(Stamp(attributesOnly).Id.IsSameAs(page.Stamp.Id));
         var handle = WindowsFiles.OpenPreview(folder, name, out var expected, why => Note("open stage", why));
         Assert.NotNull(handle);
         using (handle)
@@ -157,17 +163,20 @@ public sealed class PreviewFacts : WindowsFacts
             var error = WindowsFiles.Read(handle, 0, bytes, out var read);
             Expect("still on the first object", "original data", $"{read} bytes, error {error}",
                 error == 0 && read == 4 && bytes.AsSpan().SequenceEqual("xxxx"u8));
-            var status = WindowsFiles.ReopenPreview(handle, out var reopened);
-            using (reopened)
+            foreach (var (label, original) in new[] { ("data", handle), ("metadata", attributesOnly) })
             {
-                ExpectStatus("reopen after rename", NtStatus.Success, status);
-                if (NtStatus.Ok(status))
+                var status = WindowsFiles.ReopenPreview(original, out var reopened);
+                using (reopened)
                 {
-                    Array.Clear(bytes);
-                    error = WindowsFiles.Read(reopened, 0, bytes, out read);
-                    Expect("reopened original", "same identity and bytes", $"{read} bytes, error {error}",
-                        error == 0 && read == 4 && bytes.AsSpan().SequenceEqual("xxxx"u8)
-                        && Stamp(reopened).Id.IsSameAs(page.Stamp.Id));
+                    ExpectStatus($"reopen after rename from {label}", NtStatus.Success, status);
+                    if (NtStatus.Ok(status))
+                    {
+                        Array.Clear(bytes);
+                        error = WindowsFiles.Read(reopened, 0, bytes, out read);
+                        Expect($"reopened original from {label}", "same identity and bytes", $"{read} bytes, error {error}",
+                            error == 0 && read == 4 && bytes.AsSpan().SequenceEqual("xxxx"u8)
+                            && Stamp(reopened).Id.IsSameAs(page.Stamp.Id));
+                    }
                 }
             }
         }

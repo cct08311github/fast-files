@@ -96,6 +96,7 @@ public sealed class HeldKey
 public sealed class CursorGuard
 {
     private bool _lost;
+    internal bool Lost => _lost;
 
     /// <summary>The list changed by itself, not by a key or the mouse.</summary>
     public void Reread(bool itemGone, int marksBefore, int marksAfter)

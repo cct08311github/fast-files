@@ -42,7 +42,7 @@ public sealed class ListRows
     private StackView? _stacks;
     private (Listing? Of, VersionGroups Groups) _groups = (null, NoGroups);
     private (int Version, StackView? Stacks, HashSet<int> Numbers) _hiding = (-1, null, []);
-    private (int Version, Listing? Listing, int[]? Shown, Totals Sums) _totals;
+    private (int Version, Listing? Listing, int[]? Shown, Totals Sums, int MarkedIndex) _totals;
     private (string Name, bool Folder)? _clicked;
     // For each file the first suggestion that it is part of, made once for the groups.
     private (VersionGroups? Of, Dictionary<int, IReadOnlyList<int>> By) _suggested = (null, []);
@@ -127,6 +127,8 @@ public sealed class ListRows
         if (!newFolder && Marks.Count > 0)
             for (var i = 0; i < Count; i++)
                 if (Marks.Contains(this[i])) seen.Add(this[i].Name);
+        // A caller may refill the same filter buffer. A position counted before Show is no longer evidence.
+        if (shown is not null && ReferenceEquals(_matches, shown)) _totals = default;
         (Listing, _matches, _hasParent, _selectedOnly) = (listing, shown, hasParent, selectedOnly);
         if (newFolder)
         {
@@ -312,6 +314,28 @@ public sealed class ListRows
     /// <summary>What a command is about: the marked entries that are shown, or else the current one. Never "..".</summary>
     public Choice Choose() => Marks.Choose(Shown, CurrentEntry);
 
+    /// <summary>A passive view never acknowledges a missing cursor, or substitutes it for a hidden mark.</summary>
+    public PreviewTarget Preview(bool cursorSeen)
+    {
+        PreviewTarget None(string reason) => new(Listing, null, reason);
+        if (!Listing.Complete || Listing.Problem is not null || Listing.Folder is null) return None(PreviewFile.Changed);
+        if (_guard.Lost) return None("原來的項目已經不在了，請重新選擇。");
+        if (Marks.Count > 1) return None("已選取多個項目，請只選一個檔案。");
+        FileEntry? chosen;
+        if (Marks.Count == 1)
+        {
+            // The visible marks were already counted for the status line. Do not walk the list on every arrow key.
+            var totals = Sum();
+            if (totals.Files + totals.Folders != 1 || _totals.MarkedIndex < 0) return None("已選取的項目未顯示，請先展開或清除篩選。");
+            chosen = this[_totals.MarkedIndex];
+            if (!Marks.Contains(chosen.Value)) return None(PreviewFile.Changed);
+        }
+        else chosen = cursorSeen ? CurrentEntry : null;
+        if (chosen is not { } file) return None("請選取一個檔案。");
+        if (Marks.Ambiguous(file.Name)) return None(PreviewFile.Changed);
+        return PreviewFile.Refusal(file) is { } reason ? None(reason) : new PreviewTarget(Listing, file, null);
+    }
+
     /// <summary>The same for a menu or a drag at a row: an unmarked row is meant alone.</summary>
     public Choice ChooseAt(int row) => ChooseLater(row).Value;
 
@@ -456,6 +480,7 @@ public sealed class ListRows
         if (_totals.Version != Marks.Version + 1 || !ReferenceEquals(_totals.Listing, Listing) || !ReferenceEquals(_totals.Shown, _shown))
         {
             var (files, folders, size, allFiles, allFolders, allSize) = (0, 0, 0L, 0, 0, 0L);
+            var markedIndex = -1;
             var all = _filtered?.Length ?? Listing.Count;
             for (var i = 0; i < all; i++)
             {
@@ -467,10 +492,11 @@ public sealed class ListRows
             {
                 ref readonly var entry = ref this[i];
                 if (!Marks.Contains(entry)) continue;
+                markedIndex = i;
                 if (entry.IsFolder) folders++;
                 else (files, size) = (files + 1, size + entry.Size);
             }
-            _totals = (Marks.Version + 1, Listing, _shown, new Totals(files, folders, size, allFiles, allFolders, allSize));
+            _totals = (Marks.Version + 1, Listing, _shown, new Totals(files, folders, size, allFiles, allFolders, allSize), markedIndex);
         }
         return _totals.Sums;
     }

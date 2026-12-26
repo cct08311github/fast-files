@@ -12,6 +12,10 @@ The byte view takes no dependency on a document format. It reads a single page o
 
 Resolve the drive letter to a local disk device before walking the path. Refuse redirected drives, reparse points, offline files and recall flags. Check the file through a metadata handle, then reopen the same object for data. Keep sharing open for writers and renames. Check the path and stamp before and after the read, close the handles and discard a failed or cancelled page. Bind later pages to the first stamp. The listing has no file ID, so matching all its fields cannot prove identity before the first open. A displayed page is a snapshot, with no claim of equality. Windows checks F57–F59 cover the handle and path assumptions.
 
+A single visible mark takes precedence. With no marks, the cursor must be in view. A hidden mark, several marks, a missing cursor or an unfinished listing clears the view. Check the selection again after the 300 ms delay, before opening, and before displaying the page. A page shows positions, hexadecimal bytes and printable ASCII only. A period in the ASCII column stands for any byte outside 0x20–0x7E.
+
+The quick view and F3 share one worker slot. A request expires after ten seconds including time queued behind an earlier read. Cancellation invalidates the reply immediately. A synchronous disk call may take longer to return. Only its worker releases the slot, so moving the cursor cannot pile up blocked workers.
+
 ## 1. What it does
 - F3 shows text and tables without Office and without locking the file. Ctrl+Q keeps a view beside the list that follows the cursor: after 300 ms of rest, one process at a time, the old one ended at once. On servers it does not follow; there a key asks for each file. The manual says that following reads every file the cursor rests on, which a company's auditing may record.
 - It shows **the content, not the look**, and says so.
