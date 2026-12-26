@@ -31,6 +31,7 @@ public sealed partial class OperationFacts
             Note("access by the mount point", id.OnServer ? "server or unknown" : "local");
         }
         CheckTimePrecision(folder, path);
+        CheckCopyHandle(from, to);
 
         // The file handle and the section handle are both closed while the view can still change the file.
         using (var view = new Mapping(path))
@@ -82,6 +83,48 @@ public sealed partial class OperationFacts
         Assert.Equal(data, File.ReadAllBytes(Path.Combine(to, "move.bin")));
         ExpectNames("source after both operations", from, "copy.bin");
         ExpectNames("target after both operations", to, "copy.bin", "move.bin");
+    }
+
+    // An extra handle to the first stream must outlive CopyFile2 and allow a fresh open through the object.
+    private void CheckCopyHandle(string from, string to)
+    {
+        const uint all = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
+        const uint finish = Native.FileReadAttributes | Native.FileWriteAttributes | Native.FileWriteData | Native.Delete;
+        var target = Path.Combine(to, "held.bin");
+        var moved = Path.Combine(to, "moved.bin");
+        SafeFileHandle? held = null;
+        var error = 0;
+        var source = HeldFolder(from);
+        var folder = HeldFolder(to);
+        WindowsFiles.CopyHandle = first =>
+        {
+            held = Native.ReOpenFile(first, Native.FileReadAttributes, all, 0);
+            error = held.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
+        };
+        try
+        {
+            var copy = Files.Copy(source, "probe.bin", folder, "held.bin", new Silent());
+            Expect("copy with an extra attributes handle", "done", $"error {copy.Code}", copy.Ok);
+            ExpectError("reopen the first stream during the copy", 0, error);
+            Assert.NotNull(held);
+            Assert.False(held.IsInvalid);
+            using (var next = Native.ReOpenFile(held, finish, Native.ShareRead, 0x80000000)) // FILE_FLAG_WRITE_THROUGH
+            {
+                ExpectError("reopen to finish after the copy", 0, next.IsInvalid ? Marshal.GetLastPInvokeError() : 0);
+                Assert.EndsWith(@"\held.bin", FinalPath(next), StringComparison.Ordinal);
+            }
+            File.Move(target, moved);
+            using var again = Native.ReOpenFile(held, Native.FileReadAttributes, all, 0);
+            ExpectError("reopen by object after rename", 0, again.IsInvalid ? Marshal.GetLastPInvokeError() : 0);
+            Assert.EndsWith(@"\moved.bin", FinalPath(again), StringComparison.Ordinal);
+            Assert.Equal("test data", File.ReadAllText(moved));
+        }
+        finally
+        {
+            WindowsFiles.CopyHandle = null;
+            held?.Dispose();
+        }
+        File.Delete(moved);
     }
 
     private static unsafe uint VolumeSerial(SafeFileHandle item)

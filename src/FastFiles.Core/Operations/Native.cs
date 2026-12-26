@@ -53,6 +53,9 @@ internal static unsafe partial class Native
     public static partial int CopyFile2(string from, string to, CopyParameters* parameters);
 
     [LibraryImport("kernel32", SetLastError = true)]
+    public static partial SafeFileHandle ReOpenFile(SafeFileHandle item, uint access, uint share, uint flags);
+
+    [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool SetFileInformationByHandle(SafeFileHandle handle, int kind, void* information, uint size);
 

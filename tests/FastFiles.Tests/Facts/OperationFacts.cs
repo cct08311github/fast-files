@@ -121,6 +121,25 @@ public sealed partial class OperationFacts : WindowsFacts
         }
         ExpectItem("undo with a folder stream", Outcome.Refused, Reason.SourceChanged, Operations.Undo(kept.Undo, default));
         Assert.Equal(content, File.ReadAllBytes(path));
+
+        // Observe stream sharing independently of the normal create and undo above.
+        var sample = Directory.CreateDirectory(Path.Combine(local, "sharing")).FullName;
+        foreach (var write in new[] { false, true })
+        {
+            var shareMode = Native.ShareRead | (write ? Native.ShareWrite : 0u);
+            using var held = Child(((WindowsFileSystem.Held)parent).Handle, "sharing", ForChange, shareMode);
+            var stream = sample + (write ? ":second" : ":first");
+            try
+            {
+                using (var opened = new FileStream(stream, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    opened.Write(content);
+                Note($"folder shares writes: {write}, creating a separate stream", "allowed");
+            }
+            catch (IOException e)
+            {
+                Note($"folder shares writes: {write}, creating a separate stream", $"error {e.HResult & 0xffff}");
+            }
+        }
     }
 
     [Fact]
