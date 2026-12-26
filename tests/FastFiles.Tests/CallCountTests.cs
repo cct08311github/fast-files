@@ -38,6 +38,8 @@ public sealed class CallCountTests
             return (faulty.Names.Take(mark).Count(OfFiles), faulty.Names.Skip(mark).Count(OfFiles));
         }
         var (two, three) = (Count(2), Count(3));
-        Assert.Equal((planned, run), (three.Plan - two.Plan, three.Run - two.Run));
+        // On the server the two probes of the held folders are additional. The budget for everything else is unchanged.
+        int probes = server ? 2 : 0;
+        Assert.Equal((planned, run + probes), (three.Plan - two.Plan, three.Run - two.Run));
     }
 }

@@ -16,7 +16,7 @@ public sealed partial class FileOperations
     // so; a copy with whatever time Windows would give it would look checked.
     private static void HasTime(ItemStamp stamp)
     {
-        if (stamp.Modified == 0) throw Refuse(Reason.NoValidTime);
+        if (stamp.Modified == 0 || stamp.Modified == ItemStamp.Ticks(0)) throw Refuse(Reason.NoValidTime);
     }
 
     // The file may have gone online only since it was listed.
@@ -203,7 +203,6 @@ public sealed partial class FileOperations
         {
             if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
             StillLocal(stamp);
-            HasTime(stamp);
             if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
             var keeps = run.Streams ??= KeepsStreams(target);
             var streams = StreamsOf(item, listed.Name, source.OnServer);
@@ -221,6 +220,7 @@ public sealed partial class FileOperations
                 Check(source, target, item, stamp, temp, listed.Name, keeps switch { true => streams, false => [], null => null });
                 Cancelled(run);
                 Log(run.Now, record, JournalStep.TempComplete);
+                Cancelled(run);
                 Commit(run.Now, record, temp.Held!, target, false, listed.Name, temp.Made!.Id);
                 run.Bytes += stamp.Size;
                 run.Files++;
@@ -302,14 +302,13 @@ public sealed partial class FileOperations
         StillThatFolder(target);
         Cancelled(run);
         var watch = new Watch(stamp, temp, run, number);
-        temp.MayExist = true;
         // The copy can be silent for long, and can then not be stopped before it speaks or returns. So the start is told,
         // and so is a cancel as soon as it is asked for.
         run.Sofar = run.Bytes;
         run.Report(run.Sofar, number, OperationPhase.Copying);
-        FsError error;
-        using (run.Stop.Register(() => run.Report(run.Sofar, number, OperationPhase.Cancelling)))
-            error = _files.Copy(source.Held, name, target.Held, temp.Name, watch);
+        Cancelled(run);
+        temp.MayExist = true;
+        var error = _files.Copy(source.Held, name, target.Held, temp.Name, watch);
         // A name that was taken is not ours, whatever it is. A server can find its own file there when it sends the
         // request again, so there it is looked at; only the file that was seen being made is removed.
         if (error.Kind == FsKind.NameTaken && !target.OnServer) temp.MayExist = false;

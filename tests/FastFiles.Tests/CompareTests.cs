@@ -607,6 +607,59 @@ public sealed class CompareTests
     }
 
     [Fact]
+    public void CancellingDuringTheFinalStreamCheckIsReportedBeforeItReturns()
+    {
+        using var pair = new Pair(5);
+        var files = new Faulty(pair.Disk, new MemoryJournal());
+        using var stop = new CancellationTokenSource();
+        var heard = new List<OperationProgress>();
+        var inside = false;
+        files.Meanwhile = _ =>
+        {
+            if (stop.IsCancellationRequested || files.Names[^1] != "Streams" || heard.Count == 0) return;
+            stop.Cancel();
+            inside = heard[^1].Phase == OperationPhase.Cancelling;
+        };
+        Assert.Equal((null, Reason.Cancelled), pair.Compare(files, progress: new Heard(heard.Add), stop: stop.Token));
+        Assert.True(inside);
+        Assert.Single(heard, h => h.Phase == OperationPhase.Cancelling);
+        Assert.Equal((OperationPhase.Cancelling, 108L, 7), (heard[^1].Phase, heard[^1].Bytes, heard[^1].Number));
+        Assert.Equal(2, pair.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public async Task EvenAQueuedCancellationIsReportedBeforeTheComparisonReturns()
+    {
+        using var pair = new Pair(5);
+        using var stop = new CancellationTokenSource();
+        using var release = new ManualResetEventSlim();
+        var heard = new List<OperationProgress>();
+        CancellationTokenRegistration blocking = default;
+        Task? cancelling = null;
+        var files = new Faulty(pair.Disk, new MemoryJournal());
+        files.Meanwhile = _ =>
+        {
+            if (files.Names[^1] != "Streams" || heard.Count == 0 || cancelling is not null) return;
+            // Callbacks run most recently registered first. Hold up the reports callback beyond the last read.
+            blocking = stop.Token.Register(() => release.Wait(TimeSpan.FromSeconds(5)));
+            cancelling = stop.CancelAsync();
+        };
+        try
+        {
+            Assert.Equal((null, Reason.Cancelled), pair.Compare(files, progress: new Heard(heard.Add), stop: stop.Token));
+            Assert.NotNull(cancelling);
+            Assert.Equal(OperationPhase.Cancelling, heard[^1].Phase);
+        }
+        finally
+        {
+            release.Set();
+            if (cancelling is not null) await cancelling;
+            await blocking.DisposeAsync();
+        }
+        Assert.Single(heard, h => h.Phase == OperationPhase.Cancelling);
+    }
+
+    [Fact]
     public void ItSaysThatItIsComparingAndCanBeCancelledOnTheWay()
     {
         using var pair = new Pair(3 << 20);

@@ -72,6 +72,7 @@ public sealed partial class FileOperations
 
         public void Dispose()
         {
+            _reports.Dispose();
             Anchor?.Dispose();
             Target?.Dispose();
             Source?.Dispose();
@@ -79,9 +80,9 @@ public sealed partial class FileOperations
 
         public OperationPlan Plan { get; } = plan;
         public Answers Answers { get; } = answers;
-        public IProgress<OperationProgress>? Progress { get; } = progress;
+        private readonly OperationReports _reports = new(progress, clock, stop);
         public CancellationToken Stop { get; } = stop;
-        /// <summary>The bytes last reported of the running copy, to repeat when it is cancelled.</summary>
+        /// <summary>The bytes last reported of the running copy, including earlier streams.</summary>
         public long Sofar;
         /// <summary>What is copied completely so far.</summary>
         public long Bytes, Files;
@@ -96,12 +97,8 @@ public sealed partial class FileOperations
         public Step Now = new();
 
         /// <summary>Tells the window how far the run is. What it does with that can never harm the run.</summary>
-        public void Report(long bytes, int number, OperationPhase phase = OperationPhase.Working)
-        {
-            if (phase == OperationPhase.Copying && Stop.IsCancellationRequested) phase = OperationPhase.Cancelling;
-            try { Progress?.Report(new OperationProgress(bytes, Files, number) { Phase = phase, HeardAt = clock.GetTimestamp() }); }
-            catch (Exception) { }
-        }
+        public void Report(long bytes, int number, OperationPhase phase = OperationPhase.Working) =>
+            _reports.Report(new OperationProgress(bytes, Files, number) { Phase = phase });
     }
 
     public OperationPlan Prepare(OperationRequest request, CancellationToken stop)
@@ -178,11 +175,25 @@ public sealed partial class FileOperations
         };
     }
 
+    // A name can still answer after the server dropped the handle. Probe the handle before opening any child.
+    // If the session was lost, a path alone cannot identify the old folder.
+    private bool MustReopen(Folder? folder, Reason gone)
+    {
+        if (folder is not { OnServer: true }) return false;
+        if (!folder.Lost)
+        {
+            try { CheckFolder(folder, gone); return false; }
+            catch (Halt) { folder.Lost = true; }
+        }
+        if (!folder.Ref.Id.IsKnown) throw Refuse(gone);
+        return true;
+    }
+
     private Folder SourceOf(Run run)
     {
-        if (run.Source is { Lost: true })
+        if (MustReopen(run.Source, Reason.SourceChanged))
         {
-            run.Source.Dispose();
+            run.Source!.Dispose();
             run.Source = null;
         }
         return run.Source ??= HoldSource(run.Plan.Request.Items!.Folder, run.Plan.SourceFolder);
@@ -191,11 +202,13 @@ public sealed partial class FileOperations
     // A server that lost the session holds nothing: the folder is held and checked afresh, and a new anchor is made.
     private Folder TargetOf(Run run)
     {
-        if (run.Target is { Lost: true })
+        if (MustReopen(run.Target, Reason.TargetChanged))
         {
             run.Anchor?.Dispose();
             run.Anchor = null;
-            run.Target.Dispose();
+            run.Streams = null;
+            run.Judged = null;
+            run.Target!.Dispose();
             run.Target = null;
         }
         return run.Target ??= Hold(run.Plan.Request.TargetFolder, run.Plan.TargetFolder);
@@ -256,7 +269,7 @@ public sealed partial class FileOperations
             var stamp = Read(held!, "", false);
             var failed = _files.FinalPath(held!, out var final);
             if (!failed.Ok) throw Fail(failed, "", stamp.Id.OnServer, gone);
-            if (!stamp.IsFolder) throw Refuse(gone);
+            if (!stamp.IsFolder || !stamp.IsOrdinary) throw Refuse(gone);
             if (expected is not null && !SameFolder(expected, stamp.Id, final)) throw Refuse(gone);
             return new Folder(held!, new FolderRef(final, stamp.Id));
         }

@@ -140,6 +140,7 @@ internal class ReplaceProof : IDisposable
             RemovalProof? proof = null;
             try
             {
+                using var reports = new OperationReports(progress, clock ?? TimeProvider.System, stop, so);
                 if (stop.IsCancellationRequested) return (null, Reason.Cancelled);
                 var error = files.Stamp(copy, out var made);
                 if (!error.Ok) return (null, Of(error));
@@ -159,16 +160,7 @@ internal class ReplaceProof : IDisposable
                 void Count(int bytes)
                 {
                     compared += bytes;
-                    // What the window does with it can never make two files equal or unequal.
-                    try
-                    {
-                        progress?.Report(so with
-                        {
-                            Bytes = so.Bytes + compared, Phase = OperationPhase.Comparing,
-                            HeardAt = (clock ?? TimeProvider.System).GetTimestamp(),
-                        });
-                    }
-                    catch (Exception) { }
+                    reports.Report(so with { Bytes = so.Bytes + compared, Phase = OperationPhase.Comparing });
                 }
 
                 Reason Stream(string name, long size)
