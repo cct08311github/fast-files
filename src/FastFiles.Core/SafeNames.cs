@@ -20,8 +20,9 @@ public static class SafeNames
     /// <summary>
     /// A name as it may be drawn. Marks that turn the direction of text can make a program look like a document ("exe.pdf"),
     /// marks that start a new line cut off what follows them, the ending too, and characters that draw nothing make two
-    /// names look alike. Only a recognised emoji keeps its joiners, VS16 and tags. Each box replaces one UTF-16
-    /// unit, so the places of the ending and version marks stay the same.
+    /// names look alike. Only a recognised emoji keeps its joiners, VS16 and tags. Other variation selectors
+    /// must belong to a registered pair. Each box replaces one UTF-16 unit, keeping the positions of
+    /// the ending and version marks unchanged.
     /// </summary>
     public static string Shown(string name)
     {
@@ -29,31 +30,28 @@ public static class SafeNames
         var mayHaveEmoji = name.AsSpan().IndexOfAny('\u200D', '\uFE0F', '\uDB40') >= 0;
         for (var i = 0; i < name.Length; i++)
         {
-            if (mayHaveEmoji && EmojiLength(name.AsSpan(i)) is var length and > 0)
+            if (mayHaveEmoji && Match(name.AsSpan(i), EmojiTable.Nodes, EmojiTable.Root) is var length and > 0)
             {
                 i += length - 1;
                 continue;
             }
             if (char.IsSurrogatePair(name, i))
             {
-                var code = char.ConvertToUtf32(name, i);
-                if (code is >= 0xE0000 and <= 0xE007F || CharUnicodeInfo.GetUnicodeCategory(code) == UnicodeCategory.Format)
+                if (HiddenPair(name, i))
                 {
                     shown ??= name.ToCharArray();
                     shown[i] = shown[i + 1] = Box;
                 }
                 i++;
             }
-            else if (IsBoxed(name[i])) (shown ??= name.ToCharArray())[i] = Box;
+            else if (IsBoxed(name[i]) || Unregistered(name, i)) (shown ??= name.ToCharArray())[i] = Box;
         }
         return shown is null ? name : new string(shown);
     }
 
     // Keep only the longest complete match. An extra joiner or another tag after it must still be visible.
-    private static int EmojiLength(ReadOnlySpan<char> text)
+    private static int Match(ReadOnlySpan<char> text, ReadOnlySpan<ushort> nodes, int node)
     {
-        var nodes = EmojiTable.Nodes;
-        var node = EmojiTable.Root;
         var length = 0;
         for (var i = 0; i < text.Length; i++)
         {
@@ -65,6 +63,24 @@ public static class SafeNames
             if ((nodes[node] & 1) != 0) length = i + 1;
         }
         return length;
+    }
+
+    // Check the exact pair. A selector after a selector cannot use the earlier base again.
+    private static bool Registered(string name, int at, int width)
+    {
+        if (at == 0) return false;
+        var start = at >= 2 && char.IsSurrogatePair(name, at - 2) ? at - 2 : at - 1;
+        var pair = name.AsSpan(start, at + width - start);
+        return Match(pair, VariantTable.Nodes, VariantTable.Root) == pair.Length;
+    }
+
+    private static bool Unregistered(string name, int at) => name[at] is >= '\uFE00' and < '\uFE0F' && !Registered(name, at, 1);
+
+    private static bool HiddenPair(string name, int at)
+    {
+        var code = char.ConvertToUtf32(name, at);
+        if (code is >= 0xE0100 and <= 0xE01EF) return !Registered(name, at, 2);
+        return code is >= 0xE0000 and <= 0xE007F || CharUnicodeInfo.GetUnicodeCategory(code) == UnicodeCategory.Format;
     }
 
     private const char Box = '\u25A1';
@@ -91,10 +107,10 @@ public static class SafeNames
     {
         for (var i = 0; i < name.Length; i++)
         {
-            if (IsHidden(name[i])) return true;
-            if (!char.IsHighSurrogate(name[i]) || i + 1 == name.Length || !char.IsLowSurrogate(name[i + 1])) continue;
-            var code = char.ConvertToUtf32(name[i], name[i + 1]);
-            if (code is >= 0xE0000 and <= 0xE007F || CharUnicodeInfo.GetUnicodeCategory(code) == UnicodeCategory.Format) return true;
+            if (IsHidden(name[i]) || Unregistered(name, i)) return true;
+            if (!char.IsSurrogatePair(name, i)) continue;
+            if (HiddenPair(name, i)) return true;
+            i++;
         }
         return false;
     }
@@ -113,8 +129,39 @@ public static class SafeNames
         return seen.ToString();
     }
 
+    /// <summary>Whether UTF-8 can carry this text without replacing an unpaired surrogate with U+FFFD.</summary>
+    public static bool IsWellFormedUtf16(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (!char.IsSurrogate(text[i])) continue;
+            if (!char.IsSurrogatePair(text, i)) return false;
+            i++;
+        }
+        return true;
+    }
+
+    /// <summary>A single name that Windows and a UTF-8 connection can carry as written.</summary>
+    public static bool IsReachable(string name) => IsExact(name) && IsOneName(name) && IsWellFormedUtf16(name)
+        && name.AsSpan().IndexOfAny("*?\"<>|") < 0;
+
     /// <summary>The names that stand for one file each in a path, the only ones to hand to Windows or another program.</summary>
-    public static string[] Reachable(IEnumerable<string> names) => [.. names.Where(n => IsExact(n) && IsOneName(n))];
+    public static string[] Reachable(IEnumerable<string> names) => [.. names.Where(IsReachable)];
+
+    /// <summary>Start of the text element containing this cut in a displayed name.</summary>
+    public static int TextBoundary(string name, int cut)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(cut);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(cut, name.Length);
+        if (cut == 0 || cut == name.Length || name.AsSpan().IndexOfAnyExceptInRange(' ', '~') < 0) return cut;
+        for (var at = 0; at < cut;)
+        {
+            var next = at + StringInfo.GetNextTextElementLength(name.AsSpan(at));
+            if (next > cut) return at;
+            at = next;
+        }
+        return cut;
+    }
 
     /// <summary>The ending with its dot, as Windows sees it.</summary>
     public static string EndingOf(string name) => Path.GetExtension(name);
@@ -124,6 +171,16 @@ public static class SafeNames
     /// a dot, but one that can run a program counts however long it is.
     /// </summary>
     public static bool KeepsEnding(string ending) => ending.Length is > 0 and <= 16 || Programs.Contains(ending);
+
+    /// <summary>Whether the extension column may omit the dot and show the ending on its own.</summary>
+    public static bool CanSeparateEnding(string name)
+    {
+        var ending = EndingOf(name);
+        if (ending.Length <= 1 || ending.Length == name.Length || !KeepsEnding(ending)) return false;
+        var dot = name.Length - ending.Length;
+        return (char.IsAscii(name[dot - 1]) || TextBoundary(name, dot) == dot)
+            && StringInfo.GetNextTextElementLength(ending.AsSpan()) == 1;
+    }
 
     /// <summary>True for a file that can do something by itself when it is opened.</summary>
     public static bool IsProgram(string name) => IsProgram(name.AsSpan());
@@ -179,16 +236,7 @@ public static class SafeNames
     /// </summary>
     public static bool IsNewName(string name)
     {
-        if (name.Length > 255 || !IsOneName(name) || !IsExact(name) || name.AsSpan().IndexOfAny("*?\"<>|") >= 0) return false;
-        if (HasUnseen(name)) return false;
-        // Half of a character pair cannot be shown or written elsewhere.
-        for (var i = 0; i < name.Length; i++)
-        {
-            if (!char.IsSurrogate(name[i])) continue;
-            if (i + 1 == name.Length || !char.IsSurrogatePair(name[i], name[i + 1])) return false;
-            i++;
-        }
-        return true;
+        return name.Length <= 255 && IsReachable(name) && !HasUnseen(name);
     }
 
     /// <summary>

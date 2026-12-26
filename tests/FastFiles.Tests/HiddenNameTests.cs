@@ -86,6 +86,104 @@ public class HiddenNameTests
         Assert.True(SafeNames.IsDisguised("a.pdf\u2800\u2800.exe"));
     }
 
+    [Theory]
+    [InlineData("0\uFE00")]
+    [InlineData("\u2764\uFE0E")]
+    [InlineData("葛\U000E0100")]
+    [InlineData("葛\U000E0109")]
+    [InlineData("\u9089\U000E011F")]
+    [InlineData("\U00031350\U000E0100")]
+    public void Registered_forms_shape_their_base_only_once(string form)
+    {
+        var name = $"卷{form}.txt";
+        Assert.Same(name, SafeNames.Shown(name));
+        Assert.True(SafeNames.IsNewName(name));
+        Assert.Equal(form + "□□□", SafeNames.Shown(form + "\uFE00\U000E0100"));
+        Assert.False(SafeNames.IsNewName(form + "\uFE00"));
+    }
+
+    [Theory]
+    [InlineData(0xFE00)]
+    [InlineData(0xFE06)]
+    [InlineData(0xFE0D)]
+    [InlineData(0xFE0E)]
+    [InlineData(0xE0100)]
+    [InlineData(0xE011F)]
+    [InlineData(0xE01EF)]
+    public void Selectors_without_a_registered_base_are_visible_and_cannot_be_added(int code)
+    {
+        var mark = char.ConvertFromUtf32(code);
+        var boxes = new string('□', mark.Length);
+        foreach (var stem in new[] { "", "卷a", "卷\u200C", "卷\U0001F600" })
+        {
+            var name = stem + mark + ".txt";
+            Assert.Equal(SafeNames.Shown(stem) + boxes + ".txt", SafeNames.Shown(name));
+            Assert.False(SafeNames.IsNewName(name));
+            Assert.True(SafeNames.IsExact(name) && SafeNames.IsOneName(name));
+            Assert.True(SafeNames.IsDisguised(stem + ".p" + mark + "df.exe"));
+        }
+    }
+
+    [Fact]
+    public void The_specific_glyph_has_to_be_registered_for_that_character()
+    {
+        Assert.Equal("葛□□", SafeNames.Shown("葛\U000E010A"));
+        Assert.False(SafeNames.IsNewName("葛\U000E010A"));
+        Assert.Equal("0□", SafeNames.Shown("0\uFE01"));
+        Assert.False(SafeNames.IsNewName("0\uFE01"));
+    }
+
+    [Theory]
+    [InlineData("葛\U000E0100")]
+    [InlineData("\U00031350\U000E0100")]
+    [InlineData("\u2764\uFE0F")]
+    [InlineData("e\u0301")]
+    [InlineData("\U0001F469\U0001F3FD\u200D\U0001F4BB")]
+    [InlineData("\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F")]
+    [InlineData("1\uFE0F\u20E3")]
+    public void A_column_cut_keeps_each_text_element_intact(string element)
+    {
+        var stem = new string('字', 40);
+        foreach (var tail in new[] { "ab", "ab.txt" })
+        {
+            var name = stem + element + tail;
+            for (var at = 0; at < element.Length; at++)
+            {
+                var cut = SafeNames.TextBoundary(name, stem.Length + at);
+                Assert.Equal(stem.Length, cut);
+                Assert.Equal(name, SafeNames.Shown(name[..cut]) + SafeNames.Shown(name[cut..]));
+            }
+            Assert.Equal(stem.Length + element.Length, SafeNames.TextBoundary(name, stem.Length + element.Length));
+            Assert.Equal(name.Length, SafeNames.TextBoundary(name, name.Length));
+            Assert.Equal(0, SafeNames.TextBoundary(name, 0));
+        }
+    }
+
+    [Theory]
+    [InlineData("甲.\u0301txt", false)]
+    [InlineData("甲.\u093Et", false)]
+    [InlineData("甲.\U0001F3FDx", false)]
+    [InlineData("甲\u0D4E.txt", false)]
+    [InlineData("甲.t\u0301xt", true)]
+    [InlineData("甲.\U0001F469\u200D\U0001F4BB", true)]
+    [InlineData("甲.乙.txt", true)]
+    [InlineData(".txt", false)]
+    [InlineData("甲.", false)]
+    [InlineData("甲", false)]
+    public void Only_a_standalone_dot_can_be_removed_between_columns(string name, bool separate)
+    {
+        Assert.Equal(separate, SafeNames.CanSeparateEnding(name));
+    }
+
+    [Fact]
+    public void Text_transfer_keeps_real_replacement_characters_distinct_from_unpaired_units()
+    {
+        const string odd = "卷\uD800.txt", text = "卷\uFFFD.txt", normal = "卷𠮷.txt";
+        Assert.True(SafeNames.IsExact(odd) && SafeNames.IsOneName(odd));
+        Assert.False(SafeNames.IsNewName(odd));
+        Assert.Equal([text, normal], SafeNames.Reachable([odd, text, "卷*.txt", normal, "卷?.txt"]));
+    }
+
     [Fact]
     public void Only_names_that_stand_for_one_file_go_to_Windows() =>
         Assert.Equal(["a.txt"], SafeNames.Reachable(["a.txt", "b.txt.", "nul", "c\nd.txt", "e:f", "g "]));

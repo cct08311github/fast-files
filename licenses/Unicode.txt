@@ -2,6 +2,9 @@ Traditional and Simplified pairs for finding names (src/FastFiles.Core/FoldingTa
 transforms Hant-Hans and Hans-Hant from data of Unicode CLDR and ICU.
 Emoji display sequences (src/FastFiles.Core/EmojiTable.cs) from the Unicode Emoji 17.0
 emoji-test.txt and emoji-variation-sequences.txt data files.
+Registered variants (src/FastFiles.Core/VariantTable.cs) from Unicode 17.0
+StandardizedVariants.txt, emoji-variation-sequences.txt and the 2026-08-03 IVD_Sequences.txt.
+IVD_Sequences.txt copyright 2006–2026 Unicode, Inc.
 
 UNICODE LICENSE V3
 
