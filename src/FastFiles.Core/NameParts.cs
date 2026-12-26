@@ -158,6 +158,18 @@ internal sealed class NameParts
 
     private void Parse(ReadOnlySpan<char> name)
     {
+        // A single mark is common. Only collect and sort when there are distinct marks.
+        List<string>? multiple = null;
+        void Mark(string value)
+        {
+            if (Clear.Length == 0) Clear = value;
+            else if (Clear != value)
+            {
+                multiple ??= [Clear];
+                if (!multiple.Contains(value)) multiple.Add(value);
+            }
+        }
+
         var end = name.Length;
         for (var found = true; found;)
         {
@@ -165,6 +177,7 @@ internal sealed class NameParts
             foreach (var backup in BackupEndings)
                 if (end > backup.Length && name[..end].EndsWith(backup, StringComparison.Ordinal))
                 {
+                    Mark("B" + backup);
                     (end, found, IsBackup) = (end - backup.Length, true, true);
                     break;
                 }
@@ -188,11 +201,12 @@ internal sealed class NameParts
 
         var parts = _marks ??= new List<Part>(MostParts + 4);
         parts.Clear();
+        var media = Media.Contains(plain);
         var at = ending;
         while (parts.Count < MostParts)
         {
             var stop = Trim(name, prefix, at);
-            if (stop == prefix || !(Bracket(name, prefix, stop, parts) || Plain(name, prefix, stop, parts, Media.Contains(plain)))) break;
+            if (stop == prefix || !(Bracket(name, prefix, stop, parts, media) || Plain(name, prefix, stop, parts, media))) break;
             at = parts[^1].Start;
         }
         parts.Reverse();
@@ -210,7 +224,6 @@ internal sealed class NameParts
         LooseStem = WithoutInnerVersions(Stem);
 
         List<(string Text, int Start)>? notes = null;
-        List<string>? clear = null;
         for (var i = 0; i < parts.Count; i++)
         {
             var part = parts[i];
@@ -220,27 +233,27 @@ internal sealed class NameParts
                     var written = name[part.NumberStart..part.NumberEnd];
                     var word = (StageOf(part.Value), written.IsEmpty ? 1 : Digits(written));
                     if (Stage is null || word.CompareTo(Stage.Value) > 0) Stage = word;
-                    (clear ??= []).Add($"W{part.Value}{word.Item2}");
+                    Mark($"W{part.Value}{word.Item2}");
                     break;
                 case Kind.Version:
                     Number = Numbers(part.Value);
                     NumberAt = (part.NumberStart, part.NumberEnd, part.Chinese);
                     // "v2" and "v2.0" are one version.
-                    (clear ??= []).Add("V" + string.Join('.', Number.AsSpan().TrimEnd(0).ToArray()));
+                    Mark("V" + string.Join('.', Number.AsSpan().TrimEnd(0).ToArray()));
                     break;
                 case Kind.Bare:
                     Series = int.Parse(part.Value);
                     break;
                 case Kind.Copy:
                     Copies++;
-                    (clear ??= []).Add("C");
+                    Mark("C");
                     break;
                 case Kind.CopyNumber:
                     Copies++;
                     // The rule for "(n)", here alone: the number of a copy only behind a word that says so. A download
                     // of the same name, or pictures renamed together, are numbered too and may be different files.
                     if (prefix == 0 && (i == 0 || parts[i - 1].Kind != Kind.Copy)) Numbered = And(Numbered, part.Value);
-                    else (clear ??= []).Add("C" + part.Value);
+                    else Mark("C" + part.Value);
                     break;
                 case Kind.Date:
                     Date = And(Date, part.Value);
@@ -271,13 +284,11 @@ internal sealed class NameParts
 
         Marked = prefix > 0 || IsBackup;
         foreach (var part in parts) Marked |= part.Kind != Kind.Note;
-        if (prefix > 0) (clear ??= []).Add("C");
-        if (IsBackup) (clear ??= []).Add("B" + name[end..].ToString());
-        if (clear is not null)
+        if (prefix > 0) Mark("C");
+        if (multiple is not null)
         {
-            // Marks in another order are the same marks.
-            clear.Sort(StringComparer.Ordinal);
-            Clear = string.Join('\0', clear.Distinct());
+            multiple.Sort(StringComparer.Ordinal);
+            Clear = string.Join('\0', multiple);
         }
         // The marks are read in any case, for the next version; these two only keep a name out of pairs.
         // A program ending can be longer than the limit used to parse version marks.
@@ -318,7 +329,7 @@ internal sealed class NameParts
         return end;
     }
 
-    private static bool Bracket(ReadOnlySpan<char> name, int from, int end, List<Part> parts)
+    private static bool Bracket(ReadOnlySpan<char> name, int from, int end, List<Part> parts, bool media)
     {
         var open = name[end - 1] switch { ')' => '(', ']' => '[', '】' => '【', '〕' => '〔', _ => '\0' };
         if (open == '\0') return false;
@@ -335,7 +346,7 @@ internal sealed class NameParts
         if (Environments.GetAlternateLookup<ReadOnlySpan<char>>().Contains(inner.TrimEnd("0123456789 _-"))) return false;
         var inside = new List<Part>();
         var at = inner.Length;
-        while (inside.Count < 3 && Trim(inner, 0, at) is var stop and > 0 && Plain(inner, 0, stop, inside, false)) at = inside[^1].Start;
+        while (inside.Count < 3 && Trim(inner, 0, at) is var stop and > 0 && Plain(inner, 0, stop, inside, media)) at = inside[^1].Start;
         if (inside.Count > 0 && Trim(inner, 0, at) == 0)
         {
             // Keep a whole bracket in the stem if taking its marks would exceed the limit.

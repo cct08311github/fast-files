@@ -37,6 +37,10 @@ public sealed class NameToolRulesTests
     [InlineData("甲乙.docx", "甲乙.docx.bak")]
     [InlineData("甲乙.docx", "甲乙 - 複製.docx")]
     [InlineData("甲乙_final.docx", "甲乙_final2.docx")]
+    [InlineData("甲乙_final_v1.docx", "甲乙_v2_final.docx")]
+    [InlineData("甲乙_v2_final.docx", "甲乙_v2_final - 複製.docx")]
+    [InlineData("甲乙.docx.bak", "甲乙.docx.old")]
+    [InlineData("甲乙(v1_8).sql", "甲乙(v2_8).sql")]
     public void FilesThatDifferByAClearMarkMakeAFirmStack(string a, string b) => Assert.True(Stack((a, 1), (b, 2)).Firm);
 
     [Theory]
@@ -45,6 +49,13 @@ public sealed class NameToolRulesTests
     [InlineData("甲乙_8.sql", "甲乙_9.sql")]
     [InlineData("甲乙_20261201_1430.sql", "甲乙_20261201_1530.sql")]
     [InlineData("乾料_v1.docx", "幹料_v2.docx")]
+    [InlineData("甲乙_v2.docx", "甲乙_v2.0.docx")]
+    [InlineData("甲乙_v2.docx", "甲乙_v2_v2.docx")]
+    [InlineData("甲乙_final_v2.docx", "甲乙_v2_final.docx")]
+    [InlineData("甲乙_v2_final.docx", "甲乙_v2_final_final.docx")]
+    [InlineData("甲乙_v2_final.docx", "甲乙_v2_final_v2.docx")]
+    [InlineData("甲乙.docx.bak", "甲乙.docx.bak.bak")]
+    [InlineData("甲乙.docx.bak.old", "甲乙.docx.old.bak")]
     public void FilesThatDifferOtherwiseMakeAStackThatStartsOpen(string a, string b) => Assert.False(Stack((a, 1), (b, 2)).Firm);
 
     [Fact]
@@ -155,6 +166,9 @@ public sealed class NameToolRulesTests
     [InlineData("甲乙_v1.txt", "甲乙.txt", VersionVerdict.Same)]
     [InlineData("Copy of notes (2).txt", "notes.txt", VersionVerdict.Same)]
     [InlineData("notes (2).txt", "notes.txt", VersionVerdict.Possible)]
+    [InlineData("甲乙_v2025.docx", "甲乙_v2026.docx", VersionVerdict.Possible)]
+    [InlineData("甲乙_v1224.docx", "甲乙_v1225.docx", VersionVerdict.Different)]
+    [InlineData("甲乙(v1_8).jpg", "甲乙(v2_8).jpg", VersionVerdict.Possible)]
     public void TheRulesOfTheReadme(string a, string b, VersionVerdict expected)
     {
         Assert.Equal(expected, Versions.Judge(a, b));
@@ -248,6 +262,14 @@ public sealed class NameToolRulesTests
             Assert.Empty(groups.Stacks);
             Assert.Empty(groups.Suggestions);
         }
+    }
+
+    [Fact]
+    public void BracketsCannotTurnAMediaCounterIntoAVersion()
+    {
+        var groups = Versions.Find(Files(("照片甲(v1_8).jpg", 1), ("照片甲(v2_8).jpg", 2)));
+        Assert.Empty(groups.Stacks);
+        Assert.Equal(new[] { 0, 1 }, Assert.Single(groups.Suggestions));
     }
 
     [Theory]
