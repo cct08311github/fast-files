@@ -86,7 +86,7 @@ internal static partial class Bench
                 await Rendered(pane);
                 whole.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             }
-            var count = pane.List.Count;
+            var count = pane.List.Listing.Count;
             Line($"");
             Line($"資料夾，{count:N0} 項");
             Line($"  第一次打開：看見內容 {first[0]:F0}，全部讀完 {whole[0]:F0}");
@@ -119,6 +119,15 @@ internal static partial class Bench
                 if (steps.Ticks.Count > 0)
                     Line($"    分段：等畫面執行緒接手 {Show(steps.Waits)}；接手到畫好送出 {Show(steps.Work)}；兩次接手相隔 {Show(steps.Ticks)}");
             }
+            // Read the whole immutable list, independent of what is visible or folded in the window.
+            var listing = pane.List.Listing;
+            if (!listing.Complete || listing.Problem is not null || listing.Folder != folder)
+            {
+                Line($"  未量測版本分組，沒有這個資料夾的完整清單。");
+                continue;
+            }
+            var group = await Task.Run(() => VersionTiming.Measure(listing));
+            Line($"  版本分組，{listing.Count} 項，{group.Stacks} 疊，{group.Suggestions} 組建議，中間值 {group.MedianMs:F1}，多數 {group.P95Ms:F1}，最久 {group.MaximumMs:F1}，程序配置中位數 {group.MedianBytes} 位元組");
         }
         Line($"");
         Line($"{await Task.Run(SearchMillion)}");

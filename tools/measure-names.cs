@@ -2,7 +2,6 @@
 
 // See the Windows workflow for the command. Keep the SDK's build cache under artifacts.
 // The listings are synthetic. The measurements exclude enumeration and I/O.
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using FastFiles.Core;
 
@@ -26,23 +25,7 @@ foreach (var (label, range) in new[] { ("mixed", 25_000), ("mostly distinct", 10
     if (range == 1 && entries.Any(file => Versions.Judge(entries[0].Name, file.Name) != VersionVerdict.Same))
         throw new InvalidOperationException("One of the generated versions has a different base name.");
     var listing = Listing.Create(entries, default);
-    var warm = Versions.Find(listing);
-    var times = new double[25];
-    var bytes = new long[times.Length];
-    for (var i = 0; i < times.Length; i++)
-    {
-        // Find works in parallel. Include allocations on the worker threads as well.
-        var before = GC.GetTotalAllocatedBytes(true);
-        var start = Stopwatch.GetTimestamp();
-        var found = Versions.Find(listing);
-        times[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-        bytes[i] = GC.GetTotalAllocatedBytes(true) - before;
-        if (found.Stacks.Count != warm.Stacks.Count || found.Suggestions.Count != warm.Suggestions.Count)
-            throw new InvalidOperationException("The same listing gave different counts.");
-    }
-
-    Array.Sort(times);
-    Array.Sort(bytes);
-    Console.WriteLine($"{label}, {listing.Count} names, {warm.Stacks.Count} stacks, {warm.Suggestions.Count} suggestions, " +
-        $"median {bytes[12]} bytes, median {times[12]:F1} ms, p95 {times[23]:F1} ms");
+    var timing = VersionTiming.Measure(listing);
+    Console.WriteLine($"{label}, {listing.Count} names, {timing.Stacks} stacks, {timing.Suggestions} suggestions, " +
+        $"median {timing.MedianBytes} bytes, median {timing.MedianMs:F1} ms, p95 {timing.P95Ms:F1} ms");
 }

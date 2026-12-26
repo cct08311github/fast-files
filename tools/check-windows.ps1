@@ -57,6 +57,11 @@ $env:FASTFILES_DRAWING = ''
 ($bench = Invoke-Program '--bench' "$Results/bench.txt" @("$work/ten", "$work/hundred") 300)
 if ([regex]::Matches($bench, '5 次正常結束').Count -ne 3) { throw 'The start comparison is missing or incomplete.' }
 if ($bench -notmatch '從背景叫出視窗到畫好畫面（20 次）') { throw 'The background measurement is missing.' }
+foreach ($count in 10000, 100000) {
+    if ($bench -notmatch "版本分組，$count 項，[0-9]+ 疊，[0-9]+ 組建議，中間值 [0-9]+\.[0-9]，多數 [0-9]+\.[0-9]，最久 [0-9]+\.[0-9]，程序配置中位數 [1-9][0-9]* 位元組") {
+        throw "Missing grouping measurements for $count names in the published program."
+    }
+}
 # Compact rows: in the window of the measurement, everything around the list takes less than 170 units.
 if ($bench -notmatch '清單可見列數：(\d+)，列高 17，視窗內部高度 (\d+)') { throw 'The row count is missing.' }
 $rows = [int]$Matches[1]; $inside = [int]$Matches[2]
