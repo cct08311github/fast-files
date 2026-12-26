@@ -52,10 +52,13 @@ public sealed class StackView
         // What each head brings with it, and what is therefore not shown in its own place.
         var under = new Dictionary<int, int[]>();
         var folded = new HashSet<int>();
+        var members = new HashSet<int>();
         foreach (var stack in groups.Stacks)
         {
             var files = stack.Files.Where(f => f.Index >= 0 && f.Index < listing.Count && !listing[f.Index].IsFolder).ToArray();
-            if (files.Length < 2 || files.Any(f => view._stackOf.ContainsKey(f.Index))) continue;
+            // A repeated head would fold itself away, taking every member with it even when open.
+            members.Clear();
+            if (files.Length < 2 || files.Any(f => !members.Add(f.Index) || view._stackOf.ContainsKey(f.Index))) continue;
             var number = view._members.Count;
             var key = KeyOf(listing, files.Select(f => f.Index));
             var isOpen = closed?.Contains(key) != true && (files.Length != stack.Files.Count || !MayStartClosed(stack)
@@ -93,17 +96,25 @@ public sealed class StackView
         if (groups.Stacks.Count == 0 && groups.Suggestions.Count == 0) return groups;
         var at = new Dictionary<string, int>(to.Count, StringComparer.Ordinal);
         for (var i = 0; i < to.Count; i++)
-            if (!to[i].IsFolder) at.TryAdd(to[i].Name, i);
-        int Moved(int index) => index >= 0 && index < from.Count && at.TryGetValue(from[index].Name, out var found) ? found : -1;
+        {
+            // A name must identify exactly one file in the new reading.
+            ref readonly var entry = ref to[i];
+            if (!at.TryAdd(entry.Name, entry.IsFolder ? -1 : i)) at[entry.Name] = -1;
+        }
+        int Moved(int index) => index >= 0 && index < from.Count && !from[index].IsFolder
+            && at.TryGetValue(from[index].Name, out var found) ? found : -1;
+        var seen = new HashSet<int>();
         VersionStack CarryStack(VersionStack stack)
         {
-            var files = stack.Files.Select(f => f with { Index = Moved(f.Index) }).Where(f => f.Index >= 0).ToArray();
+            seen.Clear();
+            var files = stack.Files.Select(f => f with { Index = Moved(f.Index) })
+                .Where(f => f.Index >= 0 && seen.Add(f.Index)).ToArray();
             // A missing member may have been the only link between two names. Wait for a fresh verdict.
             return stack with { Files = files, Firm = stack.Firm && files.Length == stack.Files.Count };
         }
         var stacks = groups.Stacks.Select(CarryStack).Where(s => s.Files.Count > 1).ToArray();
         var suggestions = groups.Suggestions
-            .Select(s => (IReadOnlyList<int>)[.. s.Select(Moved).Where(i => i >= 0)])
+            .Select(s => (IReadOnlyList<int>)[.. s.Select(Moved).Where(i => i >= 0).Distinct()])
             .Where(s => s.Count > 1).ToArray();
         return new VersionGroups(stacks, suggestions);
     }

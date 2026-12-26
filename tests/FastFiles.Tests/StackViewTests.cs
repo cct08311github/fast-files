@@ -161,6 +161,71 @@ public class StackViewTests
     }
 
     [Fact]
+    public void A_former_directory_cannot_transfer_a_verdict_to_a_file_of_the_same_name()
+    {
+        var order = new SortOrder(SortColumn.Name, false);
+        var first = Listing.Create([new FileEntry("leaf_v1.txt", 0, 1, FileAttributes.Directory),
+            File_("leaf_v2.txt", 2)], order);
+        var next = Listing.Create([File_("leaf_v1.txt", 1), File_("leaf_v2.txt", 2)], order);
+        var stale = new VersionGroups([new VersionStack([new(0, 0, 0, []), new(1, 0, 0, [])], false) { Firm = true }],
+            [[0, 1]]);
+        var carried = StackView.Carry(stale, first, next);
+        Assert.Empty(carried.Stacks);
+        Assert.Empty(carried.Suggestions);
+        Assert.Equal(Enumerable.Range(0, next.Count), StackView.Arrange(next, carried, None).Rows);
+    }
+
+    [Fact]
+    public void Two_old_rows_mapping_to_one_file_cannot_fold_away_the_whole_stack()
+    {
+        var order = new SortOrder(SortColumn.Name, false);
+        var first = Listing.Create([File_("leaf_v2.txt", 1), File_("leaf_v1.txt", 2), File_("leaf_v2.txt", 3),
+            File_("leaf_v3.pdf", 4)], order);
+        var next = Listing.Create([File_("leaf_v2.txt", 3), File_("leaf_v1.txt", 2), File_("leaf_v3.pdf", 4)], order);
+        var groups = Versions.Find(first, TestContext.Current.CancellationToken);
+        Assert.Equal(3, Assert.Single(groups.Stacks).Files.Count);
+        var carried = StackView.Carry(groups, first, next);
+        var view = StackView.Arrange(next, carried, None);
+        Assert.Equal(Enumerable.Range(0, next.Count), view.Rows.Order());
+        Assert.All(carried.Stacks, s =>
+        {
+            Assert.False(s.Firm);
+            Assert.Distinct(s.Files.Select(f => f.Index));
+        });
+        Assert.Distinct(Assert.Single(carried.Suggestions));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void An_ambiguous_name_in_the_next_reading_cannot_inherit_a_closed_stack(bool folder)
+    {
+        var order = new SortOrder(SortColumn.Name, false);
+        var first = Listing.Create([File_("leaf_v1.txt", 1), File_("leaf_v2.txt", 2),
+            File_("bark_v1.txt", 3), File_("bark_v2.txt", 4)], order);
+        var next = Listing.Create([.. first.Entries,
+            new FileEntry("leaf_v2.txt", 0, 5, folder ? FileAttributes.Directory : FileAttributes.Normal)], order);
+        var groups = Versions.Find(first, TestContext.Current.CancellationToken);
+        Assert.Equal(2, groups.Stacks.Count);
+        var carried = StackView.Carry(groups, first, next);
+        var view = StackView.Arrange(next, carried, None);
+        Assert.Equal(1, view.Count);
+        Assert.Equal(Enumerable.Range(0, next.Count).Except([At(next, "bark_v1.txt")]), view.Rows.Order());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_repeated_member_in_a_group_does_not_remove_or_duplicate_a_row(bool firm)
+    {
+        var given = Given("月結報告 v1.3.docx", "月結報告 v1.2.docx", "月結報告 v1.3.docx");
+        var malformed = new VersionGroups([given.Stacks[0] with { Firm = firm }], []);
+        var view = StackView.Arrange(Folder, malformed, None);
+        Assert.Equal(Enumerable.Range(0, Folder.Count), view.Rows.Order());
+        Assert.Equal(0, view.Count);
+    }
+
+    [Fact]
     public void Groups_that_do_not_fit_hide_nothing()
     {
         var groups = new VersionGroups([new VersionStack([new VersionFile(99, 0, 0, []), new VersionFile(0, 0, 0, [])], false)], []);

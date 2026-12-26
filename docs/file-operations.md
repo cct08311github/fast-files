@@ -436,3 +436,5 @@ Run 51918337177 (`fa3e918`) passed all 56 tests in 115 cases. The files, share a
 ### Retrying a folder undo
 
 Run 51922716138 (`5150862`) had one difference in F34 on local storage. After a refusal, the second attempt succeeded on an empty folder that had been used. Section 5 now accounts for the first refusal independently of timestamp resolution. F34 still requires both refusals and a successful undo of a freshly created empty folder.
+
+Run 51924707019 (`07af33e`) passed F34 on the local disk and on the same computer's share. Both showed no named streams for a new empty folder. Each reported the three-byte stream added to a folder, refused its undo and preserved the contents. Both also refused the second undo of the folder that had held a child and removed the unused folder on its first undo.
