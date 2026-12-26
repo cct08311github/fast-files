@@ -206,7 +206,7 @@ public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int 
     /// </summary>
     public string? TempLeft { get; init; }
 
-    /// <summary>The change was made but the journal could not be written. <see cref="Reason"/> may say something graver.</summary>
+    /// <summary>A journal write failed. <see cref="Reason"/> may describe a separate problem with the item.</summary>
     public bool NotRecorded { get; init; }
 }
 
@@ -249,22 +249,25 @@ public enum OperationPhase { Working, Copying, Comparing, RemovingSource, Cancel
 /// <summary>A folder by the path Windows gives for its handle, and by which folder it is.</summary>
 public sealed record FolderRef(string FinalPath, FileIdentity Id);
 
-/// <summary>What is needed to take one item back. Every field is checked against the disk before anything happens.</summary>
+/// <summary>Only a record issued by the operation and still matching what is on disk can take an item back.</summary>
 public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, FolderRef TargetFolder,
     string SourceName, string TargetName, ItemStamp Result)
 {
-    // Record copies must remember the same refusal, even if the folder's times have not moved yet.
-    // Reconstructing the public data alone cannot give permission to remove a folder.
-    internal FolderCreation? Creation { get; init; }
+    // The disk cannot tell us the original name or location. Copies share the original record and, for a new
+    // folder, the one attempt to remove it. Reconstructing public fields alone cannot authorise an undo.
+    internal Original? Issued { get; init; }
 
-    internal sealed class FolderCreation(FolderRef parent, string name, ItemStamp left)
+    internal sealed class Original(OperationKind kind, JournalRecord record, ItemStamp left)
     {
         private int _taken;
 
+        // FileIdentity equality ignores how the file was reached. That too must match the issued record.
         internal bool TryTake(UndoRecord undo) =>
-            undo.Kind == OperationKind.CreateFolder && undo.SourceFolder == parent && undo.TargetFolder == parent
-            && undo.SourceName == name && undo.TargetName == name && undo.Result == left
-            && Interlocked.Exchange(ref _taken, 1) == 0;
+            undo.Kind == kind && undo.SourceName == record.SourceName && undo.TargetName == record.TargetName
+            && undo.SourceFolder == record.SourceFolder && undo.SourceFolder.Id.OnServer == record.SourceFolder.Id.OnServer
+            && undo.TargetFolder == record.TargetFolder && undo.TargetFolder.Id.OnServer == record.TargetFolder.Id.OnServer
+            && undo.Result == left && undo.Result.Id.OnServer == left.Id.OnServer
+            && (kind != OperationKind.CreateFolder || Interlocked.Exchange(ref _taken, 1) == 0);
 
         internal void AllowRetry() => Volatile.Write(ref _taken, 0);
     }

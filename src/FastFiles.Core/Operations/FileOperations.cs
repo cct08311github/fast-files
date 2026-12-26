@@ -49,6 +49,8 @@ public sealed partial class FileOperations
     {
         /// <summary>The record of a step that is on the journal as intended and has no end there yet.</summary>
         public JournalRecord? Unfinished;
+        /// <summary>A write failed, possibly while recording another failure.</summary>
+        public bool NotRecorded;
         /// <summary>True from just before a call that changes what is under a name that the user sees.</summary>
         public bool Changing;
     }
@@ -161,7 +163,7 @@ public sealed partial class FileOperations
                 }
                 // Anything else is a fault of the program or of the system. It ends this item, not what came before.
                 catch (Exception e) { result = Faulted(run.Now, item.Number, e); }
-                End(run.Now, result.Outcome);
+                result = End(run.Now, result);
             }
             if (result.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = result.Reason;
             else if (result.NotRecorded) run.Broken = Reason.JournalFailed;
@@ -231,9 +233,10 @@ public sealed partial class FileOperations
         new(number, at.Changing ? Outcome.Unknown : Outcome.Failed, Reason.SystemError, e.HResult, null);
 
     // Every way out after "intended" has an end on the journal, except the one where nothing is known.
-    private void End(Step at, Outcome outcome)
+    private ItemResult End(Step at, ItemResult result)
     {
-        if (at.Unfinished is { } record && outcome != Outcome.Unknown) TryLog(at, record, JournalStep.Failed);
+        if (at.Unfinished is { } record && result.Outcome != Outcome.Unknown) TryLog(at, record, JournalStep.Failed);
+        return at.NotRecorded ? result with { NotRecorded = true } : result;
     }
 
     // Errors as reasons. A server of Windows keeps the names of devices to itself, which is its answer "access denied".
@@ -386,7 +389,11 @@ public sealed partial class FileOperations
             if (step == JournalStep.Intended) at.Unfinished = record;
             return true;
         }
-        catch (Exception) { return false; } // Whatever the journal throws, the step is not safely written.
+        catch (Exception)
+        {
+            at.NotRecorded = true;
+            return false;
+        }
     }
 
     private void Log(Step at, JournalRecord record, JournalStep step)
@@ -414,21 +421,15 @@ public sealed partial class FileOperations
         at.Changing = true;
         var error = _files.Rename(item, move ? into.Held : null, name);
         if (error.Ok) return;
-        var unknown = MayHaveHappened(error, into.OnServer);
         // A request that was sent again can find the name taken by what it did itself the first time.
-        if (unknown || error.Kind == FsKind.NameTaken && into.OnServer)
-        {
-            // Under a name that differs only in case the file is found whether it was renamed or not.
-            var telling = move || !OnlyCase(record.TempName ?? record.SourceName, record.TargetName);
-            if (telling && LookedAt(into, name) is { } there && there.Id.IsSameAs(ours))
-            {
-                // Another name of the same file would look like this too, so then it stays open.
-                if (there.Links <= 1) return;
-                unknown = true;
-            }
-        }
-        if (unknown) throw new Halt(Outcome.Unknown, Why(error, name, into.OnServer), error.Code);
-        throw Fail(error, name, into.OnServer);
+        var repeated = error.Kind == FsKind.NameTaken && into.OnServer;
+        if (!repeated && !MayHaveHappened(error, into.OnServer)) throw Fail(error, name, into.OnServer);
+        // Either spelling can find the same file after a case-only rename. Another hard link can also look like success.
+        var telling = move || !OnlyCase(record.TempName ?? record.SourceName, record.TargetName);
+        var there = telling ? LookedAt(into, name) : null;
+        if (there is { Links: 1 } && there.Id.IsSameAs(ours)) return;
+        if (repeated && there is not null && !there.Id.MayBeSameAs(ours)) throw Fail(error, name, into.OnServer);
+        throw new Halt(Outcome.Unknown, Why(error, name, into.OnServer), error.Code);
     }
 
     private ItemStamp? LookedAt(Folder folder, string name)
@@ -447,13 +448,14 @@ public sealed partial class FileOperations
         var written = record with { Result = after };
         var recorded = TryLog(at, written, JournalStep.Committed) && TryLog(at, written, JournalStep.Finished);
         var reason = doubt != Reason.None ? doubt : recorded ? Reason.None : Reason.JournalFailed;
-        var undo = after is { Id.IsKnown: true } && record.SourceFolder.Id.IsKnown && record.TargetFolder.Id.IsKnown
+        var undo = kind != OperationKind.Copy && after is { Id.IsKnown: true }
+            && record.SourceFolder.Id.IsKnown && record.TargetFolder.Id.IsKnown
             && (kind != OperationKind.CreateFolder || after.IsFolder && after.IsOrdinary && HasFolderTimes(after))
             ? new UndoRecord(kind, record.SourceFolder, record.TargetFolder, record.SourceName, record.TargetName, after)
             {
-                Creation = kind == OperationKind.CreateFolder ? new(record.TargetFolder, record.TargetName, after) : null
+                Issued = new(kind, record, after)
             }
             : null;
-        return new ItemResult(number, Outcome.Done, reason, 0, undo) { NotRecorded = !recorded };
+        return new ItemResult(number, Outcome.Done, reason, 0, undo);
     }
 }

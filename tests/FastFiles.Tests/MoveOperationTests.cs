@@ -47,6 +47,30 @@ public sealed class MoveOperationTests
     }
 
     [Theory]
+    [InlineData("name")]
+    [InlineData("folder")]
+    [InlineData("rebuilt")]
+    public void OnlyTheOriginalMoveCanBeTakenBack(string change)
+    {
+        var disk = Disk();
+        var before = disk.Snapshot();
+        var undo = Assert.Single(Do(Over(disk), Moving(disk, To, "a.txt")).Items).Undo!;
+        var create = new OperationRequest(OperationKind.CreateFolder, null, From + @"\dir", "new");
+        var other = Over(disk).Prepare(create, default).TargetFolder!;
+        var altered = change switch
+        {
+            "name" => undo with { SourceName = "different.txt" },
+            "folder" => undo with { SourceFolder = other },
+            _ => new UndoRecord(undo.Kind, undo.SourceFolder, undo.TargetFolder, undo.SourceName, undo.TargetName, undo.Result)
+        };
+        var after = disk.Snapshot();
+        Assert.Equal(Outcome.Refused, Assert.Single(Over(disk).Undo(altered, default).Items).Outcome);
+        Assert.Equal(after, disk.Snapshot());
+        Assert.Equal(Outcome.Done, Assert.Single(Over(disk).Undo(undo with { }, default).Items).Outcome);
+        Assert.Equal(before, disk.Snapshot());
+    }
+
+    [Theory]
     [InlineData(From + @"\dir", "dir")]
     [InlineData(From + @"\dir\deeper", "dir")]
     public void AFolderIsNotMovedIntoItself(string to, string name)

@@ -382,11 +382,17 @@ public sealed class RenameOperationTests
     [InlineData("id")]
     [InlineData("size")]
     [InlineData("time")]
+    [InlineData("changed")]
+    [InlineData("created")]
+    [InlineData("server")]
     [InlineData("attributes")]
     [InlineData("name")]
+    [InlineData("original name")]
+    [InlineData("original path")]
     [InlineData("source folder")]
     [InlineData("target folder")]
     [InlineData("kind")]
+    [InlineData("move")]
     [InlineData("old name taken")]
     [InlineData("changed file")]
     [InlineData("unknown")]
@@ -402,11 +408,17 @@ public sealed class RenameOperationTests
             case "id": undo = undo with { Result = result with { Id = another } }; break;
             case "size": undo = undo with { Result = result with { Size = 1 } }; break;
             case "time": undo = undo with { Result = result with { Modified = 1 } }; break;
+            case "changed": undo = undo with { Result = result with { Changed = result.Changed + 1 } }; break;
+            case "created": undo = undo with { Result = result with { Created = result.Created + 1 } }; break;
+            case "server": undo = undo with { Result = result with { Id = result.Id with { OnServer = true } } }; break;
             case "attributes": undo = undo with { Result = result with { Attributes = FileAttributes.Hidden } }; break;
             case "name": undo = undo with { TargetName = "other.txt" }; break;
+            case "original name": undo = undo with { SourceName = "unrelated.txt" }; break;
+            case "original path": undo = undo with { SourceFolder = undo.SourceFolder with { FinalPath = @"C:\" } }; break;
             case "source folder": undo = undo with { SourceFolder = undo.SourceFolder with { Id = another } }; break;
             case "target folder": undo = undo with { TargetFolder = undo.TargetFolder with { FinalPath = @"C:\" } }; break;
             case "kind": undo = undo with { Kind = OperationKind.Copy }; break;
+            case "move": undo = undo with { Kind = OperationKind.Move }; break;
             case "old name taken": disk.AddFile(Work, "a.txt", "newer"); break;
             case "changed file": disk.Find(Work + @"\b.txt")!.Data = [1]; break;
             default: undo = undo with { Result = result with { Id = default } }; break;
@@ -427,20 +439,30 @@ public sealed class RenameOperationTests
     }
 
     [Theory]
-    [InlineData(false, "b.txt", Outcome.Done)]
-    [InlineData(true, "b.txt", Outcome.Done)]
-    [InlineData(false, "A.TXT", Outcome.Unknown)] // Under either spelling the file is found.
-    public void AServerThatAnswersWronglyAfterARenameIsNotBelieved(bool taken, string to, Outcome outcome)
+    [InlineData(false, "b.txt", true, Outcome.Done)]
+    [InlineData(true, "b.txt", true, Outcome.Done)]
+    [InlineData(false, "A.TXT", true, Outcome.Unknown)] // Under either spelling the file is found.
+    [InlineData(true, "A.TXT", true, Outcome.Unknown)]
+    [InlineData(true, "b.txt", false, Outcome.Unknown)]
+    public void AServerThatAnswersWronglyAfterARenameIsNotBelieved(bool taken, string to, bool ids, Outcome outcome)
     {
         var counting = Server(out var first);
+        first.Find(@"C:\")!.Volume.GivesIds = ids;
         Do(new FileOperations(counting, counting), Renaming(first, "a.txt", to));
         var rename = counting.Names.IndexOf("Rename") + 1;
         var disk = Disk();
         disk.MakeServer();
-        var faulty = new Faulty(disk, new MemoryJournal(), rename, taken ? Fault.TakenAfter : Fault.OtherAfter);
+        disk.Find(@"C:\")!.Volume.GivesIds = ids;
+        var journal = new MemoryJournal();
+        var faulty = new Faulty(disk, journal, rename, taken ? Fault.TakenAfter : Fault.OtherAfter);
         var item = Assert.Single(Do(new FileOperations(faulty, faulty), Renaming(disk, "a.txt", to)).Items);
         Assert.Equal(outcome, item.Outcome);
-        Assert.NotNull(disk.Find(Work + @"\" + to));
+        Assert.Equal(to, disk.Find(Work + @"\" + to)!.Name);
+        if (outcome == Outcome.Unknown)
+        {
+            Assert.Null(item.Undo);
+            Assert.Equal(JournalStep.Intended, Assert.Single(journal.Records).Step);
+        }
 
         static Faulty Server(out FakeFiles files)
         {

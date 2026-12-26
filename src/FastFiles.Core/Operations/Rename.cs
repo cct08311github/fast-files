@@ -48,6 +48,7 @@ public sealed partial class FileOperations
             var record = Record(run.Plan.Id, planned.Number, folder, folder, listed.Name, name, stamp);
             Log(run.Now, record, JournalStep.Intended);
             if (!Unchanged(Read(item, listed.Name, folder.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
+            Cancelled(run);
             Commit(run.Now, record, item, folder, false, name, stamp.Id);
             return Done(run.Now, planned.Number, record, OperationKind.Rename, item);
         }
@@ -69,6 +70,7 @@ public sealed partial class FileOperations
         var record = Record(run.Plan.Id, planned.Number, parent, parent, name, name, planned.Source);
         Log(run.Now, record, JournalStep.Intended);
         StillThatFolder(parent);
+        Cancelled(run);
         run.Now.Changing = true;
         var error = _files.CreateFolder(parent.Held, name, out var made);
         if (!error.Ok)
@@ -88,11 +90,7 @@ public sealed partial class FileOperations
             catch (Halt halt)
             {
                 var removed = _files.Streams(made!, out var streams).Ok && streams.Count == 0 && _files.Delete(made!).Ok;
-                if (removed)
-                {
-                    TryLog(run.Now, record, JournalStep.Failed);
-                    throw;
-                }
+                if (removed) throw;
                 // The folder is there or may be: neither "failed" nor "committed" would be known to be true.
                 throw new Halt(Outcome.Unknown, halt.Reason, halt.Code);
             }

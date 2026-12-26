@@ -11,8 +11,7 @@ public sealed partial class FileOperations
         var id = Guid.NewGuid();
         if (stop.IsCancellationRequested)
             return new(id, [new(0, Outcome.Cancelled, Reason.Cancelled, 0, null)]);
-        if ((record.Kind == OperationKind.CreateFolder || record.Creation is not null)
-            && record.Creation?.TryTake(record) != true)
+        if (record.Issued?.TryTake(record) != true)
             return new(id, [new(0, Outcome.Refused, Reason.SourceChanged, 0, null)]);
 
         ItemResult result;
@@ -20,10 +19,11 @@ public sealed partial class FileOperations
         try { result = TakeBack(at, id, record, stop); }
         catch (Halt halt) { result = new(0, halt.Outcome, halt.Reason, halt.Code, null); }
         catch (Exception e) { result = Faulted(at, 0, e); }
-        End(at, result.Outcome);
+        result = End(at, result);
         // Only a cancellation or transient refusal before the delete can be retried. Never forget evidence of use.
-        if (!at.Changing && (result.Outcome == Outcome.Cancelled || result.Reason is Reason.InUse or Reason.JournalFailed))
-            record.Creation?.AllowRetry();
+        if (record.Kind == OperationKind.CreateFolder && !at.Changing
+            && (result.Outcome == Outcome.Cancelled || result.Reason is Reason.InUse or Reason.JournalFailed))
+            record.Issued.AllowRetry();
         return new OperationResult(id, [result]);
     }
 
@@ -95,9 +95,11 @@ public sealed partial class FileOperations
 
             if (back is not null || !OnlyCase(undo.TargetName, undo.SourceName)) MustBeFree(back ?? now, undo.SourceName, stamp);
             Log(at, record, JournalStep.Intended);
+            if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
             using var anchor = back is null ? null : Anchor(back, out _);
             if (back is not null) StillThatFolder(back);
             if (!AsLeft(Read(item!, undo.TargetName, now.OnServer), undo.Result)) throw Refuse(Reason.SourceChanged);
+            if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
             Commit(at, record, item!, back ?? now, back is not null, undo.SourceName, stamp.Id);
             if (back is not null) MovedThere(back);
             // Taking back is not itself offered to be taken back.

@@ -63,12 +63,12 @@ sealed class FileOperations(IFileSystem files, IRecycler recycler, IOperationJou
 - Folder onto an existing folder: `Overwrite` means merge, and each file conflict inside is its own planned item. File against folder, or a link on either side, allows only Skip or KeepBoth.
 - **Cancellation** is checked before each item and in every `CopyFile2` callback. It is not checked between commit and source removal.
 - **Progress** holds bytes, files and the item number, without names. It is reported after every item. An error in the receiver is ignored and never ends an operation.
-- `Unknown` is never reported as failed or done. On a server only a clear refusal means "not done": name taken, in use, access denied, name invalid, other volume, not empty, disk full. After any other answer the target is looked at once and counts as done only when it is our item by identity. `Unknown` is also used when a new folder could not be removed again, when the target folder cannot be confirmed after a move, and for an unforeseen error during the change itself.
+- `Unknown` is never reported as failed or done. On a server a repeated rename can find the name it just assigned. Check the target once. A distinct name holding the expected known ID and exactly one link confirms success. A name conflict with a provably different item confirms refusal. A case-only change, an unavailable identity or an inconclusive lookup leaves that conflict unresolved. Other clear refusals include a sharing conflict, access denied, an invalid name, a different volume, a nonempty directory and a full disk. A lost answer without proof of success, an uncertain folder rollback, an unconfirmed target folder after a move or an unforeseen error during the change gives `Unknown`.
 - **A doubtful copy** (`CopiedWhileOpen`) is told apart from one that is simply done, and never replaces a file: overwrite becomes keep both, judged right before the replacing rename. A copy from a server replaces a file only after the comparison in 3.1. For plain copies from a server the result carries one note for the whole batch. `ItemResult.NotRecorded` says that the journal failed; `TempLeft` names what was left, with its full path when it is not in the target folder.
 - For a folder the listing's time of creation must agree with the folder that is opened.
 
 **Journal**
-- `IOperationJournal.Write(JournalRecord)` must return only when the record is safe. If it throws, the operation stops before the next step.
+- `IOperationJournal.Write(JournalRecord)` must return only when the record is safe. Any exception, even while recording a failure, stops the batch before another item can start. Preserve the original cause and set `NotRecorded`. After writing intent, check cancellation again before changing a name or creating or removing a folder.
 - Stage A has an in-memory version only. Stage B adds the file.
 - A record holds:
   - operation ID, item number, step, UTC time
@@ -261,7 +261,7 @@ Everything else is refused for recycling and offered as permanent delete, which 
 - A changed stamp, a named stream or a nonempty folder retires the creation record, even if the folder later appears empty with the original times. Copies of the record share one attempt. A cancellation, a busy handle or a journal failure before the delete allows a retry. An uncertain outcome does not. Rebuilding the public fields from a log cannot grant a new attempt.
 - For renamed and moved folders only the ID and parent are compared. Their time changes with their content, and renaming back loses nothing.
 - **Refused:** unknown file ID, changed item, occupied old name, missing folder, anything that replaced a file, permanent delete, copy (decision 5). Recycled items are restored from the Windows bin.
-- A changed record fails because every field is compared with the opened handle. The journal is never trusted for a path alone.
+- Every undo requires the record issued by the operation. Check the kind, both parent paths and IDs, both names, the result stamp and how each item was reached against that record, then check the opened items. The journal alone cannot prove an original name.
 
 ## 6. Warning about permissions
 A same-volume move keeps the old permissions. [D: [KB 310316](https://learn.microsoft.com/troubleshoot/windows-client/windows-security/permissions-on-copying-moving-files)]
