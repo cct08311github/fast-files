@@ -46,6 +46,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         {
             Use.ChangeFile => (change, Native.ShareRead, 0u),
             Use.ChangeFolder => (change, Native.ShareRead | Native.ShareWrite, 0u),
+            Use.ListFolder => (Native.FileListDirectory | Native.FileReadAttributes, all, Native.DirectoryFile),
             Use.Read => (read, Native.ShareRead, 0u),
             Use.ReadShared => (read, all, 0u),
             Use.Attributes => (Native.FileReadAttributes | Native.FileWriteAttributes, all, 0u),
@@ -59,7 +60,8 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     public FsError Open(IHeld folder, string name, Use use, out IHeld? item)
     {
         var (access, share, options) = Rights(use);
-        var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options);
+        var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options,
+            refuseReparse: use == Use.ListFolder);
         return Give(status, handle, out item, access, share);
     }
 
@@ -97,6 +99,29 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         FsError.OfStatus(WindowsFiles.Rename(Of(item), targetFolder is null ? null : Of(targetFolder), name, RenameMode.KeepExisting));
 
     public FsError Delete(IHeld item) => FsError.OfStatus(WindowsFiles.Delete(Of(item)));
+
+    public unsafe FsError CheckEmpty(IHeld folder)
+    {
+        var dots = new DirectoryEntries();
+        var kind = Native.FileFullDirectoryRestartInfo;
+        // FILE_FULL_DIR_INFO entries must start on an eight-byte boundary.
+        const int size = 4096;
+        long* buffer = stackalloc long[size / sizeof(long)];
+        while (true)
+        {
+            var entries = new Span<byte>(buffer, size);
+            entries.Clear();
+            if (!Native.GetFileInformationByHandleEx(Of(folder), kind, buffer, (uint)entries.Length))
+            {
+                const int noMoreFiles = 18;
+                var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+                return error switch { noMoreFiles => default, 0 => new(FsKind.Other), _ => FsError.OfWin32(error) };
+            }
+            var read = dots.Read(entries);
+            if (!read.Ok) return read;
+            kind = Native.FileFullDirectoryInfo;
+        }
+    }
 
     public FsError LookAt(string path, out ItemStamp? stamp)
     {

@@ -151,11 +151,12 @@ internal static unsafe class WindowsFiles
 
     /// <summary>Opens or creates one item of a held folder by its exact name. A link is opened itself.</summary>
     public static uint Open(SafeFileHandle folder, string name, uint access, uint share, out SafeFileHandle item,
-        uint disposition = Native.FileOpen, uint options = 0)
+        uint disposition = Native.FileOpen, uint options = 0, bool refuseReparse = false)
     {
         RequireOpen(folder);
+        var attributes = Native.ObjectCaseInsensitive | (refuseReparse ? Native.ObjectDontReparse : 0);
         return Create(folder, OneName(name), access | Native.Synchronize, share, disposition, options | Native.OpenReparsePoint,
-            Native.ObjectCaseInsensitive, out item);
+            attributes, out item);
     }
 
     // Without this a folder that failed to open would become "no folder", which Windows reads as another place: a

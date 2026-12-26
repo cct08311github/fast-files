@@ -115,6 +115,8 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
 
     public FsError Delete(IHeld item) => Do(nameof(Delete), () => files.Delete(item));
 
+    public FsError CheckEmpty(IHeld folder) => Do(nameof(CheckEmpty), () => files.CheckEmpty(folder));
+
     public FsError LookAt(string path, out ItemStamp? stamp)
     {
         ItemStamp? got = null;

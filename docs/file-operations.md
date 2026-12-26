@@ -263,6 +263,12 @@ Everything else is refused for recycling and offered as permanent delete, which 
 - **Refused:** unknown file ID, changed item, occupied old name, missing folder, anything that replaced a file, permanent delete, copy (decision 5). Recycled items are restored from the Windows bin.
 - Every undo requires the record issued by the operation. Check the kind, both parent paths and IDs, both names, the result stamp and how each item was reached against that record, then check the opened items. The journal alone cannot prove an original name.
 
+### Keeping a new folder for recovery
+
+The new decision replaces removal on undo and on an incomplete creation with retention in the same parent. Keep the original object, make the location clear, offer restoration without overwriting, and do not clean it up automatically. When the parent, item or recording of the intended change cannot be confirmed, leave it where it is and say what is known.
+
+F60 tests the Windows prerequisites before the operations rely on them. Open a second handle for listing only, sharing deletion with the first handle, and check that both identify the same folder. Start a fresh enumeration with [FileFullDirectoryRestartInfo](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ne-minwinbase-file_info_by_handle_class), then continue with FileFullDirectoryInfo. In the [returned entries](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_full_dir_info), ignore at most one exact `.` and one exact `..`. Require an explicit end and stop on a child, an invalid response or any other error. Check named streams separately. A relative, non-replacing rename on the original handle must keep both a late child and a late stream. F60 also tests restoration on the local disk and through a share of the same computer.
+
 ## 6. Warning about permissions
 A same-volume move keeps the old permissions. [D: [KB 310316](https://learn.microsoft.com/troubleshoot/windows-client/windows-security/permissions-on-copying-moving-files)]
 

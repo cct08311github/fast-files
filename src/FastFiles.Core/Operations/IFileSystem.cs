@@ -82,6 +82,8 @@ internal enum Use
     ChangeFile,
     /// <summary>The same for a folder, into which others may still write.</summary>
     ChangeFolder,
+    /// <summary>List one folder while a separate handle protects it against removal and renaming.</summary>
+    ListFolder,
     /// <summary>To copy a file that nobody is writing: nobody can start to, or rename or delete it.</summary>
     Read,
     /// <summary>To copy a file that another program has open for writing. It can change, which is checked afterwards.</summary>
@@ -161,6 +163,9 @@ internal interface IFileSystem
 
     /// <summary>Deletes the held item; a folder only when it is empty.</summary>
     FsError Delete(IHeld item);
+
+    /// <summary>List the held folder from the beginning. Success requires an explicit end with no children.</summary>
+    FsError CheckEmpty(IHeld folder);
 
     /// <summary>Looks at a folder by its path, holding nothing and getting in the way of nobody.</summary>
     FsError LookAt(string path, out ItemStamp? stamp);

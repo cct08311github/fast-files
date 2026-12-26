@@ -295,10 +295,16 @@ internal sealed partial class FakeFiles : IFileSystem
         Use.ChangeFile => (Right.Delete, Right.Read),
         Use.ChangeFolder => (Right.Delete, Right.Read | Right.Write),
         Use.Read or Use.TempAttributes => (Right.Read, Right.Read),
-        Use.ReadShared => (Right.Read, Right.All),
+        Use.ReadShared or Use.ListFolder => (Right.Read, Right.All),
         Use.Finish => (Right.Write | Right.Delete, Right.Read),
         _ => (Right.None, Right.All),
     };
+
+    public FsError CheckEmpty(IHeld folder)
+    {
+        if (Lost(folder) || !Of(folder).IsFolder || !((Handle)folder).Access.HasFlag(Right.Read)) return Error(FsKind.AccessDenied);
+        return Of(folder).Children.Count == 0 ? default : Error(FsKind.NotEmpty);
+    }
 
     public FsError CreateFolder(IHeld folder, string name, out IHeld? made)
     {
