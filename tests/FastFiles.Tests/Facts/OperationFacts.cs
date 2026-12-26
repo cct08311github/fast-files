@@ -42,7 +42,8 @@ public sealed partial class OperationFacts : WindowsFacts
     private void ExpectNames(string what, string folder, params string[] names)
     {
         var expected = "[" + string.Join("][", names.Order(StringComparer.Ordinal)) + "]";
-        Expect(what, expected, Names(folder), Names(folder) == expected);
+        var observed = Names(folder);
+        Expect(what, expected, observed, observed == expected);
     }
 
     private ItemResult ExpectUndo(string what, ItemResult done)

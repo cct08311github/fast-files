@@ -157,6 +157,8 @@ On failure or cancel, delete the temp through its verified handle. Never delete 
 
 Refused in stage A: overwriting a read-only file, an EFS file, a link or a folder.
 
+**Checks before implementation.** F62 observes name sharing separately from data sharing. It checks that holding the old file with read and delete access and sharing only reads blocks a second change handle. It also checks a non-replacing rename, a collision and a return to the original name. F63 checks both stream lists while the original pair is held, and checks them again after releasing the pair. Any additional stream must invalidate the proof. F64 uses the first callback identity of the actual copy, reopens the held temporary file and compares the ordered access entries and protection bit. It checks both full and change-only shares. None of these tests authorises replacing an item by its name alone.
+
 ### 2.6 Rename and move on one volume
 - Open the source with `DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE`, verify, and rename on the same handle without replace.
 - Move uses `RootDirectory` = target folder handle locally. On the SMB wire that field must be zero [D]. Whether the client translates it is [T]; otherwise pass the full name from the held target handle.
@@ -224,6 +226,8 @@ Both file IDs must be complete, including the volume. A read through the last pa
 **From this computer to a server:** before the source is removed the flush and the closing must have succeeded, and the file is opened again by its final name and compared by identity, size, times and list of streams. Its contents are read back from the server. How long that takes on a slow server is measured; it is not left out without a decision.
 
 **What is a server:** mapped drives and UNC paths alike, asked from the open handle and not from the path. When that gives no clear answer it is taken as a server.
+
+F65 exercises both directions between a second NTFS volume and a local folder or a share on the same computer. Set creation and last-write times, flush, rename without replacing, flush again and close. Reopen the final name and check the same ID, exact times, contents and byte count including the named stream. Test moving the held source aside and restoring it, leaving both files. An open source and a successful byte comparison by themselves do not authorise automatic cleanup.
 
 ## 4. Recycle bin
 
