@@ -23,6 +23,16 @@ public sealed class SearchRows<T>(Func<T, string> key, Func<T, bool> isFile) whe
         (Selected, Picked) = (Math.Clamp(row, 0, _rows.Count - 1), true);
     }
 
+    /// <summary>A tap must start and end on the same row of this list, even if a later list has the same text.</summary>
+    public bool TryPick(T? pressed, T? tapped)
+    {
+        if (pressed is null || !ReferenceEquals(pressed, tapped)) return false;
+        var index = _rows.FindIndex(row => ReferenceEquals(row, tapped));
+        if (index < 0) return false;
+        Pick(index);
+        return true;
+    }
+
     /// <summary>
     /// Takes what was found. For another text the rows are replaced; for the same one, what is new is added behind, and
     /// those rows are returned. A file is chosen beforehand, so that Enter goes to it, when it can be seen among the

@@ -71,6 +71,49 @@ public class SearchRowsTests
     }
 
     [Fact]
+    public void A_tap_from_a_previous_list_cannot_pick_the_first_row_or_its_namesake()
+    {
+        var rows = Rows();
+        const string earlier = "cmd2";
+        rows.Offer("", [earlier], 10);
+        rows.Clear();
+        var now = new string(earlier.AsSpan());
+        Assert.NotSame(earlier, now);
+        rows.Offer("", ["cmd1", now], 10);
+        Assert.False(rows.TryPick(earlier, earlier));
+        Assert.False(rows.TryPick(earlier, now));
+        Assert.False(rows.TryPick("gone", "gone"));
+        Assert.False(rows.TryPick(null, now));
+        Assert.False(rows.TryPick(now, null));
+        Assert.False(rows.TryPick("cmd1", now));
+        Assert.Null(rows.Choose(true, "", () => [], _ => false));
+        Assert.True(rows.TryPick(now, now));
+        Assert.Same(now, rows.Choose(true, "", () => [], _ => false));
+        rows.Clear();
+        Assert.False(rows.TryPick(now, now));
+        Assert.False(rows.Picked);
+    }
+
+    [Fact]
+    public void A_fresh_empty_box_cannot_repeat_a_named_command_or_a_search_result()
+    {
+        var rows = Rows();
+        string? Enter(string text) => rows.Choose(true, text, () => [], r => r == text);
+        rows.Offer("cmd2", ["cmd2"], 10);
+        Assert.Equal("cmd2", Enter("cmd2"));
+        rows.Clear();
+        rows.Offer("", ["cmd1", "cmd2"], 10);
+        Assert.Null(Enter(""));
+        rows.Offer("maple", ["fileA"], 10);
+        Assert.Equal("fileA", Enter("maple"));
+        rows.Clear();
+        rows.Offer("", ["cmd1", "cmd2"], 10);
+        Assert.Null(Enter(""));
+        rows.Offer("maple", ["fileB"], 10);
+        Assert.Equal("fileB", Enter("maple"));
+    }
+
+    [Fact]
     public void While_the_list_is_not_seen_only_a_command_named_in_full_is_chosen()
     {
         var rows = Rows();

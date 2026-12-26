@@ -30,6 +30,7 @@ internal sealed class CommandBox : Panel
     private CancellationTokenSource _stop = new();
     private NameIndex? _index;
     private string _indexed = "";
+    private Result? _pressed;
 
     public CommandBox(MainWindow window)
     {
@@ -54,11 +55,15 @@ internal sealed class CommandBox : Panel
         _text.AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
         _text.LostFocus += (_, _) => { if (!_results.IsPointerOver) Close(false); };
         _results.ItemsSource = _shown;
+        // The item control can show a different row by the time the button is released.
+        static Result? At(object? source) => (source as Visual)?.FindAncestorOfType<ListBoxItem>(true)?.DataContext as Result;
+        _results.AddHandler(PointerPressedEvent, (_, e) => _pressed = At(e.Source), RoutingStrategies.Tunnel);
         _results.Tapped += (_, e) =>
         {
             // Only a tap on a row: the scroll bar belongs to the list too and must run nothing.
-            if ((e.Source as Visual)?.FindAncestorOfType<ListBoxItem>(true)?.DataContext is not Result tapped) return;
-            _rows.Pick(_shown.IndexOf(tapped));
+            var pressed = _pressed;
+            _pressed = null;
+            if (!_rows.TryPick(pressed, At(e.Source))) return;
             _results.SelectedIndex = _rows.Selected;
             Choose();
         };
@@ -118,9 +123,9 @@ internal sealed class CommandBox : Panel
 
     public void Open()
     {
+        // A complete name or path is itself an instruction, even without a picked row.
+        _text.Text = "";
         _text.Focus();
-        _text.SelectAll();
-        // Always anew: what stands in the box may have been found in another folder.
         Hide();
         _ = Search();
     }
@@ -128,7 +133,6 @@ internal sealed class CommandBox : Panel
     /// <summary>Closes the list and forgets the names below the folder, which would be old later.</summary>
     public void Reset()
     {
-        _text.Text = "";
         Close(false);
         _index = null;
     }
@@ -137,9 +141,8 @@ internal sealed class CommandBox : Panel
     {
         _stop.Cancel();
         Hide();
-        if (!back) return;
         // The keyboard leaves first, so that clearing the text does not offer the commands again.
-        _window.ActivePane.Filter.Focus();
+        if (back) _window.ActivePane.Filter.Focus();
         _text.Text = "";
     }
 
@@ -152,6 +155,7 @@ internal sealed class CommandBox : Panel
 
     private void Forget()
     {
+        _pressed = null;
         _rows.Clear();
         _shown.Clear();
     }
@@ -197,7 +201,7 @@ internal sealed class CommandBox : Panel
             Close(true);
             _window.Do(command.Id);
         }
-        else if (chosen is not null && Path.GetDirectoryName(chosen.Path) is { } folder)
+        else if (chosen is not null && _indexed == _window.ActivePane.Folder && Path.GetDirectoryName(chosen.Path) is { } folder)
         {
             _window.GoTo(folder, Path.GetFileName(chosen.Path));
             Close(true);
@@ -220,6 +224,7 @@ internal sealed class CommandBox : Panel
         var stop = _stop.Token;
         var text = (_text.Text ?? "").Trim();
         var root = _window.ActivePane.Folder;
+        bool Stale() => stop.IsCancellationRequested || !_popup.IsOpen || _window.ActivePane.Folder != root;
         if (IsPath(text) || text.StartsWith('\\') || !_text.IsFocused) { Hide(); return; }
         _popup.IsOpen = true;
         var commands = CommandResults(text);
@@ -242,8 +247,9 @@ internal sealed class CommandBox : Panel
                 {
                     if (Environment.TickCount64 - shown < 200) return;
                     shown = Environment.TickCount64;
-                    Dispatcher.UIThread.Post(() => { if (!stop.IsCancellationRequested) _state.Text = $"正在讀取檔名，已讀 {count:N0} 個"; });
+                    Dispatcher.UIThread.Post(() => { if (!Stale()) _state.Text = $"正在讀取檔名，已讀 {count:N0} 個"; });
                 }, stop), stop);
+                if (Stale()) return;
                 (_index, _indexed) = (built, root);
             }
             var index = _index;
@@ -252,7 +258,7 @@ internal sealed class CommandBox : Panel
                 var found = index.Search(new NameFilter(text));
                 return (found.Length, found.Take(MostResults).Select(index.PathOf).Select(p => new Result(p, SafeNames.Shown(Path.GetRelativePath(root, p)))).ToArray());
             }, stop);
-            if (stop.IsCancellationRequested) return;
+            if (Stale()) return;
             // Files first: that is what this box was used for before it knew commands. Where the commands are shown
             // already, the files come behind them.
             Offer(text, [.. results, .. commands]);

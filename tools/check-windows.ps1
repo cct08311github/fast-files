@@ -250,6 +250,8 @@ else {
         Close-Window $marks
         if (-not $marks.WaitForExit(5000)) { throw 'The window with marks did not close.' }
 
+        & "$PSScriptRoot/check-command-box.ps1" -Work $work -Results $Results
+
         # Turned off, a start removes what was kept and writes nothing new.
         Set-Content $settings "background=off`nhotkey=off`ntold=yes`nremember=off"
         $forget = Start-App
