@@ -294,6 +294,39 @@ public sealed class CopyOperationTests
         Assert.Equal((Outcome.Done, Reason.None), (item.Outcome, item.Reason));
     }
 
+    [Theory]
+    [InlineData("a.txt", false, false)]
+    [InlineData("a.txt", true, false)]
+    [InlineData("b.txt", true, false)]
+    [InlineData("a.txt", null, true)]
+    public void AnUnknownVolumeMayKeepAllOrLoseAllWithConsentButNothingElse(string name, bool? extra, bool done)
+    {
+        var first = Disk();
+        var counting = new Faulty(first, new MemoryJournal());
+        var operations = new FileOperations(counting, counting);
+        var plan = operations.Prepare(Copying(first, name), default);
+        var before = counting.Calls;
+        operations.Execute(plan, Nothing, null, default);
+        var asked = counting.Names.FindIndex(before, n => n == "KeepsStreams") + 1;
+        Assert.True(asked > before);
+        var disk = Disk();
+        var files = new Faulty(disk, new MemoryJournal(), asked, Fault.Refused);
+        files.Meanwhile = _ =>
+        {
+            if (files.Names[^1] != "Flush") return;
+            var temp = disk.Find(To)!.Children.Single(e => e.Name.EndsWith(".tmp", StringComparison.Ordinal));
+            if (extra is null) temp.Streams.Clear();
+            else temp.Streams[extra.Value ? ":extra:$DATA" : Mark] = [9];
+        };
+        var answers = name == "a.txt" ? Nothing with { Confirmed = Confirmed.LosesStreams } : Nothing;
+        var result = Assert.Single(Do(new FileOperations(files, files), Copying(disk, name), answers).Items);
+        Assert.Equal(done ? (Outcome.Done, Reason.None) : (Outcome.Failed, Reason.CannotKeepStreams),
+            (result.Outcome, result.Reason));
+        Assert.Equal(done, In(disk, To).Contains(name));
+        Assert.NotNull(disk.Find(From + @"\" + name));
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
     private static byte[] Entry(int next, string name, long size)
     {
         var bytes = new byte[24 + name.Length * 2];

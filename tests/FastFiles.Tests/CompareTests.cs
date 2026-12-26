@@ -436,6 +436,27 @@ public sealed class CompareTests
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void StreamsAddedWhileCheckingTheLastHeldStreamAreSeen(bool compare, bool source)
+    {
+        using var pair = new Pair(8);
+        var files = new Faulty(pair.Disk, new MemoryJournal());
+        using var proof = Prove(pair, compare, files);
+        Assert.NotNull(proof);
+        var count = 0;
+        files.Meanwhile = _ =>
+        {
+            if (files.Names[^1] == "CheckHandle" && ++count == (compare ? 3 : 2))
+                (source ? pair.From : pair.To).Streams[":late:$DATA"] = [9];
+        };
+        AssertRefused(pair, proof);
+        Assert.Equal(compare ? 3 : 2, count);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void ALastInstantCancellationCannotGiveAProofEvenForEmptyFiles(bool compare)

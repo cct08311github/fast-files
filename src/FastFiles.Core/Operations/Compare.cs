@@ -52,16 +52,18 @@ internal class ReplaceProof : IDisposable
     {
         if (_stop.IsCancellationRequested) return Reason.Cancelled;
         if (!_source.KeepsWritersOut || !_copy.KeepsWritersOut) return Reason.InUse;
+        // A long list of open streams may take many queries. Check the file stamps and both stream
+        // lists after those queries, ending with the source. These reads do not make deletion atomic.
+        foreach (var (stream, size) in _held)
+        {
+            if (_stop.IsCancellationRequested) return Reason.Cancelled;
+            var error = stream.CheckHandle(out var actual);
+            if (!error.Ok) return Of(error);
+            if (actual != size) return Reason.ContentsDiffer;
+        }
+        if (_stop.IsCancellationRequested) return Reason.Cancelled;
         var why = Check(_copy, _made, Reason.ContentsDiffer);
         if (why == Reason.None) why = Check(_source, _before, Reason.SourceChanged);
-        if (why == Reason.None)
-            foreach (var (stream, size) in _held)
-            {
-                if (_stop.IsCancellationRequested) return Reason.Cancelled;
-                var error = stream.CheckHandle(out var actual);
-                if (!error.Ok) return Of(error);
-                if (actual != size) return Reason.ContentsDiffer;
-            }
         if (!_source.KeepsWritersOut || !_copy.KeepsWritersOut) return Reason.InUse;
         return _stop.IsCancellationRequested ? Reason.Cancelled : why;
     }

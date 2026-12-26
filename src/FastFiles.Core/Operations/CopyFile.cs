@@ -422,8 +422,9 @@ public sealed partial class FileOperations
             || ((!stamp.Id.IsKnown || !item.KeepsWritersOut) && !SameSource(Read(item, name, source.OnServer)))
             || Taken(source, name) is not { } named || !SameSource(named))
             throw new Halt(Outcome.Failed, Reason.SourceChanged);
-        // Without knowing whether the volume keeps streams there is nothing to expect; the user has agreed to their loss.
-        if (keeps.HasValue && !SameStreams(copied, keeps.Value ? streams : []))
+        // With unknown support we already asked about loss. A nonempty result must still match exactly.
+        var expectNone = keeps == false || keeps is null && copied.Count == 0;
+        if (!SameStreams(copied, expectNone ? [] : streams))
             throw new Halt(Outcome.Failed, Reason.CannotKeepStreams);
         if (written.Size != stamp.Size || Math.Abs(written.Modified - stamp.Modified) > TwoSeconds)
             throw new Halt(Outcome.Failed, Reason.SystemError);

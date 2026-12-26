@@ -175,8 +175,10 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     {
         public FsError CheckHandle(out long size)
         {
-            var error = content.CheckHandle(out size);
-            return owner.Do(nameof(CheckHandle), () => error);
+            var actual = 0L;
+            var error = owner.Do(nameof(CheckHandle), () => content.CheckHandle(out actual));
+            size = actual;
+            return error;
         }
 
         public FsError Read(long at, Span<byte> into, out int read)
