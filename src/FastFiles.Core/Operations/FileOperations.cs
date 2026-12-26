@@ -50,6 +50,7 @@ public sealed partial class FileOperations
     {
         /// <summary>The record of a step that is on the journal as intended and has no end there yet.</summary>
         public JournalRecord? Unfinished;
+        public Guid Attempt;
         /// <summary>A write failed, possibly while recording another failure.</summary>
         public bool NotRecorded;
         /// <summary>True from just before a call that changes what is under a name that the user sees.</summary>
@@ -414,7 +415,8 @@ public sealed partial class FileOperations
         if (step is JournalStep.Committed or JournalStep.Finished or JournalStep.Failed or JournalStep.Retained) at.Unfinished = null;
         try
         {
-            _journal.Write(record with { Step = step, Utc = DateTime.UtcNow });
+            if (at.Attempt == Guid.Empty) at.Attempt = Guid.NewGuid();
+            _journal.Write(record with { Step = step, Utc = DateTime.UtcNow, Attempt = at.Attempt });
             if (step is JournalStep.Intended or JournalStep.Retaining) at.Unfinished = record;
             return true;
         }

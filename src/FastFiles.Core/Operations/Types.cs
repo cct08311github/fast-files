@@ -388,6 +388,9 @@ public sealed record JournalRecord(Guid Operation, int Number, JournalStep Step,
 {
     /// <summary>The target is a recovery name in the same parent. Never automatically remove it.</summary>
     public bool RetainsFolder { get; init; }
+
+    /// <summary>One execution of this item. A retry of the same plan must not close an earlier attempt.</summary>
+    public Guid Attempt { get; init; }
 }
 
 public interface IOperationJournal

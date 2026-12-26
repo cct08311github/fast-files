@@ -72,7 +72,7 @@ internal static unsafe class WindowsFiles
     }
 
     // Query only the drive letter. Never traverse a drive path to find out whether it touches a server.
-    private static string? PreviewDirectory(string folder)
+    internal static string? DeviceDirectory(string folder)
     {
         if (!PreviewFile.LocalPath(folder)) return null;
         var names = stackalloc char[512];
@@ -85,6 +85,17 @@ internal static unsafe class WindowsFiles
         return string.Concat(list[..end], rest.Length == 1 ? rest : rest.TrimEnd('\\'));
     }
 
+    internal static SafeFileHandle OpenStateFolder(string physical)
+    {
+        const uint access = Native.FileReadAttributes | Native.ReadControl | Native.Synchronize;
+        var status = Create(null, physical, access, Native.ShareRead | Native.ShareWrite, Native.FileOpen,
+            Native.OpenReparsePoint | Native.OpenNoRecall, Native.ObjectCaseInsensitive | Native.ObjectDontReparse,
+            out var folder);
+        if (NtStatus.Ok(status)) return folder;
+        folder.Dispose();
+        throw new IOException("Cannot open the local folder.", unchecked((int)status));
+    }
+
     /// <summary>Open the resolved device, never the drive letter again. Neither ancestors nor the leaf may redirect.</summary>
     internal static SafeFileHandle? OpenPreview(string folder, string name, out string path, Action<string>? refused = null)
     {
@@ -95,7 +106,7 @@ internal static unsafe class WindowsFiles
             return null;
         }
         path = "";
-        if (!SafeNames.IsReachable(name) || PreviewDirectory(folder) is not { } directory) return Reject("mapping");
+        if (!SafeNames.IsReachable(name) || DeviceDirectory(folder) is not { } directory) return Reject("mapping");
         const uint share = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
         const uint options = Native.OpenReparsePoint | Native.OpenNoRecall;
         const uint attributes = Native.ObjectDontReparse | Native.ObjectCaseInsensitive;
@@ -146,7 +157,7 @@ internal static unsafe class WindowsFiles
             Native.ObjectCaseInsensitive | Native.ObjectDontReparse, out item);
 
     internal static bool PreviewPathStillMatches(SafeFileHandle item, string folder, string name, string expected) =>
-        PreviewDirectory(folder) is { } directory && Join(directory, name) == expected
+        DeviceDirectory(folder) is { } directory && Join(directory, name) == expected
         && FinalPath(item, Native.VolumeNameNt, out var current) == 0 && current == expected;
 
     /// <summary>Opens or creates one item of a held folder by its exact name. A link is opened itself.</summary>

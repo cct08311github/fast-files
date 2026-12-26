@@ -71,9 +71,10 @@ sealed class FileOperations(IFileSystem files, IRecycler recycler, IOperationJou
 
 **Journal**
 - `IOperationJournal.Write(JournalRecord)` must return only when the record is safe. Any exception, even while recording a failure, stops the batch before another item can start. Preserve the original cause and set `NotRecorded`. After writing intent, check cancellation again before changing a name or creating or removing a folder.
-- Stage A has an in-memory version only. Stage B adds the file.
+- `FileJournal` creates a new `operations-<id>.ffj` beside the local settings. Never truncate or resume a previous file. Check the held private file before every write and flush it to disk before returning. These records contain exact paths and must stay private. They are separate from the diagnostic reports, which omit paths and free text.
+- FFJ1 frames carry the file ID, ordinal, byte count and SHA-256 checksum to detect incomplete writes and corruption. The checksum cannot establish trust. Read the initial length in bounded pages. A missing, invalid or incomplete ending, or a page with `EarlierUnfinished`, calls for inspection. Display with `SafeNames.Shown`. Never follow the paths, infer permission to undo, delete, or resume an operation from a record.
 - A record holds:
-  - operation ID, item number, step, UTC time
+  - operation ID, item number, attempt ID, step, UTC time
   - source and target folder: final path and identity
   - source and target name, temp name
   - source stamp, replaced target stamp, result stamp
