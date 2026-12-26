@@ -122,6 +122,21 @@ public sealed class CoreTests : IDisposable
         Assert.Equal(Path.Combine(below, "報告.docx"), index.PathOf(found));
     }
 
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    public void Search_returns_the_same_absolute_path_that_was_enumerated(string segment)
+    {
+        var parent = Path.GetFullPath(_folder);
+        var child = Directory.CreateDirectory(Path.Combine(parent, "oak")).FullName;
+        var folder = segment == "." ? child : parent;
+        var nested = Directory.CreateDirectory(Path.Combine(folder, "elm")).FullName;
+        var expected = Path.Combine(nested, "maple.txt");
+        File.WriteAllText(expected, "leaf");
+        var index = NameIndex.Build(Path.Combine(child, segment), null, TestContext.Current.CancellationToken);
+        Assert.Equal(expected, index.PathOf(Assert.Single(index.Search(new NameFilter("maple")))));
+    }
+
     [Fact]
     public void IndexKeepsNamesAcrossBlocks()
     {

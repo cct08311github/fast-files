@@ -51,17 +51,20 @@ public sealed class NameFilter
     }
 
     /// <summary>Splits a range over the processors and puts what they find together in order.</summary>
-    internal static int[] Collect(int count, int smallest, Action<int, int, List<int>> search)
+    internal static int[] Collect(int count, int smallest, Action<int, int, List<int>> search, CancellationToken stop = default)
     {
         // More parts than processors, so that the slowest processor does not decide when the search ends.
         var parts = Math.Clamp(count / smallest, 1, Environment.ProcessorCount * 8);
         var found = new List<int>[parts];
         if (parts == 1) search(0, count, found[0] = []);
-        else Parallel.For(0, parts, p => search((int)((long)count * p / parts), (int)((long)count * (p + 1) / parts), found[p] = []));
+        else Parallel.For(0, parts, new ParallelOptions { CancellationToken = stop },
+            p => search((int)((long)count * p / parts), (int)((long)count * (p + 1) / parts), found[p] = []));
+        stop.ThrowIfCancellationRequested();
         var all = new int[found.Sum(f => f.Count)];
         var at = 0;
         foreach (var part in found)
         {
+            stop.ThrowIfCancellationRequested();
             part.CopyTo(all, at);
             at += part.Count;
         }
