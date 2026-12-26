@@ -236,4 +236,67 @@ public class PreviewRequestTests
         await requests.Start(Target(), 0, null, false, () => true, shown.Add);
         Assert.NotNull(shown[1].Stamp);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AReadErrorIsReportedButTheFailurePageRemainsTheSame(bool throws)
+    {
+        var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = new PreviewRequests((_, _, _, _, _) => throws
+            ? throw new IOException("leaf.txt") : PreviewPage.Failed(PreviewFile.Unavailable), new Clock())
+        {
+            Reports = new DiagnosticEvents(() =>
+            {
+                attempted.TrySetResult();
+                throw new UnauthorizedAccessException();
+            })
+        };
+        var shown = new List<PreviewPage>();
+        await requests.Start(Target(), 0, null, false, () => true, shown.Add);
+        Assert.Equal(PreviewFile.Unavailable, Assert.Single(shown).Problem);
+        await attempted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReportingATimeoutDoesNotAskForASecondDecisionAboutTheSamePage(bool report)
+    {
+        var clock = new Clock();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var requests = new PreviewRequests((_, _, _, _, _) =>
+        {
+            started.TrySetResult();
+            try { release.Wait(TestContext.Current.CancellationToken); return Good(); }
+            finally { finished.TrySetResult(); }
+        }, clock)
+        {
+            Reports = report ? new DiagnosticEvents(() =>
+            {
+                attempted.TrySetResult();
+                throw new UnauthorizedAccessException();
+            }) : null
+        };
+        var shown = new List<PreviewPage>();
+        var decisions = 0;
+        var work = requests.Start(Target(), 0, null, false, () => ++decisions <= 3, shown.Add);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Single(clock.Timers).Fire();
+            await work.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(3, decisions);
+            Assert.Contains("逾時", Assert.Single(shown).Problem);
+            if (report) await attempted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            release.Set();
+            await finished.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
 }

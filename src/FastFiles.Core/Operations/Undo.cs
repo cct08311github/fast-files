@@ -19,7 +19,7 @@ public sealed partial class FileOperations
         try { result = TakeBack(at, id, record, stop); }
         catch (Halt halt) { result = new(0, halt.Outcome, halt.Reason, halt.Code, null); }
         catch (Exception e) { result = Faulted(at, 0, e); }
-        result = End(at, result);
+        result = End(at, result, DiagnosticStage.Restoring);
         // Never retry a possible change or forget evidence of use. A name conflict can be resolved before restoring.
         if ((record.Kind == OperationKind.CreateFolder || record.Issued.RestoresFolder) && !at.Changing
             && (result.Outcome == Outcome.Cancelled || result.Reason is Reason.InUse or Reason.JournalFailed

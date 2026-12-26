@@ -17,6 +17,8 @@ public sealed class PreviewRequests
     private readonly ReadPage _read;
     private readonly TimeProvider _clock;
 
+    public DiagnosticEvents? Reports { get; init; }
+
     public PreviewRequests() : this(PreviewFile.Read, TimeProvider.System) { }
 
     internal PreviewRequests(ReadPage read, TimeProvider clock) => (_read, _clock) = (read, clock);
@@ -40,6 +42,8 @@ public sealed class PreviewRequests
         try
         {
             PreviewPage page;
+            Exception? failure = null;
+            var timedOut = false;
             if (target.File is not { } file || target.Problem is not null)
                 page = PreviewPage.Failed(target.Problem ?? PreviewFile.Unavailable);
             else
@@ -68,7 +72,11 @@ public sealed class PreviewRequests
                             token.ThrowIfCancellationRequested();
                             return _read(target.Listing, file, offset, first, token);
                         }
-                        catch (Exception) { return PreviewPage.Failed(PreviewFile.Unavailable); }
+                        catch (Exception e)
+                        {
+                            failure = e;
+                            return PreviewPage.Failed(PreviewFile.Unavailable);
+                        }
                         finally { _slot.Release(); }
                     }
                     page = await work.WaitAsync(token);
@@ -76,10 +84,17 @@ public sealed class PreviewRequests
                 }
                 catch (OperationCanceledException) when (timeout.IsCancellationRequested && !stop.IsCancellationRequested)
                 {
+                    timedOut = true;
                     page = PreviewPage.Failed("等候讀取逾時，請稍後再試。");
                 }
             }
-            if (Current()) show(page);
+            if (Current())
+            {
+                if (timedOut) Reports?.Report(DiagnosticStage.Preview, new TimeoutException());
+                else if (target.File is not null && target.Problem is null && page.Problem == PreviewFile.Unavailable)
+                    Reports?.Report(DiagnosticStage.Preview, failure);
+                show(page);
+            }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         finally { if (_pending == request) _pending = null; }

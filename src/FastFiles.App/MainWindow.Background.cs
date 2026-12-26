@@ -56,11 +56,17 @@ internal sealed partial class MainWindow
         _settingsRead = true;
         _settingsFile = _dataFolder is { } folder && Settings.FileIn(folder) is { } file && !Program.IsOnServer(file) ? new SettingsFile(file) : null;
         _settings = _settingsFile?.Load() ?? new Settings();
+        if (_settingsFile?.Unreadable == true) Program.Reports?.Report(DiagnosticStage.Settings);
     }
 
     private const string SettingsUnread = "設定檔 settings.txt 讀不到，原檔保留、沒有覆寫";
 
-    private bool SaveSettings() => _settingsFile?.Save(_settings) == true;
+    private bool SaveSettings()
+    {
+        if (_settingsFile?.Save(_settings) == true) return true;
+        Program.Reports?.Report(DiagnosticStage.Settings);
+        return false;
+    }
 
     /// <summary>Starts work that nobody waits for. A failure is not hidden: it is raised on the thread of the window.</summary>
     private static async void Run(Task work) => await work;
@@ -95,6 +101,7 @@ internal sealed partial class MainWindow
     private void Release()
     {
         if (_closed) return;
+        if (Program.Reports is { } reports) reports.Stage = DiagnosticStage.Shutdown;
         SaveState(closing: true);
         _closed = true;
         EndPreview();

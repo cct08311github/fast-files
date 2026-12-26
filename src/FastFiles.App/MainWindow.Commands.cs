@@ -376,6 +376,7 @@ internal sealed partial class MainWindow
         }
         catch (Exception e) when (e is System.Runtime.InteropServices.COMException or TimeoutException)
         {
+            Program.Reports?.Report(DiagnosticStage.Clipboard, e);
             if (!_hidden && !_closed && pane.Visit == visit) pane.Note = "剪貼簿正被其他程式使用，請再試一次。";
         }
     }

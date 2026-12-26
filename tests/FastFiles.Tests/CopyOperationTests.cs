@@ -1,4 +1,5 @@
 using System.Text;
+using FastFiles.Core;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Fakes;
 using Xunit;
@@ -1210,5 +1211,41 @@ public sealed class CopyOperationTests
         Assert.All(operations.Execute(plan, Nothing, null, default).Items, i => Assert.Equal(Outcome.Done, i.Outcome));
         Assert.Equal((true, 2), (dropped, faulty.Names.Count(n => n == "CreateAnchor")));
         Assert.Equal(["a.txt", "b.txt", "other.txt"], In(disk, To));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedDiagnosticCannotChangeTheResultOrTheRemainingJobs(bool journalFails)
+    {
+        var disk = Disk();
+        var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reports = new DiagnosticEvents(() =>
+        {
+            attempted.TrySetResult();
+            throw new IOException("diagnostic unavailable");
+        });
+        IOperationJournal journal = journalFails ? new FailingAt(JournalStep.Intended) : new MemoryJournal();
+        var operations = new FileOperations(disk, journal, reports: reports);
+        if (!journalFails) disk.Find(@"C:\")!.Volume.Free = 8;
+        var before = disk.Snapshot();
+        var items = Do(operations, Copying(disk, "a.txt", "b.txt")).Items;
+        await attempted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(Outcome.Failed, items[0].Outcome);
+        Assert.Equal(journalFails, items[0].NotRecorded);
+        Assert.Equal(journalFails ? Reason.JournalFailed : Reason.DiskFull, items[0].Reason);
+        if (journalFails)
+        {
+            Assert.Equal((Outcome.Failed, Reason.JournalFailed), (items[1].Outcome, items[1].Reason));
+            Assert.Equal(before, disk.Snapshot());
+        }
+        else
+        {
+            Assert.Equal(Outcome.Done, items[1].Outcome);
+            Assert.Equal(["b.txt", "other.txt"], In(disk, To));
+            Assert.Equal("second", Encoding.UTF8.GetString(disk.Find(To + @"\b.txt")!.Data));
+        }
+        Assert.Equal("the whole content", Encoding.UTF8.GetString(disk.Find(From + @"\a.txt")!.Data));
+        Assert.Equal("second", Encoding.UTF8.GetString(disk.Find(From + @"\b.txt")!.Data));
     }
 }

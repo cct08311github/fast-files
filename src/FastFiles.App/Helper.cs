@@ -27,6 +27,7 @@ internal static partial class Helper
         // Only one menu at a time, also when the last one hangs.
         CloseMenu();
         var round = _menuRound;
+        var shown = false;
         Process? process = null;
         try
         {
@@ -36,21 +37,47 @@ internal static partial class Helper
             _menu = process;
             using var waiting = new CancellationTokenSource(Patience);
             var answer = await process.StandardOutput.ReadLineAsync(waiting.Token);
-            if (answer != "shown") return process == _menu ? "這個項目沒有右鍵選單。" : null;
+            if (answer != "shown")
+            {
+                if (process != _menu) return null;
+                Program.Reports?.Report(DiagnosticStage.Menu, code: MenuStatus(process));
+                return "這個項目沒有右鍵選單。";
+            }
+            shown = true;
             // From here on the user decides how long it takes.
             var chosen = await process.StandardOutput.ReadLineAsync();
             if (process != _menu) return null;
-            if (chosen is null) return "右鍵選單的小程式異常結束，主程式不受影響。";
+            if (chosen is null)
+            {
+                Program.Reports?.Report(DiagnosticStage.MenuExit, code: MenuStatus(process));
+                return "右鍵選單的小程式異常結束，主程式不受影響。";
+            }
             return chosen.Length == 0 ? null : $"你選了「{SafeNames.Shown(chosen)}」。試作版只顯示選單，不會執行。";
         }
-        catch (OperationCanceledException) { return "右鍵選單太久沒有回應，已經關掉。"; }
-        catch (Exception e) when (Failed(e)) { return "右鍵選單無法開啟。"; }
+        catch (OperationCanceledException e)
+        {
+            if (round != _menuRound) return null;
+            Program.Reports?.Report(DiagnosticStage.Menu, e);
+            return "右鍵選單太久沒有回應，已經關掉。";
+        }
+        catch (Exception e) when (Failed(e))
+        {
+            if (round != _menuRound) return null;
+            Program.Reports?.Report(shown ? DiagnosticStage.MenuExit : DiagnosticStage.Menu, e);
+            return "右鍵選單無法開啟。";
+        }
         finally
         {
             End(process);
             if (process == _menu) _menu = null;
             process?.Dispose();
         }
+    }
+
+    private static int? MenuStatus(Process process)
+    {
+        try { return process.HasExited ? process.ExitCode : null; }
+        catch (Exception) { return null; }
     }
 
     public static void CloseMenu()
@@ -67,9 +94,11 @@ internal static partial class Helper
         {
             using var process = await Start(["open"], folder, [name], false);
             await process.WaitForExitAsync();
-            return process.ExitCode is 0 or Cancelled ? null : "無法開啟這個檔案。";
+            if (process.ExitCode is 0 or Cancelled) return null;
+            Program.Reports?.Report(DiagnosticStage.Opening, code: process.ExitCode);
         }
-        catch (Exception e) when (Failed(e)) { return "無法開啟這個檔案。"; }
+        catch (Exception e) when (Failed(e)) { Program.Reports?.Report(DiagnosticStage.Opening, e); }
+        return "無法開啟這個檔案。";
     }
 
     private static bool Failed(Exception e) =>

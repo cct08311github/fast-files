@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
+using FastFiles.Core;
 using Microsoft.Win32.SafeHandles;
 
 namespace FastFiles.App;
@@ -20,9 +21,12 @@ internal sealed record StartOptions(string[] Folders, string? BenchFile, string 
     /// <summary>Set only by test programs, so that they never touch what the user has kept. No command line sets it.</summary>
     public string? DataFolder { get; init; }
 
+    public static bool Measuring(string[] args) =>
+        args.Length >= 2 && args[0] is ("--bench" or "--time-start" or "--drawing" or "--compare");
+
     public static StartOptions Parse(string[] args)
     {
-        var bench = args.Length >= 2 && args[0] is ("--bench" or "--time-start" or "--drawing" or "--compare") ? Path.GetFullPath(args[1]) : null;
+        var bench = Measuring(args) ? Path.GetFullPath(args[1]) : null;
         return new StartOptions([.. (bench is null ? args : args[2..]).Select(Path.GetFullPath)], bench, bench is null ? "" : args[0]);
     }
 }
@@ -36,6 +40,19 @@ internal static partial class Program
     public static string Drawing { get; private set; } = "";
 
     public static string Version { get; } = typeof(Program).Assembly.GetName().Version!.ToString(3);
+
+    // Only a normal window started by Main installs the handlers. In-process tests create windows
+    // without touching the profile. A report never takes a directory or a name from the command line.
+    internal static DiagnosticEvents? Reports { get; private set; }
+
+    private static void StartReports()
+    {
+        var reports = new DiagnosticEvents(static () =>
+            new DiagnosticLog(UserFolder.LocalData(UserFolder.Find()), typeof(Program).Assembly.GetName().Version));
+        AppDomain.CurrentDomain.UnhandledException += reports.Unhandled;
+        TaskScheduler.UnobservedTaskException += reports.Unobserved;
+        Reports = reports;
+    }
 
     [STAThread]
     public static int Main(string[] args)
@@ -52,8 +69,13 @@ internal static partial class Program
                 _ = MessageBoxW(0, "請先把整個資料夾複製到本機磁碟，再執行 FastFiles。", "FastFiles", 0x30);
                 return 1;
             }
-            ProcessHardening.Apply();
+            var refused = ProcessHardening.Apply();
             Raised = IsRaised();
+            if (!Raised && !StartOptions.Measuring(args))
+            {
+                StartReports();
+                if (refused.Count > 0) Reports?.Report(DiagnosticStage.Protection);
+            }
         }
         // Only a plain start: a request for folders or a measurement has a program of its own, which ends when it is closed.
         // So does a program that was given more rights than an ordinary start has.
@@ -166,6 +188,11 @@ internal sealed class FastFilesApp(StartOptions options, SingleInstance? instanc
         {
             Timing.WindowStarted = Timing.SinceProcessStart;
             desktop.MainWindow = new MainWindow(options, instance);
+            if (Program.Reports is { } reports)
+            {
+                reports.Stage = DiagnosticStage.Interface;
+                desktop.Exit += (_, _) => reports.Stage = DiagnosticStage.Shutdown;
+            }
         }
         base.OnFrameworkInitializationCompleted();
     }

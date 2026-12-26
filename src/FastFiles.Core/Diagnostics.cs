@@ -11,7 +11,7 @@ namespace FastFiles.Core;
 public enum DiagnosticStage
 {
     Unknown, Startup, Browsing, Preview, Planning, Copying, Comparing, Moving, Renaming, CreatingFolder,
-    Deleting, Recycling, Restoring, Journal, Settings, Search, Shell, Interface, Shutdown,
+    Deleting, Recycling, Restoring, Journal, Settings, Search, Shell, Interface, Shutdown, Background, Clipboard, Session, Menu, MenuExit, Opening, Protection,
 }
 
 /// <summary>

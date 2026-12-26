@@ -33,10 +33,10 @@ internal sealed partial class MainWindow
             else
             {
                 _stateFile = file;
-                if (!_settings.Remember) _ = Task.Run(new StateStore(file).Forget);
+                if (!_settings.Remember) _ = Task.Run(new StateStore(file) { Reports = Program.Reports }.Forget);
                 else
                 {
-                    _store = new StateStore(file);
+                    _store = new StateStore(file) { Reports = Program.Reports };
                     session = _store.Load(out var read);
                     _stateNote = read switch
                     {
@@ -138,7 +138,7 @@ internal sealed partial class MainWindow
             if (_stateFile is null) return null;
             if (_store is null)
             {
-                _store = new StateStore(_stateFile);
+                _store = new StateStore(_stateFile) { Reports = Program.Reports };
                 _ = _store.Load(out _);
             }
             SaveState();
@@ -146,9 +146,9 @@ internal sealed partial class MainWindow
         }
         // Also when this run never read it, because the settings could not be read.
         var file = _stateFile ?? (_dataFolder is { } data && !Program.Raised && Session.FileIn(data) is { } found && !Program.IsOnServer(found) ? found : null);
-        var gone = file is null || (_store ?? new StateStore(file)).Forget();
+        var gone = file is null || (_store ?? new StateStore(file) { Reports = Program.Reports }).Forget();
         _store = null;
         _save?.Stop();
-        return gone ? null : "無法刪除記住畫面的檔案 state.txt 或 state.txt.bak，請完全結束後手動刪除。";
+        return gone ? null : "無法確認已清除所有畫面紀錄，可能還留有 state.txt、備份或暫存檔。請完全結束後再檢查。";
     }
 }

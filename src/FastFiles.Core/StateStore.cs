@@ -15,9 +15,12 @@ public sealed class StateStore(string file)
     private volatile bool _failed;
     private string? _askedText, _written;
 
+    public DiagnosticEvents? Reports { get; init; }
+
     public Session Load(out StateRead result)
     {
         var session = Read(out result);
+        if (result is StateRead.Busy or StateRead.Damaged) Reports?.Report(DiagnosticStage.Session);
         lock (_writing)
         {
             _busy = result == StateRead.Busy;
@@ -82,35 +85,51 @@ public sealed class StateStore(string file)
             {
                 try { File.Copy(file, file + ".bak", true); }
                 catch (FileNotFoundException) { }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    Reports?.Report(DiagnosticStage.Session, e);
+                    return;
+                }
                 _keepOld = false;
             }
-            if (!Settings.TryWrite(file, text)) return;
+            if (!Settings.TryWrite(file, text))
+            {
+                Reports?.Report(DiagnosticStage.Session);
+                return;
+            }
             _written = text;
             _failed = false;
         }
     }
 
-    /// <summary>Removes everything that was kept, and writes no more. False when the file or its copy is still there.</summary>
+    /// <summary>Removes everything that was kept, and writes no more. False if any of the files could remain.</summary>
     public bool Forget()
     {
         lock (_writing)
         {
             _forgotten = true;
-            Delete(file);
-            Delete(file + ".bak");
-            Clean(TimeSpan.Zero);
-            return !Path.Exists(file) && !Path.Exists(file + ".bak");
+            var gone = Delete(file);
+            gone &= Delete(file + ".bak");
+            gone &= RemoveIncomplete(TimeSpan.Zero);
+            gone &= !Path.Exists(file) && !Path.Exists(file + ".bak");
+            if (!gone) Reports?.Report(DiagnosticStage.Session);
+            return gone;
         }
     }
 
     /// <summary>Removes half-written files of earlier runs: only ordinary files with exactly the names this program makes.</summary>
     public void Clean(TimeSpan olderThan)
     {
+        if (!RemoveIncomplete(olderThan)) Reports?.Report(DiagnosticStage.Session);
+    }
+
+    private bool RemoveIncomplete(TimeSpan olderThan)
+    {
         var prefix = Path.GetFileName(file) + ".";
+        var complete = true;
         try
         {
-            if (Path.GetDirectoryName(file) is not { } folder || !Directory.Exists(folder)) return;
+            if (Path.GetDirectoryName(file) is not { Length: > 0 } folder) return false;
             foreach (var path in Directory.GetFiles(folder, prefix + "*.tmp"))
             {
                 var name = Path.GetFileName(path);
@@ -118,10 +137,13 @@ public sealed class StateStore(string file)
                     || !name.EndsWith(".tmp", StringComparison.Ordinal) || !IsGuidDigits(name.AsSpan(prefix.Length, 32))) continue;
                 var found = new FileInfo(path);
                 if (found.LinkTarget is null && (found.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0
-                    && DateTime.UtcNow - found.LastWriteTimeUtc >= olderThan) Delete(path);
+                    && DateTime.UtcNow - found.LastWriteTimeUtc >= olderThan) complete &= Delete(path);
+                else if (olderThan == TimeSpan.Zero) complete = false;
             }
+            return complete;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (DirectoryNotFoundException) { return complete; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private static bool IsGuidDigits(ReadOnlySpan<char> text)
@@ -131,9 +153,10 @@ public sealed class StateStore(string file)
         return true;
     }
 
-    private static void Delete(string path)
+    private static bool Delete(string path)
     {
-        try { File.Delete(path); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        try { File.Delete(path); return !Path.Exists(path); }
+        catch (DirectoryNotFoundException) { return true; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 }

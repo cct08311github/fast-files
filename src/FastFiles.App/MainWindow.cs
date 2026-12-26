@@ -179,7 +179,8 @@ internal sealed partial class MainWindow : Window
         catch (Exception e)
         {
             failed = true;
-            await WriteNew(file, $"FAILED {e}");
+            Program.Reports?.Report(DiagnosticStage.Interface, e);
+            await WriteNew(file, $"FAILED 0x{e.HResult:X8}");
         }
         if (Environment.GetEnvironmentVariable("FASTFILES_KEEP_OPEN") is null || failed) Close();
     }
@@ -224,7 +225,11 @@ internal sealed partial class MainWindow : Window
             await File.WriteAllTextAsync(file, text);
             new ResultWindow(text, file).Show(this);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { pane.Note = "無法儲存測速結果。"; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Program.Reports?.Report(DiagnosticStage.Interface, e);
+            pane.Note = "無法儲存測速結果。";
+        }
         finally
         {
             if (pane.Folder != folder) await pane.Go(folder, remember: false);

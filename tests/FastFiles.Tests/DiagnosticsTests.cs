@@ -246,4 +246,149 @@ public sealed class DiagnosticsTests
         }
         finally { Marshal.SetLastPInvokeError(previous); }
     }
+
+    [Theory]
+    [InlineData(true, "crash-001.log")]
+    [InlineData(false, "error-001.log")]
+    public void RuntimeNotificationsAreRecordedBeforeTheHandlerReturns(bool terminating, string name)
+    {
+        var reports = new Reports();
+        var events = new DiagnosticEvents(reports.Start);
+        Assert.Empty(reports.Files);
+        events.Unhandled(null, new UnhandledExceptionEventArgs(new IOException(@"C:\Grove\spruce.txt"), terminating));
+        var text = reports.Read(name);
+        Assert.Contains("stage=Startup", text);
+        Assert.Contains("exception=IOException", text);
+        Assert.DoesNotContain("spruce", text);
+        Assert.DoesNotContain("Grove", text);
+        events.Stage = DiagnosticStage.Interface;
+        events.Unhandled(null, new UnhandledExceptionEventArgs(new object(), true));
+        Assert.Contains("stage=Interface", reports.Read(terminating ? "crash-002.log" : "crash-001.log"));
+    }
+
+    [Fact]
+    public void TheCrashHandlerCanFailToFindTheProfileOrBeCalledRecursively()
+    {
+        var calls = 0;
+        var args = new UnhandledExceptionEventArgs(new IOException(), true);
+        DiagnosticEvents? events = null;
+        events = new DiagnosticEvents(() =>
+        {
+            if (++calls == 1) events!.Unhandled(null, args);
+            Marshal.SetLastPInvokeError(222);
+            throw new UnauthorizedAccessException();
+        });
+        Marshal.SetLastPInvokeError(111);
+        events.Unhandled(null, args);
+        var original = Marshal.GetLastPInvokeError();
+        Assert.Equal(111, original);
+        Assert.Equal(1, calls);
+        events.Unhandled(null, args);
+        Assert.Equal(2, calls);
+    }
+
+    private sealed class Written(TaskCompletionSource<string> ready) : MemoryStream
+    {
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) ready.TrySetResult(Encoding.ASCII.GetString(ToArray()));
+            base.Dispose(disposing);
+        }
+    }
+
+    [Fact]
+    public async Task ABackgroundFailureIsNotMarkedAsObserved()
+    {
+        var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var events = new DiagnosticEvents(() => new DiagnosticLog(Folder, Build, _ => new Written(received)));
+        var args = new UnobservedTaskExceptionEventArgs(new AggregateException(new UnauthorizedAccessException("pine.txt")));
+        events.Unobserved(null, args);
+        var report = await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains("kind=error stage=Background", report);
+        Assert.Contains("exception=UnauthorizedAccessException", report);
+        Assert.DoesNotContain("pine", report);
+        Assert.False(args.Observed);
+    }
+
+    [Fact]
+    public async Task ACrashDoesNotWaitForAnOrdinaryReportThatCannotBeWritten()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allow = new ManualResetEventSlim();
+        var reports = new Reports();
+        var calls = 0;
+        var events = new DiagnosticEvents(() =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                started.TrySetResult();
+                try { allow.Wait(TimeSpan.FromSeconds(10)); }
+                finally { released.TrySetResult(); }
+                throw new IOException("full");
+            }
+            return reports.Start();
+        });
+        try
+        {
+            events.Report(DiagnosticStage.Copying);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            events.Unhandled(null, new UnhandledExceptionEventArgs(new InvalidOperationException(), true));
+            Assert.False(released.Task.IsCompleted);
+            Assert.Contains("kind=crash", reports.Read("crash-001.log"));
+        }
+        finally
+        {
+            allow.Set();
+            await released.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Fact]
+    public async Task AReportFailureDoesNotChangeTheRealFolderReadOrItsExplanation()
+    {
+        using var box = Facts.Sandbox.Create();
+        var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var events = new DiagnosticEvents(() =>
+        {
+            attempted.TrySetResult();
+            throw new IOException();
+        });
+        var missing = Path.Combine(box.Root, "juniper");
+        var previous = FolderReader.Read(missing, default, null, default);
+        var after = FolderReader.Read(missing, default, null, default, events);
+        Assert.NotNull(previous.Problem);
+        Assert.Equal(previous.Problem, after.Problem);
+        Assert.False(after.Complete);
+        await attempted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(Directory.Exists(missing));
+        Assert.True(FolderReader.Read(box.Root, default, null, default, events).Complete);
+    }
+
+    [Fact]
+    public async Task ForgettingCannotClaimSuccessIfASessionTemporaryFileRemains()
+    {
+        using var box = Facts.Sandbox.Create();
+        var state = Path.Combine(box.Root, "state.txt");
+        var temp = state + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var previous = box.File(box.Root, "state.txt.notes.tmp", "unrelated");
+        File.WriteAllText(temp, "synthetic");
+        if (!OperatingSystem.IsWindows()) File.SetLastWriteTimeUtc(temp, DateTime.UtcNow.AddDays(2));
+        var report = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new StateStore(state)
+        {
+            Reports = new DiagnosticEvents(() => new DiagnosticLog(Folder, Build, _ => new Written(report)))
+        };
+        using (var held = new FileStream(temp, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.False(store.Forget());
+            Assert.True(File.Exists(temp));
+            Assert.Contains("stage=Session", await report.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        Assert.Equal("synthetic", File.ReadAllText(temp));
+        File.SetLastWriteTimeUtc(temp, DateTime.UtcNow.AddDays(-1));
+        Assert.True(store.Forget());
+        Assert.False(File.Exists(temp));
+        Assert.Equal("unrelated", File.ReadAllText(previous));
+    }
 }

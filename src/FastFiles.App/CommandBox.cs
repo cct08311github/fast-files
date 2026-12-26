@@ -254,6 +254,7 @@ internal sealed class CommandBox : Panel
                 }, stop), stop);
                 if (Stale()) return;
                 _index = built;
+                if (built.Skipped > 0) Program.Reports?.Report(DiagnosticStage.Search);
             }
             var index = _index;
             var (count, results) = await Task.Run(() =>

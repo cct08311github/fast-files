@@ -13,14 +13,18 @@ public sealed partial class FileOperations
     private readonly IFileSystem _files;
     private readonly IOperationJournal _journal;
 
-    internal FileOperations(IFileSystem files, IOperationJournal journal, TimeProvider? clock = null) =>
-        (_files, _journal, _clock) = (files, journal, clock ?? TimeProvider.System);
+    private readonly DiagnosticEvents? _reports;
+
+    internal FileOperations(IFileSystem files, IOperationJournal journal, TimeProvider? clock = null,
+        DiagnosticEvents? reports = null) =>
+        (_files, _journal, _clock, _reports) = (files, journal, clock ?? TimeProvider.System, reports);
 
     // Only for saying when a run was last heard of; nothing is decided by it, and there is no timer.
     private readonly TimeProvider _clock;
 
     [SupportedOSPlatform("windows")]
-    public static FileOperations ForWindows(IOperationJournal journal) => new(new WindowsFileSystem(), journal);
+    public static FileOperations ForWindows(IOperationJournal journal, DiagnosticEvents? reports = null) =>
+        new(new WindowsFileSystem(), journal, reports: reports);
 
     private static readonly ItemStamp NoStamp = new(default, 0, 0, 0, 0, 0, 0);
 
@@ -51,6 +55,7 @@ public sealed partial class FileOperations
         /// <summary>The record of a step that is on the journal as intended and has no end there yet.</summary>
         public JournalRecord? Unfinished;
         public Guid Attempt;
+        public Exception? Fault;
         /// <summary>A write failed, possibly while recording another failure.</summary>
         public bool NotRecorded;
         /// <summary>True from just before a call that changes what is under a name that the user sees.</summary>
@@ -128,6 +133,8 @@ public sealed partial class FileOperations
         }
         catch (Halt halt)
         {
+            if (halt.Code != 0 && halt.Outcome is Outcome.Failed or Outcome.Unknown)
+                _reports?.Report(DiagnosticStage.Planning, code: halt.Code);
             // Nothing could be looked at, so every chosen item says why.
             items.Clear();
             var names = request.Items?.Items.Select(i => i.Name).ToArray() ?? [request.NewName ?? ""];
@@ -178,7 +185,15 @@ public sealed partial class FileOperations
                 }
                 // Anything else is a fault of the program or of the system. It ends this item, not what came before.
                 catch (Exception e) { result = Faulted(run.Now, item.Number, e); }
-                result = End(run.Now, result);
+                result = End(run.Now, result, plan.Request.Kind switch
+                {
+                    OperationKind.Copy => DiagnosticStage.Copying,
+                    OperationKind.Move => DiagnosticStage.Moving,
+                    OperationKind.Rename => DiagnosticStage.Renaming,
+                    OperationKind.CreateFolder => DiagnosticStage.CreatingFolder,
+                    OperationKind.Delete => DiagnosticStage.Deleting,
+                    _ => DiagnosticStage.Unknown,
+                });
             }
             if (result.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = result.Reason;
             else if (result.NotRecorded) run.Broken = Reason.JournalFailed;
@@ -244,16 +259,23 @@ public sealed partial class FileOperations
         catch (Exception) { return (false, true); }
     }
 
-    private static ItemResult Faulted(Step at, int number, Exception e) =>
-        new(number, at.Changing ? Outcome.Unknown : Outcome.Failed, Reason.SystemError, e.HResult, null);
+    private static ItemResult Faulted(Step at, int number, Exception e)
+    {
+        at.Fault = e;
+        return new(number, at.Changing ? Outcome.Unknown : Outcome.Failed, Reason.SystemError, e.HResult, null);
+    }
 
     // Every way out after "intended" has an end on the journal, except the one where nothing is known.
-    private ItemResult End(Step at, ItemResult result)
+    private ItemResult End(Step at, ItemResult result, DiagnosticStage stage)
     {
         if (at.Unfinished is { } record && result.Outcome != Outcome.Unknown) TryLog(at, record, JournalStep.Failed);
         if (at.AlternateName is not null && result.Outcome is Outcome.Done or Outcome.Unknown)
             result = result with { AlternateName = at.AlternateName };
         if (at.Retention is not null) result = result with { Retention = at.Retention };
+        // The journal has its own failure notification. Never queue the record, names or the item.
+        if (result.Outcome is Outcome.Failed or Outcome.Unknown or Outcome.CopiedSourceKept
+            && result.Reason is not (Reason.JournalFailed or Reason.Cancelled or Reason.ComparisonCancelled))
+            _reports?.Report(stage, at.Fault, result.WindowsError != 0 ? result.WindowsError : null);
         return at.NotRecorded ? result with { NotRecorded = true } : result;
     }
 
@@ -420,9 +442,10 @@ public sealed partial class FileOperations
             if (step is JournalStep.Intended or JournalStep.Retaining) at.Unfinished = record;
             return true;
         }
-        catch (Exception)
+        catch (Exception e)
         {
             at.NotRecorded = true;
+            _reports?.Report(DiagnosticStage.Journal, e);
             return false;
         }
     }

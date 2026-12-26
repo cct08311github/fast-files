@@ -12,6 +12,23 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 # A running one, from this folder or another, would answer plain starts and spoil the times.
 if (Get-Process FastFiles -ErrorAction SilentlyContinue) { throw 'End FastFiles completely before this check.' }
+# The CI-only state test can clear temporary sessions. They are not among the three files it can restore.
+if ($env:CI -eq 'true') {
+    $reports = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FastFiles'
+    if ((Join-Path $env:LOCALAPPDATA 'FastFiles') -ne $reports) { throw 'The test data folders differ.' }
+    if (Test-Path -LiteralPath $reports) {
+        if ((Get-Item -LiteralPath $reports -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'The test profile is redirected.'
+        }
+        foreach ($prior in (Get-ChildItem -LiteralPath $reports -Force)) {
+            if ($prior.Name -match '^state\.txt\.[a-f0-9]{32}\.tmp$' -or
+                ($prior.Name -in 'state.txt', 'state.txt.bak', 'settings.txt' -and
+                ($prior.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+                throw 'Use an isolated test profile without pre-existing temporary sessions or linked settings.'
+            }
+        }
+    }
+}
 # The work folder is removed also when a check fails; the error still ends the script.
 trap {
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
@@ -100,40 +117,98 @@ $sorted = @($times | Sort-Object)
 function Get-State { Get-ChildItem $demo -Recurse | ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" } }
 $before = Get-State
 $app = Start-Process $Program -PassThru -ArgumentList "`"$demo`"", "`"$work/ten`""
-Start-Sleep -Seconds 3
-[System.Windows.Forms.SendKeys]::SendWait('{DOWN}{DOWN}{DOWN}')
-Save-Screen 'window'
-[System.Windows.Forms.SendKeys]::SendWait('+{F10}')
-Start-Sleep -Seconds 3
-Save-Screen 'menu'
-$menus = @(Get-Process FastFiles.Shell -ErrorAction SilentlyContinue)
-if ($menus.Count -ne 1) { $app.Kill(); throw 'The menu program is not running.' }
-$menus[0].Kill()
-Start-Sleep -Seconds 1
-if ($app.HasExited -or -not $app.Responding) { throw 'The window did not survive the end of the menu program.' }
-Save-Screen 'menu-ended'
-[System.Windows.Forms.SendKeys]::SendWait('+{F10}')
-Start-Sleep -Seconds 2
-# The first command can only be "open", which must not be carried out.
-[System.Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
-Start-Sleep -Seconds 1
-Save-Screen 'menu-chosen'
-[System.Windows.Forms.SendKeys]::SendWait('{ESC}1')
-Start-Sleep -Milliseconds 500
-Save-Screen 'filtered'
-# A program that is dressed up as a document says so first, and runs only when Enter is pressed again.
-[System.Windows.Forms.SendKeys]::SendWait('{ESC}cmd{ENTER}')
-Start-Sleep -Seconds 2
-Save-Screen 'program'
-if (Test-Path "$work/ran.txt") { throw 'A program ran without a question.' }
-[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-for ($i = 0; $i -lt 20 -and -not (Test-Path "$work/ran.txt"); $i++) { Start-Sleep -Milliseconds 500 }
-if (-not (Test-Path "$work/ran.txt")) { Save-Screen 'program-failed'; throw 'Opening a file did not work.' }
-'Programs ask first, and opening works.' | Tee-Object "$Results/startup.txt" -Append
-$memory = [Math]::Round((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
-"Memory in use: $memory MB" | Tee-Object "$Results/startup.txt" -Append
-$app.CloseMainWindow() | Out-Null
-if (-not $app.WaitForExit(5000)) { $app.Kill(); throw 'The window did not close.' }
+try {
+    $null = $app.Handle
+    Start-Sleep -Seconds 3
+    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{DOWN}{DOWN}')
+    Save-Screen 'window'
+    [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+    Start-Sleep -Seconds 3
+    Save-Screen 'menu'
+    $menus = @(Get-Process FastFiles.Shell -ErrorAction SilentlyContinue)
+    if ($menus.Count -ne 1) { throw 'The menu program is not running alone.' }
+    $child = $menus[0]
+    $null = $child.Handle
+    $parent = Get-CimInstance -ClassName Win32_Process -Property ParentProcessId -Filter "ProcessId = $($child.Id)"
+    if ($child.HasExited -or $child.Path -ne $menuProgram -or $parent.ParentProcessId -ne $app.Id -or $app.HasExited) {
+        throw 'The menu process does not belong to this test window.'
+    }
+    # Inspect only newly written reports on the isolated CI account, never send reports to the results folder.
+    if ($env:CI -eq 'true') {
+        $candidates = @(1..64 | ForEach-Object { Join-Path $reports ('error-{0:D3}.log' -f $_) } |
+            Where-Object { -not (Test-Path -LiteralPath $_) })
+        if (-not $candidates.Count) { throw 'The test profile has no free diagnostic slot.' }
+    }
+    $child.Kill()
+    if (-not $child.WaitForExit(5000)) { throw 'The menu program did not end.' }
+    Start-Sleep -Seconds 1
+    if ($app.HasExited -or -not $app.Responding) { throw 'The window did not survive the end of the menu program.' }
+    Save-Screen 'menu-ended'
+    if ($env:CI -eq 'true') {
+        # The menu subprocess was terminated. The window must identify the stage without recording its input.
+        $confirmed = $false
+        for ($wait = 0; $wait -lt 50 -and -not $confirmed; $wait++) {
+            foreach ($path in $candidates) {
+                if (-not [IO.File]::Exists($path)) { continue }
+                $report = [IO.FileInfo]::new($path)
+                if (($report.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $report.Length -gt 1024) {
+                    throw 'Unexpected diagnostic file type or size.'
+                }
+                if ($report.Length -eq 0) { continue }
+                try {
+                    $inputFile = [IO.File]::OpenRead($path)
+                    try {
+                        $buffer = [byte[]]::new(1025)
+                        $size = 0
+                        while ($size -lt $buffer.Length) {
+                            $count = $inputFile.Read($buffer, $size, $buffer.Length - $size)
+                            if ($count -eq 0) { break }
+                            $size += $count
+                        }
+                        if ($size -gt 1024) { throw 'Diagnostic exceeds the file limit.' }
+                        $text = [Text.Encoding]::ASCII.GetString($buffer, 0, $size)
+                    }
+                    finally { $inputFile.Dispose() }
+                }
+                catch [System.IO.IOException] { continue } # Still being written. The final timeout is a failure.
+                if ($text -notmatch ' kind=error stage=MenuExit\n') { continue }
+                if ($text -notmatch '\Autc=[0-9T:.\-]+Z version=\d+(\.\d+){1,3} kind=error stage=MenuExit\ncode=(none|0x[0-9A-F]{8}) exception=[A-Za-z0-9]+ hresult=(none|0x[0-9A-F]{8}) reportLine=[1-9][0-9]*\n(at=FastFiles\.[A-Za-z0-9_.+<>]+\n){0,4}\z') {
+                    throw 'Unexpected diagnostic fields.'
+                }
+                $confirmed = $true
+                break
+            }
+            if (-not $confirmed) { Start-Sleep -Milliseconds 100 }
+        }
+        if (-not $confirmed) { throw 'No diagnostic for the unexpected menu exit.' }
+        'Diagnostics: the packaged program recorded the menu exit with bounded fields.' | Tee-Object "$Results/startup.txt" -Append
+    }
+    [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+    Start-Sleep -Seconds 2
+    # The first command can only be "open", which must not be carried out.
+    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
+    Start-Sleep -Seconds 1
+    Save-Screen 'menu-chosen'
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}1')
+    Start-Sleep -Milliseconds 500
+    Save-Screen 'filtered'
+    # A program that is dressed up as a document says so first, and runs only when Enter is pressed again.
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}cmd{ENTER}')
+    Start-Sleep -Seconds 2
+    Save-Screen 'program'
+    if (Test-Path "$work/ran.txt") { throw 'A program ran without a question.' }
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    for ($i = 0; $i -lt 20 -and -not (Test-Path "$work/ran.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+    if (-not (Test-Path "$work/ran.txt")) { Save-Screen 'program-failed'; throw 'Opening a file did not work.' }
+    'Programs ask first, and opening works.' | Tee-Object "$Results/startup.txt" -Append
+    $memory = [Math]::Round((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
+    "Memory in use: $memory MB" | Tee-Object "$Results/startup.txt" -Append
+    $app.CloseMainWindow() | Out-Null
+    if (-not $app.WaitForExit(5000)) { throw 'The window did not close.' }
+}
+finally {
+    if (-not $app.HasExited) { $app.Kill(); $null = $app.WaitForExit(5000) }
+}
 if (Compare-Object $before (Get-State)) { throw 'Files were changed.' }
 
 # Staying in the background. Needs a computer without a running FastFiles, which a plain start would call instead.

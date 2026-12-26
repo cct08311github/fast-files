@@ -314,7 +314,7 @@ internal sealed partial class PaneView : Border
             {
                 // A thread of its own, because a server that is gone can hold it for a minute.
                 var index = await Task.Factory.StartNew(() => new RowIndex(FolderReader.Read(folder, order,
-                    newFolder && !search ? Partial : null, stop)), stop, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                    newFolder && !search ? Partial : null, stop, Program.Reports)), stop, TaskCreationOptions.LongRunning, TaskScheduler.Default);
                 if (stop.IsCancellationRequested) return;
                 if (index.Listing.Order != _order) index = await Ordered(index.Listing);
                 if (stop.IsCancellationRequested) return;

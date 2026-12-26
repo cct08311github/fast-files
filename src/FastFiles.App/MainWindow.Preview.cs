@@ -15,7 +15,7 @@ internal sealed partial class MainWindow
 
     private PreviewPane NewPreview(bool quick, Action close)
     {
-        var view = new PreviewPane(_previewRequests ??= new PreviewRequests(), quick,
+        var view = new PreviewPane(_previewRequests ??= new PreviewRequests { Reports = Program.Reports }, quick,
             () => new PreviewSource(_active, _active.Visit, _active.Preview()), close);
         view.UseLook(Look.For(ActualThemeVariant));
         return view;

@@ -29,7 +29,8 @@ public static class FolderReader
     /// Reads a folder on the calling thread, which must not be the window's: a server that is gone can take a minute
     /// to answer. Reports the content so far, sorted, after a short time and then ever more rarely.
     /// </summary>
-    public static Listing Read(string folder, SortOrder order, Action<Listing>? soFar, CancellationToken stop)
+    public static Listing Read(string folder, SortOrder order, Action<Listing>? soFar, CancellationToken stop,
+        DiagnosticEvents? reports = null)
     {
         var entries = new List<FileEntry>(256);
         string? problem = null;
@@ -51,6 +52,7 @@ public static class FolderReader
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             problem = Problems.Explain(e);
+            if (!stop.IsCancellationRequested) reports?.Report(DiagnosticStage.Browsing, e);
         }
         return Listing.Create(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entries), order, problem is null, problem, folder);
     }
