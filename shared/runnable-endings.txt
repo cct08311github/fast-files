@@ -11,6 +11,8 @@
 .appx
 .appxbundle
 .bat
+.cab
+.cdxml
 .chm
 .cmd
 .com
@@ -39,6 +41,8 @@
 .msu
 .pif
 .ps1
+.ps1xml
+.psd1
 .psm1
 .py
 .pyw

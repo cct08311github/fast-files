@@ -422,3 +422,12 @@ GitHub Windows runs 51595796664 (`0aa5a47`) and 51916230376 (`cec97a0`). The sha
 | 51595796664 | share | 3,283 / 3,657 | 4,570 / 1,939 |
 | 51916230376 | local | 2,269 / 122 | 966 / 126 |
 | 51916230376 | share | 2,672 / 1,052 | 4,692 / 2,024 |
+
+### Rechecking the proof and local volumes
+
+Run 51918337177 (`fa3e918`) passed all 56 tests in 115 cases. The files, share and virtual disks were on the Windows runner.
+
+- F49 got error 87 for both an unaligned length and an unaligned offset, locally and on the share.
+- F54 blocked writes to both main and named streams. After release the writers could change those streams. All twelve renames of equal copies invalidated the proof. The test checked the identity of the renamed copy and compared the bytes again before removing the synthetic source through its original handle.
+- On both FAT32 and exFAT virtual disks F56 saw zeroes for the file and volume in the file identity. A separate volume query gave the same serial for the folder and its file. The older file index changed on rename. Even a one-tick increase of the chosen last-write time read back two seconds later. Neither the time nor the serial identifies a file.
+- On both disks a writable mapped view left on its own prevented an open sharing only reads (error 32). A held reader prevented writing, renaming and deleting (32), all of which succeeded after release. Ordinary copying and a move on that same disk preserved the data. No undo was offered for the move and the comparison refused to authorise source removal (`UnknownIdentity`). This gives no approval for a move across volumes.

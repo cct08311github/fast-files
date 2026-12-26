@@ -283,6 +283,39 @@ public sealed class VersionTests
     }
 
     [Fact]
+    public void AnEndingCanHaveSixteenUnitsAfterTheDot()
+    {
+        var suffix = new string('q', 16);
+        Assert.Equal($"甲乙_v2.{suffix}", Versions.NextVersion($"甲乙_v1.{suffix}", []));
+        Assert.Equal($"甲乙_v1.{suffix}q_v2", Versions.NextVersion($"甲乙_v1.{suffix}q", []));
+    }
+
+    [Theory]
+    [InlineData("", 8)]
+    [InlineData("(v2_final)", 6)]
+    [InlineData("(v2_final_copy)", 5)]
+    public void AtMostEightMarksAreTakenEvenInsideBrackets(string first, int count)
+    {
+        var eight = "甲乙" + first + string.Concat(Enumerable.Repeat("_v1", count));
+        Assert.Equal(VersionVerdict.Same, Versions.Judge(eight + ".txt", "甲乙.txt"));
+        Assert.Equal(VersionVerdict.Different, Versions.Judge(eight + "_v1.txt", "甲乙.txt"));
+    }
+
+    [Fact]
+    public void ASeriesOfDownloadsIsSuggestedOnlyUpToTwoHundredFiles()
+    {
+        static VersionGroups Downloads(int count) =>
+            Versions.Find(Files(Enumerable.Range(1, count).Select(i => $"報告 ({i}).pdf").ToArray()));
+
+        var limit = Downloads(200);
+        Assert.Empty(limit.Stacks);
+        Assert.Equal(Enumerable.Range(0, 200), Assert.Single(limit.Suggestions));
+        var over = Downloads(201);
+        Assert.Empty(over.Stacks);
+        Assert.Empty(over.Suggestions);
+    }
+
+    [Fact]
     public void TooLargeAGroupIsLeftApart()
     {
         static string[] Series(int count) => [.. Enumerable.Range(1, count).Select(i => $"紀錄_v{i}.docx")];

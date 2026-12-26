@@ -134,6 +134,70 @@ public sealed class RenameByExampleTests
     }
 
     [Fact]
+    public void AValidExampleCanMakeAReservedNameForAnotherFile()
+    {
+        var proposal = Assert.Single(Chosen("甲_乙.txt", "甲乙.txt", ["CO_N.txt"]));
+        Assert.Null(proposal.NewName);
+        Assert.Equal((RenameCertainty.Unsure, "新名稱無法使用"), (proposal.Certainty, proposal.Reason));
+    }
+
+    [Theory]
+    [InlineData("cat.txt", "category.txt", "dog.txt", "category.txt")]
+    [InlineData("cat.txt", "bobcat.txt", "dog.txt", "bobcat.txt")]
+    [InlineData("報告_7.txt", "報告_127.txt", "計畫_8.txt", "計畫_127.txt")]
+    public void AWordOrNumberInsideALongerOneIsTypedLiterally(string from, string to, string file, string literal)
+    {
+        var proposal = Assert.Single(Chosen(from, to, [file]));
+        Assert.Equal((literal, RenameCertainty.Unsure), (proposal.NewName, proposal.Certainty));
+    }
+
+    [Fact]
+    public void AnUnrecognisedPartOfADateIsUnsureEvenWithoutAClash()
+    {
+        var proposal = Assert.Single(Chosen("報告_20260105.txt", "26_報告.txt", ["計畫_20260105.txt"]));
+        Assert.Equal(("26_計畫.txt", RenameCertainty.Unsure), (proposal.NewName, proposal.Certainty));
+        Assert.Equal("輸入的數字像是日期的一部分，但看不出寫法", proposal.Reason);
+    }
+
+    [Theory]
+    [InlineData("127", 2, "7", 0)]
+    [InlineData("007", 1, "7", 0)]
+    [InlineData("71", 0, "7", 0)]
+    [InlineData("x007", 1, "7", 3)]
+    [InlineData("7", 0, "7", 1)]
+    [InlineData("x00y", 1, "0", 2)]
+    [InlineData("xy", 1, "0", 0)]
+    public void AReusableNumberNeedsBothBoundaries(string text, int at, string piece, int length) =>
+        Assert.Equal(length, RenameByExample.MatchingDigits(text, at, piece));
+
+    [Fact]
+    public void DifferentFilesCanAskForTheSameNewNameIgnoringCase()
+    {
+        var proposals = Chosen("甲_乙.txt", "甲乙.txt", ["Ab_c.txt", "a_Bc.txt"], []);
+        Assert.Equal(new[] { "Abc.txt", "aBc.txt" }, proposals.Select(p => p.NewName));
+        Assert.All(proposals, p => Assert.Equal((RenameCertainty.Unsure, "和另一個檔案的新名稱相同"), (p.Certainty, p.Reason)));
+    }
+
+    [Theory]
+    [InlineData("20260229", null)]
+    [InlineData("20240431", null)]
+    [InlineData("20240229", "2024-02-29_週報.txt")]
+    [InlineData("20240430", "2024-04-30_週報.txt")]
+    public void ADayMustExistInItsMonth(string date, string? expected)
+    {
+        var proposal = Assert.Single(Chosen("日報_20260105.txt", "2026-01-05_日報.txt", [$"週報_{date}.txt"]));
+        Assert.Equal(expected, proposal.NewName);
+        Assert.Equal(expected is null ? RenameCertainty.Unsure : RenameCertainty.Certain, proposal.Certainty);
+    }
+
+    [Fact]
+    public void ACombiningMarkAfterDigitsThatLookLikeADateStaysWithThem()
+    {
+        var proposal = Assert.Single(Chosen("報告_123.txt", "123_報告.txt", ["計畫_20260105\u0301.txt"]));
+        Assert.Equal("20260105\u0301_計畫.txt", proposal.NewName);
+    }
+
+    [Fact]
     public void ACombiningMarkStaysWithItsLetter()
     {
         var proposal = Propose("cafe\u0301_1.txt", "1_cafe\u0301.txt", ["the_2.txt"])[0];

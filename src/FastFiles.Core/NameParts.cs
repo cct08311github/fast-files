@@ -129,8 +129,6 @@ internal sealed class NameParts
         ".mp3", ".wav", ".m4a", ".flac", ".aac", ".ogg", ".opus", ".wma", ".aif", ".aiff", ".amr", ".mid",
         ".mp4", ".m4v", ".mov", ".avi", ".mkv", ".wmv", ".webm", ".flv", ".mpg", ".mpeg", ".3gp", ".mts", ".m2ts");
 
-    private static readonly HashSet<string> Programs = Set([.. SafeNames.ProgramEndings]);
-
     private static readonly HashSet<string> Endings = new([.. Code, .. Documents, .. Media], StringComparer.Ordinal);
 
     // Used again for each name, so that a large folder leaves little to clean up.
@@ -282,7 +280,8 @@ internal sealed class NameParts
             Clear = string.Join('\0', clear.Distinct());
         }
         // The marks are read in any case, for the next version; these two only keep a name out of pairs.
-        Eligible = characters >= 2 && (Code.Contains(plain) || !Programs.Contains(plain));
+        // A program ending can be longer than the limit used to parse version marks.
+        Eligible = characters >= 2 && (Code.Contains(plain) || !SafeNames.IsProgram(name[..end]));
     }
 
     private static string And(string before, string value) => before.Length == 0 ? value : before + ";" + value;
@@ -327,7 +326,7 @@ internal sealed class NameParts
         if (start < from || start + 2 > end - 1) return false;
         var inner = name[(start + 1)..(end - 1)];
         // An inner bracket would make this one something else.
-        if (inner.IndexOfAny("()[]") >= 0) return false;
+        if (inner.IndexOfAny("()[]【】〔〕") >= 0) return false;
         if (inner.Length <= 3 && inner.IndexOfAnyExceptInRange('0', '9') < 0)
         {
             parts.Add(new Part(Kind.CopyNumber, start, end, inner.ToString()));
@@ -338,8 +337,12 @@ internal sealed class NameParts
         var at = inner.Length;
         while (inside.Count < 3 && Trim(inner, 0, at) is var stop and > 0 && Plain(inner, 0, stop, inside, false)) at = inside[^1].Start;
         if (inside.Count > 0 && Trim(inner, 0, at) == 0)
+        {
+            // Keep a whole bracket in the stem if taking its marks would exceed the limit.
+            if (parts.Count + inside.Count > MostParts) return false;
             // Places inside the brackets are places in the name.
             foreach (var part in inside) parts.Add(part with { Start = start, End = end, NumberStart = start + 1 + part.NumberStart, NumberEnd = start + 1 + part.NumberEnd });
+        }
         else parts.Add(new Part(Kind.Note, start, end, inner.Trim().ToString()));
         return true;
     }

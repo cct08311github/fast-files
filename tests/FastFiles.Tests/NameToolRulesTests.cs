@@ -144,7 +144,22 @@ public sealed class NameToolRulesTests
     [InlineData("e\u0301.txt", "e\u0301_v2.txt", VersionVerdict.Same)]
     [InlineData("甲乙第0版.docx", "甲乙第九十九版.docx", VersionVerdict.Same)]
     [InlineData("甲乙第兩版.docx", "甲乙.docx", VersionVerdict.Different)]
-    public void TheRulesOfTheReadme(string a, string b, VersionVerdict expected) => Assert.Equal(expected, Versions.Judge(a, b));
+    [InlineData("甲.txt", "甲_v2.txt", VersionVerdict.Different)]
+    [InlineData("甲𠮷.txt", "甲𠮷_v2.txt", VersionVerdict.Same)]
+    [InlineData("setup_v1.exe", "setup_v2.exe", VersionVerdict.Different)]
+    [InlineData("甲乙(a[b]).txt", "甲乙.txt", VersionVerdict.Different)]
+    [InlineData("甲乙[備註(一)].txt", "甲乙.txt", VersionVerdict.Different)]
+    [InlineData("甲乙(a【b】).txt", "甲乙.txt", VersionVerdict.Different)]
+    [InlineData("甲乙【a〔b〕】.txt", "甲乙.txt", VersionVerdict.Different)]
+    [InlineData("甲乙_v 1.txt", "甲乙.txt", VersionVerdict.Different)]
+    [InlineData("甲乙_v1.txt", "甲乙.txt", VersionVerdict.Same)]
+    [InlineData("Copy of notes (2).txt", "notes.txt", VersionVerdict.Same)]
+    [InlineData("notes (2).txt", "notes.txt", VersionVerdict.Possible)]
+    public void TheRulesOfTheReadme(string a, string b, VersionVerdict expected)
+    {
+        Assert.Equal(expected, Versions.Judge(a, b));
+        Assert.Equal(expected, Versions.Judge(b, a));
+    }
 
     [Theory]
     [InlineData("規格書 v1.\uFF12")]
@@ -216,11 +231,31 @@ public sealed class NameToolRulesTests
         Assert.Equal(SafeNames.ProgramEndings.Order(StringComparer.Ordinal), shared);
     }
 
+    [Fact]
+    public void ALongEndingOrABackupCannotDisguiseAProgramInAPair()
+    {
+        foreach (var ending in SharedEndings())
+        {
+            var file = "notes" + ending;
+            var copy = "Copy of " + file;
+            // A script that is also source code may be judged as a pair but never joins a stack.
+            var script = ending is ".js" or ".jse" or ".py" or ".pyw" or ".vb" or ".vbs" or ".wsf"
+                or ".ps1" or ".psm1" or ".sh" or ".bat" or ".cmd";
+            var expected = script ? VersionVerdict.Same : VersionVerdict.Different;
+            Assert.Equal(expected, Versions.Judge(copy, file));
+            Assert.Equal(expected, Versions.Judge(file, file + ".bak"));
+            var groups = Versions.Find(Files((file, 1), (copy, 2)));
+            Assert.Empty(groups.Stacks);
+            Assert.Empty(groups.Suggestions);
+        }
+    }
+
     [Theory]
     [InlineData(".mst"), InlineData(".wsc"), InlineData(".sct"), InlineData(".ws"), InlineData(".hlp"), InlineData(".appinstaller")]
     [InlineData(".searchconnector-ms"), InlineData(".website"), InlineData(".diagcab"), InlineData(".msu"), InlineData(".theme")]
     [InlineData(".themepack"), InlineData(".xll"), InlineData(".xlam"), InlineData(".accde"), InlineData(".mde"), InlineData(".ade")]
     [InlineData(".xbap"), InlineData(".pyz"), InlineData(".pyzw"), InlineData(".wsb"), InlineData(".scr")]
+    [InlineData(".cab"), InlineData(".ps1xml"), InlineData(".psd1"), InlineData(".cdxml")]
     public void AnEndingThatRunsCountsForStacksRenamingAndOpening(string ending)
     {
         // Opening asks first for what IsProgram says.

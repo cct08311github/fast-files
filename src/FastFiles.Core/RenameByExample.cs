@@ -235,10 +235,9 @@ public static class RenameByExample
                 case Kind.Text when rest.StartsWith(piece.Text, StringComparison.Ordinal) && Bounded(body, at, piece.Text.Length):
                     options.Add((keep, piece.Text.Length));
                     break;
-                case Kind.Number when at == 0 || !char.IsAsciiDigit(body[at - 1]):
-                    var digits = 0;
-                    while (digits < rest.Length && char.IsAsciiDigit(rest[digits])) digits++;
-                    if (digits == 0 || !rest[..digits].TrimStart('0').SequenceEqual(piece.Text.AsSpan().TrimStart('0'))) break;
+                case Kind.Number:
+                    var digits = MatchingDigits(body, at, piece.Text);
+                    if (digits == 0) break;
                     options.Add((rest[..digits].SequenceEqual(piece.Text) ? keep : new RenameRule.Step(RenameRule.Does.Pad, i, $"{digits}"), digits));
                     break;
                 case Kind.Date:
@@ -258,6 +257,16 @@ public static class RenameByExample
         }
         // Unused pieces first, unchanged before rewritten, else in the order of the name.
         return [.. options.OrderBy(o => used[o.Step.Piece]).ThenBy(o => o.Step.Does == RenameRule.Does.Keep ? 0 : 1)];
+    }
+
+    // How many digits a whole number occupies here, allowing different padding but no partial match.
+    internal static int MatchingDigits(string text, int at, string piece)
+    {
+        if (at > 0 && char.IsAsciiDigit(text[at - 1])) return 0;
+        var end = at;
+        while (end < text.Length && char.IsAsciiDigit(text[end])) end++;
+        var digits = text.AsSpan(at, end - at);
+        return digits.TrimStart('0').SequenceEqual(piece.AsSpan().TrimStart('0')) ? digits.Length : 0;
     }
 
     // A day on which forms that differ for some dates also differ.

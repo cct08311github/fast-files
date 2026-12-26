@@ -7,11 +7,12 @@ public static class SafeNames
 {
     private static readonly HashSet<string> Programs = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".appref-ms", ".application", ".appx", ".appxbundle", ".bat", ".cmd", ".chm", ".com", ".cpl", ".exe", ".gadget", ".hta", ".inf", ".iso",
-        ".img", ".jar", ".jnlp", ".js", ".jse", ".library-ms", ".lnk", ".msc", ".msi", ".msix", ".msixbundle", ".msp", ".pif", ".ps1", ".psm1", ".py",
-        ".pyw", ".rdp", ".reg", ".scf", ".scr", ".search-ms", ".settingcontent-ms", ".sh", ".url", ".vb", ".vbe", ".vbs", ".vhd", ".vhdx", ".wsf", ".wsh",
-        ".accde", ".ade", ".appinstaller", ".diagcab", ".hlp", ".mde", ".msu", ".mst", ".pyz", ".pyzw", ".sct", ".searchconnector-ms", ".theme",
-        ".themepack", ".website", ".ws", ".wsb", ".wsc", ".xbap", ".xlam", ".xll",
+        ".accde", ".ade", ".appinstaller", ".application", ".appref-ms", ".appx", ".appxbundle", ".bat", ".cab", ".cdxml", ".chm",
+        ".cmd", ".com", ".cpl", ".diagcab", ".exe", ".gadget", ".hlp", ".hta", ".img", ".inf", ".iso", ".jar", ".jnlp", ".js", ".jse",
+        ".library-ms", ".lnk", ".mde", ".msc", ".msi", ".msix", ".msixbundle", ".msp", ".mst", ".msu", ".pif", ".ps1", ".ps1xml",
+        ".psd1", ".psm1", ".py", ".pyw", ".pyz", ".pyzw", ".rdp", ".reg", ".scf", ".scr", ".sct", ".search-ms", ".searchconnector-ms",
+        ".settingcontent-ms", ".sh", ".theme", ".themepack", ".url", ".vb", ".vbe", ".vbs", ".vhd", ".vhdx", ".website", ".ws", ".wsb",
+        ".wsc", ".wsf", ".wsh", ".xbap", ".xlam", ".xll",
     };
 
     internal static IEnumerable<string> ProgramEndings => Programs;
@@ -125,7 +126,10 @@ public static class SafeNames
     public static bool KeepsEnding(string ending) => ending.Length is > 0 and <= 16 || Programs.Contains(ending);
 
     /// <summary>True for a file that can do something by itself when it is opened.</summary>
-    public static bool IsProgram(string name) => Programs.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Path.GetExtension(name.AsSpan()));
+    public static bool IsProgram(string name) => IsProgram(name.AsSpan());
+
+    internal static bool IsProgram(ReadOnlySpan<char> name) =>
+        Programs.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Path.GetExtension(name));
 
     private static readonly HashSet<string> Documents = new(StringComparer.OrdinalIgnoreCase)
         { ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".odt", ".txt", ".rtf", ".msg", ".jpg", ".jpeg", ".png", ".gif", ".zip" };
