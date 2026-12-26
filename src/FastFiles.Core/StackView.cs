@@ -36,10 +36,9 @@ public sealed class StackView
         string.Join('\0', members.Where(i => i >= 0 && i < listing.Count && !listing[i].IsFolder).Select(i => listing[i].Name).Order(StringComparer.Ordinal));
 
     /// <summary>
-    /// Whether a stack may start closed. A closed stack must never make somebody overlook a file, so only one whose
-    /// files surely are versions of one document may; until Core can say that, none may.
+    /// Only the verdict for this whole set of files can allow a stack to start closed.
     /// </summary>
-    private static bool MayStartClosed(VersionStack stack) => false;
+    private static bool MayStartClosed(VersionStack stack) => stack.Firm;
 
     /// <summary>
     /// A stack that <paramref name="closed"/> names by its <see cref="Key"/> was closed by hand. Any other is open, unless
@@ -59,7 +58,8 @@ public sealed class StackView
             if (files.Length < 2 || files.Any(f => view._stackOf.ContainsKey(f.Index))) continue;
             var number = view._members.Count;
             var key = KeyOf(listing, files.Select(f => f.Index));
-            var isOpen = closed?.Contains(key) != true && (!MayStartClosed(stack) || files.Any(f => open.Contains(listing[f.Index].Name)));
+            var isOpen = closed?.Contains(key) != true && (files.Length != stack.Files.Count || !MayStartClosed(stack)
+                || files.Any(f => open.Contains(listing[f.Index].Name)));
             view._keys.Add(key);
             view._members.Add([.. files.Select(f => f.Index)]);
             for (var i = 0; i < files.Length; i++)
@@ -92,11 +92,16 @@ public sealed class StackView
     {
         if (groups.Stacks.Count == 0 && groups.Suggestions.Count == 0) return groups;
         var at = new Dictionary<string, int>(to.Count, StringComparer.Ordinal);
-        for (var i = 0; i < to.Count; i++) at.TryAdd(to[i].Name, i);
+        for (var i = 0; i < to.Count; i++)
+            if (!to[i].IsFolder) at.TryAdd(to[i].Name, i);
         int Moved(int index) => index >= 0 && index < from.Count && at.TryGetValue(from[index].Name, out var found) ? found : -1;
-        var stacks = groups.Stacks
-            .Select(s => s with { Files = [.. s.Files.Select(f => f with { Index = Moved(f.Index) }).Where(f => f.Index >= 0)] })
-            .Where(s => s.Files.Count > 1).ToArray();
+        VersionStack CarryStack(VersionStack stack)
+        {
+            var files = stack.Files.Select(f => f with { Index = Moved(f.Index) }).Where(f => f.Index >= 0).ToArray();
+            // A missing member may have been the only link between two names. Wait for a fresh verdict.
+            return stack with { Files = files, Firm = stack.Firm && files.Length == stack.Files.Count };
+        }
+        var stacks = groups.Stacks.Select(CarryStack).Where(s => s.Files.Count > 1).ToArray();
         var suggestions = groups.Suggestions
             .Select(s => (IReadOnlyList<int>)[.. s.Select(Moved).Where(i => i >= 0)])
             .Where(s => s.Count > 1).ToArray();

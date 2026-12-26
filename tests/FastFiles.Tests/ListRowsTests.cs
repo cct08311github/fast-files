@@ -11,10 +11,11 @@ public class ListRowsTests
         Listing.Create([.. names.Select((n, i) => new FileEntry(n, 1, i + 1, FileAttributes.Normal))], ByName);
 
     private static readonly string[] Names = ["月結報告 v1.1.docx", "月結報告 v1.2.docx", "月結報告 v1.3.docx", "乙.txt", "丙.txt"];
+    private static readonly string[] Dates = ["月結報告_20260101.docx", "月結報告_20260201.docx", "月結報告_20260301.docx", "乙.txt", "丙.txt"];
 
-    private static ListRows Stacked(out Listing listing, string? cursor = null)
+    private static ListRows Stacked(out Listing listing, string? cursor = null, string[]? names = null)
     {
-        listing = Folder(Names);
+        listing = Folder(names ?? Names);
         var rows = new ListRows();
         rows.Show(listing, null, cursor, true, true, false, false, true);
         Assert.NotNull(rows.Arrive(listing, Versions.Find(listing, TestContext.Current.CancellationToken)));
@@ -44,34 +45,113 @@ public class ListRowsTests
     }
 
     [Fact]
-    public void Stacks_start_open()
+    public void Stacks_connected_only_by_dates_start_open()
     {
-        var listing = Folder(Names);
+        var listing = Folder(Dates);
         var rows = new ListRows();
         rows.Show(listing, null, null, true, true, false, false, true);
         rows.Arrive(listing, Versions.Find(listing, TestContext.Current.CancellationToken));
         Assert.True(rows.HasStacks);
-        Assert.Equal(Names.Length, rows.Count);
+        Assert.Equal(Dates.Length, rows.Count);
         Assert.Equal(0, rows.FoldedAway);
+    }
+
+    [Theory]
+    [InlineData("紀錄_8.sql", "紀錄_9.sql")]
+    [InlineData("乾料_v1.docx", "幹料_v2.docx")]
+    [InlineData("紀錄_v2_20260101.docx", "紀錄_v2_20260201.docx")]
+    public void Uncertain_stacks_start_open_even_when_the_cursor_is_elsewhere(string a, string b)
+    {
+        var listing = Folder(a, b, "另一份.txt");
+        var rows = new ListRows();
+        rows.Show(listing, null, "另一份.txt", true, true, false, false, true);
+        rows.Arrive(listing, Versions.Find(listing, TestContext.Current.CancellationToken));
+        Assert.True(rows.StackAt(rows.RowOf(a)) is { Open: true });
+        Assert.True(rows.StackAt(rows.RowOf(b)) is { Open: true });
+        Assert.Equal(0, rows.FoldedAway);
+    }
+
+    [Fact]
+    public void A_firm_stack_starts_closed_and_remembers_opening_until_the_folder_changes()
+    {
+        var listing = Folder(Names);
+        var rows = new ListRows();
+        rows.Show(listing, null, "乙.txt", true, true, false, false, true);
+        rows.Arrive(listing, Versions.Find(listing, TestContext.Current.CancellationToken));
+        Assert.Equal(2, rows.FoldedAway);
+        Assert.Equal(Names.Length - 2, rows.Count);
+        Assert.Equal(-1, rows.RowOf(Names[0]));
+        GoTo(rows, Names[2]);
+        Assert.True(rows.CurrentStack is { Head: true, Open: false, Files: 3 });
+        Assert.True(rows.SetStack(true));
+        GoTo(rows, "乙.txt");
+        Read(rows, [.. Names, "月結報告 v1.4.docx"]);
+        Assert.Equal(0, rows.FoldedAway);
+        rows.Show(listing, null, "乙.txt", true, true, false, false, true);
+        rows.Arrive(listing, Versions.Find(listing, TestContext.Current.CancellationToken));
+        Assert.Equal(2, rows.FoldedAway);
+    }
+
+    [Fact]
+    public void A_mark_alone_keeps_a_firm_stack_open_while_the_cursor_stays_elsewhere()
+    {
+        var listing = Folder(Names);
+        var rows = new ListRows();
+        rows.Show(listing, null, "乙.txt", true, true, false, false, true);
+        rows.Marks.Add(rows[rows.RowOf(Names[0]) - rows.Parents]);
+        rows.Arrive(listing, Versions.Find(listing, TestContext.Current.CancellationToken));
+        Assert.Equal("乙.txt", rows.CurrentEntry!.Value.Name);
+        Assert.Equal(0, rows.FoldedAway);
+        Assert.Equal(Names[0], Assert.Single(rows.Choose().Items).Name);
+        Assert.Equal(0, rows.Choose().Hidden);
+    }
+
+    [Fact]
+    public void A_manually_closed_firm_stack_reopens_to_keep_its_previous_head_visible()
+    {
+        var rows = Stacked(out _);
+        GoTo(rows, Names[2]);
+        Assert.True(rows.SetStack(true));
+        Assert.True(rows.SetStack(false));
+        Read(rows, Names);
+        Assert.Equal(2, rows.FoldedAway);
+        Read(rows, [.. Names, "丁.txt"]);
+        Assert.Equal(2, rows.FoldedAway);
+        Read(rows, [.. Names, "月結報告 v1.4.docx"]);
+        Assert.Equal(0, rows.FoldedAway);
+        Assert.Equal(Names[2], rows.CurrentEntry!.Value.Name);
+        Read(rows, Names);
+        Assert.Equal(0, rows.FoldedAway);
+    }
+
+    [Fact]
+    public void Going_to_a_search_result_opens_the_stack_that_would_hide_it()
+    {
+        var rows = Stacked(out var listing);
+        Assert.Equal(-1, rows.RowOf(Names[0]));
+        rows.Show(listing, null, Names[0], false, true, false, false, true);
+        Assert.True(rows.CurrentStack is { Head: false, Open: true });
+        Assert.Equal(Names[0], rows.CurrentEntry!.Value.Name);
+        Assert.Equal(Names[0], Assert.Single(rows.Choose().Items).Name);
     }
 
     [Fact]
     public void A_stack_closed_by_hand_stays_closed_until_it_changes()
     {
-        var rows = Stacked(out _);
-        Read(rows, Names);
+        var rows = Stacked(out _, names: Dates);
+        Read(rows, Dates);
         Assert.Equal(2, rows.FoldedAway);
         // A file that has nothing to do with it changes nothing.
-        Read(rows, [.. Names, "丁.txt"]);
+        Read(rows, [.. Dates, "丁.txt"]);
         Assert.Equal(2, rows.FoldedAway);
-        Read(rows, [.. Names, "月結報告 v1.4.docx"]);
+        Read(rows, [.. Dates, "月結報告_20260401.docx"]);
         Assert.Equal(0, rows.FoldedAway);
         // It was changed, so it stays open when it is as before again.
-        Read(rows, Names);
+        Read(rows, Dates);
         Assert.Equal(0, rows.FoldedAway);
         // Another folder: nothing is remembered.
         CloseAll(rows);
-        var other = Folder(Names);
+        var other = Folder(Dates);
         rows.Show(other, null, null, true, true, false, false, true);
         rows.Arrive(other, Versions.Find(other, TestContext.Current.CancellationToken));
         Assert.Equal(0, rows.FoldedAway);
