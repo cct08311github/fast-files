@@ -296,6 +296,34 @@ public sealed class CompareTests
         AssertRefused(pair, proof);
     }
 
+    [Theory]
+    [InlineData(false, -1)]
+    [InlineData(false, 1)]
+    [InlineData(true, -1)]
+    [InlineData(true, 1)]
+    public void AnyHeldStreamReportingAnotherLengthRetiresTheProof(bool compare, int difference)
+    {
+        // The byte comparison also holds the main stream of the source.
+        for (var at = 1; at <= (compare ? 3 : 2); at++)
+        {
+            using var pair = new Pair(8);
+            var files = new Faulty(pair.Disk, new MemoryJournal());
+            using var proof = Prove(pair, compare, files);
+            Assert.NotNull(proof);
+            Assert.True(proof.IsFor(pair.Source, pair.Copy));
+            var count = 0;
+            files.Meanwhile = _ =>
+            {
+                if (files.Names[^1] == "CheckHandle" && ++count == at) files.HandleSizeDifference = difference;
+            };
+            Assert.False(proof.IsFor(pair.Source, pair.Copy));
+            Assert.Equal(at, count);
+            files.Meanwhile = null;
+            files.HandleSizeDifference = 0;
+            AssertRefused(pair, proof);
+        }
+    }
+
     private static void AssertRefused(Pair pair, ReplaceProof proof)
     {
         var alone = FileOperations.Writers.From(default);

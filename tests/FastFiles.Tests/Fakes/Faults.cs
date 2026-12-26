@@ -33,6 +33,8 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public List<string> Names { get; } = [];
     /// <summary>Runs before the call of that number, as another program would at that moment.</summary>
     public Action<int>? Meanwhile;
+    /// <summary>Change only the length reported by the stream handle. The stamp and stream listing stay as they were.</summary>
+    public long HandleSizeDifference;
 
     private FsError Do(string name, Func<FsError> call)
     {
@@ -177,7 +179,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         {
             var actual = 0L;
             var error = owner.Do(nameof(CheckHandle), () => content.CheckHandle(out actual));
-            size = actual;
+            size = actual + owner.HandleSizeDifference;
             return error;
         }
 
