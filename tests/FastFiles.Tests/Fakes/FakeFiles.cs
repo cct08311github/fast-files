@@ -419,7 +419,7 @@ internal sealed partial class FakeFiles : IFileSystem
         // What was already read stays as it was then; the rest is read as it is now.
         copy.Data = [.. data.Take(copy.Data.Length), .. source.Data.Skip(copy.Data.Length)];
         if (into.Volume.KeepsStreams)
-            foreach (var (name, bytes) in source.Streams) copy.Streams[name] = bytes;
+            foreach (var (name, bytes) in source.Streams) copy.Streams[name] = [.. bytes];
         (copy.Attributes, copy.Modified) = (source.Attributes, source.Modified);
         return watch.Progress(copy.Data.Length) ? default : Gone(FsKind.Cancelled);
     }
@@ -487,7 +487,7 @@ internal sealed partial class FakeFiles : IFileSystem
         return default;
     }
 
-    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified)
+    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified, long created = 0)
     {
         if (Lost(item)) return Error(FsKind.Other);
         // Only these ask for the right to write attributes.
@@ -495,6 +495,7 @@ internal sealed partial class FakeFiles : IFileSystem
         var node = Of(item);
         node.Attributes = attributes;
         if (modified != 0) node.Modified = modified;
+        if (created != 0) node.Created = created;
         return default;
     }
 

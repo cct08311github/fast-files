@@ -242,8 +242,8 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         return error;
     }
 
-    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified) =>
-        Do(nameof(SetBasic), () => files.SetBasic(item, attributes, modified));
+    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified, long created = 0) =>
+        Do(nameof(SetBasic), () => files.SetBasic(item, attributes, modified, created));
 
     public FsError Flush(IHeld item) => Do(nameof(Flush), () => files.Flush(item));
 

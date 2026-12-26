@@ -214,8 +214,8 @@ internal sealed partial class WindowsFileSystem : IFileSystem
 
     public FsError KeepsStreams(IHeld folder, out bool keeps) => FsError.OfWin32(WindowsFiles.KeepsStreams(Of(folder), out keeps));
 
-    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified) =>
-        FsError.OfWin32(WindowsFiles.SetBasic(Of(item), attributes, modified));
+    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified, long created = 0) =>
+        FsError.OfWin32(WindowsFiles.SetBasic(Of(item), attributes, modified, created));
 
     public FsError Flush(IHeld item) => FsError.OfWin32(WindowsFiles.Flush(Of(item)));
 

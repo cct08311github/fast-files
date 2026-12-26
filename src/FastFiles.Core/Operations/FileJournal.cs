@@ -201,7 +201,7 @@ public sealed class FileJournal : IOperationJournal, IDisposable
                     _open.Remove(previous);
                 }
             }
-            if (record.Step is JournalStep.Finished or JournalStep.Failed or JournalStep.Retained) return;
+            if (record.Step is JournalStep.Finished or JournalStep.Failed or JournalStep.Retained or JournalStep.SourceKept) return;
             if (record.Attempt == Guid.Empty)
             {
                 var id = (record.Operation, record.Number);

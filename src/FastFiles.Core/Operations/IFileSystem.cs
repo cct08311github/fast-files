@@ -211,8 +211,8 @@ internal interface IFileSystem
 
     FsError KeepsStreams(IHeld folder, out bool keeps);
 
-    /// <summary>Sets the attributes and, unless it is 0, the time of the last change of the content.</summary>
-    FsError SetBasic(IHeld item, FileAttributes attributes, long modified);
+    /// <summary>Sets attributes and optional modification and creation times. Zero leaves a time alone.</summary>
+    FsError SetBasic(IHeld item, FileAttributes attributes, long modified, long created = 0);
 
     /// <summary>Returns when the content is on the disk.</summary>
     FsError Flush(IHeld item);

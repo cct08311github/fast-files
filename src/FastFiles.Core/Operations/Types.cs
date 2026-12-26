@@ -110,6 +110,8 @@ public enum Reason
     ComparisonCancelled,
     /// <summary>The time of writing of the source is no date, so whether it changes and what a copy keeps cannot be checked.</summary>
     NoValidTime,
+    /// <summary>A final copy was verified but the source could not safely be removed.</summary>
+    SourceRemovalUnavailable,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -175,6 +177,7 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
     /// <summary>Which folders were looked at; a run refuses when the paths lead elsewhere by then.</summary>
     public FolderRef? SourceFolder { get; init; }
     public FolderRef? TargetFolder { get; init; }
+    internal bool AcrossVolumes { get; init; }
 
     // Only the exact plan that the engine handed to the caller can receive confirmation.
     // A record copy shares this ticket but is not its owner.
@@ -222,7 +225,11 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
     internal bool Accept(Answers answers) => _ticket?.Accept(this, answers) == true;
 }
 
-public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Source, Conflict? Conflict, Reason Refused);
+public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Source, Conflict? Conflict, Reason Refused)
+{
+    internal ImmutableArray<NamedStream> TransferStreams { get; init; } = [];
+    internal long TransferBytes { get; init; }
+}
 
 /// <summary>
 /// Something already has the name. Both sizes and times are there for the question, and when it may not be overwritten
@@ -380,7 +387,7 @@ public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, Fold
     }
 }
 
-public enum JournalStep { Intended, TempComplete, Committed, SourceRemoved, Finished, Failed, Retaining, Retained }
+public enum JournalStep { Intended, TempComplete, Committed, SourceRemoved, Finished, Failed, Retaining, Retained, SourceKept }
 
 public sealed record JournalRecord(Guid Operation, int Number, JournalStep Step, DateTime Utc,
     FolderRef SourceFolder, FolderRef TargetFolder, string SourceName, string TargetName, string? TempName,

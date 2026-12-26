@@ -164,6 +164,8 @@ Refused in stage A: overwriting a read-only file, an EFS file, a link or a folde
 
 F66 exercises the operation layer. Open the original through the held folder with read and delete access and only read sharing. Refuse recalls and reparses. A generic reopen does not grant this role. The temporary file must be the separate, single-link object from the first copy callback, held for finishing. Both are ordinary files with known identities on the same volume. Read and, only if necessary, change the temporary DACL by handle. Check it again, including ACE order and protection, and verify that the original did not change. A failed attempt may still have changed the temporary permissions. Never publish such a copy as a fallback.
 
+F69 isolates a question about stream sharing on a disposable NTFS file. It compares ordinary access with a transacted open, tests existing and new streams, explicitly rolls back and checks the original identities and contents. An unsupported transaction supplies no protection. [Transactional NTFS is deprecated](https://learn.microsoft.com/en-us/windows/win32/fileio/deprecation-of-txf). Only this test uses it. The result does not establish safe deletion or replacement.
+
 ### 2.6 Rename and move on one volume
 - Open the source with `DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE`, verify, and rename on the same handle without replace.
 - Move uses `RootDirectory` = target folder handle locally. On the SMB wire that field must be zero [D]. Whether the client translates it is [T]; otherwise pass the full name from the held target handle.
@@ -191,6 +193,15 @@ A link inside a tree being moved across volumes is not copied, so its source fol
 - Second net: the source is held without sharing delete, so replacing it with itself fails.
 
 ## 3. Move to another volume
+
+**Current implementation, F70.** An internal entry point exercises copying and comparison between two different local NTFS volumes. It requires an answer bound to the plan. It never replaces a destination or removes the source. The public move still refuses a different volume.
+
+- Keep the source open for data and deletion, sharing only reads. Verify the planned stream names and lengths before writing. Count the main and named streams twice in progress, once for each pass.
+- Use the same temporary copy and non-replacing rename as for a plain copy. Preserve creation and last-write times. After the rename, flush again and record the placed object as `Committed`. Close and reopen its final name, allowing only the expected Archive and Normal transition on close. Check both names, both folders and the same handles before accepting the byte comparison in 3.1.
+- A successful comparison or cancellation during comparison ends with `SourceKept` and a distinct reason. An uncertain outcome leaves the attempt open for inspection. A journal failure stops the batch. Never use an interrupted transfer as authority to delete the temporary file. Report where it may remain and leave the attempt open if a temporary file could still be there.
+- F70 exercises both directions with a real second volume, reads both streams past the cache for an independent check and verifies the journal and progress. A completed move still needs a safe way to protect all streams until removal.
+
+**Design for a complete move.** The following steps are conditional on that protection.
 
 1. Before copying, open the source once with DELETE to check the right, then close it.
 2. Do 2.4 steps 1 to 6. The source must be opened without write sharing, with no fallback, and a file that somebody has open for writing is refused (`MayRemoveSourceAfterCopy`). The source is compared as in 3.1.

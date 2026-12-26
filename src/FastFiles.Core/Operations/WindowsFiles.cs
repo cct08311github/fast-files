@@ -457,8 +457,8 @@ internal static unsafe class WindowsFiles
         }
     }
 
-    /// <summary>Sets the attributes and, unless it is 0, the time of the last write. Returns a Windows error.</summary>
-    public static int SetBasic(SafeFileHandle item, FileAttributes attributes, long modified)
+    /// <summary>Sets attributes and nonzero times. Returns a Windows error.</summary>
+    public static int SetBasic(SafeFileHandle item, FileAttributes attributes, long modified, long created = 0)
     {
         const FileAttributes settable = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System
             | FileAttributes.Archive | FileAttributes.NotContentIndexed | FileAttributes.Temporary;
@@ -466,6 +466,7 @@ internal static unsafe class WindowsFiles
         // Zero would mean "leave the attributes alone", and zero times are left alone.
         var basic = new Native.BasicInfo
         {
+            CreationTime = created == 0 ? 0 : created - FileTimeToTicks,
             LastWriteTime = modified == 0 ? 0 : modified - FileTimeToTicks,
             FileAttributes = (uint)(wanted == 0 ? FileAttributes.Normal : wanted),
         };

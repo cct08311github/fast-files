@@ -114,7 +114,17 @@ public sealed partial class FileOperations
             _reports.Report(new OperationProgress(bytes, Files, number) { Phase = phase });
     }
 
-    public OperationPlan Prepare(OperationRequest request, CancellationToken stop)
+    public OperationPlan Prepare(OperationRequest request, CancellationToken stop) => Prepare(request, stop, false);
+
+    // Test the copy and readback part of a move in isolation. Do not enable a move in the window
+    // until the final removal has its own protection and verification.
+    internal OperationPlan PrepareCrossVolume(OperationRequest request, CancellationToken stop)
+    {
+        if (request.Kind != OperationKind.Move) throw new ArgumentException(nameof(request));
+        return Prepare(request, stop, true);
+    }
+
+    private OperationPlan Prepare(OperationRequest request, CancellationToken stop, bool acrossVolumes)
     {
         var items = new List<PlannedItem>();
         var warnings = new List<Warning>();
@@ -126,6 +136,7 @@ public sealed partial class FileOperations
             {
                 case OperationKind.Rename: PlanRename(request, items, ref source); break;
                 case OperationKind.CreateFolder: PlanCreate(request, items, ref target); break;
+                case OperationKind.Move when acrossVolumes:
                 case OperationKind.Copy: PlanCopy(request, items, warnings, ref source, ref target, stop); break;
                 case OperationKind.Move: PlanMove(request, items, warnings, ref source, ref target, stop); break;
                 default: throw Refuse(Reason.NotSupported);
@@ -142,13 +153,14 @@ public sealed partial class FileOperations
         }
         return new OperationPlan(Guid.NewGuid(), request, items.ToImmutableArray(),
             items.Count(i => i.Refused == Reason.None && !i.Source.IsFolder),
-            items.Where(i => i.Refused == Reason.None).Sum(i => i.Source.Size), warnings.ToImmutableArray())
-        { SourceFolder = source, TargetFolder = target }.Issue();
+            items.Where(i => i.Refused == Reason.None).Sum(i => acrossVolumes ? 2 * i.TransferBytes : i.Source.Size),
+            warnings.ToImmutableArray())
+        { SourceFolder = source, TargetFolder = target, AcrossVolumes = acrossVolumes }.Issue();
     }
 
     public OperationResult Execute(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
     {
-        if (!plan.Accept(answers))
+        if (plan.AcrossVolumes && !answers.Bound || !plan.Accept(answers))
             return new(plan.Id, plan.Items.Select(i => new ItemResult(i.Number, Outcome.Refused, Reason.NotConfirmed, 0, null)).ToArray());
         using var run = new Run(plan, answers.Snapshot(), progress, _clock, stop);
         var results = new List<ItemResult>(plan.Items.Count);
@@ -174,6 +186,7 @@ public sealed partial class FileOperations
                     {
                         OperationKind.Rename => Rename(run, item),
                         OperationKind.CreateFolder => Create(run, item),
+                        OperationKind.Move when plan.AcrossVolumes => Copy(run, item),
                         OperationKind.Move => Move(run, item),
                         OperationKind.Copy => Copy(run, item),
                         _ => throw Refuse(Reason.NotSupported),
@@ -269,7 +282,7 @@ public sealed partial class FileOperations
     private ItemResult End(Step at, ItemResult result, DiagnosticStage stage)
     {
         if (at.Unfinished is { } record && result.Outcome != Outcome.Unknown) TryLog(at, record, JournalStep.Failed);
-        if (at.AlternateName is not null && result.Outcome is Outcome.Done or Outcome.Unknown)
+        if (at.AlternateName is not null && result.Outcome is Outcome.Done or Outcome.Unknown or Outcome.CopiedSourceKept)
             result = result with { AlternateName = at.AlternateName };
         if (at.Retention is not null) result = result with { Retention = at.Retention };
         // The journal has its own failure notification. Never queue the record, names or the item.
@@ -434,7 +447,7 @@ public sealed partial class FileOperations
     private bool TryLog(Step at, JournalRecord record, JournalStep step)
     {
         // Whether or not an end can be written, it is written only once.
-        if (step is JournalStep.Committed or JournalStep.Finished or JournalStep.Failed or JournalStep.Retained) at.Unfinished = null;
+        if (step is JournalStep.Committed or JournalStep.Finished or JournalStep.Failed or JournalStep.Retained or JournalStep.SourceKept) at.Unfinished = null;
         try
         {
             if (at.Attempt == Guid.Empty) at.Attempt = Guid.NewGuid();

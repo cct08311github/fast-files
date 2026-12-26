@@ -38,6 +38,10 @@ public sealed partial class FileOperations
         return error.Ok ? streams : throw Fail(error, name, onServer);
     }
 
+    private static bool SameStreams(IReadOnlyList<NamedStream> a, IReadOnlyList<NamedStream> b) =>
+        a.Count == b.Count && (a.Count == 0 ||
+            a.OrderBy(s => s.Name, StringComparer.Ordinal).SequenceEqual(b.OrderBy(s => s.Name, StringComparer.Ordinal)));
+
     // Null when the volume cannot say. Then the user is asked, as for one without streams.
     private bool? KeepsStreams(Folder folder) => _files.KeepsStreams(folder.Held, out var keeps).Ok ? keeps : null;
 
@@ -49,7 +53,10 @@ public sealed partial class FileOperations
         using var target = Hold(request.TargetFolder);
         (sourceRef, targetRef) = (source.Ref, target.Ref);
         CopyPlaces(source, target);
+        var moving = request.Kind == OperationKind.Move;
+        if (moving) RequireTransferVolumes(source, target);
         var keeps = KeepsStreams(target);
+        long total = 0;
         for (var number = 0; number < chosen.Count; number++)
         {
             stop.ThrowIfCancellationRequested();
@@ -61,8 +68,8 @@ public sealed partial class FileOperations
                 IHeld item;
                 ItemStamp stamp;
                 var elsewhere = false;
-                try { (item, stamp) = Chosen(source, listed, Use.Read); }
-                catch (Halt halt) when (halt.Reason == Reason.InUse)
+                try { (item, stamp) = Chosen(source, listed, moving ? Use.ReadForMove : Use.Read); }
+                catch (Halt halt) when (!moving && halt.Reason == Reason.InUse)
                 {
                     (item, stamp) = Chosen(source, listed, Use.Look);
                     elsewhere = true;
@@ -76,12 +83,27 @@ public sealed partial class FileOperations
                     }
                     StillLocal(stamp);
                     HasTime(stamp);
+                    if (moving) RequireTransferSource(source, item, stamp, listed);
                     var conflict = InTheWay(target, listed.Name, stamp);
                     if (stamp.Links > 1) warnings.Add(new(WarningKind.HardLinked, number));
                     if (keeps != true && StreamsOf(item, listed.Name, source.OnServer).Count > 0)
                         warnings.Add(new(WarningKind.LosesStreams, number));
                     if (elsewhere) warnings.Add(new(WarningKind.OpenElsewhere, number));
-                    items.Add(new PlannedItem(number, listed.Name, stamp, conflict, Reason.None));
+                    var planned = new PlannedItem(number, listed.Name, stamp, conflict, Reason.None);
+                    if (moving)
+                    {
+                        var streams = StreamsOf(item, listed.Name, source.OnServer);
+                        var bytes = stamp.Size;
+                        foreach (var stream in streams)
+                        {
+                            if (stream.Size < 0 || stream.Size > long.MaxValue - bytes) throw Refuse(Reason.NotSupported);
+                            bytes += stream.Size;
+                        }
+                        if (bytes > (long.MaxValue - total) / 2) throw Refuse(Reason.NotSupported);
+                        total += 2 * bytes;
+                        planned = planned with { TransferStreams = [.. streams], TransferBytes = bytes };
+                    }
+                    items.Add(planned);
                 }
             }
             catch (Halt halt) { items.Add(new PlannedItem(number, listed.Name, NoStamp, null, halt.Reason)); }
@@ -203,24 +225,34 @@ public sealed partial class FileOperations
         IHeld item;
         ItemStamp stamp;
         var sharing = default(FsError);
-        try { (item, stamp) = Chosen(source, listed, Use.Read, planned.Source); }
+        var moving = run.Plan.AcrossVolumes;
+        if (moving) RequireTransferVolumes(source, target);
+        try { (item, stamp) = Chosen(source, listed, moving ? Use.ReadForMove : Use.Read, planned.Source); }
         // Another program has it open: it may be copied, and the copy is thrown away if it changes meanwhile. A write
         // in place need not change the time until that program closes the file, so the copy is never a plain "done".
-        catch (Halt halt) when (halt.Reason == Reason.InUse)
+        catch (Halt halt) when (!moving && halt.Reason == Reason.InUse)
         {
             (item, stamp) = Chosen(source, listed, Use.ReadShared, planned.Source);
             sharing = new(FsKind.InUse, halt.Code);
         }
-        var doubt = Writers.From(sharing).Doubt;
+        var writers = Writers.From(sharing);
         using (item)
         {
             if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
             StillLocal(stamp);
+            if (moving)
+            {
+                RequireTransferSource(source, item, stamp, listed);
+                if (!SameTransferStamp(planned.Source, stamp)) throw Refuse(Reason.SourceChanged);
+            }
             var destination = DestinationName(run, planned, target, listed.Name);
             var keeps = run.Streams ??= KeepsStreams(target);
+            if (moving && keeps != true) throw Refuse(Reason.CannotKeepStreams);
             var streams = StreamsOf(item, listed.Name, source.OnServer);
             if (keeps != true && streams.Count > 0 && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
+            if (moving && !SameStreams(planned.TransferStreams, streams)) throw Refuse(Reason.SourceChanged);
+            var published = false;
             var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, destination, stamp) with { TempName = temp.Name };
             // A path is made from the target folder only while something in it keeps it from becoming a junction.
@@ -230,24 +262,41 @@ public sealed partial class FileOperations
             try
             {
                 Fill(run, source, target, item, stamp, temp, listed.Name, planned.Number);
-                Check(source, target, item, stamp, temp, listed.Name, streams, keeps);
+                Check(source, target, item, stamp, temp, listed.Name, streams, keeps, moving);
+                if (moving) RequireTransferCopy(target, temp.Held!, temp.Made!.Id, stamp, temp.Name);
                 Cancelled(run);
                 Log(run.Now, record, JournalStep.TempComplete);
                 if (planned.Conflict is not null) MustBeFree(target, destination, temp.Made!);
                 Cancelled(run);
                 Commit(run.Now, record, temp.Held!, target, false, destination, temp.Made!.Id);
+                if (moving)
+                {
+                    published = true;
+                    return ReadBack(run, source, target, item, record, temp, planned.TransferBytes, writers);
+                }
                 run.Bytes += stamp.Size;
                 run.Files++;
                 run.FromServer |= source.OnServer || stamp.Id.OnServer;
                 // A copy is not offered to be taken back.
-                return Done(run.Now, planned.Number, record, OperationKind.Copy, temp.Held!, doubt);
+                return Done(run.Now, planned.Number, record, OperationKind.Copy, temp.Held!, writers.Doubt);
             }
             catch (Exception e)
             {
+                // The published file must never be treated as a failed temporary copy.
+                if (published) return UncertainTransfer(run, planned.Number, e);
                 var result = e is Halt halt
                     ? new ItemResult(planned.Number, halt.Outcome, halt.Reason, halt.Code, null)
                     : Faulted(run.Now, planned.Number, e);
                 // After a rename whose answer was lost the file may already have its name, so nothing is touched.
+                // An interrupted transfer may contain extra streams added since creation. Report the
+                // temporary name instead of deleting data for which the source cannot account.
+                if (moving)
+                {
+                    var left = TransferRemainder(target, temp);
+                    // Keep the last durable record pending for inspection after a restart.
+                    if (left is not null) run.Now.Unfinished = null;
+                    return result with { TempLeft = left };
+                }
                 return result with { TempLeft = result.Outcome == Outcome.Unknown ? temp.Name : TryRemove(target, temp) };
             }
             finally
@@ -404,16 +453,12 @@ public sealed partial class FileOperations
     /// once more. A size alone never says that a copy is complete; the copy must have said so, and all of this holds.
     /// </summary>
     private void Check(Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name,
-        IReadOnlyList<NamedStream> streams, bool? keeps)
+        IReadOnlyList<NamedStream> streams, bool? keeps, bool moving)
     {
-        static bool SameStreams(IReadOnlyList<NamedStream> a, IReadOnlyList<NamedStream> b) =>
-            a.Count == b.Count && (a.Count == 0 ||
-                a.OrderBy(s => s.Name, StringComparer.Ordinal).SequenceEqual(b.OrderBy(s => s.Name, StringComparer.Ordinal)));
-
         bool SameSource(ItemStamp now) => Unchanged(now, stamp) && now.Changed == stamp.Changed
             && now.Id.OnServer == stamp.Id.OnServer;
 
-        Must(_files.SetBasic(temp.Held!, stamp.Attributes, stamp.Modified), temp.Name, target.OnServer);
+        Must(_files.SetBasic(temp.Held!, stamp.Attributes, stamp.Modified, moving ? stamp.Created : 0), temp.Name, target.OnServer);
         Must(_files.Flush(temp.Held!), temp.Name, target.OnServer);
         var written = Read(temp.Held!, temp.Name, target.OnServer, Reason.TargetChanged);
         var copied = StreamsOf(temp.Held!, temp.Name, target.OnServer);
@@ -431,6 +476,22 @@ public sealed partial class FileOperations
             throw new Halt(Outcome.Failed, Reason.SystemError);
         StillThatFolder(source, Reason.SourceChanged);
         StillThatFolder(target);
+    }
+
+    private string? TransferRemainder(Folder target, Temp temp)
+    {
+        if (temp.Elsewhere is not null) return temp.Elsewhere;
+        if (!temp.MayExist) return null;
+        // CopyFile2 itself can remove a failed copy. Inspect the name only, never delete by it.
+        try { return LeftByName(target, temp); }
+        catch (Exception) { return temp.Name; }
+    }
+
+    private string? LeftByName(Folder target, Temp temp)
+    {
+        var lookup = _files.Open(target.Held, temp.Name, Use.Look, out var seen);
+        seen?.Dispose();
+        return lookup.Kind == FsKind.NotFound ? null : temp.Name;
     }
 
     // Cleaning up after a fault can fail the same way; then the file is told as left.
@@ -452,17 +513,11 @@ public sealed partial class FileOperations
         if (temp.Elsewhere is not null) return temp.Elsewhere;
         if (!temp.MayExist) return null;
         // A lost object tells us nothing about the current occupant of its name. Only report it.
-        string? LeftByName()
-        {
-            var lookup = _files.Open(target.Held, temp.Name, Use.Look, out var seen);
-            seen?.Dispose();
-            return lookup.Kind == FsKind.NotFound ? null : temp.Name;
-        }
-        if (temp.Made is null || !temp.Made.Id.IsKnown && temp.Original is null) return LeftByName();
+        if (temp.Made is null || !temp.Made.Id.IsKnown && temp.Original is null) return LeftByName(target, temp);
         foreach (var use in (ReadOnlySpan<Use>)[Use.TempAttributes, Use.ChangeFile])
         {
             var error = OpenTemp(target, temp, use, out var item);
-            if (error.Kind == FsKind.NotFound) return temp.Made.Id.IsKnown ? null : LeftByName();
+            if (error.Kind == FsKind.NotFound) return temp.Made.Id.IsKnown ? null : LeftByName(target, temp);
             if (!error.Ok) return temp.Name;
             using (item)
             {
