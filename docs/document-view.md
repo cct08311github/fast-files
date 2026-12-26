@@ -92,6 +92,12 @@ Untrusted as well. Blocks with type, length and content; sums that cannot overfl
 
 Text is only text. Control and direction characters are replaced for showing only; the comparison uses the original and makes such a difference visible. Copying a result is kept out of clipboard history and cloud sync.
 
+### Prepared display fields
+
+The current tests start with supplied values. They do not open a document. Each visible value has a separate caption chosen by the window. Keep all runs in a table cell, their markings, and empty cells. Show a formula, its stored value, its display text and its format as separate fields. Never evaluate a formula or follow a link. Make hidden and omitted content explicit. Use the same rules for invisible characters as file names, and stop at a text element boundary when a field would exceed 10,000 UTF-16 units. The marks for clipping and replaced characters belong to the view, never to the original value.
+
+The examples in `fast-common/read/cases/answers.json` (revision `e7a3eed`) also exercise these fields in an isolated contract check. Its input is the public sample data and the supplied answer validator. Neither the validator nor a document reader is linked into the application. The display tests give no evidence of sandbox availability, document decoding or visual fidelity.
+
 ## 6. Comparing
 - Paragraphs first (Myers, limited), then words, Chinese per character. Tables: rows are aligned first, so that one inserted row is one difference. Sheets by name.
 - Cells are compared by formula, **stored raw value** and format code. A date is worked out only for showing; another date system (1904) is one difference of the whole workbook.
