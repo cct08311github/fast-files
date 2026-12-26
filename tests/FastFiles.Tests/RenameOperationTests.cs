@@ -151,6 +151,7 @@ public sealed class RenameOperationTests
         var disk = Disk();
         var operations = Over(disk);
         var undo = Assert.Single(Do(operations, Creating("新資料夾")).Items).Undo!;
+        var copy = undo with { };
         var folder = disk.Find(Work + @"\新資料夾")!;
         var (changed, modified) = (folder.Changed, folder.Modified);
         var file = disk.AddFile(Work + @"\新資料夾", "late.txt");
@@ -158,8 +159,180 @@ public sealed class RenameOperationTests
         (folder.Changed, folder.Modified) = (changed, modified);
         Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(undo, default)));
         FakeFiles.Remove(file);
+        // F34. The folder is empty again and the times still agree. The refusal is evidence that it was used.
+        Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(undo, default)));
+        Assert.Equal(Reason.SourceChanged, ReasonOf(Over(disk).Undo(copy, default)));
+        Assert.Same(folder, disk.Find(Work + @"\新資料夾"));
+
+        // A fresh creation under the same name can still be undone.
+        FakeFiles.Remove(folder);
+        undo = Assert.Single(Do(operations, Creating("新資料夾")).Items).Undo!;
         Assert.Equal(Outcome.Done, operations.Undo(undo, default).Items[0].Outcome);
         Assert.Null(disk.Find(Work + @"\新資料夾"));
+    }
+
+    [Theory]
+    [InlineData("created")]
+    [InlineData("modified")]
+    [InlineData("changed")]
+    public void AFolderKnownToHaveChangedStaysEvenIfItsTimesMatchAgain(string time)
+    {
+        var disk = Disk();
+        var undo = Assert.Single(Do(Over(disk), Creating("new")).Items).Undo!;
+        var folder = disk.Find(Work + @"\new")!;
+        switch (time)
+        {
+            case "created": folder.Created++; break;
+            case "modified": folder.Modified++; break;
+            case "changed": folder.Changed++; break;
+        }
+        Assert.Equal(Reason.SourceChanged, ReasonOf(Over(disk).Undo(undo with { }, default)));
+        (folder.Created, folder.Modified, folder.Changed) = (undo.Result.Created, undo.Result.Modified, undo.Result.Changed);
+        Assert.Equal(Reason.SourceChanged, ReasonOf(Over(disk).Undo(undo, default)));
+        Assert.Same(folder, disk.Find(Work + @"\new"));
+    }
+
+    [Theory]
+    [InlineData("file", Reason.SourceChanged)]
+    [InlineData("folder", Reason.SourceChanged)]
+    [InlineData("parent", Reason.TargetChanged)]
+    [InlineData("stream", Reason.SourceChanged)]
+    [InlineData("empty stream", Reason.SourceChanged)]
+    public void AFolderUsedWhileTheUndoIsBeingWrittenStays(string change, Reason reason)
+    {
+        var disk = Disk();
+        var undo = Assert.Single(Do(Over(disk), Creating("new")).Items).Undo!;
+        var folder = disk.Find(Work + @"\new")!;
+        var journal = new MemoryJournal();
+        var faulty = new Faulty(disk, journal);
+        faulty.Meanwhile = n =>
+        {
+            if (faulty.Names[n - 1] != "Journal Intended") return;
+            switch (change)
+            {
+                case "file": FakeFiles.Remove(disk.AddFile(folder.Path, "brief.txt")); break;
+                case "folder": folder.Id++; break;
+                case "parent": folder.Parent!.Id++; break;
+                case "stream": folder.Streams[":note:$DATA"] = [1, 2]; break;
+                case "empty stream": folder.Streams[":note:$DATA"] = []; break;
+            }
+        };
+        var result = new FileOperations(faulty, faulty).Undo(undo, default);
+        Assert.Equal(reason, ReasonOf(result));
+        Assert.DoesNotContain("Delete", faulty.Names);
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], journal.Records.Select(r => r.Step));
+        Assert.Same(folder, disk.Find(Work + @"\new"));
+        if (change.EndsWith("stream", StringComparison.Ordinal))
+        {
+            Assert.Equal(change == "stream" ? 2 : 0, folder.Streams[":note:$DATA"].Length);
+            folder.Streams.Clear();
+            Assert.Equal(Reason.SourceChanged, ReasonOf(Over(disk).Undo(undo, default)));
+            Assert.Same(folder, disk.Find(Work + @"\new"));
+        }
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
+    [Fact]
+    public void CancellationWhileWritingTheFolderUndoStopsBeforeDelete()
+    {
+        var disk = Disk();
+        var undo = Assert.Single(Do(Over(disk), Creating("new")).Items).Undo!;
+        var journal = new MemoryJournal();
+        var faulty = new Faulty(disk, journal);
+        using var stop = new CancellationTokenSource();
+        faulty.Meanwhile = n =>
+        {
+            if (faulty.Names[n - 1] == "Journal Intended") stop.Cancel();
+        };
+        var result = new FileOperations(faulty, faulty).Undo(undo, stop.Token).Items[0];
+        Assert.Equal((Outcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+        Assert.DoesNotContain("Delete", faulty.Names);
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], journal.Records.Select(r => r.Step));
+        Assert.NotNull(disk.Find(Work + @"\new"));
+        Assert.Equal(Outcome.Done, Over(disk).Undo(undo, default).Items[0].Outcome);
+    }
+
+    [Fact]
+    public void OnlyTheIssuedFolderUndoCanRemoveIt()
+    {
+        var disk = Disk();
+        var operations = Over(disk);
+        var undo = Assert.Single(Do(operations, Creating("new")).Items).Undo!;
+        var other = Assert.Single(Do(operations, Creating("other")).Items).Undo!;
+        var rebuilt = new UndoRecord(undo.Kind, undo.SourceFolder, undo.TargetFolder, undo.SourceName, undo.TargetName, undo.Result);
+        Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(rebuilt, default)));
+        Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(undo with
+        {
+            SourceName = other.SourceName, TargetName = other.TargetName, Result = other.Result
+        }, default)));
+        var elsewhere = undo.SourceFolder with { FinalPath = @"C:\elsewhere" };
+        foreach (var changed in new[]
+        {
+            undo with { SourceName = "other" }, undo with { TargetName = "other" },
+            undo with { SourceFolder = elsewhere }, undo with { TargetFolder = elsewhere },
+            undo with { Kind = OperationKind.Rename }, undo with { Result = other.Result }
+        }) Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(changed, default)));
+        Assert.Equal(Outcome.Done, operations.Undo(undo, default).Items[0].Outcome);
+        Assert.NotNull(disk.Find(Work + @"\other"));
+    }
+
+    [Fact]
+    public void UnknownFolderTimesCannotAuthoriseRemoval()
+    {
+        foreach (var unknown in new[] { 0L, ItemStamp.Ticks(0) })
+        foreach (var field in new[] { "created", "modified", "changed" })
+        {
+            var disk = Disk();
+            var faulty = new Faulty(disk, new MemoryJournal());
+            faulty.Meanwhile = n =>
+            {
+                if (faulty.Names[n - 1] != "Stamp" || disk.Find(Work + @"\new") is not { } folder) return;
+                switch (field)
+                {
+                    case "created": folder.Created = unknown; break;
+                    case "modified": folder.Modified = unknown; break;
+                    case "changed": folder.Changed = unknown; break;
+                }
+            };
+            var item = Assert.Single(Do(new FileOperations(faulty, faulty), Creating("new")).Items);
+            Assert.Equal(Outcome.Done, item.Outcome);
+            Assert.Null(item.Undo);
+            Assert.NotNull(disk.Find(Work + @"\new"));
+        }
+    }
+
+    [Fact]
+    public void AFolderUndoCanBeRetriedAfterCancellationOrABusyHandle()
+    {
+        var disk = Disk();
+        var operations = Over(disk);
+        var undo = Assert.Single(Do(operations, Creating("new")).Items).Undo!;
+        var folder = disk.Find(Work + @"\new")!;
+        Assert.Equal(Outcome.Cancelled, operations.Undo(undo, new CancellationToken(true)).Items[0].Outcome);
+        using (new FakeFiles.Handle(folder, FakeFiles.Right.Read, FakeFiles.Right.Read))
+            Assert.Equal(Reason.InUse, ReasonOf(operations.Undo(undo, default)));
+        Assert.Equal(Outcome.Done, operations.Undo(undo, default).Items[0].Outcome);
+        Assert.Null(disk.Find(Work + @"\new"));
+    }
+
+    [Fact]
+    public void OnlyOneFolderUndoCanStartAndACompletedOneCannotBeRepeated()
+    {
+        var disk = Disk();
+        var undo = Assert.Single(Do(Over(disk), Creating("new")).Items).Undo!;
+        var faulty = new Faulty(disk, new MemoryJournal());
+        ItemResult? second = null;
+        faulty.Meanwhile = n =>
+        {
+            if (n == 1) second = Over(disk).Undo(undo with { }, default).Items[0];
+        };
+        var result = new FileOperations(faulty, faulty).Undo(undo, default);
+        Assert.Equal(Outcome.Done, result.Items[0].Outcome);
+        Assert.Equal((Outcome.Refused, Reason.SourceChanged), (second!.Outcome, second.Reason));
+        var after = faulty.Calls;
+        var again = new FileOperations(faulty, faulty).Undo(undo, default).Items[0];
+        Assert.Equal((Outcome.Refused, Reason.SourceChanged), (again.Outcome, again.Reason));
+        Assert.Equal(after, faulty.Calls);
     }
 
     [Theory]
@@ -323,6 +496,57 @@ public sealed class RenameOperationTests
     }
 
     [Fact]
+    public void UndoOfANewFolderBrokenAtAnyCallLeavesEverythingElseAlone()
+    {
+        UndoRecord? undo = null;
+        FakeFiles Created()
+        {
+            var disk = Disk();
+            undo = Assert.Single(Do(Over(disk), Creating("new")).Items).Undo!;
+            return disk;
+        }
+
+        var before = Disk().Snapshot();
+        Matrix.Every("undo new folder", Created, (_, operations) => operations.Undo(undo!, default), run =>
+        {
+            var after = run.Disk.Snapshot();
+            var remains = after.Remove(Work + @"\new");
+            Assert.Equal(before, after);
+            if (!remains) Assert.Contains(run.Journal.Records, r => r.Step == JournalStep.Intended);
+            var result = run.Result?.Items[0];
+            if (result is null) return;
+            if (run.Call == "Streams")
+            {
+                Assert.True(remains);
+                // LostFrom also prevents the journal from receiving the final entry.
+                JournalStep[] written = run.Fault == Fault.LostFrom
+                    ? [JournalStep.Intended] : [JournalStep.Intended, JournalStep.Failed];
+                Assert.Equal(written, run.Journal.Records.Select(r => r.Step));
+            }
+            if (run.Call == "Delete" && run.Fault is Fault.LostAfter or Fault.OtherAfter or Fault.TakenAfter)
+            {
+                Assert.Equal(Outcome.Unknown, result.Outcome);
+                Assert.Equal([JournalStep.Intended], run.Journal.Records.Select(r => r.Step));
+            }
+            if (result.Outcome == Outcome.Done) Assert.False(remains);
+            if (result.Outcome is Outcome.Failed or Outcome.Refused) Assert.True(remains);
+            if (result.Reason == Reason.JournalFailed && result.Outcome == Outcome.Failed
+                || result.Reason == Reason.InUse && run.Call != "Delete")
+            {
+                Assert.Equal(Outcome.Done, Over(run.Disk).Undo(undo!, default).Items[0].Outcome);
+                Assert.Null(run.Disk.Find(Work + @"\new"));
+            }
+            else
+            {
+                var retry = Over(run.Disk).Undo(undo!, default).Items[0];
+                Assert.Equal((Outcome.Refused, Reason.SourceChanged), (retry.Outcome, retry.Reason));
+                Assert.Equal(remains, run.Disk.Find(Work + @"\new") is not null);
+            }
+            Assert.Equal(0, run.Disk.OpenHandles);
+        });
+    }
+
+    [Fact]
     public void ANewFolderBrokenAtAnyCallChangesNothingElse()
     {
         var before = Disk().Snapshot();
@@ -394,8 +618,10 @@ public sealed class RenameOperationTests
         Assert.Equal(before, disk.Snapshot());
     }
 
-    [Fact]
-    public void ANewFolderThatMayBeElsewhereIsNeverRecordedAsDone()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANewFolderThatMayBeElsewhereIsNeverRecordedAsDone(bool withStream)
     {
         var disk = new FakeFiles();
         disk.AddFolder(@"C:\", "to");
@@ -408,13 +634,22 @@ public sealed class RenameOperationTests
         faulty.Meanwhile = call =>
         {
             // The look after the new folder finds a junction, and removing it fails.
-            if (made && faulty.Names[call - 1] == "Stamp") disk.MakeJunction(disk.Find(@"C:\to")!, disk.Find(@"C:\elsewhere")!);
+            if (made && faulty.Names[call - 1] == "Stamp")
+            {
+                if (withStream) disk.Find(@"C:\to\new")!.Streams[":note:$DATA"] = [3];
+                disk.MakeJunction(disk.Find(@"C:\to")!, disk.Find(@"C:\elsewhere")!);
+            }
             if (faulty.Names[call - 1] == "CreateFolder") made = true;
-            if (faulty.Names[call - 1] == "Delete") disk.AddFile(@"C:\to\new", "inside");
+            if (!withStream && faulty.Names[call - 1] == "Delete") disk.AddFile(@"C:\to\new", "inside");
         };
         var item = operations.Execute(plan, new(new Dictionary<int, ConflictChoice>()), null, default).Items[0];
         Assert.Equal(Outcome.Unknown, item.Outcome);
         Assert.Equal([JournalStep.Intended], journal.Records.Select(r => r.Step));
+        if (withStream)
+        {
+            Assert.DoesNotContain("Delete", faulty.Names);
+            Assert.Equal(new byte[] { 3 }, disk.Find(@"C:\to\new")!.Streams[":note:$DATA"]);
+        }
     }
 
     // The time of a folder may or may not have moved by the time of the undo, so both ways are forced here.

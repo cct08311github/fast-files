@@ -88,6 +88,7 @@ public sealed partial class OperationFacts : WindowsFacts
         var (local, seen) = Place(share);
         var request = new OperationRequest(OperationKind.CreateFolder, null, seen, "新資料夾");
         var made = ExpectItem("new folder", Outcome.Done, Reason.None, Do(request));
+        Assert.NotNull(made.Undo);
         ExpectNames("after it", local, "新資料夾");
         ExpectItem("the same name again", Outcome.Refused, Reason.NameTaken, Do(request));
         var file = Box.File(Path.Combine(local, "新資料夾"), "late.txt");
@@ -98,6 +99,28 @@ public sealed partial class OperationFacts : WindowsFacts
         Directory.Delete(Path.Combine(local, "新資料夾"));
         ExpectUndo("new folder", ExpectItem("another new folder", Outcome.Done, Reason.None, Do(request)));
         ExpectNames("after the undo", local);
+
+        // A folder can have a data stream of its own without having a single child.
+        var kept = ExpectItem("folder for a named stream", Outcome.Done, Reason.None, Do(request));
+        Assert.NotNull(kept.Undo);
+        var parent = HeldFolder(seen);
+        using (var empty = Item(parent, "新資料夾", Use.ChangeFolder))
+        {
+            var error = Files.Streams(empty, out var found);
+            Expect("streams of an empty folder", "none", $"error {error.Code}, {found.Count} streams",
+                error.Ok && found.Count == 0);
+        }
+        var path = Path.Combine(local, "新資料夾") + ":note";
+        byte[] content = [2, 5, 7];
+        File.WriteAllBytes(path, content);
+        using (var folder = Item(parent, "新資料夾", Use.ChangeFolder))
+        {
+            var error = Files.Streams(folder, out var found);
+            Expect("data stream of a folder", "note, 3 bytes", $"error {error.Code}, {string.Join(", ", found)}",
+                error.Ok && found is [{ Name: ":note:$DATA", Size: 3 }]);
+        }
+        ExpectItem("undo with a folder stream", Outcome.Refused, Reason.SourceChanged, Operations.Undo(kept.Undo, default));
+        Assert.Equal(content, File.ReadAllBytes(path));
     }
 
     [Fact]

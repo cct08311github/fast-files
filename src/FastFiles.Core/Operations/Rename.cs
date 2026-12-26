@@ -87,7 +87,7 @@ public sealed partial class FileOperations
             }
             catch (Halt halt)
             {
-                var removed = _files.Delete(made!).Ok;
+                var removed = _files.Streams(made!, out var streams).Ok && streams.Count == 0 && _files.Delete(made!).Ok;
                 if (removed)
                 {
                     TryLog(run.Now, record, JournalStep.Failed);

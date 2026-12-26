@@ -448,7 +448,11 @@ public sealed partial class FileOperations
         var recorded = TryLog(at, written, JournalStep.Committed) && TryLog(at, written, JournalStep.Finished);
         var reason = doubt != Reason.None ? doubt : recorded ? Reason.None : Reason.JournalFailed;
         var undo = after is { Id.IsKnown: true } && record.SourceFolder.Id.IsKnown && record.TargetFolder.Id.IsKnown
+            && (kind != OperationKind.CreateFolder || after.IsFolder && after.IsOrdinary && HasFolderTimes(after))
             ? new UndoRecord(kind, record.SourceFolder, record.TargetFolder, record.SourceName, record.TargetName, after)
+            {
+                Creation = kind == OperationKind.CreateFolder ? new(record.TargetFolder, record.TargetName, after) : null
+            }
             : null;
         return new ItemResult(number, Outcome.Done, reason, 0, undo) { NotRecorded = !recorded };
     }

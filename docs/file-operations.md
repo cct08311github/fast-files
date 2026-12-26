@@ -253,11 +253,12 @@ Everything else is refused for recycling and offered as permanent delete, which 
 | Operation | Undo | Checks |
 |---|---|---|
 | Rename, same-volume move | Rename back, no replace | Parent ID, item ID, size, time; old name free |
-| Create folder | Delete | ID equal and empty; Windows refuses otherwise |
+| Create folder | Delete through the held handle | Original creation record, parent and folder IDs, timestamps, empty folder |
 | Cross-volume move | Move back per file by section 3 | Same, against the result stamp |
 
 - The attributes Archive and Normal are not compared: Windows may set Archive on a rename.
-- A new folder is removed only when its times of creation and change are as they were left and it is empty. Either difference gives the same answer: it was used since, so it stays. Windows may show the new time a moment later, so which of the two is seen first is chance.
+- A new folder needs valid creation, last-write and change times. Check all three before writing the intent and again on the held folder. Keep it if any named stream exists or the stream list cannot be read. Recheck cancellation before deletion. Windows refuses the deletion of a nonempty folder.
+- A changed stamp, a named stream or a nonempty folder retires the creation record, even if the folder later appears empty with the original times. Copies of the record share one attempt. A cancellation, a busy handle or a journal failure before the delete allows a retry. An uncertain outcome does not. Rebuilding the public fields from a log cannot grant a new attempt.
 - For renamed and moved folders only the ID and parent are compared. Their time changes with their content, and renaming back loses nothing.
 - **Refused:** unknown file ID, changed item, occupied old name, missing folder, anything that replaced a file, permanent delete, copy (decision 5). Recycled items are restored from the Windows bin.
 - A changed record fails because every field is compared with the opened handle. The journal is never trusted for a path alone.
@@ -431,3 +432,7 @@ Run 51918337177 (`fa3e918`) passed all 56 tests in 115 cases. The files, share a
 - F54 blocked writes to both main and named streams. After release the writers could change those streams. All twelve renames of equal copies invalidated the proof. The test checked the identity of the renamed copy and compared the bytes again before removing the synthetic source through its original handle.
 - On both FAT32 and exFAT virtual disks F56 saw zeroes for the file and volume in the file identity. A separate volume query gave the same serial for the folder and its file. The older file index changed on rename. Even a one-tick increase of the chosen last-write time read back two seconds later. Neither the time nor the serial identifies a file.
 - On both disks a writable mapped view left on its own prevented an open sharing only reads (error 32). A held reader prevented writing, renaming and deleting (32), all of which succeeded after release. Ordinary copying and a move on that same disk preserved the data. No undo was offered for the move and the comparison refused to authorise source removal (`UnknownIdentity`). This gives no approval for a move across volumes.
+
+### Retrying a folder undo
+
+Run 51922716138 (`5150862`) had one difference in F34 on local storage. After a refusal, the second attempt succeeded on an empty folder that had been used. Section 5 now accounts for the first refusal independently of timestamp resolution. F34 still requires both refusals and a successful undo of a freshly created empty folder.

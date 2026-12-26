@@ -251,7 +251,24 @@ public sealed record FolderRef(string FinalPath, FileIdentity Id);
 
 /// <summary>What is needed to take one item back. Every field is checked against the disk before anything happens.</summary>
 public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, FolderRef TargetFolder,
-    string SourceName, string TargetName, ItemStamp Result);
+    string SourceName, string TargetName, ItemStamp Result)
+{
+    // Record copies must remember the same refusal, even if the folder's times have not moved yet.
+    // Reconstructing the public data alone cannot give permission to remove a folder.
+    internal FolderCreation? Creation { get; init; }
+
+    internal sealed class FolderCreation(FolderRef parent, string name, ItemStamp left)
+    {
+        private int _taken;
+
+        internal bool TryTake(UndoRecord undo) =>
+            undo.Kind == OperationKind.CreateFolder && undo.SourceFolder == parent && undo.TargetFolder == parent
+            && undo.SourceName == name && undo.TargetName == name && undo.Result == left
+            && Interlocked.Exchange(ref _taken, 1) == 0;
+
+        internal void AllowRetry() => Volatile.Write(ref _taken, 0);
+    }
+}
 
 public enum JournalStep { Intended, TempComplete, Committed, SourceRemoved, Finished, Failed }
 
