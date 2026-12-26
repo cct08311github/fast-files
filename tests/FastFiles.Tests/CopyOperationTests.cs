@@ -36,6 +36,198 @@ public sealed class CopyOperationTests
     private static string[] In(FakeFiles disk, string folder) =>
         [.. disk.Find(folder)!.Children.Select(c => c.Name).Order(StringComparer.Ordinal)];
 
+    [Theory]
+    [InlineData(false, false, "another")]
+    [InlineData(false, true, "another")]
+    [InlineData(false, false, "second")]
+    [InlineData(false, false, "other!")]
+    [InlineData(true, true, "second")]
+    [InlineData(true, false, "other!")]
+    public void AnotherFileWithTheTemporaryNameIsNeverTouched(bool numbered, bool readOnly, string content)
+    {
+        var disk = Disk();
+        var folder = disk.Find(To)!;
+        folder.Volume.GivesIds = numbered;
+        var files = new Faulty(disk, new MemoryJournal());
+        var attributes = readOnly ? FileAttributes.ReadOnly : FileAttributes.Hidden;
+        FakeFiles.Node? other = null;
+        var name = "";
+        files.Meanwhile = _ =>
+        {
+            if (other is not null || !files.Names.Contains("Copy progress") ||
+                files.Names[^1] == "Copy progress") return;
+            var made = folder.Children.Single(c => c.Name.EndsWith(".tmp", StringComparison.Ordinal));
+            name = made.Name;
+            made.Name = "aside.txt";
+            other = disk.AddFile(To, name, content);
+            other.Attributes = attributes;
+        };
+        var result = Do(new FileOperations(files, files), Copying(disk, "b.txt")).Items[0];
+        Assert.NotNull(other);
+        Assert.Same(other, disk.Find(To + @"\" + name));
+        Assert.Equal((name, attributes, content), (other.Name, other.Attributes, disk.Text(other)));
+        Assert.Equal(name, result.TempLeft);
+        Assert.NotEqual(Outcome.Done, result.Outcome);
+        Assert.Null(disk.Find(To + @"\b.txt"));
+        Assert.Equal("second", disk.Text(disk.Find(To + @"\aside.txt")!));
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
+    [Fact]
+    public void TheMissingOriginalDoesNotProveTheTemporaryNameIsFree()
+    {
+        var disk = Disk();
+        var folder = disk.Find(To)!;
+        folder.Volume.GivesIds = false;
+        var files = new Faulty(disk, new MemoryJournal());
+        FakeFiles.Node? other = null;
+        files.Meanwhile = _ =>
+        {
+            if (other is not null || files.Names[^1] != "Reopen Finish") return;
+            var made = folder.Children.Single(c => c.Name.EndsWith(".tmp", StringComparison.Ordinal));
+            FakeFiles.Remove(made);
+            other = disk.AddFile(To, made.Name, "kept");
+        };
+        var result = Do(new FileOperations(files, files), Copying(disk, "b.txt")).Items[0];
+        Assert.NotNull(other);
+        Assert.NotEqual(Outcome.Done, result.Outcome);
+        Assert.Same(other, disk.Find(To + @"\" + other.Name));
+        Assert.Equal("kept", disk.Text(other));
+        Assert.Equal(other.Name, result.TempLeft);
+        Assert.DoesNotContain("Delete", files.Names);
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
+    [Fact]
+    public void OpenHandlesCountEachObjectOnceEvenWhenItsLastNameIsGone()
+    {
+        var disk = Disk();
+        var first = disk.Find(From + @"\b.txt")!;
+        var second = disk.HardLink(To, "same.txt", first);
+        var handle = new FakeFiles.Handle(first, FakeFiles.Right.Read, FakeFiles.Right.All);
+        Assert.Equal(1, disk.OpenHandles);
+        FakeFiles.Remove(first);
+        FakeFiles.Remove(second);
+        Assert.Equal(1, disk.OpenHandles);
+        handle.Dispose();
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
+    [Fact]
+    public void AnUnnumberedCopyUsesTheObjectThroughoutEvenForAReadOnlySource()
+    {
+        var disk = Disk();
+        disk.Find(To)!.Volume.GivesIds = false;
+        disk.Find(From + @"\b.txt")!.Attributes = FileAttributes.ReadOnly;
+        var files = new Faulty(disk, new MemoryJournal());
+        var result = Do(new FileOperations(files, files), Copying(disk, "b.txt")).Items[0];
+        Assert.Equal((Outcome.Done, Reason.None), (result.Outcome, result.Reason));
+        Assert.Equal(["Reopen Look", "Reopen TempAttributes", "Reopen Finish"],
+            files.Names.Where(n => n.StartsWith("Reopen ", StringComparison.Ordinal)));
+        var copy = disk.Find(To + @"\b.txt")!;
+        Assert.Equal("second", disk.Text(copy));
+        Assert.True(copy.Attributes.HasFlag(FileAttributes.ReadOnly));
+        Assert.Null(result.Undo);
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LosingTheFirstHandleOfAnUnnumberedCopyNeverFallsBackToItsName(bool readOnly)
+    {
+        var disk = Disk();
+        var folder = disk.Find(To)!;
+        folder.Volume.GivesIds = false;
+        var attributes = readOnly ? FileAttributes.ReadOnly : FileAttributes.Hidden;
+        disk.Find(From + @"\b.txt")!.Attributes = attributes;
+        var files = new Faulty(disk, new MemoryJournal());
+        files.Meanwhile = _ =>
+        {
+            if (files.Names[^1] != "Copy progress") return;
+            var file = folder.Children.Single(c => c.Name.EndsWith(".tmp", StringComparison.Ordinal));
+            file.Open.Single(h => h.Use == Use.Look).Dead = true;
+        };
+        var result = Do(new FileOperations(files, files), Copying(disk, "b.txt")).Items[0];
+        Assert.NotEqual(Outcome.Done, result.Outcome);
+        Assert.NotNull(result.TempLeft);
+        var left = disk.Find(To + @"\" + result.TempLeft)!;
+        Assert.Equal(("second", attributes), (disk.Text(left), left.Attributes));
+        Assert.DoesNotContain("SetBasic", files.Names);
+        Assert.DoesNotContain("Delete", files.Names);
+        Assert.DoesNotContain("Rename", files.Names);
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CleanupAfterAFailedFlushMustRecogniseItsOwnFileAgain(bool numbered)
+    {
+        var first = Disk();
+        first.Find(To)!.Volume.GivesIds = numbered;
+        var trace = new Faulty(first, new MemoryJournal());
+        Do(new FileOperations(trace, trace), Copying(first, "b.txt"));
+        var flush = trace.Names.IndexOf("Flush") + 1;
+        Assert.True(flush > 0);
+
+        var disk = Disk();
+        var folder = disk.Find(To)!;
+        folder.Volume.GivesIds = numbered;
+        var files = new Faulty(disk, new MemoryJournal(), flush, Fault.DiskFull);
+        files.Meanwhile = at =>
+        {
+            if (at != flush + 1) return;
+            var file = folder.Children.Single(c => c.Name.EndsWith(".tmp", StringComparison.Ordinal));
+            var name = file.Name;
+            Assert.DoesNotContain(file.Open, h => h.Use == Use.Finish);
+            file.Name = "aside.txt";
+            disk.AddFile(To, name, "kept").Attributes = FileAttributes.ReadOnly;
+        };
+        var item = Do(new FileOperations(files, files), Copying(disk, "b.txt")).Items[0];
+        Assert.Equal((Outcome.Failed, Reason.DiskFull), (item.Outcome, item.Reason));
+        Assert.NotNull(item.TempLeft);
+        var other = disk.Find(To + @"\" + item.TempLeft)!;
+        Assert.Equal(("kept", FileAttributes.ReadOnly), (disk.Text(other), other.Attributes));
+        Assert.Equal("second", disk.Text(disk.Find(To + @"\aside.txt")!));
+        Assert.DoesNotContain("Delete", files.Names);
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
+    [Fact]
+    public void AnUnexpectedNewStreamCannotBeLostDuringTheCopy()
+    {
+        var disk = Disk();
+        disk.AddVolume(@"U:\", 5).Volume.KeepsStreams = false;
+        var source = disk.Find(From + @"\b.txt")!;
+        disk.WhileCopying = () => source.Streams[Mark] = [1, 2];
+        var request = Copying(disk, "b.txt") with { TargetFolder = @"U:\" };
+        var result = Assert.Single(Do(Over(disk), request).Items);
+        Assert.Equal((Outcome.Failed, Reason.SourceChanged), (result.Outcome, result.Reason));
+        Assert.Empty(In(disk, @"U:\"));
+        Assert.Equal([1, 2], source.Streams[Mark]);
+    }
+
+    [Theory]
+    [InlineData(true, Reason.SourceChanged)]
+    [InlineData(false, Reason.CannotKeepStreams)]
+    public void FlushPrecedesTheFinalChecksOfBothStreamLists(bool source, Reason why)
+    {
+        var disk = Disk();
+        var files = new Faulty(disk, new MemoryJournal());
+        files.Meanwhile = _ =>
+        {
+            if (files.Names[^1] != "Flush") return;
+            var node = source ? disk.Find(From + @"\a.txt")!
+                : disk.Find(To)!.Children.Single(n => n.Name.EndsWith(".tmp", StringComparison.Ordinal));
+            node.Streams[Mark] = [5, 6];
+        };
+        var item = Assert.Single(Do(new FileOperations(files, files), Copying(disk, "a.txt")).Items);
+        Assert.Equal((Outcome.Failed, why), (item.Outcome, item.Reason));
+        Assert.Equal(["other.txt"], In(disk, To));
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
     [Fact]
     public void CopiedWholeWithItsMarkTimeAndAttributes()
     {

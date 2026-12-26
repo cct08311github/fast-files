@@ -83,6 +83,26 @@ public sealed partial class OperationFacts
         Assert.Equal(data, File.ReadAllBytes(Path.Combine(to, "move.bin")));
         ExpectNames("source after both operations", from, "copy.bin");
         ExpectNames("target after both operations", to, "copy.bin", "move.bin");
+
+        const string readOnly = "readonly.bin";
+        var originalPath = Path.Combine(from, readOnly);
+        var targetPath = Path.Combine(to, readOnly);
+        File.WriteAllBytes(originalPath, data);
+        File.SetAttributes(originalPath, FileAttributes.ReadOnly);
+        try
+        {
+            ExpectItem("copy a read-only file on this volume", Outcome.Done, Reason.None, Do(Copying(from, to, readOnly)));
+            foreach (var file in new[] { originalPath, targetPath })
+            {
+                Assert.True(File.GetAttributes(file).HasFlag(FileAttributes.ReadOnly));
+                Assert.Equal(data, File.ReadAllBytes(file));
+            }
+        }
+        finally
+        {
+            File.SetAttributes(originalPath, FileAttributes.Normal);
+            if (File.Exists(targetPath)) File.SetAttributes(targetPath, FileAttributes.Normal);
+        }
     }
 
     // An extra handle to the first stream must outlive CopyFile2 and allow a fresh open through the object.
@@ -98,7 +118,7 @@ public sealed partial class OperationFacts
         var folder = HeldFolder(to);
         WindowsFiles.CopyHandle = first =>
         {
-            held = Native.ReOpenFile(first, Native.FileReadAttributes, all, 0);
+            held = Native.ReOpenFile(first, Native.FileReadAttributes, all, Native.OpenReparsePoint);
             error = held.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
         };
         try
@@ -108,13 +128,13 @@ public sealed partial class OperationFacts
             ExpectError("reopen the first stream during the copy", 0, error);
             Assert.NotNull(held);
             Assert.False(held.IsInvalid);
-            using (var next = Native.ReOpenFile(held, finish, Native.ShareRead, 0x80000000)) // FILE_FLAG_WRITE_THROUGH
+            using (var next = Native.ReOpenFile(held, finish, Native.ShareRead, 0x80000000 | Native.OpenReparsePoint))
             {
                 ExpectError("reopen to finish after the copy", 0, next.IsInvalid ? Marshal.GetLastPInvokeError() : 0);
                 Assert.EndsWith(@"\held.bin", FinalPath(next), StringComparison.Ordinal);
             }
             File.Move(target, moved);
-            using var again = Native.ReOpenFile(held, Native.FileReadAttributes, all, 0);
+            using var again = Native.ReOpenFile(held, Native.FileReadAttributes, all, Native.OpenReparsePoint);
             ExpectError("reopen by object after rename", 0, again.IsInvalid ? Marshal.GetLastPInvokeError() : 0);
             Assert.EndsWith(@"\moved.bin", FinalPath(again), StringComparison.Ordinal);
             Assert.Equal("test data", File.ReadAllText(moved));

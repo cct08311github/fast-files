@@ -134,21 +134,34 @@ public sealed partial class FileOperations
         public bool MayExist;
         /// <summary>Which file it is, as soon as that was seen. Only that file is ever removed.</summary>
         public ItemStamp? Made;
+        /// <summary>For an incomplete ID, keep a handle continuously from the first stream. No later lookup can replace it.</summary>
+        public IHeld? Original;
+        public string? OriginalPath;
         /// <summary>Where the copy went when that was not the target folder.</summary>
         public string? Elsewhere;
         public IHeld? Held;
     }
 
-    private sealed class Watch(ItemStamp expected, Temp temp, Run run, int number) : ICopyWatch
+    private sealed class Watch(IFileSystem files, ItemStamp expected, Temp temp, Run run, int number) : ICopyWatch
     {
         public bool SourceDiffers;
 
-        public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folder)
+        public bool Cancelling => run.Stop.IsCancellationRequested;
+
+        public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folder, IHeld borrowedCopy)
         {
-            temp.Made ??= copy;
+            temp.Made = copy;
             // The second line behind the anchor: the copy was opened by a path, and that must have led into the folder
             // that is held, whatever the path says by now.
-            if (!IsDirectlyIn(copyPath, folder)) temp.Elsewhere = copyPath;
+            if (!IsDirectlyIn(copyPath, folder) ||
+                !copyPath.AsSpan(copyPath.LastIndexOf('\\') + 1).Equals(temp.Name, StringComparison.Ordinal))
+                temp.Elsewhere = copyPath;
+            else if (!copy.Id.IsKnown && !Cancelling)
+            {
+                var error = files.Reopen(borrowedCopy, Use.Look, out temp.Original);
+                if (!error.Ok) throw Fail(error, temp.Name, copy.Id.OnServer, Reason.TargetChanged);
+                temp.OriginalPath = copyPath;
+            }
             return temp.Elsewhere is null && StreamStarted(source);
         }
 
@@ -217,7 +230,7 @@ public sealed partial class FileOperations
             try
             {
                 Fill(run, source, target, item, stamp, temp, listed.Name, planned.Number);
-                Check(source, target, item, stamp, temp, listed.Name, keeps switch { true => streams, false => [], null => null });
+                Check(source, target, item, stamp, temp, listed.Name, streams, keeps);
                 Cancelled(run);
                 Log(run.Now, record, JournalStep.TempComplete);
                 Cancelled(run);
@@ -226,7 +239,7 @@ public sealed partial class FileOperations
                 run.Files++;
                 run.FromServer |= source.OnServer || stamp.Id.OnServer;
                 // A copy is not offered to be taken back.
-                return Done(run.Now, planned.Number, record, OperationKind.Copy, temp.Held!, doubt) with { Undo = null };
+                return Done(run.Now, planned.Number, record, OperationKind.Copy, temp.Held!, doubt);
             }
             catch (Exception e)
             {
@@ -239,6 +252,7 @@ public sealed partial class FileOperations
             finally
             {
                 temp.Held?.Dispose();
+                temp.Original?.Dispose();
             }
         }
     }
@@ -301,7 +315,7 @@ public sealed partial class FileOperations
     {
         StillThatFolder(target);
         Cancelled(run);
-        var watch = new Watch(stamp, temp, run, number);
+        var watch = new Watch(_files, stamp, temp, run, number);
         // The copy can be silent for long, and can then not be stopped before it speaks or returns. So the start is told,
         // and so is a cancel as soon as it is asked for.
         run.Sofar = run.Bytes;
@@ -321,10 +335,22 @@ public sealed partial class FileOperations
         Open(target, stamp, temp);
     }
 
-    // The numbers must be those that were seen. Where they are not complete, what tells the file apart is its name:
-    // 128 random bits that this copy made and that never take a name that is there.
-    private static bool Ours(Temp temp, ItemStamp found) =>
-        !found.IsFolder && !found.IsLink && temp.Made is { } made && made.Id.Equals(found.Id);
+    // An unknown ID is never matched by name. The path can veto work on an object that moved, never authorise it.
+    private FsError OpenTemp(Folder target, Temp temp, Use use, out IHeld? item)
+    {
+        item = null;
+        if (temp.Made is not { } made) return new(FsKind.Other);
+        if (made.Id.IsKnown) return _files.Open(target.Held, temp.Name, use, out item);
+        return temp.Original is { } first ? _files.Reopen(first, use, out item) : new(FsKind.Other);
+    }
+
+    private bool Ours(Temp temp, IHeld item, ItemStamp found)
+    {
+        if (found.IsFolder || !found.IsOrdinary || found.Links != 1 || temp.Made is not { } made
+            || made.Id != found.Id || made.Id.OnServer != found.Id.OnServer) return false;
+        return made.Id.IsKnown || temp.Original is not null && _files.FinalPath(item, out var path).Ok
+            && string.Equals(path, temp.OriginalPath, StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// Opens the finished copy to set, flush and rename it. A copy of a read-only file is read-only and could not be
@@ -340,7 +366,7 @@ public sealed partial class FileOperations
             error = OpenToFinish(target, temp);
         }
         if (!error.Ok) throw Fail(error, temp.Name, target.OnServer, Reason.TargetChanged);
-        if (!Ours(temp, Read(temp.Held!, temp.Name, target.OnServer, Reason.TargetChanged))) throw Refuse(Reason.TargetChanged);
+        if (!Ours(temp, temp.Held!, Read(temp.Held!, temp.Name, target.OnServer, Reason.TargetChanged))) throw Refuse(Reason.TargetChanged);
     }
 
     // A scanner for viruses can hold a new file for a moment.
@@ -348,7 +374,7 @@ public sealed partial class FileOperations
     {
         for (var tries = 1; ; tries++)
         {
-            var error = _files.Open(target.Held, temp.Name, Use.Finish, out temp.Held);
+            var error = OpenTemp(target, temp, Use.Finish, out temp.Held);
             if (error.Kind != FsKind.InUse || tries == 20) return error;
             Thread.Sleep(100);
         }
@@ -356,12 +382,12 @@ public sealed partial class FileOperations
 
     private void ClearReadOnly(Folder target, Temp temp)
     {
-        var error = _files.Open(target.Held, temp.Name, Use.Attributes, out var item);
+        var error = OpenTemp(target, temp, Use.TempAttributes, out var item);
         if (!error.Ok) throw Fail(error, temp.Name, target.OnServer, Reason.TargetChanged);
         using (item)
         {
             var found = Read(item!, temp.Name, target.OnServer, Reason.TargetChanged);
-            if (!Ours(temp, found)) throw Refuse(Reason.TargetChanged);
+            if (!Ours(temp, item!, found)) throw Refuse(Reason.TargetChanged);
             if ((found.Attributes & FileAttributes.ReadOnly) != 0)
                 Must(_files.SetBasic(item!, found.Attributes & ~FileAttributes.ReadOnly, 0), temp.Name, target.OnServer);
         }
@@ -377,20 +403,27 @@ public sealed partial class FileOperations
     /// once more. A size alone never says that a copy is complete; the copy must have said so, and all of this holds.
     /// </summary>
     private void Check(Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name,
-        IReadOnlyList<NamedStream>? streams)
+        IReadOnlyList<NamedStream> streams, bool? keeps)
     {
-        var copied = StreamsOf(temp.Held!, temp.Name, target.OnServer);
+        static bool SameStreams(IReadOnlyList<NamedStream> a, IReadOnlyList<NamedStream> b) =>
+            a.Count == b.Count && (a.Count == 0 ||
+                a.OrderBy(s => s.Name, StringComparer.Ordinal).SequenceEqual(b.OrderBy(s => s.Name, StringComparer.Ordinal)));
+
+        bool SameSource(ItemStamp now) => Unchanged(now, stamp) && now.Changed == stamp.Changed
+            && now.Id.OnServer == stamp.Id.OnServer;
+
         Must(_files.SetBasic(temp.Held!, stamp.Attributes, stamp.Modified), temp.Name, target.OnServer);
         Must(_files.Flush(temp.Held!), temp.Name, target.OnServer);
         var written = Read(temp.Held!, temp.Name, target.OnServer, Reason.TargetChanged);
-        // The source first: when it changed, that is why the copy does not fit.
-        var now = Read(item, "", source.OnServer);
-        // By the name too: a file that is open elsewhere could have given its name to another, which was then copied.
-        if (!Unchanged(now, stamp) || now.Changed != stamp.Changed || Taken(source, name) is not { } named
-            || !Unchanged(named, stamp)) throw new Halt(Outcome.Failed, Reason.SourceChanged);
+        var copied = StreamsOf(temp.Held!, temp.Name, target.OnServer);
+        // Query the original handle for streams even when their loss was accepted. Check the stamp by name:
+        // a known ID under exclusive sharing identifies the same object. Otherwise query the held stamp too.
+        if (!SameStreams(streams, StreamsOf(item, name, source.OnServer))
+            || ((!stamp.Id.IsKnown || !item.KeepsWritersOut) && !SameSource(Read(item, name, source.OnServer)))
+            || Taken(source, name) is not { } named || !SameSource(named))
+            throw new Halt(Outcome.Failed, Reason.SourceChanged);
         // Without knowing whether the volume keeps streams there is nothing to expect; the user has agreed to their loss.
-        if (streams is not null
-            && !copied.OrderBy(s => s.Name, StringComparer.Ordinal).SequenceEqual(streams.OrderBy(s => s.Name, StringComparer.Ordinal)))
+        if (keeps.HasValue && !SameStreams(copied, keeps.Value ? streams : []))
             throw new Halt(Outcome.Failed, Reason.CannotKeepStreams);
         if (written.Size != stamp.Size || Math.Abs(written.Modified - stamp.Modified) > TwoSeconds)
             throw new Halt(Outcome.Failed, Reason.SystemError);
@@ -416,16 +449,24 @@ public sealed partial class FileOperations
         // Outside the held folder nothing is touched; where it went is told, whether or not anything stayed there.
         if (temp.Elsewhere is not null) return temp.Elsewhere;
         if (!temp.MayExist) return null;
-        foreach (var use in (ReadOnlySpan<Use>)[Use.Attributes, Use.ChangeFile])
+        // A lost object tells us nothing about the current occupant of its name. Only report it.
+        string? LeftByName()
         {
-            var error = _files.Open(target.Held, temp.Name, use, out var item);
-            if (error.Kind == FsKind.NotFound) return null;
+            var lookup = _files.Open(target.Held, temp.Name, Use.Look, out var seen);
+            seen?.Dispose();
+            return lookup.Kind == FsKind.NotFound ? null : temp.Name;
+        }
+        if (temp.Made is null || !temp.Made.Id.IsKnown && temp.Original is null) return LeftByName();
+        foreach (var use in (ReadOnlySpan<Use>)[Use.TempAttributes, Use.ChangeFile])
+        {
+            var error = OpenTemp(target, temp, use, out var item);
+            if (error.Kind == FsKind.NotFound) return temp.Made.Id.IsKnown ? null : LeftByName();
             if (!error.Ok) return temp.Name;
             using (item)
             {
-                if (!_files.Stamp(item!, out var found).Ok || !Ours(temp, found!)) return temp.Name;
+                if (!_files.Stamp(item!, out var found).Ok || !Ours(temp, item!, found!)) return temp.Name;
                 // A read-only file cannot be deleted.
-                if (use == Use.Attributes && (found!.Attributes & FileAttributes.ReadOnly) != 0
+                if (use == Use.TempAttributes && (found!.Attributes & FileAttributes.ReadOnly) != 0
                     && !_files.SetBasic(item!, FileAttributes.Normal, 0).Ok) return temp.Name;
                 if (use == Use.ChangeFile && !_files.Delete(item!).Ok) return temp.Name;
             }

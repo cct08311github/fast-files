@@ -118,8 +118,8 @@ What each part achieves:
 2. If that fails because a program has it open for writing, see decision 3.
 3. Compare the stamp with the plan. Write journal `Intended`.
 4. `CopyFile2` to `~ff-<32 hex>.tmp` in the target folder, with `COPY_FILE_FAIL_IF_EXISTS`. Never pass `ALLOW_DECRYPTED_DESTINATION`.
-5. Reopen the temp relative to the folder and check its ID. If it is read-only, clear that first. Request `FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | DELETE | READ_CONTROL | SYNCHRONIZE`, plus `WRITE_DAC` only when needed, with `FILE_WRITE_THROUGH`. Retry sharing violations for about 2 seconds (antivirus).
-6. Compare the stream list and sizes (`FileStreamInfo`). Set attributes and times last through `FileBasicInfo`, then `FlushFileBuffers`. Write `TempComplete`.
+5. For a known ID, reopen the temp relative to the folder and check its ID. Otherwise keep a handle from the first stream and use [ReOpenFile](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile) on that object for every later open, including cleanup. A different path vetoes the operation. Require one link to an ordinary file. For a read-only file, verify the object before clearing that attribute under read-only sharing. To finish, request write data, write attributes, read attributes and delete, with write-through and read-only sharing. Retry sharing violations for about 2 seconds.
+6. Set attributes and times through `FileBasicInfo`, then `FlushFileBuffers`. Compare both stream lists and sizes with the initial source list. Check the source through its handle and by name. For a known ID held against writers and renames, the stamp by name and the stream query on the original handle suffice. Check the held stamp separately in all other cases. Write `TempComplete` only after the checks.
 7. Rename on the same handle with `NtSetInformationFile(FileRenameInformation)`, `RootDirectory = NULL`, simple name, no replace. [D: valid for a same-folder rename; T over SMB]
 8. Write `Committed`.
 
@@ -219,7 +219,7 @@ What decides is whether the last good copy of something could be lost (decided o
 
 **Lifetime of the check.** Both proofs require the original two handles, in order, open for data and sharing only reads. On success the proof owns the copy and holds the named streams of both files. The caller keeps the source open. A failed check leaves both handles with the caller. Only the byte comparison of all streams can give a removal proof. A confirmed ordinary copy that loses a stream never gives one.
 
-Before use, check both stamps and stream lists again. Cancellation, disposal, a different handle (even a new handle for the same file), or a changed stamp invalidates the check. If the final rename changes a stamp, compare again before any removal. A lookup by name cannot substitute for the held pair. These checks are tested in isolation. The operations that replace or remove after copying are still design.
+Both file IDs must be complete, including the volume. A read through the last partial sector can return short. Check its end against the stream handle's own length. At issue and before use, query both stamps, both stream lists and each held stream handle, including its length. Only the original pair may use a proof. A failed recheck on that pair retires the proof permanently, even if the next query succeeds. Dispose the proof to release its handles. If the final rename changes a stamp, compare again before any removal. These checks are tested in isolation. The operations that replace or remove after copying are still design.
 
 **From this computer to a server:** before the source is removed the flush and the closing must have succeeded, and the file is opened again by its final name and compared by identity, size, times and list of streams. Its contents are read back from the server. How long that takes on a slow server is measured; it is not left out without a decision.
 
@@ -438,3 +438,7 @@ Run 51918337177 (`fa3e918`) passed all 56 tests in 115 cases. The files, share a
 Run 51922716138 (`5150862`) had one difference in F34 on local storage. After a refusal, the second attempt succeeded on an empty folder that had been used. Section 5 now accounts for the first refusal independently of timestamp resolution. F34 still requires both refusals and a successful undo of a freshly created empty folder.
 
 Run 51924707019 (`07af33e`) passed F34 on the local disk and on the same computer's share. Both showed no named streams for a new empty folder. Each reported the three-byte stream added to a folder, refused its undo and preserved the contents. Both also refused the second undo of the folder that had held a child and removed the unused folder on its first undo.
+
+### Keeping a temporary file open
+
+In F56, run 51933613359 (`e6fb2f3`), both FAT32 and exFAT allowed a second handle to the first stream during the copy. After the copy, reopening the object with the rights needed to finish succeeded. After a rename, reopening it still reached that object at its new name. This applies to a temporary copy only. The restrictions on replacement and removal with incomplete IDs stand.

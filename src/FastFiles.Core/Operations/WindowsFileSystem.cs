@@ -37,24 +37,49 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         return Give(status, handle, out folder);
     }
 
-    public FsError Open(IHeld folder, string name, Use use, out IHeld? item)
+    private static (uint Access, uint Share, uint Options) Rights(Use use)
     {
         const uint all = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
         const uint change = Native.Delete | Native.FileReadAttributes | Native.ReadControl;
         const uint read = Native.FileReadData | Native.FileReadAttributes | Native.ReadControl;
-        var (access, share, options) = use switch
+        return use switch
         {
             Use.ChangeFile => (change, Native.ShareRead, 0u),
             Use.ChangeFolder => (change, Native.ShareRead | Native.ShareWrite, 0u),
             Use.Read => (read, Native.ShareRead, 0u),
             Use.ReadShared => (read, all, 0u),
             Use.Attributes => (Native.FileReadAttributes | Native.FileWriteAttributes, all, 0u),
+            Use.TempAttributes => (Native.FileReadData | Native.FileReadAttributes | Native.FileWriteAttributes, Native.ShareRead, 0u),
             Use.Finish => (Native.FileWriteData | Native.FileWriteAttributes | Native.FileReadAttributes | Native.Delete,
                 Native.ShareRead, Native.WriteThrough),
             _ => (Native.FileReadAttributes, all, 0u),
         };
+    }
+
+    public FsError Open(IHeld folder, string name, Use use, out IHeld? item)
+    {
+        var (access, share, options) = Rights(use);
         var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options);
         return Give(status, handle, out item, access, share);
+    }
+
+    public FsError Reopen(IHeld original, Use use, out IHeld? item)
+    {
+        item = null;
+        var first = Of(original);
+        if (first.IsClosed || first.IsInvalid) return new(FsKind.Other);
+        var (access, share, options) = Rights(use);
+        const uint writeThrough = 0x80000000; // FILE_FLAG_WRITE_THROUGH, not the NT create option.
+        var flags = Native.OpenReparsePoint | (options == Native.WriteThrough ? writeThrough : 0);
+        var handle = Native.ReOpenFile(first, access, share, flags);
+        if (handle.IsInvalid)
+        {
+            var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            return error == 0 ? new(FsKind.Other) : FsError.OfWin32(error);
+        }
+        item = new Held(handle, access, share);
+        return default;
     }
 
     public FsError CreateFolder(IHeld folder, string name, out IHeld? made)
@@ -114,6 +139,20 @@ internal sealed partial class WindowsFileSystem : IFileSystem
 
     private sealed class Content(SafeFileHandle handle) : IContent
     {
+        public unsafe FsError CheckHandle(out long size)
+        {
+            size = 0;
+            if (handle.IsClosed || handle.IsInvalid) return new(FsKind.Other);
+            Native.StandardInfo info;
+            if (!Native.GetFileInformationByHandleEx(handle, Native.FileStandardInfo, &info, (uint)sizeof(Native.StandardInfo)))
+            {
+                var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+                return error == 0 ? new(FsKind.Other) : FsError.OfWin32(error);
+            }
+            size = info.EndOfFile;
+            return info.DeletePending == 0 && info.Directory == 0 ? default : new(FsKind.Other);
+        }
+
         public FsError Read(long at, Span<byte> into, out int read) => FsError.OfWin32(WindowsFiles.Read(handle, at, into, out read));
         public void Dispose() => handle.Dispose();
     }

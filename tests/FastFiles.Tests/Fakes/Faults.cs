@@ -86,6 +86,9 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public FsError Open(IHeld folder, string name, Use use, out IHeld? item) =>
         Do($"Open {use}", () => (files.Open(folder, name, use, out var h), h), out item);
 
+    public FsError Reopen(IHeld original, Use use, out IHeld? item) =>
+        Do($"Reopen {use}", () => (files.Reopen(original, use, out var h), h), out item);
+
     public FsError CreateFolder(IHeld folder, string name, out IHeld? made) =>
         Do(nameof(CreateFolder), () => (files.CreateFolder(folder, name, out var h), h), out made);
 
@@ -146,8 +149,9 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     // Every report of a running copy counts as a call too, so that the program can end in the middle of one.
     private sealed class Watched(Faulty owner, ICopyWatch watch) : ICopyWatch
     {
-        public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath) =>
-            Ask("Copy started", () => watch.Started(source, copy, copyPath, folderPath));
+        public bool Cancelling => watch.Cancelling;
+        public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath, IHeld borrowedCopy) =>
+            Ask("Copy started", () => watch.Started(source, copy, copyPath, folderPath, borrowedCopy));
         public bool StreamStarted(ItemStamp? source) => Ask("Copy stream", () => watch.StreamStarted(source));
         public bool Progress(long bytes) => Ask("Copy progress", () => watch.Progress(bytes));
 
@@ -169,6 +173,12 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     // Every read counts as a call too.
     private sealed class Reading(Faulty owner, IContent content) : IContent
     {
+        public FsError CheckHandle(out long size)
+        {
+            var error = content.CheckHandle(out size);
+            return owner.Do(nameof(CheckHandle), () => error);
+        }
+
         public FsError Read(long at, Span<byte> into, out int read)
         {
             // The buffer of the caller is read into, so that its place in memory is what the files see.

@@ -12,12 +12,13 @@ internal class ReplaceProof : IDisposable
     private readonly IHeld _source, _copy;
     private readonly ItemStamp _before, _made;
     private readonly NamedStream[] _streams;
-    private readonly List<IContent> _held;
+    private readonly List<(IContent Stream, long Size)> _held;
     private readonly CancellationToken _stop;
-    private int _disposed;
+    private const int Active = 0, Retired = 1, Disposed = 2;
+    private int _state;
 
     private ReplaceProof(IFileSystem files, IHeld source, ItemStamp before, IHeld copy, ItemStamp made,
-        NamedStream[] streams, List<IContent> held, CancellationToken stop)
+        NamedStream[] streams, List<(IContent Stream, long Size)> held, CancellationToken stop)
     {
         (_files, _source, _before, _copy, _made) = (files, source, before, copy, made);
         (_streams, _held, _stop) = (streams, held, stop);
@@ -26,16 +27,22 @@ internal class ReplaceProof : IDisposable
     // A stamp, even one with a known ID, cannot attest to holding either file continuously.
     public bool IsFor(IHeld source, IHeld copy)
     {
-        if (!ReferenceEquals(source, _source) || !ReferenceEquals(copy, _copy) || Volatile.Read(ref _disposed) != 0)
+        if (!ReferenceEquals(source, _source) || !ReferenceEquals(copy, _copy) || Volatile.Read(ref _state) != Active)
             return false;
-        try { return Recheck() == Reason.None && Volatile.Read(ref _disposed) == 0; }
-        catch (Exception) { return false; }
+        try
+        {
+            if (Recheck() == Reason.None) return Volatile.Read(ref _state) == Active;
+        }
+        catch (Exception) { /* A failed query breaks continuity too. */ }
+        // A later answer cannot tell us what happened while the pair was in doubt.
+        Interlocked.CompareExchange(ref _state, Retired, Active);
+        return false;
     }
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        foreach (var held in _held) held.Dispose();
+        if (Interlocked.Exchange(ref _state, Disposed) == Disposed) return;
+        foreach (var held in _held) held.Stream.Dispose();
         _copy.Dispose();
     }
 
@@ -47,6 +54,14 @@ internal class ReplaceProof : IDisposable
         if (!_source.KeepsWritersOut || !_copy.KeepsWritersOut) return Reason.InUse;
         var why = Check(_copy, _made, Reason.ContentsDiffer);
         if (why == Reason.None) why = Check(_source, _before, Reason.SourceChanged);
+        if (why == Reason.None)
+            foreach (var (stream, size) in _held)
+            {
+                if (_stop.IsCancellationRequested) return Reason.Cancelled;
+                var error = stream.CheckHandle(out var actual);
+                if (!error.Ok) return Of(error);
+                if (actual != size) return Reason.ContentsDiffer;
+            }
         if (!_source.KeepsWritersOut || !_copy.KeepsWritersOut) return Reason.InUse;
         return _stop.IsCancellationRequested ? Reason.Cancelled : why;
     }
@@ -69,13 +84,13 @@ internal class ReplaceProof : IDisposable
     public static ReplaceProof? WithoutComparing(IFileSystem files, IHeld source, ItemStamp before, IHeld copy,
         CancellationToken stop)
     {
-        if (stop.IsCancellationRequested || before.Id.OnServer || ReferenceEquals(source, copy)) return null;
-        var held = new List<IContent>();
+        if (stop.IsCancellationRequested || !before.Id.IsKnown || before.Id.OnServer || ReferenceEquals(source, copy)) return null;
+        var held = new List<(IContent Stream, long Size)>();
         ReplaceProof? proof = null;
         try
         {
             if (!source.KeepsWritersOut || !copy.KeepsWritersOut) return null;
-            if (!files.Stamp(copy, out var made).Ok || before.Id.MayBeSameAs(made!.Id)) return null;
+            if (!files.Stamp(copy, out var made).Ok || !made!.Id.IsKnown || before.Id.MayBeSameAs(made.Id)) return null;
             if (!files.FileSystem(source, out var name).Ok || !name.Equals("NTFS", StringComparison.OrdinalIgnoreCase))
                 return null;
             if (!files.Streams(source, out var streams).Ok) return null;
@@ -84,9 +99,9 @@ internal class ReplaceProof : IDisposable
             {
                 if (stop.IsCancellationRequested) return null;
                 if (!files.OpenContent(source, stream.Name, false, true, out var first).Ok) return null;
-                held.Add(first!);
+                held.Add((first!, stream.Size));
                 if (!files.OpenContent(copy, stream.Name, false, true, out var second).Ok) return null;
-                held.Add(second!);
+                held.Add((second!, stream.Size));
             }
             var candidate = new ReplaceProof(files, source, before, copy, made, names, held, stop);
             if (candidate.Recheck() != Reason.None) return null;
@@ -96,7 +111,7 @@ internal class ReplaceProof : IDisposable
         finally
         {
             if (proof is null)
-                foreach (var content in held) content.Dispose();
+                foreach (var content in held) content.Stream.Dispose();
         }
     }
 
@@ -119,7 +134,7 @@ internal class ReplaceProof : IDisposable
         private const int Chunk = 1 << 20, Sector = 4096;
 
         private RemovalProof(IFileSystem files, IHeld source, ItemStamp before, IHeld copy, ItemStamp made,
-            NamedStream[] streams, List<IContent> held, CancellationToken stop)
+            NamedStream[] streams, List<(IContent Stream, long Size)> held, CancellationToken stop)
             : base(files, source, before, copy, made, streams, held, stop) { }
 
         /// <summary>
@@ -136,7 +151,7 @@ internal class ReplaceProof : IDisposable
             bool streamsKept, OperationProgress so, IProgress<OperationProgress>? progress, CancellationToken stop,
             TimeProvider? clock = null)
         {
-            var held = new List<IContent>();
+            var held = new List<(IContent Stream, long Size)>();
             RemovalProof? proof = null;
             try
             {
@@ -145,8 +160,8 @@ internal class ReplaceProof : IDisposable
                 var error = files.Stamp(copy, out var made);
                 if (!error.Ok) return (null, Of(error));
                 // A file compared with itself is always equal, and would be removed with its "copy".
-                if (before.Id.MayBeSameAs(made!.Id) || ReferenceEquals(source, copy))
-                    return (null, before.Id.IsKnown && made.Id.IsKnown ? Reason.SameFile : Reason.UnknownIdentity);
+                if (!before.Id.IsKnown || !made!.Id.IsKnown) return (null, Reason.UnknownIdentity);
+                if (before.Id.MayBeSameAs(made.Id) || ReferenceEquals(source, copy)) return (null, Reason.SameFile);
                 if (!source.KeepsWritersOut || !copy.KeepsWritersOut) return (null, Reason.InUse);
                 error = files.Streams(source, out var expected);
                 if (!error.Ok) return (null, Of(error));
@@ -168,11 +183,11 @@ internal class ReplaceProof : IDisposable
                     if (stop.IsCancellationRequested) return Reason.Cancelled;
                     var opened = files.OpenContent(source, name, before.Id.OnServer, true, out var first);
                     if (!opened.Ok) return Of(opened);
-                    held.Add(first!);
+                    held.Add((first!, size));
                     // The caller's handle has the content of the copy open for writing, so only a named stream is held here.
                     opened = files.OpenContent(copy, name, made.Id.OnServer, name.Length > 0, out var second);
                     if (!opened.Ok) return Of(opened);
-                    if (name.Length > 0) held.Add(second!);
+                    if (name.Length > 0) held.Add((second!, size));
                     try
                     {
                         return SameBytes(first!, second!, size, before.Id.OnServer, made.Id.OnServer, Count, stop);
@@ -197,7 +212,7 @@ internal class ReplaceProof : IDisposable
             finally
             {
                 if (proof is null)
-                    foreach (var content in held) content.Dispose();
+                    foreach (var content in held) content.Stream.Dispose();
             }
         }
 
@@ -233,7 +248,13 @@ internal class ReplaceProof : IDisposable
             var tail = past ? size % Sector : 0;
             var error = content.Read(size - tail, buffer.Span[..Sector], out var read);
             if (!error.Ok) return Of(error);
-            return read == tail ? Reason.None : Reason.ContentsDiffer;
+            if (read != tail) return Reason.ContentsDiffer;
+            // A short, unbuffered read may happen to stop exactly at the expected end. Check the length
+            // on the very stream we read, independently of the file's list of streams.
+            if (tail == 0) return Reason.None;
+            error = content.CheckHandle(out var actual);
+            if (!error.Ok) return Of(error);
+            return actual == size ? Reason.None : Reason.ContentsDiffer;
         }
 
         // A read may give less than was asked. Past the cache the next one has to start on a sector again, so what lies

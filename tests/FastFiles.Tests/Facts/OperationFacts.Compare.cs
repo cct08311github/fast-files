@@ -155,7 +155,8 @@ public sealed partial class OperationFacts
     private sealed class Silent : ICopyWatch
     {
         public bool Called;
-        public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath) => Called = true;
+        public bool Cancelling => false;
+        public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath, IHeld borrowedCopy) => Called = true;
         public bool StreamStarted(ItemStamp? source) => true;
         public bool Progress(long bytes) => true;
     }

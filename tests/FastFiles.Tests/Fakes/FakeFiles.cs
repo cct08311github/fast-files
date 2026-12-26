@@ -97,6 +97,7 @@ internal sealed partial class FakeFiles : IFileSystem
     public static AccessList Everyone(byte flags, uint mask = 0x001F_01FF) => new(Owner, [new Ace(false, flags, mask, World)]);
 
     private readonly List<Node> _roots = [];
+    private readonly List<Body> _bodies = [];
     private ulong _next = 100;
     private long _time = 638_000_000_000_000_000;
 
@@ -107,6 +108,7 @@ internal sealed partial class FakeFiles : IFileSystem
         var volume = new Volume(root, serial);
         var node = new Node { Name = "", Body = new Body { Volume = volume, Id = _next++, Attributes = FileAttributes.Directory } };
         _roots.Add(node);
+        _bodies.Add(node.Body);
         return node;
     }
 
@@ -130,8 +132,8 @@ internal sealed partial class FakeFiles : IFileSystem
 
     public long Now() => _time += 10_000_000;
 
-    public int OpenHandles => _roots.Sum(Count);
-    private static int Count(Node node) => node.Open.Count + node.Children.Sum(Count);
+    // An open object can have no name or more than one. Count its handles exactly once.
+    public int OpenHandles => _bodies.Sum(body => body.Open.Count);
 
     private static Node? Child(Node folder, string name) =>
         folder.Children.FirstOrDefault(c => c.Name == name)
@@ -160,6 +162,7 @@ internal sealed partial class FakeFiles : IFileSystem
             },
         };
         parent.Children.Add(node);
+        _bodies.Add(node.Body);
         (parent.Modified, parent.Changed) = (_time, _time);
         return node;
     }
@@ -265,6 +268,21 @@ internal sealed partial class FakeFiles : IFileSystem
         var parent = Of(folder);
         if (Refuses(parent, name)) return Error(FsKind.AccessDenied);
         if (Child(parent, name) is not { } node) return Error(FsKind.NotFound);
+        return OpenNode(node, use, out item);
+    }
+
+    public FsError Reopen(IHeld original, Use use, out IHeld? item)
+    {
+        item = null;
+        if (Lost(original)) return Error(FsKind.Other);
+        var node = Of(original);
+        if (node.Parent is null || !node.Parent.Children.Contains(node)) return Error(FsKind.NotFound);
+        return OpenNode(node, use, out item);
+    }
+
+    private static FsError OpenNode(Node node, Use use, out IHeld? item)
+    {
+        item = null;
         var (access, share) = Rights(use);
         // A read-only file cannot be opened to be written.
         if (use == Use.Finish && !node.IsFolder && node.Attributes.HasFlag(FileAttributes.ReadOnly))
@@ -276,7 +294,7 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         Use.ChangeFile => (Right.Delete, Right.Read),
         Use.ChangeFolder => (Right.Delete, Right.Read | Right.Write),
-        Use.Read => (Right.Read, Right.Read),
+        Use.Read or Use.TempAttributes => (Right.Read, Right.Read),
         Use.ReadShared => (Right.Read, Right.All),
         Use.Finish => (Right.Write | Right.Delete, Right.Read),
         _ => (Right.None, Right.All),
@@ -378,7 +396,7 @@ internal sealed partial class FakeFiles : IFileSystem
             Remove(copy);
             return Error(kind);
         }
-        if (!Silent && !watch.Started(was!, made!, copy.Path, Of(targetFolder).Path)) return Gone(FsKind.Cancelled);
+        if (!Silent && !watch.Started(was!, made!, copy.Path, Of(targetFolder).Path, writing)) return Gone(FsKind.Cancelled);
         // Windows reports each stream, with handles of the stream, whose size is its own.
         if (into.Volume.KeepsStreams)
             foreach (var bytes in source.Streams.Values)
@@ -404,6 +422,12 @@ internal sealed partial class FakeFiles : IFileSystem
 
     private sealed class Content(FakeFiles disk, Handle handle, byte[] data, bool pastCache) : IContent
     {
+        public FsError CheckHandle(out long size)
+        {
+            size = data.LongLength;
+            return handle.Alive && !handle.DeletesOnClose ? default : Error(FsKind.Other);
+        }
+
         public FsError Read(long at, Span<byte> into, out int read)
         {
             read = 0;
@@ -458,7 +482,7 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         if (Lost(item)) return Error(FsKind.Other);
         // Only these ask for the right to write attributes.
-        if (((Handle)item).Use is not (Use.Attributes or Use.Finish)) return Error(FsKind.AccessDenied);
+        if (((Handle)item).Use is not (Use.Attributes or Use.TempAttributes or Use.Finish)) return Error(FsKind.AccessDenied);
         var node = Of(item);
         node.Attributes = attributes;
         if (modified != 0) node.Modified = modified;

@@ -481,14 +481,14 @@ internal static unsafe class WindowsFiles
                             state.Unread = error;
                             return cancel;
                         }
-                        return state.Watch.Started(was!, made!, path, folder) ? goOn : cancel;
+                        return state.Watch.Started(was!, made!, path, folder, new WindowsFileSystem.Held(copy)) ? goOn : cancel;
                     }
                 case chunkFinished:
                     return state.Watch.Progress(*(long*)(message + 72)) ? goOn : cancel;
                 case streamFinished:
                     return state.Watch.Progress(*(long*)(message + 56)) ? goOn : cancel;
                 default:
-                    return goOn;
+                    return state.Watch.Cancelling ? cancel : goOn;
             }
         }
         catch (Exception e)

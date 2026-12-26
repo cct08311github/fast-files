@@ -88,6 +88,8 @@ internal enum Use
     ReadShared,
     /// <summary>To change attributes, which also a read-only file allows.</summary>
     Attributes,
+    /// <summary>To change a temporary file's attributes without letting it move or be written to.</summary>
+    TempAttributes,
     /// <summary>To finish a new copy: write through, set, flush, rename or delete, with nobody else writing.</summary>
     Finish,
 }
@@ -102,7 +104,9 @@ internal interface ICopyWatch
     /// Both files are open and nothing is copied yet: what the source is, which file the new one is, and where it and the
     /// held target folder are by the paths of their handles, both read the same way. Told once, for the first stream.
     /// </summary>
-    bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath);
+    bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath, IHeld borrowedCopy);
+
+    bool Cancelling { get; }
 
     /// <summary>
     /// A further stream starts. Its handles need not let anything be read, so the source is null when it did not say;
@@ -123,6 +127,9 @@ internal interface IHeld : IDisposable
 /// <summary>The content of a file or of one of its streams.</summary>
 internal interface IContent : IDisposable
 {
+    /// <summary>Ask this handle itself. A stream with the same name and length may still be listed after a disconnect.</summary>
+    FsError CheckHandle(out long size);
+
     /// <summary>Reads from a place. It may give less than asked; 0 bytes at the end.</summary>
     FsError Read(long at, Span<byte> into, out int read);
 }
@@ -137,6 +144,9 @@ internal interface IFileSystem
     FsError HoldFolder(string path, out IHeld? folder);
 
     FsError Open(IHeld folder, string name, Use use, out IHeld? item);
+
+    /// <summary>Open the very same object with new rights. Never look it up by name.</summary>
+    FsError Reopen(IHeld original, Use use, out IHeld? item);
 
     /// <summary>Makes a new folder, never taking one that is there.</summary>
     FsError CreateFolder(IHeld folder, string name, out IHeld? made);
