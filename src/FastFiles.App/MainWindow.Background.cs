@@ -111,7 +111,7 @@ internal sealed partial class MainWindow
         foreach (var window in OwnedWindows.ToArray()) window.Close();
         _command.Reset();
         Helper.CloseMenu();
-        _press.Cancel();
+        CancelPress();
         _left.Pause();
         _right.Pause();
         // A box with the keyboard blinks its cursor with a timer.

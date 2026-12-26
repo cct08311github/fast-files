@@ -15,6 +15,18 @@ public class InteractionTests
         return tracker;
     }
 
+    [Theory]
+    [InlineData(0xD800)]
+    [InlineData(0xDFFF)]
+    public void Names_that_cannot_be_sent_exactly_never_leave_the_window(int unit)
+    {
+        var name = $"葉{(char)unit}.txt";
+        const string real = "葉\uFFFD.txt";
+        Assert.Equal([real], SafeNames.Reachable([name, real]));
+        Assert.False(CopyText.IsSafe(name));
+        Assert.True(CopyText.IsSafe(real));
+    }
+
     [Fact]
     public void A_drag_takes_what_was_pressed_also_after_the_list_was_sorted()
     {

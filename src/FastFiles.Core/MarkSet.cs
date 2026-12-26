@@ -9,14 +9,38 @@ public sealed class Pattern
 
     public Pattern(string text) =>
         _parts = [.. text.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Select(p => p == "*.*" ? "*" : p.IndexOfAny(['*', '?']) >= 0 ? p : $"*{p}*")];
+            .Select(Expression)];
+
+    private static string Expression(string word)
+    {
+        if (word == "*.*") return "*";
+        // Only ASCII * and ? are operators. A backslash cannot erase a character or escape a wildcard.
+        var contains = word.AsSpan().IndexOfAny('*', '?') < 0;
+        var expression = string.Create(word.Length, word, static (target, source) =>
+        {
+            for (var i = 0; i < target.Length; i++)
+                target[i] = source[i] is '*' or '?' ? source[i] : Literal(source[i]);
+        });
+        return contains ? $"*{expression}*" : expression;
+    }
+
+    // Use the full-width spelling on both sides for literal characters with a meaning in the matcher.
+    private static char Literal(char c) => FindFolding.Of(c) switch
+    {
+        '*' => '＊',
+        '?' => '？',
+        '\\' => '＼',
+        var folded => folded,
+    };
 
     public bool IsEmpty => _parts.Length == 0;
 
     public bool Matches(string name)
     {
+        Span<char> text = name.Length <= 256 ? stackalloc char[name.Length] : new char[name.Length];
+        for (var i = 0; i < text.Length; i++) text[i] = Literal(name[i]);
         foreach (var part in _parts)
-            if (FileSystemName.MatchesSimpleExpression(part, name)) return true;
+            if (FileSystemName.MatchesSimpleExpression(part, text, ignoreCase: false)) return true;
         return false;
     }
 }
@@ -37,6 +61,8 @@ public sealed class MarkSet
 {
     // Name, and whether it was a folder when it was marked.
     private Dictionary<string, bool> _marked = New(), _previous = New(), _remembered = New();
+    // A directory can change during enumeration. Two rows with one path cannot be acted on separately.
+    private HashSet<string>? _ambiguous;
 
     private static Dictionary<string, bool> New() => new(StringComparer.Ordinal);
 
@@ -44,7 +70,7 @@ public sealed class MarkSet
     private Dictionary<string, bool>? _lent;
 
     /// <summary>The marks of this moment, which later changes do not reach. Nothing is copied until one comes.</summary>
-    public MarkSet AsItIs() => new() { _marked = _marked, _lent = _lent = _marked };
+    public MarkSet AsItIs() => new() { _marked = _marked, _lent = _lent = _marked, _ambiguous = _ambiguous };
 
     private void Own()
     {
@@ -63,17 +89,26 @@ public sealed class MarkSet
     public bool CanRecall => _remembered.Count > 0;
 
     public bool Contains(string name) => _marked.ContainsKey(name);
+    public bool HasAmbiguousNames => _ambiguous is not null;
+    internal IReadOnlySet<string>? AmbiguousNames => _ambiguous;
+    public bool Ambiguous(string name) => _ambiguous?.Contains(name) == true;
+    public bool Contains(FileEntry entry) =>
+        !Ambiguous(entry.Name) && _marked.TryGetValue(entry.Name, out var folder) && folder == entry.IsFolder;
 
     public void Add(FileEntry entry)
     {
+        if (Ambiguous(entry.Name) || Contains(entry)) return;
         Own();
-        if (_marked.TryAdd(entry.Name, entry.IsFolder)) Version++;
+        _marked[entry.Name] = entry.IsFolder;
+        Version++;
     }
 
     public void Toggle(FileEntry entry)
     {
+        if (Ambiguous(entry.Name)) return;
         Own();
-        if (!_marked.Remove(entry.Name)) _marked[entry.Name] = entry.IsFolder;
+        if (Contains(entry)) _marked.Remove(entry.Name);
+        else _marked[entry.Name] = entry.IsFolder;
         Version++;
     }
 
@@ -83,14 +118,14 @@ public sealed class MarkSet
     /// </summary>
     public Choice Choose(IEnumerable<FileEntry> shown, FileEntry? cursor)
     {
-        if (_marked.Count == 0) return new Choice(cursor is { } entry ? [entry] : [], 0);
-        FileEntry[] items = [.. shown.Where(e => _marked.ContainsKey(e.Name))];
+        if (_marked.Count == 0) return new Choice(cursor is { } entry && !Ambiguous(entry.Name) ? [entry] : [], 0);
+        FileEntry[] items = [.. shown.Where(Contains)];
         return new Choice(items, _marked.Count - items.Length);
     }
 
     /// <summary>For a menu or a drag that starts on a row: an unmarked row is meant alone.</summary>
     public Choice ChooseAt(IEnumerable<FileEntry> shown, FileEntry row) =>
-        Contains(row.Name) ? Choose(shown, row) : new Choice([row], 0);
+        Ambiguous(row.Name) ? new Choice([], 0) : Contains(row) ? Choose(shown, row) : new Choice([row], 0);
 
     /// <summary>Every way of clearing keeps what was there for <see cref="Restore"/>.</summary>
     public void Clear()
@@ -106,6 +141,7 @@ public sealed class MarkSet
     public void Forget()
     {
         Own();
+        _ambiguous = null;
         _marked.Clear();
         _previous.Clear();
         _remembered.Clear();
@@ -116,15 +152,17 @@ public sealed class MarkSet
     /// After a folder has been read to its end: drops what is gone, or has turned from a file into a folder or back.
     /// Content that is only part of the folder drops nothing.
     /// </summary>
-    public void Reconcile(Listing listing)
+    public void Reconcile(Listing listing) => Reconcile(new RowIndex(listing));
+
+    internal void Reconcile(RowIndex index)
     {
-        Own();
+        _ambiguous = index.Ambiguous;
+        var listing = index.Listing;
         if (!listing.Complete || listing.Problem is not null || _marked.Count + _previous.Count + _remembered.Count == 0) return;
-        var now = New();
-        foreach (ref readonly var entry in listing.Entries) now[entry.Name] = entry.IsFolder;
+        Own();
         foreach (var marks in (Dictionary<string, bool>[])[_marked, _previous, _remembered])
             foreach (var (name, folder) in marks)
-                if (!now.TryGetValue(name, out var still) || still != folder) marks.Remove(name);
+                if (index[name] is not (var at and >= 0) || listing[at].IsFolder != folder) marks.Remove(name);
         Version++;
     }
 
@@ -132,7 +170,8 @@ public sealed class MarkSet
     {
         Own();
         Keep();
-        foreach (var entry in shown) _marked[entry.Name] = entry.IsFolder;
+        foreach (var entry in shown)
+            if (!Ambiguous(entry.Name)) _marked[entry.Name] = entry.IsFolder;
         Version++;
     }
 
@@ -142,7 +181,7 @@ public sealed class MarkSet
         Keep();
         foreach (var entry in shown)
         {
-            if (entry.IsFolder || !pattern.Matches(entry.Name)) continue;
+            if (entry.IsFolder || Ambiguous(entry.Name) || !pattern.Matches(entry.Name)) continue;
             if (mark) _marked[entry.Name] = false;
             else _marked.Remove(entry.Name);
         }
@@ -154,7 +193,11 @@ public sealed class MarkSet
         Own();
         Keep();
         foreach (var entry in shown)
-            if (!entry.IsFolder && !_marked.Remove(entry.Name)) _marked[entry.Name] = false;
+        {
+            if (entry.IsFolder || Ambiguous(entry.Name)) continue;
+            if (Contains(entry)) _marked.Remove(entry.Name);
+            else _marked[entry.Name] = false;
+        }
         Version++;
     }
 
@@ -165,7 +208,7 @@ public sealed class MarkSet
         Keep();
         var ending = like.Extension.ToString();
         foreach (var entry in shown)
-            if (!entry.IsFolder && entry.Extension.Equals(ending, StringComparison.OrdinalIgnoreCase)) _marked[entry.Name] = false;
+            if (!entry.IsFolder && !Ambiguous(entry.Name) && entry.Extension.Equals(ending, StringComparison.OrdinalIgnoreCase)) _marked[entry.Name] = false;
         Version++;
     }
 
@@ -209,6 +252,6 @@ public static class CopyText
     {
         foreach (var c in name)
             if (char.IsControl(c) || SafeNames.TurnsText(c) || c is '\u2028' or '\u2029') return false;
-        return true;
+        return SafeNames.IsWellFormedUtf16(name);
     }
 }

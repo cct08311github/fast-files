@@ -1,5 +1,28 @@
 namespace FastFiles.Core;
 
+/// <summary>A temporary lookup made off the window thread for one reading. Only a unique name identifies a row.</summary>
+public sealed class RowIndex
+{
+    private readonly Dictionary<string, int> _at;
+    public Listing Listing { get; }
+    internal HashSet<string>? Ambiguous { get; }
+    internal int this[string name] => _at.GetValueOrDefault(name, -1);
+
+    public RowIndex(Listing listing)
+    {
+        Listing = listing;
+        _at = new(listing.Count, StringComparer.Ordinal);
+        for (var i = 0; i < listing.Count; i++)
+        {
+            var name = listing[i].Name;
+            if (_at.TryAdd(name, i)) continue;
+            _at[name] = -1;
+            Ambiguous ??= new(StringComparer.Ordinal);
+            Ambiguous.Add(name);
+        }
+    }
+}
+
 /// <summary>
 /// What a list holds apart from how it looks: the rows, the cursor, the marks and the stacks. The control that draws
 /// it keeps only where it is scrolled to.
@@ -13,12 +36,14 @@ public sealed class ListRows
     private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
     // The entries that pass the filter; _shown is these, or the rows once stacks are folded.
     private int[]? _filtered, _shown;
+    private int[]? _matches;
+    private bool _selectedOnly;
     private bool _hasParent;
     private StackView? _stacks;
     private (Listing? Of, VersionGroups Groups) _groups = (null, NoGroups);
     private (int Version, StackView? Stacks, HashSet<int> Numbers) _hiding = (-1, null, []);
     private (int Version, Listing? Listing, int[]? Shown, Totals Sums) _totals;
-    private string? _clicked;
+    private (string Name, bool Folder)? _clicked;
     // For each file the first suggestion that it is part of, made once for the groups.
     private (VersionGroups? Of, Dictionary<int, IReadOnlyList<int>> By) _suggested = (null, []);
 
@@ -54,8 +79,17 @@ public sealed class ListRows
     /// <summary>The place in the listing of the entry in a row, or -1.</summary>
     private int IndexAt(int row) => row - Parents is var i && i >= 0 && i < Count ? _shown is null ? i : _shown[i] : -1;
 
+    // Within one listing a position is unambiguous, even if a name occurred twice during enumeration.
+    private int RowFor(int index)
+    {
+        if (index < 0) return -1;
+        var at = _shown is null ? index : Array.IndexOf(_shown, index);
+        return at < 0 ? -1 : at + Parents;
+    }
+
     public int RowOf(string name)
     {
+        if (Marks.Ambiguous(name)) return -1;
         for (var i = 0; i < Count; i++)
             if (this[i].Name == name) return i + Parents;
         return -1;
@@ -79,10 +113,11 @@ public sealed class ListRows
     /// that one is gone, the cursor stays in the same row. A new filter starts at the first name it found. True when
     /// the cursor is to be brought into sight.
     /// </summary>
-    public bool Show(Listing listing, int[]? shown, string? current, bool newFolder, bool hasParent, bool filtering, bool fromTop, bool cursorSeen)
+    public bool Show(Listing listing, int[]? shown, string? current, bool newFolder, bool hasParent, bool filtering, bool fromTop, bool cursorSeen,
+        bool requireCurrent = false, bool selectedOnly = false, RowIndex? index = null, bool? expectedFolder = null)
     {
-        var was = CurrentEntry?.Name;
-        var keep = current ?? (newFolder || fromTop ? null : was);
+        var was = CurrentEntry;
+        var keep = current ?? (newFolder || fromTop || requireCurrent ? null : was?.Name);
         var (row, marks) = (Current, Marks.Count);
         var reordered = listing.Order != Listing.Order;
         var other = !ReferenceEquals(listing, Listing);
@@ -91,8 +126,8 @@ public sealed class ListRows
         var seen = new HashSet<string>(StringComparer.Ordinal);
         if (!newFolder && Marks.Count > 0)
             for (var i = 0; i < Count; i++)
-                if (Marks.Contains(this[i].Name)) seen.Add(this[i].Name);
-        (Listing, _filtered, _hasParent) = (listing, shown, hasParent);
+                if (Marks.Contains(this[i])) seen.Add(this[i].Name);
+        (Listing, _matches, _hasParent, _selectedOnly) = (listing, shown, hasParent, selectedOnly);
         if (newFolder)
         {
             Marks.Forget();
@@ -101,24 +136,37 @@ public sealed class ListRows
             _groups = (null, NoGroups);
             _clicked = null;
         }
-        else if (other)
+        if (newFolder || other)
         {
-            Marks.Reconcile(listing);
-            if (ReferenceEquals(_groups.Of, before)) _groups = (listing, StackView.Carry(_groups.Groups, before, listing));
+            if (index is null || !ReferenceEquals(index.Listing, listing)) index = new RowIndex(listing);
+            Marks.Reconcile(index);
+            if (ReferenceEquals(_groups.Of, before)) _groups = (listing, StackView.Carry(_groups.Groups, before, index));
         }
+        _filtered = Matching();
         Fold();
         Unfold(seen);
-        Current = CursorGuard.Row(row, Rows, Parents, newFolder || fromTop, filtering, shown is not null);
+        Current = CursorGuard.Row(row, Rows, Parents, newFolder || fromTop, filtering, _filtered is not null);
+        var found = -1;
         if (keep is not null)
         {
             // The cursor never leaves a file because a stack would fold it away.
             Unfold(new HashSet<string>(StringComparer.Ordinal) { keep });
-            if (RowOf(keep) is var found and >= 0) Current = found;
+            found = index is not null && ReferenceEquals(index.Listing, listing) ? RowFor(index[keep]) : RowOf(keep);
+            if (found >= 0 && current is not null && expectedFolder is { } folder && this[found - Parents].IsFolder != folder) found = -1;
+            if (found >= 0) Current = found;
         }
+        // A requested name may still be on its way. A neighbour cannot stand in for it, even after a refresh or a sort.
+        if ((requireCurrent || current is not null) && found < 0 || row < 0 && !newFolder && !filtering && !fromTop && keep is null) Current = -1;
         // Only a new reading can take something away unasked; a folder or a filter of the user's choice is not that,
         // and a file that was folded into its stack is still there.
-        if (newFolder || filtering) _guard.Chosen();
-        else _guard.Reread(was is not null && RowOf(was) < 0 && !Folded(was), marks, Marks.Count);
+        if (newFolder || filtering || requireCurrent) _guard.Chosen();
+        else
+        {
+            // A tab's requested name may still turn up in the next part of the reading.
+            var missing = found < 0 && (current is not null ? listing.Complete : !fromTop && was is { } prior && !Folded(prior.Name));
+            var replaced = found >= 0 && was is { } previous && previous.Name == keep && CurrentEntry?.IsFolder != previous.IsFolder;
+            _guard.Reread(missing || replaced, marks, Marks.Count);
+        }
         // A reading that ends must not pull the list back to a cursor that the user has scrolled away from.
         return newFolder || current is not null || filtering || reordered || cursorSeen;
     }
@@ -131,6 +179,21 @@ public sealed class ListRows
         return false;
     }
 
+    // "Only selected" is applied last: a new reading may have invalidated marks.
+    private int[]? Matching() => !_selectedOnly ? _matches :
+        [.. (_matches ?? Enumerable.Range(0, Listing.Count)).Where(i => Marks.Contains(Listing[i]))];
+
+    /// <summary>After a deliberate change to the marks, keep the same file or its neighbour in the selected view.</summary>
+    public bool UpdateSelection()
+    {
+        if (!_selectedOnly) return false;
+        var index = IndexAt(Current);
+        _shown = _filtered = Matching();
+        Current = RowFor(index) is var found and >= 0 ? found : Math.Min(Current, Math.Max(0, Rows - 1));
+        Moved();
+        return true;
+    }
+
     /// <summary>
     /// Stacks for a listing that is shown already; those for another listing are not taken. Gives where to scroll so
     /// that the row under the pointer stays at its place on the screen, or else the cursor where it is seen, or else
@@ -140,7 +203,7 @@ public sealed class ListRows
     {
         if (!ReferenceEquals(of, Listing)) return null;
         var row = pointed >= 0 && pointed < Rows ? pointed : cursorSeen ? Current : (int)(offset / height);
-        var name = row >= Parents && row < Rows ? this[row - Parents].Name : null;
+        var index = IndexAt(row);
         var atCursor = row == Current;
         // The row that is pointed at stays in sight too: a right click must find the same file there.
         Refold(() =>
@@ -148,8 +211,8 @@ public sealed class ListRows
             _groups = (of, groups);
             // A stack that changed is another one, which nobody has closed.
             _closed.IntersectWith(groups.Stacks.Select(s => StackView.KeyOf(of, s.Files.Select(f => f.Index))));
-        }, pointed >= 0 ? name : null);
-        var now = name is not null && RowOf(name) is var found and >= 0 ? found : atCursor ? Current : row;
+        }, pointed >= 0 && index >= 0 ? Listing[index].Name : null);
+        var now = RowFor(index) is var found and >= 0 ? found : atCursor ? Current : row;
         return offset + (now - row) * height;
     }
 
@@ -161,24 +224,24 @@ public sealed class ListRows
     /// </summary>
     private void Refold(Action change, string? also = null)
     {
-        var (name, onParent, row) = (CurrentEntry?.Name, OnParent, Current);
+        var (name, index, row) = (CurrentEntry?.Name, IndexAt(Current), Current);
         var keep = new HashSet<string>(StringComparer.Ordinal);
         if (name is not null) keep.Add(name);
         if (also is not null) keep.Add(also);
         if (Marks.Count > 0)
             for (var i = 0; i < Count; i++)
-                if (Marks.Contains(this[i].Name)) keep.Add(this[i].Name);
+                if (Marks.Contains(this[i])) keep.Add(this[i].Name);
         change();
         Fold();
         Unfold(keep);
-        Current = onParent ? 0 : name is not null && RowOf(name) is var found and >= 0 ? found : Math.Clamp(row, 0, Math.Max(0, Rows - 1));
+        Current = RowFor(index) is var found and >= 0 ? found : Math.Min(row, Math.Max(0, Rows - 1));
     }
 
     /// <summary>Makes the rows from what passes the filter: stacks only where nothing is filtered away.</summary>
     private void Fold()
     {
         _stacks = !Brief && _filtered is null && ReferenceEquals(_groups.Of, Listing) && _groups.Groups.Stacks.Count > 0
-            ? StackView.Arrange(Listing, _groups.Groups, _open, _closed) : null;
+            ? StackView.Arrange(Listing, _groups.Groups, _open, _closed, Marks.AmbiguousNames) : null;
         _shown = _stacks?.Rows ?? _filtered;
     }
 
@@ -217,27 +280,32 @@ public sealed class ListRows
         row = Math.Clamp(row, 0, Rows - 1);
         if (mark)
             for (var i = Math.Max(Parents, Math.Min(row, Current)); i <= Math.Max(row, Current) && i < Rows; i++) Marks.Add(this[i - Parents]);
-        if (row != Current || mark) Moves++;
-        _guard.Chosen();
+        if (mark) _clicked = null;
+        Moved();
         Current = row;
         return true;
     }
 
     public void ToggleCurrent()
     {
-        if (CurrentEntry is { } entry) Marks.Toggle(entry);
-        _guard.Chosen();
+        if (CurrentEntry is not { } entry) return;
+        _clicked = null;
+        Marks.Toggle(entry);
+        Moved();
     }
 
     /// <summary>
     /// Whether a click opens: only the second of two on the same name. What is under the pointer can be another file
     /// by then, when the folder was read again or the first click changed it.
     /// </summary>
-    public bool OpensByClick(int row, int clicks)
+    public bool OpensByClick(int row, int clicks, bool marking = false)
     {
-        var name = _hasParent && row == 0 ? ".." : IndexAt(row) is var index and >= 0 ? Listing[index].Name : null;
-        if (clicks == 2) return name is not null && name == _clicked;
-        _clicked = name;
+        if (marking) { _clicked = null; return false; }
+        (string Name, bool Folder)? target = _hasParent && row == 0 ? ("..", true)
+            : IndexAt(row) is var index and >= 0 && !Marks.Ambiguous(Listing[index].Name)
+                ? (Listing[index].Name, Listing[index].IsFolder) : null;
+        if (clicks == 2) return target is not null && target == _clicked;
+        _clicked = target;
         return false;
     }
 
@@ -286,7 +354,7 @@ public sealed class ListRows
     public bool SetStack(bool open)
     {
         if (CurrentStack is not { } stack || stack.Open == open) return false;
-        var name = CurrentEntry!.Value.Name;
+        var index = IndexAt(Current);
         if (open) KeepOpen(stack.Stack);
         else
         {
@@ -294,7 +362,7 @@ public sealed class ListRows
             foreach (var member in _stacks.Members(stack.Stack)) _open.Remove(Listing[member].Name);
         }
         Fold();
-        Current = RowOf(name) is var same and >= 0 ? same : Math.Max(0, HeadRow(stack.Stack));
+        Current = RowFor(index) is var same and >= 0 ? same : Math.Max(0, HeadRow(stack.Stack));
         // A choice of the user like a step up or down: a reading that ends must not undo it.
         Moved();
         return true;
@@ -332,7 +400,7 @@ public sealed class ListRows
             var numbers = new HashSet<int>();
             for (var number = 0; number < _stacks.Count; number++)
                 foreach (var i in _stacks.Members(number))
-                    if (_stacks.Of(i) is null && Marks.Contains(Listing[i].Name))
+                    if (_stacks.Of(i) is null && Marks.Contains(Listing[i]))
                     {
                         numbers.Add(number);
                         break;
@@ -398,7 +466,7 @@ public sealed class ListRows
             for (var i = 0; Marks.Count > 0 && i < Count; i++)
             {
                 ref readonly var entry = ref this[i];
-                if (!Marks.Contains(entry.Name)) continue;
+                if (!Marks.Contains(entry)) continue;
                 if (entry.IsFolder) folders++;
                 else (files, size) = (files + 1, size + entry.Size);
             }

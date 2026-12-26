@@ -7,7 +7,9 @@ namespace FastFiles.Core;
 public sealed class FolderMemory(int maxEntries = 1_000_000)
 {
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, LinkedListNode<(string Folder, Listing Listing)>> _places = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LinkedListNode<(string Folder, Listing Listing)>> _places = new(StringComparer.Ordinal);
+    // A sample carries no path. Its caller's label is case-insensitive, unlike a real folder.
+    private readonly Dictionary<string, LinkedListNode<(string Folder, Listing Listing)>> _samples = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<(string Folder, Listing Listing)> _latest = new();
     private long _entries;
 
@@ -15,7 +17,7 @@ public sealed class FolderMemory(int maxEntries = 1_000_000)
     {
         lock (_gate)
         {
-            if (!_places.TryGetValue(folder, out var node)) return null;
+            if (!_places.TryGetValue(folder, out var node) && !_samples.TryGetValue(folder, out node)) return null;
             _latest.Remove(node);
             _latest.AddFirst(node);
             return node.Value.Listing.AsEarlier();
@@ -24,12 +26,13 @@ public sealed class FolderMemory(int maxEntries = 1_000_000)
 
     public void Keep(string folder, Listing listing)
     {
-        if (!listing.Complete) return;
+        if (!listing.Complete || listing.Folder is { } origin && origin != folder) return;
         lock (_gate)
         {
             Remove(folder);
             if (listing.Count > maxEntries) return;
-            _places[folder] = _latest.AddFirst((folder, listing));
+            var cache = listing.Folder is null ? _samples : _places;
+            cache[folder] = _latest.AddFirst((folder, listing));
             _entries += listing.Count;
             while (_entries > maxEntries) Remove(_latest.Last!.Value.Folder);
         }
@@ -42,7 +45,7 @@ public sealed class FolderMemory(int maxEntries = 1_000_000)
 
     private void Remove(string folder)
     {
-        if (!_places.Remove(folder, out var node)) return;
+        if (!_places.Remove(folder, out var node) && !_samples.Remove(folder, out node)) return;
         _latest.Remove(node);
         _entries -= node.Value.Listing.Count;
     }

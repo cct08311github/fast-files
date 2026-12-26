@@ -29,7 +29,7 @@ internal sealed class CommandBox : Panel
     private readonly Popup _popup;
     private CancellationTokenSource _stop = new();
     private NameIndex? _index;
-    private string _indexed = "";
+    private (PaneView Pane, int Visit)? _scope;
     private Result? _pressed;
 
     public CommandBox(MainWindow window)
@@ -75,7 +75,7 @@ internal sealed class CommandBox : Panel
     private readonly SearchRows<Result> _rows = new(r => r.Command is { } c ? c.Id : "\0" + r.Path, r => r.Command is null);
     private readonly AvaloniaList<Result> _shown = [];
 
-    private sealed record Result(string Path, string Shown, CommandLine? Command = null, bool First = false)
+    private sealed record Result(string Path, string Shown, CommandLine? Command = null, bool First = false, bool IsFolder = false)
     {
         public override string ToString() => Shown;
     }
@@ -131,11 +131,7 @@ internal sealed class CommandBox : Panel
     }
 
     /// <summary>Closes the list and forgets the names below the folder, which would be old later.</summary>
-    public void Reset()
-    {
-        Close(false);
-        _index = null;
-    }
+    public void Reset() => Close(false);
 
     private void Close(bool back)
     {
@@ -156,6 +152,9 @@ internal sealed class CommandBox : Panel
     private void Forget()
     {
         _pressed = null;
+        // Reuse the index while typing, but never across searches: files may have changed in any subfolder.
+        _index = null;
+        _scope = null;
         _rows.Clear();
         _shown.Clear();
     }
@@ -187,6 +186,7 @@ internal sealed class CommandBox : Panel
     /// </summary>
     private void Choose()
     {
+        if (_popup.IsOpen && _scope != (_window.ActivePane, _window.ActivePane.Visit)) { Close(true); return; }
         var text = (_text.Text ?? "").Trim().Trim('"');
         if (IsPath(text))
         {
@@ -201,9 +201,9 @@ internal sealed class CommandBox : Panel
             Close(true);
             _window.Do(command.Id);
         }
-        else if (chosen is not null && _indexed == _window.ActivePane.Folder && Path.GetDirectoryName(chosen.Path) is { } folder)
+        else if (chosen is not null && Path.GetDirectoryName(chosen.Path) is { } folder)
         {
-            _window.GoTo(folder, Path.GetFileName(chosen.Path));
+            _window.GoTo(folder, Path.GetFileName(chosen.Path), chosen.IsFolder);
             Close(true);
         }
     }
@@ -223,14 +223,17 @@ internal sealed class CommandBox : Panel
         _stop = new CancellationTokenSource();
         var stop = _stop.Token;
         var text = (_text.Text ?? "").Trim();
-        var root = _window.ActivePane.Folder;
-        bool Stale() => stop.IsCancellationRequested || !_popup.IsOpen || _window.ActivePane.Folder != root;
+        var pane = _window.ActivePane;
+        var (root, visit) = (pane.Folder, pane.Visit);
+        bool Stale() => stop.IsCancellationRequested || !_popup.IsOpen || _window.ActivePane != pane || pane.Visit != visit;
         if (IsPath(text) || text.StartsWith('\\') || !_text.IsFocused) { Hide(); return; }
+        if (_scope != (pane, visit)) Forget();
+        _scope = (pane, visit);
         _popup.IsOpen = true;
         var commands = CommandResults(text);
         // Reading everything below a folder loads a server, so that needs a setting and a word with the IT people first.
-        var server = text.Length > 0 && Program.IsOnServer(root);
-        if (text.Length == 0 || server)
+        var server = text.Length > 0 && root.Length > 0 && Program.IsOnServer(root);
+        if (text.Length == 0 || root.Length == 0 || server)
         {
             Offer(text, commands);
             _state.Text = server ? "試作版只在本機磁碟找檔案，不掃描伺服器。" : "輸入路徑前往、檔名在目前資料夾底下找，或選一個指令";
@@ -238,7 +241,7 @@ internal sealed class CommandBox : Panel
         }
         try
         {
-            if (_index is null || _indexed != root)
+            if (_index is null)
             {
                 Offer(text, commands);
                 _state.Text = "正在讀取這個資料夾底下的檔名";
@@ -250,13 +253,17 @@ internal sealed class CommandBox : Panel
                     Dispatcher.UIThread.Post(() => { if (!Stale()) _state.Text = $"正在讀取檔名，已讀 {count:N0} 個"; });
                 }, stop), stop);
                 if (Stale()) return;
-                (_index, _indexed) = (built, root);
+                _index = built;
             }
             var index = _index;
             var (count, results) = await Task.Run(() =>
             {
-                var found = index.Search(new NameFilter(text));
-                return (found.Length, found.Take(MostResults).Select(index.PathOf).Select(p => new Result(p, SafeNames.Shown(Path.GetRelativePath(root, p)))).ToArray());
+                var found = index.Search(new NameFilter(text), stop);
+                return (found.Length, found.Take(MostResults).Select(i =>
+                {
+                    var path = index.PathOf(i);
+                    return new Result(path, SafeNames.Shown(Path.GetRelativePath(root, path)), IsFolder: index.IsFolder(i));
+                }).ToArray());
             }, stop);
             if (Stale()) return;
             // Files first: that is what this box was used for before it knew commands. Where the commands are shown

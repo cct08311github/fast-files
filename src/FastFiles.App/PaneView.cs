@@ -35,8 +35,9 @@ internal sealed partial class PaneView : Border
     private ShowOnly _only;
     private Pattern _custom = new("");
     private string? _confirming;
+    private string? _stale;
     // Where the cursor of a tab was, until its folder has arrived.
-    private (string? Current, double Offset, int Moves)? _restoring;
+    private (string? Current, bool? IsFolder, double Offset, int Moves)? _restoring;
     private Look _look = Look.For(null);
 
     /// <summary>Newest first, as the user keeps both sides.</summary>
@@ -94,6 +95,7 @@ internal sealed partial class PaneView : Border
     public TextBox Filter { get; }
     public TabSet Tabs { get; private set; }
     public string Folder { get; private set; } = "";
+    public int Visit => _visit;
     public SortOrder Order => _order;
     public Control DriveButton => _drive;
 
@@ -144,6 +146,7 @@ internal sealed partial class PaneView : Border
         // While the folder has not arrived, what was remembered is better than what can be seen.
         if (Tabs.Current.Folder != Folder || _restoring is { } waiting && waiting.Moves == List.Moves) return;
         Tabs.Current.Current = List.CurrentEntry?.Name;
+        Tabs.Current.CurrentIsFolder = List.CurrentEntry?.IsFolder;
         Tabs.Current.Offset = List.Offset;
     }
 
@@ -155,7 +158,7 @@ internal sealed partial class PaneView : Border
         _order = tab.Order;
         Folder = "";
         _strip.Show(Tabs);
-        return Go(tab.Folder, current, remember: false, offset: offset);
+        return Go(tab.Folder, current, remember: false, offset: offset, expectedFolder: tab.CurrentIsFolder);
     }
 
     public void SwitchTab(int index)
@@ -199,7 +202,8 @@ internal sealed partial class PaneView : Border
     /// The window never waits: content from an earlier visit comes first, and reading goes on elsewhere.
     /// remember = true is somebody going somewhere: it enters the history, and leaves a locked tab as it is.
     /// </summary>
-    public async Task Go(string folder, string? current = null, bool fresh = false, bool remember = true, double? offset = null)
+    public async Task Go(string folder, string? current = null, bool fresh = false, bool remember = true, double? offset = null,
+        bool search = false, bool? expectedFolder = null)
     {
         if (!SafeNames.IsOrdinaryPath(folder))
         {
@@ -226,35 +230,45 @@ internal sealed partial class PaneView : Border
         _path.FontFamily = Look.FaceOf(folder).FontFamily;
         _path.Text = SafeNames.Shown(folder);
         _reading = true;
-        if (newFolder)
+        if (newFolder || search)
         {
             _only = ShowOnly.All;
-            _space.Text = "";
-            // Noted first: clearing the box for a new folder is not the user typing.
+            // Noted first: clearing the box for a folder or a search hit is not the user typing.
             _applied = "";
             Filter.Text = "";
+            _restoring = offset is { } place ? (current, expectedFolder, place, List.Moves) : null;
+        }
+        if (newFolder)
+        {
+            _stale = null;
+            _space.Text = "";
             _strip.Show(Tabs);
             TabsChanged?.Invoke();
         }
         Note = null;
-        if (newFolder) _restoring = offset is { } place ? (current, place, List.Moves) : null;
         // From here on a move of the cursor is the user's own, and outlives the reading.
         var moves = List.Moves;
 
         var first = new TaskCompletionSource();
         if (newFolder)
         {
-            var earlier = fresh ? null : Memory.Find(folder);
+            var earlier = fresh || search ? null : Memory.Find(folder);
             // Nothing of the folder that was left stays while this one is read or sorted.
-            Accept(Listing.Create([], _order), null, true);
+            Accept(Listing.Create([], _order), null, true, requireCurrent: search || current is not null);
             if (earlier is not null)
             {
                 var ordered = await Ordered(earlier);
                 if (visit != _visit) return;
-                Accept(ordered, current, false, fromTop: current is null);
-                Restore(ordered);
+                Accept(ordered.Listing, current, false, fromTop: current is null, index: ordered, expectedFolder: expectedFolder);
+                Restore(ordered.Listing);
                 first.SetResult();
             }
+        }
+        else if (search)
+        {
+            // A command after a search must address the hit alone. Previous marks remain restorable.
+            List.Marks.Clear();
+            Accept(_listing, null, false, requireCurrent: true);
         }
         if (_paused)
         {
@@ -270,21 +284,34 @@ internal sealed partial class PaneView : Border
             if (visit != _visit || _paused) return;
         }
         var order = _order;
-        // A thread of its own, because a server that is gone can hold it for a minute.
-        _settled = Task.Factory.StartNew(() => FolderReader.Read(folder, order,
-                soFar => Dispatcher.UIThread.Post(() =>
-                {
-                    // Content from an earlier visit is more complete than the first part of the new one.
-                    if (visit != _visit || !newFolder || first.Task.IsCompleted && _listing.Count > soFar.Count) return;
-                    Accept(soFar, List.Moves == moves ? current : null, false, fromTop: List.Moves == moves && current is null && newFolder);
-                    Restore(soFar);
-                    first.TrySetResult();
-                }), stop), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)
-            .ContinueWith(read => Dispatcher.UIThread.Post(async () =>
+        _settled = ReadAll();
+        await first.Task;
+
+        void Partial(Listing soFar)
+        {
+            var index = new RowIndex(soFar);
+            Dispatcher.UIThread.Post(() =>
             {
-                if (visit != _visit || read.IsFaulted || read.IsCanceled) { first.TrySetResult(); return; }
-                var listing = await Ordered(read.Result);
-                if (visit != _visit) { first.TrySetResult(); return; }
+                // Content from an earlier visit is more complete than the first part of the new one.
+                if (stop.IsCancellationRequested || !_reading || first.Task.IsCompleted && _listing.Count > soFar.Count) return;
+                Accept(soFar, List.Moves == moves ? current : null, false, fromTop: List.Moves == moves && current is null,
+                    index: index, expectedFolder: expectedFolder);
+                Restore(soFar);
+                first.TrySetResult();
+            });
+        }
+
+        async Task ReadAll()
+        {
+            try
+            {
+                // A thread of its own, because a server that is gone can hold it for a minute.
+                var index = await Task.Factory.StartNew(() => new RowIndex(FolderReader.Read(folder, order,
+                    newFolder && !search ? Partial : null, stop)), stop, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                if (stop.IsCancellationRequested) return;
+                if (index.Listing.Order != _order) index = await Ordered(index.Listing);
+                if (stop.IsCancellationRequested) return;
+                var listing = index.Listing;
                 _reading = false;
                 if (listing.Problem is null) Memory.Keep(folder, listing);
                 // The cursor goes where it was asked to be, unless the user has moved it while the folder was read.
@@ -292,14 +319,23 @@ internal sealed partial class PaneView : Border
                 // When a server cannot be reached, what was there before stays, marked as old.
                 if (listing.Problem is null || listing.Count > 0 || _listing.Count == 0)
                 {
-                    Accept(listing, untouched ? current : null, false, fromTop: CursorGuard.StartsAtTop(untouched, current, newFolder));
+                    _stale = null;
+                    Accept(listing, untouched ? current : null, false, fromTop: CursorGuard.StartsAtTop(untouched, current, newFolder),
+                        requireCurrent: search && untouched, index: index, expectedFolder: expectedFolder);
+                    if (search && untouched && List.Current < 0 && current is not null && listing.Problem is null)
+                        Note = $"找不到「{SafeNames.Shown(current)}」、名稱重複或類型已變更，請重新選擇。";
                     if (listing.Problem is null) Restore(listing);
                 }
-                else Note = $"{listing.Problem}目前顯示的是上次的內容。";
+                else
+                {
+                    _stale = $"{listing.Problem}目前顯示的是上次的內容。";
+                    Accept(_listing.AsEarlier(), null, false);
+                }
                 if (listing.Problem is null) _ = ShowSpace(folder, visit);
-                first.TrySetResult();
-            }), TaskScheduler.Default);
-        await first.Task;
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            finally { first.TrySetResult(); }
+        }
     }
 
     /// <summary>Puts a tab's list back where it was, once what was under the cursor is there.</summary>
@@ -307,23 +343,23 @@ internal sealed partial class PaneView : Border
     {
         if (_restoring is not { } waiting) return;
         if (waiting.Moves != List.Moves) { _restoring = null; return; }
-        if (!listing.Complete && !listing.Entries.ToArray().Any(e => e.Name == waiting.Current)) return;
+        if (!listing.Complete && (waiting.Current is null || List.CurrentEntry?.Name != waiting.Current)) return;
         List.Offset = waiting.Offset;
         List.Reveal();
         _restoring = null;
     }
 
     /// <summary>In the order that is wanted now. A large folder takes longer than one picture, so it is sorted elsewhere.</summary>
-    private async Task<Listing> Ordered(Listing listing)
+    private async Task<RowIndex> Ordered(Listing listing)
     {
         // Again if the order was changed while this one was being sorted.
-        while (listing.Order != _order)
+        while (true)
         {
-            var (from, wanted) = (listing, _order);
-            if (wanted.Column == SortColumn.Unsorted) break;
-            listing = from.Count < 1000 ? from.SortBy(wanted) : await Task.Run(() => from.SortBy(wanted));
+            var wanted = _order;
+            RowIndex Make() => new(listing.Order == wanted || wanted.Column == SortColumn.Unsorted ? listing : listing.SortBy(wanted));
+            var index = listing.Count < 1000 ? Make() : await Task.Run(Make);
+            if (wanted == _order) return index;
         }
-        return listing;
     }
 
     /// <summary>Only asked about a folder that has just been read, so no server is contacted that the user did not choose.</summary>
@@ -342,6 +378,7 @@ internal sealed partial class PaneView : Border
         ++_visit;
         _stop.Cancel();
         _reading = false;
+        _stale = null;
         Filter.Text = "";
         (Folder, _path.Text) = ("", "測量中");
         Accept(listing.SortBy(_order), null, true);
@@ -364,14 +401,18 @@ internal sealed partial class PaneView : Border
     }
 
     /// <summary>Reads again. A place that is still waited for is asked for again.</summary>
-    public Task Refresh() => Folder.Length == 0 ? Task.CompletedTask
-        : Go(Folder, _restoring is { } waiting && waiting.Moves == List.Moves ? waiting.Current : null);
+    public Task Refresh()
+    {
+        if (Folder.Length == 0) return Task.CompletedTask;
+        return _restoring is { } waiting && waiting.Moves == List.Moves
+            ? Go(Folder, waiting.Current, expectedFolder: waiting.IsFolder) : Go(Folder);
+    }
 
     public string? ParentFolder => Path.GetDirectoryName(Folder) is { Length: > 0 } parent ? parent : null;
 
     public void Up()
     {
-        if (ParentFolder is { } parent) _ = Go(parent, Path.GetFileName(Folder));
+        if (ParentFolder is { } parent) _ = Go(parent, Path.GetFileName(Folder), expectedFolder: true);
     }
 
     public void Back() => Step(true);
@@ -389,13 +430,14 @@ internal sealed partial class PaneView : Border
             return;
         }
         _strip.Show(Tabs);
-        _ = Go(folder, Path.GetFileName(from), remember: false);
+        _ = Go(folder, Path.GetFileName(from), remember: false, expectedFolder: true);
     }
 
     public async void OpenCurrent()
     {
         if (List.OnParent) { Up(); return; }
         if (List.CurrentEntry is not { } entry) return;
+        if (List.Marks.Ambiguous(entry.Name)) { Note = "同名項目重複，請重新讀取資料夾。"; return; }
         if (!SafeNames.IsExact(entry.Name))
         {
             Note = "Windows 會把這個名稱當成另一個檔案，所以不開啟。";
@@ -412,6 +454,11 @@ internal sealed partial class PaneView : Border
             Note = reason;
             return;
         }
+        if (!Launching.CanSendFolder(Folder) || !SafeNames.IsReachable(entry.Name))
+        {
+            Note = "無法把這個路徑原樣交給其他程式，沒有開啟檔案。";
+            return;
+        }
         var path = Path.Combine(Folder, entry.Name);
         // A second deliberate choice confirms: Enter, a double click or the command. A held Enter is only one.
         if (SafeNames.IsProgram(entry.Name) && _confirming != path)
@@ -421,8 +468,9 @@ internal sealed partial class PaneView : Border
             return;
         }
         Note = null;
+        var visit = _visit;
         var problem = await Helper.Open(Folder, entry.Name);
-        if (problem is not null) Note = problem;
+        if (visit == _visit && !_paused && problem is not null) Note = problem;
     }
 
     // Order and what is shown.
@@ -440,7 +488,7 @@ internal sealed partial class PaneView : Border
         var (listing, visit) = (_listing, _visit);
         // Large folders take longer than one picture on the screen.
         var sorted = await Ordered(listing);
-        if (visit == _visit && ReferenceEquals(listing, _listing) && wanted == _order) Accept(sorted, null, false);
+        if (visit == _visit && ReferenceEquals(listing, _listing) && wanted == _order) Accept(sorted.Listing, null, false, index: sorted);
     }
 
     public bool ShowsAll => _only == ShowOnly.All;
@@ -464,7 +512,7 @@ internal sealed partial class PaneView : Border
     private void ApplyFilter()
     {
         List.Moved();
-        List.Show(_listing, Matching(_listing), null, false, ParentFolder is not null, filtering: true);
+        List.Show(_listing, Matching(_listing), null, false, ParentFolder is not null, filtering: true, selectedOnly: _only == ShowOnly.Selected);
         ShowState();
     }
 
@@ -472,21 +520,23 @@ internal sealed partial class PaneView : Border
     {
         ShowOnly.Programs => e => e.IsFolder || SafeNames.IsProgram(e.Name),
         ShowOnly.Custom => e => e.IsFolder || _custom.Matches(e.Name),
-        ShowOnly.Selected => e => List.Marks.Contains(e.Name),
         _ => null,
     });
 
-    private void Accept(Listing listing, string? current, bool newFolder, bool fromTop = false)
+    private void Accept(Listing listing, string? current, bool newFolder, bool fromTop = false, bool requireCurrent = false,
+        RowIndex? index = null, bool? expectedFolder = null)
     {
         _listing = listing;
-        List.Show(listing, Matching(listing), current, newFolder, ParentFolder is not null, fromTop: fromTop);
+        List.Show(listing, Matching(listing), current, newFolder, ParentFolder is not null, fromTop: fromTop,
+            requireCurrent: requireCurrent, selectedOnly: _only == ShowOnly.Selected, index: index, expectedFolder: expectedFolder);
         ShowState();
     }
 
     private void ShowState()
     {
         var (files, folders, size, allFiles, allFolders, allSize) = List.Totals();
-        _note.Text = Note ?? _listing.Problem;
+        var problem = _stale ?? _listing.Problem;
+        _note.Text = Note is not null && problem is not null ? $"{problem}　{Note}" : Note ?? problem;
         _note.IsVisible = _note.Text is not null;
         var selected = files + folders;
         var text = selected > 0 ? $"{selected:N0} 個已選，{FileList.ShowSize(size)}" : "";
@@ -494,6 +544,7 @@ internal sealed partial class PaneView : Border
         if (List.Marks.Count - selected is var hidden and > 0)
             text = $"另有 {hidden:N0} 個已選取但被篩掉{(List.HasStacks ? "或收在版本疊裡" : "")}　{text}";
         if (_reading) text += _listing.Count == 0 ? "　讀取中" : "　更新中，內容可能是舊的";
+        if (List.Marks.HasAmbiguousNames) text += "　同名項目重複，請重新讀取資料夾";
         if (List.Doubt is { } doubt) text += $"　{doubt}";
         if (List.Suggested is var (other, count)) text += $"　「{SafeNames.Shown(other)}」{(count > 1 ? $"等 {count:N0} 個" : "")}可能是同一份文件";
         if (List.StackingFailed) text += "　版本分組失敗，清單照原樣顯示";

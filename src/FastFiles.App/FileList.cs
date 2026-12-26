@@ -204,7 +204,9 @@ internal sealed class FileList : Control
     private void LookAtNames()
     {
         var listing = _asked = Listing;
-        _grouping.Start(listing, Find, () => Listing, groups => Stacked(listing, groups), Told);
+        // A refresh may have carried old stacks forward. A failed grouping must give back every row.
+        _grouping.Start(listing, Find, () => Listing, groups => Stacked(listing, groups),
+            () => Stacked(listing, new VersionGroups([], [])));
     }
 
     /// <summary>The stacks come after the list is already in use: what is pointed at or seen stays at its place.</summary>
@@ -220,15 +222,17 @@ internal sealed class FileList : Control
     }
 
     /// <summary>Shows a listing, see <see cref="ListRows.Show"/>.</summary>
-    public void Show(Listing listing, int[]? shown, string? current, bool newFolder, bool hasParent, bool filtering = false, bool fromTop = false)
+    public void Show(Listing listing, int[]? shown, string? current, bool newFolder, bool hasParent, bool filtering = false, bool fromTop = false,
+        bool requireCurrent = false, bool selectedOnly = false, RowIndex? index = null, bool? expectedFolder = null)
     {
         if (newFolder) (_offset, _asked) = (0, null);
-        var reveal = _rows.Show(listing, shown, current, newFolder, hasParent, filtering, fromTop, CursorSeen);
+        var reveal = _rows.Show(listing, shown, current, newFolder, hasParent, filtering, fromTop, CursorSeen,
+            requireCurrent, selectedOnly, index, expectedFolder);
         Resize();
         if (reveal) Reveal();
         InvalidateVisual();
-        Told();
         if (!ReferenceEquals(_asked, Listing)) LookAtNames();
+        Told();
     }
 
     /// <summary>What the row under the cursor is in a stack, or null.</summary>
@@ -290,7 +294,8 @@ internal sealed class FileList : Control
     private void Told()
     {
         Avalonia.Automation.AutomationProperties.SetName(this, OnParent ? "檔案清單，上一層"
-            : CurrentEntry is { } entry ? $"檔案清單，{SafeNames.Shown(entry.Name)}{(entry.IsFolder ? "，資料夾" : "")}{(CurrentStack is { Head: true } s ? $"，版本疊 {s.Files} 個檔案，{(s.Open ? "已展開" : "收合")}{(Doubt is { } doubt ? "，" + doubt : "")}" : "")}{(Marks.Contains(entry.Name) ? "，已選取" : "")}，第 {Current - Parents + 1} 項，共 {Count} 項"
+            : CurrentEntry is { } entry ? $"檔案清單，{SafeNames.Shown(entry.Name)}{(entry.IsFolder ? "，資料夾" : "")}{(CurrentStack is { Head: true } s ? $"，版本疊 {s.Files} 個檔案，{(s.Open ? "已展開" : "收合")}{(Doubt is { } doubt ? "，" + doubt : "")}" : "")}{(Marks.Contains(entry) ? "，已選取" : "")}，第 {Current - Parents + 1} 項，共 {Count} 項"
+            : Current < 0 ? "檔案清單，尚未選擇項目"
             : "檔案清單，沒有項目");
         CurrentChanged?.Invoke();
     }
@@ -309,6 +314,7 @@ internal sealed class FileList : Control
     /// <summary>After the marks were changed from outside.</summary>
     public void Changed()
     {
+        if (_rows.UpdateSelection()) { Settle(); return; }
         InvalidateVisual();
         Told();
     }
@@ -335,7 +341,7 @@ internal sealed class FileList : Control
     {
         get
         {
-            if (ViewHeight <= 0 || Rows == 0) return true;
+            if (ViewHeight <= 0 || Rows == 0 || Current < 0) return true;
             var place = PlaceOf(Current);
             return Brief ? place.X >= -0.5 && place.X + ColumnWidth <= Bounds.Width + 0.5
                 : place.Y >= HeadHeight - 0.5 && place.Y + RowHeight <= Bounds.Height + 0.5;
@@ -344,7 +350,7 @@ internal sealed class FileList : Control
 
     public void Reveal()
     {
-        if (ViewHeight <= 0) return;
+        if (ViewHeight <= 0 || Current < 0) return;
         if (Brief)
         {
             var left = Current / VisibleRows * ColumnWidth;
@@ -394,6 +400,8 @@ internal sealed class FileList : Control
         for (var i = 0; i < 4; i++) width[i] = i == 3 && !_style.Attributes ? 0 : Math.Round(_style.Widths[i]);
         var room = Bounds.Width - Tokens.MarkColumn;
         for (var drop = 3; drop >= 1 && room - width[0] - width[1] - width[2] - width[3] < Tokens.LeastName; drop--) width[drop] = 0;
+        width[0] = Math.Min(width[0], Math.Max(0, room - Tokens.LeastName));
+        if (width[0] < Tokens.LeastColumn) width[0] = 0;
         var x = Bounds.Width;
         for (var i = 3; i >= 0; i--) left[i] = x -= width[i];
     }
@@ -442,7 +450,7 @@ internal sealed class FileList : Control
             var control = e.KeyModifiers.HasFlag(KeyModifiers.Control);
             var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
             // Asked before the cursor moves and the list can change.
-            var opens = button && _rows.OpensByClick(row, e.ClickCount);
+            var opens = button && _rows.OpensByClick(row, e.ClickCount, marking: control || shift);
             // A click only moves the cursor: marks made with care are not lost by a stray one.
             MoveTo(row, shift);
             if (button && control) ToggleCurrent();
@@ -559,7 +567,7 @@ internal sealed class FileList : Control
         var parent = row < Parents;
         var entry = parent ? default : this[row - Parents];
         var stack = _rows.StackAt(row);
-        var marked = !parent && Marks.Contains(entry.Name);
+        var marked = !parent && Marks.Contains(entry);
         var area = new Rect(x, top, wide, height);
         var line = DevicePixels.Line(_scale);
         if (marked)
@@ -600,7 +608,7 @@ internal sealed class FileList : Control
         var extension = entry.Extension;
         // The ending has its own column only when it fits there whole; otherwise the name keeps it, where it cannot be cut off.
         var fullFrom = entry.IsFolder ? -1 : name.Length - extension.Length;
-        if (extension.Length > 1 && extension.Length < name.Length && widths[0] > 0 && SafeNames.KeepsEnding(Path.GetExtension(name)))
+        if (widths[0] > 0 && !entry.IsFolder && SafeNames.CanSeparateEnding(name))
         {
             var ending = Text(name[^(extension.Length - 1)..], widths[0] - Tokens.Narrow, ink);
             if (!ending.TextLines[0].HasCollapsed)
@@ -632,7 +640,12 @@ internal sealed class FileList : Control
             }
         }
         heavy = Math.Min(heavy, name.Length);
-        DrawName(context, new Key(name, room, quiet ? Quiet : ink, whole, heavy, Math.Min(heavyLength, name.Length - heavy),
+        heavyLength = Math.Min(heavyLength, name.Length - heavy);
+        // A style change in the middle of a text element can split the glyph into unrelated pieces.
+        if (heavyLength > 0 && (SafeNames.TextBoundary(name, heavy) != heavy
+            || SafeNames.TextBoundary(name, heavy + heavyLength) != heavy + heavyLength)) heavyLength = 0;
+        if (quiet && fullFrom > 0) fullFrom = SafeNames.TextBoundary(name, fullFrom);
+        DrawName(context, new Key(name, room, quiet ? Quiet : ink, whole, heavy, heavyLength,
             quiet ? fullFrom : -1, false), nameAt, top);
         if (widths[1] > 0) DrawRight(context, entry.IsFolder ? "<DIR>" : ShowSize(entry.Size), widths[1], entry.IsFolder ? Of(RowPart.Folder, marked) : plain, left[1] + widths[1] - Tokens.Narrow, top);
         var day = "";
@@ -692,9 +705,16 @@ internal sealed class FileList : Control
         }
         const int kept = 4;
         var ending = SafeNames.EndingOf(name);
-        var cut = Math.Max(0, name.Length - (SafeNames.KeepsEnding(ending) ? ending.Length : 0) - kept);
-        if (cut > 0 && char.IsLowSurrogate(name[cut])) cut--;
+        var stem = name.Length - (SafeNames.KeepsEnding(ending) ? ending.Length : 0);
+        var cut = SafeNames.TextBoundary(name, Math.Max(0, stem - kept));
         var end = Text(Part(key, cut, name.Length, width));
+        // If the last element itself is too wide, keep the actual ending in view first.
+        if (stem < name.Length && (end.TextLines[0].HasCollapsed || end.Width + Tokens.Page > width))
+        {
+            cut = SafeNames.TextBoundary(name, stem);
+            end = Text(Part(key, cut, name.Length, width));
+        }
+        if (cut == 0) { Place(context, whole, x, top); return; }
         var start = Text(Part(key, 0, cut, Math.Max(Tokens.Page, width - end.Width)));
         Place(context, start, x, top);
         Place(context, end, x + start.Width, top);

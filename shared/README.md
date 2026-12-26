@@ -22,6 +22,9 @@ name is taken or that a name is safe.
   its upper and lower case.
 - To find a word in a text, fold both and compare unit by unit. Upper and lower case are already in the table; do not
   add a case function of the language.
+- In FastFiles selection and custom filters, split alternatives on ASCII `;`. Recognise ASCII `*` and `?` as
+  wildcards before folding the literals. Backslashes are literal, as are full-width `＊` and `？`. A plain word finds
+  a substring, while a wildcard pattern matches the whole name. The pattern `*.*` also matches a name without a dot.
 - Left out: what needs two units (half width kana with a voiced mark, "½", "ﬁ"), accents written as separate marks, and
   words that differ between Taiwan and the mainland ("軟體", "软件").
 - All characters that one Simplified character stands for are one ("乾", "幹", "干"), so more is found than is meant.

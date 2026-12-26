@@ -30,7 +30,10 @@ public static bool ClickLeftPane(IntPtr window, int process)
     return Click(window, process, new Point { X = rect.Right / 10, Y = rect.Bottom * 3 / 4 });
 }
 
-public static bool ClickCommand(IntPtr window, int process)
+public static bool ClickCommand(IntPtr window, int process) => SingleResult(window, process, true);
+public static bool ShowsResult(IntPtr window, int process) => SingleResult(window, process, false);
+
+static bool SingleResult(IntPtr window, int process, bool click)
 {
     // Below the centred command box there must be a separate popup with a status line and one result.
     if (!InFront(process) || !BelongsTo(window, process) || !GetClientRect(window, out var rect)) return false;
@@ -41,8 +44,11 @@ public static bool ClickCommand(IntPtr window, int process)
     if (popup == window || !BelongsTo(popup, process) || !GetClientRect(popup, out var panel)) return false;
     // Tokens.ListWidth is 640, Tokens.RoomyRow is 24. Aim halfway up the row, away from the border.
     if (Math.Abs(panel.Right / scale - 640) > 2 || panel.Bottom / scale < 48 || panel.Bottom / scale > 82)
+    {
+        if (!click) return false;
         throw new InvalidOperationException($"Unexpected command panel size {panel.Right} x {panel.Bottom} at scale {scale}.");
-    return Click(popup, process, new Point { X = panel.Right / 2, Y = panel.Bottom - (int)(12 * scale) });
+    }
+    return !click || Click(popup, process, new Point { X = panel.Right / 2, Y = panel.Bottom - (int)(12 * scale) });
 }
 
 static bool Click(IntPtr window, int process, Point point)
@@ -72,6 +78,17 @@ function Assert-Names([string[]]$Expected, [string]$Failure, [string]$Select = '
         $got = @((Get-Clipboard) | Where-Object { $_ })
         $got.Count -eq $Expected.Count -and !(Compare-Object $Expected $got -CaseSensitive)
     } $Failure 12
+}
+
+function Assert-NoFileName([string]$Failure) {
+    # Check more than one frame. A late refresh must not make a different file actionable.
+    $sentinel = 'no-selection-3284'
+    Set-Clipboard -Value $sentinel
+    Wait-Until { (Get-Clipboard -Raw) -ceq $sentinel } 'Could not prime the clipboard.'
+    foreach ($delay in 200, 400, 600) {
+        Send-Key '^+c' $delay
+        if ((Get-Clipboard -Raw) -cne $sentinel) { throw $Failure }
+    }
 }
 
 function Set-BoxText([string]$Text) {
@@ -104,6 +121,13 @@ $click = Join-Path $root 'Click'
 $a = Join-Path $root 'TreeA'
 $b = Join-Path $root 'TreeB'
 $stacks = Join-Path $root 'Stacks'
+$lookup = Join-Path $root 'Lookup'
+New-Item -ItemType Directory -Path $lookup | Out-Null
+$cedar = 'cedar7319.txt'
+$quartz = 'quartz4321.txt'
+$silver = 'silver1412.txt'
+$willow = 'willow8702.txt'
+foreach ($name in $cedar, $quartz) { New-Item -ItemType File -Path "$lookup\$name" | Out-Null }
 foreach ($dir in "$first\Decoy", "$escape\Abacus", "$escape\AfterEscape", "$click\AfterClick", "$a\InA", "$b\InB", $stacks) {
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
 }
@@ -201,5 +225,71 @@ Assert-Names $latest 'Closing the stack did not return to its head.'
 Send-Key 'v1' 500
 Assert-Names $old 'The filter did not show the matching older file.'
 'Version stacks respect explicit marks, dates, search and filters.' | Tee-Object "$Results/startup.txt" -Append
+
+Send-Key '^k'
+Set-BoxText $lookup
+Send-Key '{ENTER}'
+Wait-Title $app $lookup 'Could not reach the lookup folder.'
+Assert-Names $cedar 'The first lookup file was missing.' '{HOME}{DOWN}'
+Send-Key ' '
+Assert-Names $cedar 'Mark was not retained away from the cursor.' '{END}'
+Send-Key 'cedar' 500
+Send-Key '^a'
+[System.Windows.Forms.Clipboard]::Clear()
+Send-Key '^c'
+Wait-Until { (Get-Clipboard -Raw) -ceq 'cedar' } 'The control filter did not receive the query.'
+Assert-Names $cedar 'The filter and mark did not select the control file.'
+Send-Key '^k'
+Set-BoxText $quartz
+Send-Key '{ENTER}' 500
+Assert-Names $quartz 'A search behind a filter acted on the old mark or cursor.'
+Assert-Names $cedar 'The search left the filter or marks applied.' '{HOME}{DOWN}'
+Assert-Names $quartz 'The matching file should be visible without a filter.' '{END}'
+
+# The names below belong only to the synthetic lookup folder.
+Rename-Item -LiteralPath "$lookup\$quartz" -NewName $silver
+Send-Key '^r' 500
+Assert-Names $silver 'Refresh missed the new name.' '{END}'
+Send-Key '{HOME}{DOWN}'
+Assert-Names $cedar 'Could not position the cursor before searching again.'
+Send-Key '^k'
+Set-BoxText $silver
+Send-Key '{ENTER}' 500
+Assert-Names $silver 'A fresh search used an old index.'
+
+# A closed search cannot reuse an index, even on the same visit with no refresh in between.
+Send-Key '{HOME}{DOWN}'
+Assert-Names $cedar 'Could not move away from the previous hit.'
+Send-Key '^k'
+Set-BoxText $silver
+Wait-Until { [FastFilesCheck.Input]::ShowsResult($window, $app.Id) } 'The old hit never appeared before Escape.'
+Send-Key '{ESC}'
+Rename-Item -LiteralPath "$lookup\$silver" -NewName $willow
+Send-Key '^k'
+Set-BoxText $willow
+Send-Key '{ENTER}' 500
+Assert-Names $willow 'A search reused a closed index on the same visit.'
+
+# Change the name while its result is still on screen. A click must pick that result, never a fallback row.
+Send-Key '{HOME}{DOWN}'
+Assert-Names $cedar 'There was no control row before the missing result.'
+Send-Key '^k'
+Set-BoxText $willow
+Rename-Item -LiteralPath "$lookup\$willow" -NewName $quartz
+if (![FastFilesCheck.Input]::ClickCommand($window, $app.Id)) { throw 'Could not click the pending file result.' }
+Start-Sleep -Milliseconds 600
+Assert-NoFileName 'A missing result left another file ready to use.'
+Assert-Names $quartz 'Explicit navigation did not restore a fresh cursor.' '{END}'
+'Ctrl+K searches cleared filters, refreshed names and refused a missing hit.' | Tee-Object "$Results/startup.txt" -Append
+
+Send-Key ' '
+Send-Key '^+{F12}'
+Assert-Names $quartz 'The marked-only view lost its selected file.'
+Send-Key '^+a'
+Send-Key '{END}'
+Assert-NoFileName 'The marked-only view retained a file after clearing the marks.'
+Send-Key '^{F10}'
+Assert-Names $cedar 'The full list did not return after leaving marked-only view.' '{HOME}{DOWN}'
+'Clearing marks updated the marked-only view.' | Tee-Object "$Results/startup.txt" -Append
 Close-Window $app
 if (!$app.WaitForExit(5000)) { throw 'The command box test window did not close.' }

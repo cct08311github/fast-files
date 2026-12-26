@@ -37,6 +37,8 @@ internal sealed class TabStrip : Control
 
     public void Show(TabSet set)
     {
+        _dragged = -1;
+        _drag.Cancel();
         _set = set;
         Rebuild();
     }

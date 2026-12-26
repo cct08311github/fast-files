@@ -32,10 +32,10 @@ internal sealed partial class MainWindow
         // A closed stack stands for the one file it shows; the others are never touched without being said.
         string? Toggle()
         {
-            var (stack, name) = (List().CurrentStack, List().CurrentEntry?.Name);
+            var (stack, entry) = (List().CurrentStack, List().CurrentEntry);
             List().ToggleCurrent();
-            return stack is { Head: true, Open: false } && name is not null && List().Marks.Contains(name)
-                ? $"只選取了「{SafeNames.Shown(name)}」這 1 個檔案；這一疊另外 {stack.Files - 1:N0} 個沒有選取。要一起選，用「選取這一疊的全部版本」。" : null;
+            return stack is { Head: true, Open: false } && entry is { } head && List().Marks.Contains(head)
+                ? $"這次只選取「{SafeNames.Shown(head.Name)}」，這一疊另外 {stack.Files - 1:N0} 個的選取狀態不變。要一起選，用「選取這一疊的全部版本」。" : null;
         }
         void Mark(Action<MarkSet> change)
         {
@@ -54,7 +54,14 @@ internal sealed partial class MainWindow
         On("file.open", () => _active.OpenCurrent(), () => List().OnParent || OnEntry());
         On("file.menu", () => _ = ShowMenu(_active, List().ChooseAt(List().Current), List().CurrentPoint), OnEntry);
         On("app.quit", Quit);
-        On("select.toggle", () => { var said = Toggle(); List().MoveTo(List().Current + 1); if (said is not null) _active.Note = said; }, Any);
+        On("select.toggle", () =>
+        {
+            var before = List().Rows;
+            var said = Toggle();
+            // In the selected view removing this row already advanced to the next one.
+            if (List().Rows == before) List().MoveTo(List().Current + 1);
+            if (said is not null) _active.Note = said;
+        }, Any);
         On("select.space", () => { if (Toggle() is { } said) _active.Note = said; }, OnEntry);
         On("view.stack", () => List().SetStack(List().CurrentStack?.Open != true), () => List().CurrentStack is not null);
         On("select.stack", () =>
@@ -118,10 +125,16 @@ internal sealed partial class MainWindow
         On("pane.swap", () =>
         {
             var (left, right) = (_left.Folder, _right.Folder);
+            if (left.Length == 0 || right.Length == 0 || left == right) return;
+            if (!_left.Tabs.CanLeave || !_right.Tabs.CanLeave)
+            {
+                _active.Note = $"頁籤已鎖定，而且已有 {TabSet.Most} 個頁籤，無法互換。";
+                return;
+            }
             _ = _left.Go(right);
             _ = _right.Go(left);
         });
-        On("pane.same", () => _ = Other.Go(_active.Folder, List().CurrentEntry?.Name));
+        On("pane.same", () => _ = Other.Go(_active.Folder, List().CurrentEntry?.Name, expectedFolder: List().CurrentEntry?.IsFolder));
         On("tools.settings", () => Run(OpenSettings()), () => _instance is not null);
         On("tools.measure", () => _ = MeasureActive(), () => !_measuring && _options.BenchFile is null);
     }
@@ -140,7 +153,8 @@ internal sealed partial class MainWindow
         if (command.NotYet) _active.Note = $"「{command.Name}」還在開發，這一版不會改動任何檔案。";
         else if (UsesCursor(command.Id) && !_active.List.MayAct(out var gone))
         {
-            if (gone) _active.Note = "游標所在或已選取的項目已經不在了。游標現在指著這一項，再做一次才會執行。";
+            if (gone) _active.Note = _active.List.Current < 0 ? "原來的項目已經不在了，請重新選擇。"
+                : "游標所在或已選取的項目已經不在了。游標現在指著這一項，再做一次才會執行。";
         }
         else if ((Refusal(command.Id) ?? Launching.NoSettings(command.Id, _instance is not null)) is { } reason) _active.Note = reason;
         else if (Can(command)) _actions[command.Id].Run();
@@ -341,23 +355,27 @@ internal sealed partial class MainWindow
     private async Task Copy(Func<string, FileEntry, string> line, Func<FileEntry, string>? of = null)
     {
         var pane = _active;
-        var folder = pane.Folder;
+        var (folder, visit) = (pane.Folder, pane.Visit);
         var choice = pane.List.Choose();
         SayHidden(pane, choice);
         if (choice.Items.Length == 0) return;
         var unsafeNames = choice.Items.Count(e => !CopyText.IsSafe(of is null ? line(folder, e) : of(e)) || !CopyText.IsSafe(folder));
         if (unsafeNames > 0)
         {
-            pane.Note = $"有 {unsafeNames:N0} 個名稱含有換行、控制字元或改變文字方向的字元，貼到別處可能被當成指令或看成別的名稱，所以沒有複製。";
+            pane.Note = $"有 {unsafeNames:N0} 個名稱含有無法原樣傳送的字元、換行、控制字元或方向符號，為避免貼錯內容，沒有複製。";
             return;
         }
         try
         {
             await _clipboard.Set(string.Join(Environment.NewLine, choice.Items.Select(e => line(folder, e))));
+            if (_hidden || _closed || pane.Visit != visit) return;
             pane.Note = $"已複製 {choice.Items.Length:N0} 個名稱到剪貼簿。"
                 + choice.SaysLeftOut;
         }
-        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or TimeoutException) { pane.Note = "剪貼簿正被其他程式使用，請再試一次。"; }
+        catch (Exception e) when (e is System.Runtime.InteropServices.COMException or TimeoutException)
+        {
+            if (!_hidden && !_closed && pane.Visit == visit) pane.Note = "剪貼簿正被其他程式使用，請再試一次。";
+        }
     }
 
     private void NextTheme()

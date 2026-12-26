@@ -34,9 +34,9 @@ public sealed class PressTracker<TSource>
     public Press<TSource>? Pressed => _press;
 
     /// <summary>The second press of a double click starts no drag: the first one may already have changed the folder.</summary>
-    public void Down(Press<TSource>? press, double x, double y, int clickCount)
+    public void Down(Press<TSource>? press, double x, double y, int clickCount, bool marking = false)
     {
-        _press = press is { Right: false } && clickCount > 1 ? null : press;
+        _press = press is { Right: false } && (clickCount > 1 || marking) ? null : press;
         _drag.Down(x, y);
     }
 

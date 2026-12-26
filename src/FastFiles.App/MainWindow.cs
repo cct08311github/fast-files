@@ -33,7 +33,8 @@ internal sealed partial class MainWindow : Window
     private readonly string? _dataFolder;
     private PaneView _active;
     private int _placeClicks;
-    private readonly PressTracker<(PointerPressedEventArgs Args, PaneView Pane)> _press = new();
+    private readonly PressTracker<(PointerPressedEventArgs Args, PaneView Pane, int Visit)> _press = new();
+    private PointerPressedEventArgs? _dragging;
 
     /// <summary>
     /// Every window, box and menu sees this first: a held Enter is one press wherever it goes, also into what opens or
@@ -98,7 +99,7 @@ internal sealed partial class MainWindow : Window
             pane.List.PointerPressed += (_, e) => Pressed(pane, e);
             pane.List.PointerMoved += (_, e) => Moved(pane, e);
             pane.List.PointerReleased += (_, e) => Released(pane, e);
-            pane.List.PointerCaptureLost += (_, _) => _press.Cancel();
+            pane.List.PointerCaptureLost += (_, _) => CancelPress();
             pane.DriveMenuAsked += ShowDriveMenu;
             pane.TabMenuAsked += ShowTabMenu;
             pane.TabsChanged += TabsChanged;
@@ -256,6 +257,12 @@ internal sealed partial class MainWindow : Window
 
     private void Activate(PaneView pane)
     {
+        if (_active != pane)
+        {
+            _placeClicks++;
+            CancelPress();
+            _command.Reset();
+        }
         _active = pane;
         _left.Active = pane == _left;
         _right.Active = pane == _right;
@@ -279,19 +286,19 @@ internal sealed partial class MainWindow : Window
     /// <summary>Drives can come and go while the program waits in the background.</summary>
     private async Task RefreshDrives() => _drives = await Drives.Elsewhere(_driveList);
 
-    public void GoTo(string folder, string? current = null)
+    public void GoTo(string folder, string? current = null, bool? expectedFolder = null)
     {
-        _ = _active.Go(folder, current);
+        _ = _active.Go(folder, current, search: current is not null, expectedFolder: expectedFolder);
         _active.Filter.Focus();
     }
 
     /// <summary>Only finds the path; going there checks it and tells what is wrong with the folder.</summary>
     private async Task GoWhenFound(Func<string> find)
     {
-        var (click, pane, before) = (++_placeClicks, _active, _active.Folder);
+        var (click, pane, before) = (++_placeClicks, _active, _active.Visit);
         var folder = await Drives.Elsewhere(find);
         // A late answer must not pull the user away from where they went in the meantime.
-        if (click != _placeClicks || pane != _active || pane.Folder != before) return;
+        if (click != _placeClicks || pane != _active || pane.Visit != before || _hidden || _closed) return;
         if (folder.Length == 0) _active.Note = "找不到這個資料夾。";
         else GoTo(folder);
     }
@@ -348,13 +355,20 @@ internal sealed partial class MainWindow : Window
     /// <summary>What the press is about is taken down now: the list can be sorted or left before the pointer moves.</summary>
     private void Pressed(PaneView pane, PointerPressedEventArgs e)
     {
+        _dragging = null;
         var at = e.GetPosition(pane.List);
         var button = e.GetCurrentPoint(pane.List).Properties;
         var right = button.IsRightButtonPressed;
         var press = pane.List.RowAt(at) is var row and >= 0 && (right || button.IsLeftButtonPressed)
-            ? new Press<(PointerPressedEventArgs, PaneView)>((e, pane), pane.Folder, pane.List.ChooseLater(row), right) : null;
-        _press.Down(press, at.X, at.Y, e.ClickCount);
+            ? new Press<(PointerPressedEventArgs, PaneView, int)>((e, pane, pane.Visit), pane.Folder, pane.List.ChooseLater(row), right) : null;
+        _press.Down(press, at.X, at.Y, e.ClickCount, marking: (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0);
         e.Handled = true;
+    }
+
+    private void CancelPress()
+    {
+        _dragging = null;
+        _press.Cancel();
     }
 
     private async void Moved(PaneView pane, PointerEventArgs e)
@@ -362,18 +376,27 @@ internal sealed partial class MainWindow : Window
         var at = e.GetPosition(pane.List);
         if (_press.Pressed?.Source.Pane != pane
             || _press.Move(at.X, at.Y, e.GetCurrentPoint(pane.List).Properties.IsLeftButtonPressed, pane.Folder) is not { } drag) return;
+        if (drag.Source.Visit != pane.Visit) return;
         var (folder, choice) = (drag.Folder, drag.Chosen.Value);
+        if (!Launching.CanSendFolder(folder))
+        {
+            pane.Note = "無法原樣傳送資料夾路徑，已取消拖曳。";
+            return;
+        }
+        _dragging = drag.Source.Args;
         SayHidden(pane, choice);
         var data = new DataTransfer();
         foreach (var entry in choice.Items)
         {
             // Windows would give the other program a different file.
-            if (!SafeNames.IsExact(entry.Name) || !SafeNames.IsOneName(entry.Name)) continue;
+            if (!SafeNames.IsReachable(entry.Name)) continue;
             var path = Path.Combine(folder, entry.Name);
-            IStorageItem? item = await StorageProvider.TryGetFileFromPathAsync(path);
-            item ??= await StorageProvider.TryGetFolderFromPathAsync(path);
+            IStorageItem? item = entry.IsFolder ? await StorageProvider.TryGetFolderFromPathAsync(path)
+                : await StorageProvider.TryGetFileFromPathAsync(path);
+            if (_dragging != drag.Source.Args || pane.Visit != drag.Source.Visit || _closed) return;
             if (item is not null) data.Add(DataTransferItem.CreateFile(item));
         }
+        _dragging = null;
         if (choice.Items.Length - data.Items.Count is var lost and > 0)
             pane.Note = $"{choice.SaysLeftOut}有 {lost:N0} 個項目的名稱不能交給其他程式，沒有放進拖曳。";
         // Only copying is offered, so that no other program can move files away.
@@ -387,8 +410,10 @@ internal sealed partial class MainWindow : Window
 
     private void Released(PaneView pane, PointerReleasedEventArgs e)
     {
+        _dragging = null;
         var at = e.GetPosition(pane.List);
-        if (_press.Release(e.InitialPressMouseButton == MouseButton.Right, pane.Folder) is { } press && press.Source.Pane == pane)
+        if (_press.Release(e.InitialPressMouseButton == MouseButton.Right, pane.Folder) is { } press
+            && press.Source.Pane == pane && press.Source.Visit == pane.Visit)
             _ = ShowMenu(pane, press.Chosen.Value, at);
     }
 
@@ -401,6 +426,11 @@ internal sealed partial class MainWindow : Window
             pane.Note = reason;
             return;
         }
+        if (!Launching.CanSendFolder(pane.Folder))
+        {
+            pane.Note = "無法原樣傳送資料夾路徑，沒有開啟右鍵選單。";
+            return;
+        }
         // As with opening: Windows would take another file for these names, and the menu could delete it.
         var names = SafeNames.Reachable(choice.Items.Select(i => i.Name));
         var left = choice.Items.Length - names.Length;
@@ -408,6 +438,8 @@ internal sealed partial class MainWindow : Window
         pane.Note = said;
         if (names.Length == 0) return;
         var screen = pane.List.PointToScreen(at);
-        pane.Note = await Helper.ShowMenu(pane.Folder, names, screen.X, screen.Y) ?? said;
+        var visit = pane.Visit;
+        var result = await Helper.ShowMenu(pane.Folder, names, screen.X, screen.Y);
+        if (visit == pane.Visit && !_hidden && !_closed) pane.Note = result ?? said;
     }
 }

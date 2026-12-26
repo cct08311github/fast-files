@@ -53,6 +53,7 @@ public sealed class PaneTab(string folder, SortOrder order, bool locked = false,
     public bool Locked { get; set; } = locked;
     /// <summary>The name the cursor was on, and how far the list was scrolled.</summary>
     public string? Current { get; set; }
+    public bool? CurrentIsFolder { get; set; }
     public double Offset { get; set; }
     public History History { get; } = history ?? new();
 
@@ -82,6 +83,7 @@ public sealed class TabSet
     public IReadOnlyList<PaneTab> Tabs => _tabs;
     public int Active { get; private set; }
     public PaneTab Current => _tabs[Active];
+    public bool CanLeave => !Current.Locked || _tabs.Count < Most;
 
     public void Select(int index) => Active = Math.Clamp(index, 0, _tabs.Count - 1);
 
@@ -92,7 +94,10 @@ public sealed class TabSet
     public bool Duplicate()
     {
         if (_tabs.Count >= Most) return false;
-        var copy = new PaneTab(Current.Folder, Current.Order, history: Current.History.Copy()) { Current = Current.Current, Offset = Current.Offset };
+        var copy = new PaneTab(Current.Folder, Current.Order, history: Current.History.Copy())
+        {
+            Current = Current.Current, CurrentIsFolder = Current.CurrentIsFolder, Offset = Current.Offset,
+        };
         _tabs.Insert(++Active, copy);
         return true;
     }
@@ -109,18 +114,19 @@ public sealed class TabSet
     }
 
     /// <summary>
-    /// Where a tab that is dragged belongs when the pointer is at x, with the tabs one unit apart. It only moves when
+    /// Where a tab that is dragged belongs when the pointer is at x. It only moves when
     /// the pointer will be on it afterwards, so that tabs of different widths do not swap back and forth.
     /// </summary>
     public static int DragTarget(IReadOnlyList<double> widths, int dragged, double x)
     {
+        if (dragged < 0 || dragged >= widths.Count) return dragged;
         var left = 0.0;
         for (var i = 0; i < widths.Count; i++)
         {
             var right = left + widths[i];
             if (x >= left && x < right)
                 return i > dragged && x >= right - widths[dragged] || i < dragged && x < left + widths[dragged] ? i : dragged;
-            left = right + 1;
+            left = right;
         }
         return dragged;
     }

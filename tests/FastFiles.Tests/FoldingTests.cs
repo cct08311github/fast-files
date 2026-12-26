@@ -86,6 +86,54 @@ public sealed class FoldingTests
         Assert.Equal([1], index.Search(filter));
     }
 
+    [Theory]
+    [InlineData("计划", "年度計畫.docx")]
+    [InlineData("*.ＤＯＣ?", "檔案.docx")]
+    [InlineData("*.txt; 头发*", "頭髮護理.pdf")]
+    [InlineData("圖？", "地圖？.txt")]
+    [InlineData("＊.txt", "星＊.txt")]
+    [InlineData("*＊.txt", "星﹡.txt")]
+    [InlineData("*？?.txt", "星﹖月.txt")]
+    [InlineData("圖＼卷*", "圖﹨卷.txt")]
+    [InlineData(@"圖\卷", "地圖＼卷.txt")]
+    [InlineData(@"圖\?卷", "圖﹨甲卷")]
+    [InlineData(@"圖\*卷", "圖＼甲乙卷")]
+    [InlineData(@"圖\", "地圖﹨")]
+    public void Pattern_selection_finds_the_same_writing_as_the_filter(string typed, string name)
+    {
+        var entry = new FileEntry(name, 1, 0, FileAttributes.Normal);
+        var marks = new MarkSet();
+        var pattern = new Pattern(typed);
+        Assert.True(pattern.Matches(name));
+        marks.Match([entry], pattern, true);
+        Assert.True(marks.Contains(name));
+        marks.Match([entry], pattern, false);
+        Assert.False(marks.Contains(name));
+    }
+
+    [Theory]
+    [InlineData("圖？", "地圖甲.txt")]
+    [InlineData("＊.txt", "星.txt")]
+    [InlineData("*＊.txt", "星.txt")]
+    [InlineData("*？?.txt", "星月.txt")]
+    [InlineData("圖＼卷*", "圖卷.txt")]
+    [InlineData(@"圖\卷", "地圖卷.txt")]
+    [InlineData(@"圖\?卷", "圖甲卷")]
+    [InlineData(@"\?", "甲")]
+    [InlineData("＊.＊", "note")]
+    public void Folding_does_not_create_wildcards(string query, string name) =>
+        Assert.False(new Pattern(query).Matches(name));
+
+    [Fact]
+    public void Matching_folds_only_for_finding_and_keeps_distinct_names()
+    {
+        var marks = new MarkSet();
+        FileEntry[] entries = [new("頭髮.txt", 1, 0, default), new("頭發.txt", 2, 0, default)];
+        marks.Match(entries, new Pattern("头发"), true);
+        Assert.Equal(entries, marks.Choose(entries, null).Items);
+        Assert.True(new Pattern("檔").Matches(new string('長', 70_000) + "档.txt"));
+    }
+
     [Fact]
     public void VeryLongNamesAreFiltered() => Assert.True(new NameFilter("尾").Matches(new string('長', 70_000) + "尾"));
 
