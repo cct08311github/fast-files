@@ -1,0 +1,198 @@
+using System.Runtime.Versioning;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
+
+namespace FastFiles.Core.Operations;
+
+/// <summary><see cref="IFileSystem"/> on Windows, by <see cref="WindowsFiles"/>.</summary>
+[SupportedOSPlatform("windows")]
+internal sealed partial class WindowsFileSystem : IFileSystem
+{
+    /// <summary>Open to the fact tests, which open with rights that no operation asks for yet.</summary>
+    internal sealed class Held(SafeFileHandle handle, uint access = 0, uint share = 0) : IHeld
+    {
+        public SafeFileHandle Handle { get; } = handle;
+        public bool KeepsWritersOut => !Handle.IsClosed && !Handle.IsInvalid && share == Native.ShareRead
+            && (access & (Native.FileReadData | Native.FileWriteData)) != 0;
+        public void Dispose() => Handle.Dispose();
+    }
+
+    private static SafeFileHandle Of(IHeld item) => ((Held)item).Handle;
+
+    private static FsError Give(uint status, SafeFileHandle handle, out IHeld? item, uint access = 0, uint share = 0)
+    {
+        if (NtStatus.Ok(status))
+        {
+            item = new Held(handle, access, share);
+            return default;
+        }
+        handle.Dispose();
+        item = null;
+        return FsError.OfStatus(status);
+    }
+
+    public FsError HoldFolder(string path, out IHeld? folder)
+    {
+        var status = WindowsFiles.HoldFolder(path, out var handle);
+        return Give(status, handle, out folder);
+    }
+
+    private static (uint Access, uint Share, uint Options) Rights(Use use)
+    {
+        const uint all = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
+        const uint change = Native.Delete | Native.FileReadAttributes | Native.ReadControl;
+        const uint read = Native.FileReadData | Native.FileReadAttributes | Native.ReadControl;
+        return use switch
+        {
+            Use.ChangeFile => (change, Native.ShareRead, 0u),
+            Use.ChangeFolder => (change, Native.ShareRead | Native.ShareWrite, 0u),
+            Use.Read => (read, Native.ShareRead, 0u),
+            Use.ReadShared => (read, all, 0u),
+            Use.Attributes => (Native.FileReadAttributes | Native.FileWriteAttributes, all, 0u),
+            Use.TempAttributes => (Native.FileReadData | Native.FileReadAttributes | Native.FileWriteAttributes, Native.ShareRead, 0u),
+            Use.Finish => (Native.FileWriteData | Native.FileWriteAttributes | Native.FileReadAttributes | Native.Delete,
+                Native.ShareRead, Native.WriteThrough),
+            _ => (Native.FileReadAttributes, all, 0u),
+        };
+    }
+
+    public FsError Open(IHeld folder, string name, Use use, out IHeld? item)
+    {
+        var (access, share, options) = Rights(use);
+        var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options);
+        return Give(status, handle, out item, access, share);
+    }
+
+    public FsError Reopen(IHeld original, Use use, out IHeld? item)
+    {
+        item = null;
+        var first = Of(original);
+        if (first.IsClosed || first.IsInvalid) return new(FsKind.Other);
+        var (access, share, options) = Rights(use);
+        const uint writeThrough = 0x80000000; // FILE_FLAG_WRITE_THROUGH, not the NT create option.
+        var flags = Native.OpenReparsePoint | (options == Native.WriteThrough ? writeThrough : 0);
+        var handle = Native.ReOpenFile(first, access, share, flags);
+        if (handle.IsInvalid)
+        {
+            var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+            handle.Dispose();
+            return error == 0 ? new(FsKind.Other) : FsError.OfWin32(error);
+        }
+        item = new Held(handle, access, share);
+        return default;
+    }
+
+    public FsError CreateFolder(IHeld folder, string name, out IHeld? made)
+    {
+        var status = WindowsFiles.Open(Of(folder), name, Native.Delete | Native.FileReadAttributes,
+            Native.ShareRead | Native.ShareWrite, out var handle, Native.FileCreate, Native.DirectoryFile);
+        return Give(status, handle, out made);
+    }
+
+    public FsError Stamp(IHeld item, out ItemStamp? stamp) => FsError.OfWin32(WindowsFiles.ReadStamp(Of(item), out stamp));
+
+    public FsError FinalPath(IHeld item, out string path) => FsError.OfWin32(WindowsFiles.FinalPath(Of(item), out path));
+
+    public FsError Rename(IHeld item, IHeld? targetFolder, string name) =>
+        FsError.OfStatus(WindowsFiles.Rename(Of(item), targetFolder is null ? null : Of(targetFolder), name, RenameMode.KeepExisting));
+
+    public FsError Delete(IHeld item) => FsError.OfStatus(WindowsFiles.Delete(Of(item)));
+
+    public FsError LookAt(string path, out ItemStamp? stamp)
+    {
+        stamp = null;
+        var status = WindowsFiles.LookAt(path, Native.FileReadAttributes, out var folder);
+        using (folder) return NtStatus.Ok(status) ? FsError.OfWin32(WindowsFiles.ReadStamp(folder, out stamp)) : FsError.OfStatus(status);
+    }
+
+    public AccessList? ReadAccess(IHeld item)
+    {
+        if (WindowsFiles.ReadAccess(Of(item)) is { } list) return list;
+        // The handle may not have the right to read it; another one that only reads does no harm.
+        if (WindowsFiles.FinalPath(Of(item), out var path) != 0) return null;
+        var status = WindowsFiles.LookAt(path, Native.ReadControl, out var again, Native.OpenReparsePoint);
+        using (again) return NtStatus.Ok(status) ? WindowsFiles.ReadAccess(again) : null;
+    }
+
+    public Account? CurrentUser()
+    {
+        using var me = WindowsIdentity.GetCurrent();
+        // The owner is that of the token (TokenOwner), which Windows gives to what this program makes.
+        return me.User is { } user && me.Owner is { } owner ? new Account(Hex(user), Hex(owner)) : null;
+    }
+
+    private static string Hex(SecurityIdentifier sid)
+    {
+        var bytes = new byte[sid.BinaryLength];
+        sid.GetBinaryForm(bytes, 0);
+        return Convert.ToHexString(bytes);
+    }
+
+    public FsError CreateAnchor(IHeld folder, string name, out IHeld? anchor)
+    {
+        // Nobody else may move or delete it: with the anchor gone the folder could be turned into a junction.
+        var status = WindowsFiles.Open(Of(folder), name, Native.Delete | Native.FileReadAttributes,
+            Native.ShareRead | Native.ShareWrite, out var handle, Native.FileCreate,
+            Native.NonDirectoryFile | Native.DeleteOnClose);
+        return Give(status, handle, out anchor);
+    }
+
+    private sealed class Content(SafeFileHandle handle) : IContent
+    {
+        public unsafe FsError CheckHandle(out long size)
+        {
+            size = 0;
+            if (handle.IsClosed || handle.IsInvalid) return new(FsKind.Other);
+            Native.StandardInfo info;
+            if (!Native.GetFileInformationByHandleEx(handle, Native.FileStandardInfo, &info, (uint)sizeof(Native.StandardInfo)))
+            {
+                var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
+                return error == 0 ? new(FsKind.Other) : FsError.OfWin32(error);
+            }
+            size = info.EndOfFile;
+            return info.DeletePending == 0 && info.Directory == 0 ? default : new(FsKind.Other);
+        }
+
+        public FsError Read(long at, Span<byte> into, out int read) => FsError.OfWin32(WindowsFiles.Read(handle, at, into, out read));
+        public void Dispose() => handle.Dispose();
+    }
+
+    public FsError FileSystem(IHeld item, out string name) =>
+        FsError.OfWin32(WindowsFiles.FileSystemName(Of(item), out name));
+
+    public FsError OpenContent(IHeld file, string stream, bool pastCache, bool noWriters, out IContent? content)
+    {
+        var status = WindowsFiles.OpenContent(Of(file), stream, pastCache, noWriters, out var handle);
+        if (NtStatus.Ok(status))
+        {
+            content = new Content(handle);
+            return default;
+        }
+        handle.Dispose();
+        content = null;
+        return FsError.OfStatus(status);
+    }
+
+    public FsError Streams(IHeld item, out IReadOnlyList<NamedStream> streams) =>
+        FsError.OfWin32(WindowsFiles.Streams(Of(item), out streams));
+
+    public FsError KeepsStreams(IHeld folder, out bool keeps) => FsError.OfWin32(WindowsFiles.KeepsStreams(Of(folder), out keeps));
+
+    public FsError SetBasic(IHeld item, FileAttributes attributes, long modified) =>
+        FsError.OfWin32(WindowsFiles.SetBasic(Of(item), attributes, modified));
+
+    public FsError Flush(IHeld item) => FsError.OfWin32(WindowsFiles.Flush(Of(item)));
+
+    public FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch)
+    {
+        // The paths come from the held folders, never from what the user typed.
+        var to = "";
+        var error = WindowsFiles.FinalPath(Of(sourceFolder), out var from);
+        if (error == 0) error = WindowsFiles.FinalPath(Of(targetFolder), out to);
+        if (error != 0) return FsError.OfWin32(error);
+        var result = WindowsFiles.Copy(WindowsFiles.Join(from, sourceName), WindowsFiles.Join(to, targetName), watch,
+            Of(targetFolder));
+        // An HRESULT that carries a Windows error has it in the low half.
+        return result >= 0 ? default : FsError.OfWin32((result & 0x7FFF_0000) == 0x0007_0000 ? result & 0xFFFF : result);
+    }
+}

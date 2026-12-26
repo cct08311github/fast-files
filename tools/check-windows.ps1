@@ -1,0 +1,369 @@
+# Runs the published program on Windows: start-up time, folders on the disk and on a server share of this computer,
+# and the menu of Windows, also when its program is ended from outside.
+param([Parameter(Mandatory)][string]$Program, [Parameter(Mandatory)][string]$Results, [int]$Starts = 20)
+$ErrorActionPreference = 'Stop'
+$Program = (Resolve-Path $Program).Path
+$menuProgram = Join-Path (Split-Path $Program) 'FastFiles.Shell.exe'
+New-Item -ItemType Directory -Force $Results | Out-Null
+$Results = (Resolve-Path $Results).Path
+$work = Join-Path ([IO.Path]::GetTempPath()) "fastfiles-$PID"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+. "$PSScriptRoot/show-picture.ps1"
+
+# A running one, from this folder or another, would answer plain starts and spoil the times.
+if (Get-Process FastFiles -ErrorAction SilentlyContinue) { throw 'End FastFiles completely before this check.' }
+# The work folder is removed also when a check fails; the error still ends the script.
+trap {
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+    break
+}
+
+function Save-Screen([string]$Name) {
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
+    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+    $picture.Save("$Results/$Name.png")
+    Show-Picture $Name.ToUpper() $picture
+}
+
+function Invoke-Program([string]$Mode, [string]$File, [string[]]$Folders, [int]$Seconds) {
+    Remove-Item $File -ErrorAction SilentlyContinue
+    $run = Start-Process $Program -PassThru -ArgumentList (@($Mode, "`"$File`"") + @($Folders | Where-Object { $_ } | ForEach-Object { "`"$_`"" }))
+    if (-not $run.WaitForExit($Seconds * 1000)) { $run.Kill(); throw "$Mode did not finish." }
+    $text = Get-Content $File -Raw -Encoding utf8
+    if ($text -match '^FAILED') { throw $text }
+    $text
+}
+
+$demo = "$work/demo/專案文件"
+foreach ($name in '合約', '會議紀錄', '簡報') { New-Item -ItemType Directory -Force "$demo/$name" | Out-Null }
+foreach ($file in @(@('專案計畫書_v3.docx', 2400000), @('預算彙整表.xlsx', 684000), @('供應商報價單.pdf', 1100000), @('系統架構圖.png', 3200000), @('檔案10.txt', 900), @('檔案2.txt', 12))) {
+    [IO.File]::WriteAllBytes("$demo/$($file[0])", [byte[]]::new($file[1]))
+}
+[IO.File]::WriteAllText("$demo/報價單.pdf$(' ' * 80).cmd", "@echo ran> `"$work\ran.txt`"")
+New-Item -ItemType Directory -Force "$work/ten", "$work/hundred" | Out-Null
+$endings = 'pdf', 'xlsx', 'txt'
+foreach ($i in 0..9999) { [IO.File]::Create("$work/ten/會議紀錄_$i.docx").Dispose() }
+foreach ($i in 0..99999) { [IO.File]::Create("$work/hundred/專案計畫$i.$($endings[$i % 3])").Dispose() }
+
+foreach ($drawing in 'software', 'graphics', 'composition') {
+    $env:FASTFILES_DRAWING = $drawing
+    $times = foreach ($n in 1..$Starts) { [int](Invoke-Program '--time-start' "$Results/start.txt" @("$work/ten") 30) }
+    $sorted = @($times | Sort-Object)
+    "$drawing drawing, start to first folder over $Starts starts: first $($times[0]) ms, median $($sorted[[int]($Starts / 2) - 1]), 95% $($sorted[[int][Math]::Ceiling($Starts * 0.95) - 1]), highest $($sorted[-1])" |
+        Tee-Object "$Results/startup.txt" -Append
+}
+$env:FASTFILES_DRAWING = ''
+($bench = Invoke-Program '--bench' "$Results/bench.txt" @("$work/ten", "$work/hundred") 300)
+if ([regex]::Matches($bench, '5 次正常結束').Count -ne 3) { throw 'The start comparison is missing or incomplete.' }
+if ($bench -notmatch '從背景叫出視窗到畫好畫面（20 次）') { throw 'The background measurement is missing.' }
+foreach ($count in 10000, 100000) {
+    if ($bench -notmatch "版本分組，$count 項，[0-9]+ 疊，[0-9]+ 組建議，中間值 [0-9]+\.[0-9]，多數 [0-9]+\.[0-9]，最久 [0-9]+\.[0-9]，程序配置中位數 [1-9][0-9]* 位元組") {
+        throw "Missing grouping measurements for $count names in the published program."
+    }
+}
+# Compact rows: in the window of the measurement, everything around the list takes less than 170 units.
+if ($bench -notmatch '清單可見列數：(\d+)，列高 17，視窗內部高度 (\d+)') { throw 'The row count is missing.' }
+$rows = [int]$Matches[1]; $inside = [int]$Matches[2]
+if ($rows -lt [Math]::Floor(($inside - 170) / 17)) { throw "Only $rows rows in a window $inside high." }
+"Rows visible in a window $inside high: $rows." | Tee-Object "$Results/startup.txt" -Append
+Invoke-Program '--compare' "$Results/compare.txt" @() 500
+
+# Not a real network, but the same way through Windows as one.
+$share = "fastfiles$PID"
+New-SmbShare -Name $share -Path $work -ReadAccess ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) | Out-Null
+try {
+    'Server share on this computer:'
+    Invoke-Program '--bench' "$Results/bench-share.txt" @("\\localhost\$share\ten") 200
+}
+finally { Remove-SmbShare -Name $share -Force }
+
+# The menu program alone: how long until the menu can be seen.
+$times = foreach ($n in 1..$Starts) {
+    $start = [System.Diagnostics.ProcessStartInfo]::new($menuProgram, 'menu 300 300')
+    $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+    $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $menu = [System.Diagnostics.Process]::Start($start)
+    $menu.StandardInput.Write("$($demo -replace '/', '\')`n檔案2.txt`n檔案10.txt`n")
+    $menu.StandardInput.Close()
+    $line = $menu.StandardOutput.ReadLineAsync()
+    if (-not $line.Wait(20000) -or $line.Result -ne 'shown') { Save-Screen 'menu-failed'; if (-not $menu.HasExited) { $menu.Kill() }; $menu.WaitForExit(); throw "The menu did not open ($($menu.ExitCode))." }
+    $watch.ElapsedMilliseconds
+    $menu.Kill()
+    $menu.WaitForExit()
+}
+$sorted = @($times | Sort-Object)
+"Menu of Windows, start to visible over $Starts times: first $($times[0]) ms, median $($sorted[[int]($Starts / 2) - 1]), 95% $($sorted[[int][Math]::Ceiling($Starts * 0.95) - 1])" | Tee-Object "$Results/startup.txt" -Append
+
+# The whole program with the keyboard. The files must be the same afterwards.
+function Get-State { Get-ChildItem $demo -Recurse | ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" } }
+$before = Get-State
+$app = Start-Process $Program -PassThru -ArgumentList "`"$demo`"", "`"$work/ten`""
+Start-Sleep -Seconds 3
+[System.Windows.Forms.SendKeys]::SendWait('{DOWN}{DOWN}{DOWN}')
+Save-Screen 'window'
+[System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+Start-Sleep -Seconds 3
+Save-Screen 'menu'
+$menus = @(Get-Process FastFiles.Shell -ErrorAction SilentlyContinue)
+if ($menus.Count -ne 1) { $app.Kill(); throw 'The menu program is not running.' }
+$menus[0].Kill()
+Start-Sleep -Seconds 1
+if ($app.HasExited -or -not $app.Responding) { throw 'The window did not survive the end of the menu program.' }
+Save-Screen 'menu-ended'
+[System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+Start-Sleep -Seconds 2
+# The first command can only be "open", which must not be carried out.
+[System.Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
+Start-Sleep -Seconds 1
+Save-Screen 'menu-chosen'
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}1')
+Start-Sleep -Milliseconds 500
+Save-Screen 'filtered'
+# A program that is dressed up as a document says so first, and runs only when Enter is pressed again.
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}cmd{ENTER}')
+Start-Sleep -Seconds 2
+Save-Screen 'program'
+if (Test-Path "$work/ran.txt") { throw 'A program ran without a question.' }
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+for ($i = 0; $i -lt 20 -and -not (Test-Path "$work/ran.txt"); $i++) { Start-Sleep -Milliseconds 500 }
+if (-not (Test-Path "$work/ran.txt")) { Save-Screen 'program-failed'; throw 'Opening a file did not work.' }
+'Programs ask first, and opening works.' | Tee-Object "$Results/startup.txt" -Append
+$memory = [Math]::Round((Get-Process -Id $app.Id).PrivateMemorySize64 / 1MB)
+"Memory in use: $memory MB" | Tee-Object "$Results/startup.txt" -Append
+$app.CloseMainWindow() | Out-Null
+if (-not $app.WaitForExit(5000)) { $app.Kill(); throw 'The window did not close.' }
+if (Compare-Object $before (Get-State)) { throw 'Files were changed.' }
+
+# Staying in the background. Needs a computer without a running FastFiles, which a plain start would call instead.
+Add-Type -Namespace FastFilesCheck -Name Window -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr window);
+[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr window);
+[DllImport("user32.dll")] public static extern bool IsZoomed(System.IntPtr window);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int how);
+[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr process);
+[DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr process);
+[DllImport("advapi32.dll")] public static extern bool GetTokenInformation(System.IntPtr token, int kind, out int value, int size, out int needed);
+'@
+function Get-Running { @(Get-Process FastFiles -ErrorAction SilentlyContinue | Where-Object Path -EQ $Program) }
+function Wait-Until([scriptblock]$Done, [string]$Failure, [int]$Tries = 100) {
+    for ($i = 0; $i -lt $Tries; $i++) {
+        if (& $Done) { return }
+        Start-Sleep -Milliseconds 200
+    }
+    throw $Failure
+}
+$started = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
+function Start-App([string[]]$Arguments) {
+    $run = if ($Arguments) { Start-Process $Program -PassThru -ArgumentList $Arguments } else { Start-Process $Program -PassThru }
+    $null = $run.Handle
+    $started.Add($run)
+    $run
+}
+function Get-Window($Run) {
+    Wait-Until { $Run.Refresh(); $Run.MainWindowHandle -ne 0 } 'No window appeared.' 200
+    $handle = $Run.MainWindowHandle
+    # The hot key, the icon and the listening come after the first picture.
+    Start-Sleep -Seconds 3
+    $handle
+}
+function Close-Window($Run) {
+    $Run.Refresh()
+    if (-not $Run.CloseMainWindow()) { throw 'The window could not be asked to close.' }
+}
+# What follows changes the settings, the remembered screen and the clipboard of whoever runs it. Only a computer of the
+# automatic checks may lose those, so anywhere else it is left out.
+if ($env:CI -ne 'true') {
+    'Left out, because $env:CI is not true: remembered tabs, the clipboard and staying in the background.' | Tee-Object "$Results/startup.txt" -Append
+}
+else {
+    $settings = Join-Path $env:LOCALAPPDATA 'FastFiles/settings.txt'
+    $state = Join-Path $env:LOCALAPPDATA 'FastFiles/state.txt'
+    # Everything a plain start reads or writes is put back afterwards.
+    $saved = @{}
+    foreach ($file in $settings, $state, "$state.bak") { $saved[$file] = if (Test-Path $file) { , [IO.File]::ReadAllBytes($file) } else { $null } }
+    try {
+        New-Item -ItemType Directory -Force (Split-Path $settings) | Out-Null
+        Remove-Item $settings -ErrorAction SilentlyContinue
+
+        # A program with raised rights does not stay in the background, so these checks need a runner without them.
+        # 18 = TokenElevationType; 1 = default, 2 = full (raised through UAC), 3 = limited.
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $type = 0; $needed = 0
+        if (-not [FastFilesCheck.Window]::GetTokenInformation($identity.Token, 18, [ref]$type, 4, [ref]$needed)) { throw 'Windows did not tell the elevation type of this runner.' }
+        "Elevation type of this runner: $type (1 default, 2 full, 3 limited)." | Tee-Object "$Results/startup.txt" -Append
+        if ($type -eq 2) { throw 'This check runs with rights raised through UAC (TokenElevationTypeFull), so staying in the background cannot be checked. Run it without "Run as administrator".' }
+
+        # Tabs come back at a plain start, and a tab on a server that does not answer holds nothing up.
+        # 192.0.2.1 is an address kept for examples, so nothing answers there.
+        function Set-State([string[]]$Lines) { [IO.File]::WriteAllText($state, ((@('fastfiles-state=1') + $Lines) -join "`n") + "`n", [Text.UTF8Encoding]::new($false)) }
+        function Wait-Title($Run, [string]$Part, [string]$Failure) { Wait-Until { $Run.Refresh(); $Run.MainWindowTitle.EndsWith($Part) } $Failure }
+        Set-Content $settings "background=off`nhotkey=off`ntold=yes"
+        $folder = $demo -replace '/', '\'
+        Set-State @("left.tab=date,desc,locked,$folder\合約", "left.tab=date,desc,free,$folder", "left.tab=date,desc,free,$folder\簡報", 'left.active=1', "right.tab=name,asc,free,$folder\會議紀錄")
+        $tabs = Start-App
+        $null = Get-Window $tabs
+        Wait-Title $tabs '專案文件' 'The current tab of the last run was not shown.'
+        Save-Screen 'tabs'
+        [System.Windows.Forms.SendKeys]::SendWait('^{TAB}')
+        Wait-Title $tabs '簡報' 'The next tab was not there.'
+        Close-Window $tabs
+        if (-not $tabs.WaitForExit(5000)) { throw 'The window with tabs did not close.' }
+        $kept = @(Get-Content $state -Encoding utf8)
+        if (@($kept -like 'left.tab=*').Count -ne 3 -or $kept -notcontains 'left.active=2') { throw 'The tabs were not kept.' }
+
+        # Measuring neither reads nor writes the tabs.
+        $before = (Get-FileHash $state).Hash
+        $null = Invoke-Program '--time-start' "$Results/start.txt" @("$work/ten") 30
+        if ((Get-FileHash $state).Hash -ne $before) { throw 'A measurement changed the remembered tabs.' }
+
+        $dead = '\\192.0.2.1\share'
+        Set-State @("left.tab=date,desc,free,$folder", "left.tab=date,desc,free,$dead\a", 'left.active=0', "right.tab=date,desc,free,$dead\b")
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $held = Start-App
+        Wait-Title $held '專案文件' 'With a dead server remembered, the window did not appear.'
+        $took = $watch.ElapsedMilliseconds
+        Start-Sleep -Seconds 2
+        Save-Screen 'dead-server'
+        if (-not $held.Responding) { throw 'A dead server made the window stop responding.' }
+        if ($took -gt 8000) { throw "A dead server held up the start: $took ms." }
+        "Start with a remembered dead server: $took ms to the folder of the active tab." | Tee-Object "$Results/startup.txt" -Append
+        Close-Window $held
+        if (-not $held.WaitForExit(5000)) { $held.Kill(); $null = $held.WaitForExit(5000) }
+
+        # Marks that a filter hides are not what a command is about: copying names shows what is chosen.
+        Set-State @("left.tab=name,asc,free,$folder", "right.tab=name,asc,free,$folder")
+        $marks = Start-App
+        $null = Get-Window $marks
+        [System.Windows.Forms.SendKeys]::SendWait('^a')
+        [System.Windows.Forms.SendKeys]::SendWait('txt')
+        Start-Sleep -Milliseconds 500
+        [System.Windows.Forms.Clipboard]::Clear()
+        [System.Windows.Forms.SendKeys]::SendWait('^+c')
+        Start-Sleep -Seconds 1
+        # Only counts are ever said: what is on a clipboard is nobody's business.
+        $copied = @((Get-Clipboard) | Where-Object { $_ })
+        $others = @($copied -notlike '*.txt').Count
+        if ($copied.Count -ne 2 -or $others) { Save-Screen 'hidden-marks'; throw "Marks hidden by the filter were chosen: $($copied.Count) lines, $others of them not .txt." }
+        [System.Windows.Forms.SendKeys]::SendWait('zzz')
+        Set-Clipboard 'unchanged'
+        [System.Windows.Forms.SendKeys]::SendWait('^+c')
+        Start-Sleep -Seconds 1
+        if ((Get-Clipboard) -ne 'unchanged') { Save-Screen 'hidden-marks'; throw 'With every mark hidden, something was still copied.' }
+        'Marks hidden by a filter are not chosen.' | Tee-Object "$Results/startup.txt" -Append
+        Close-Window $marks
+        if (-not $marks.WaitForExit(5000)) { throw 'The window with marks did not close.' }
+
+        & "$PSScriptRoot/check-command-box.ps1" -Work $work -Results $Results
+
+        # Turned off, a start removes what was kept and writes nothing new.
+        Set-Content $settings "background=off`nhotkey=off`ntold=yes`nremember=off"
+        $forget = Start-App
+        $null = Get-Window $forget
+        if (Test-Path $state) { throw 'With remembering off, the state file was not removed.' }
+        Close-Window $forget
+        if (-not $forget.WaitForExit(5000)) { throw 'The window did not close.' }
+        if (Test-Path $state) { throw 'With remembering off, the state file was written.' }
+        Remove-Item $settings
+
+        $first = Start-App
+        $window = Get-Window $first
+        Close-Window $first
+        Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing did not hide the window.'
+        Start-Sleep -Seconds 2
+        if ($first.HasExited) { throw 'Closing ended the program.' }
+        Save-Screen 'background'
+        if ((Get-Content $settings -Raw) -notmatch 'told=yes') { throw 'The first hiding was not remembered.' }
+        $first.Refresh()
+        $used = $first.TotalProcessorTime
+        Start-Sleep -Seconds 5
+        $first.Refresh()
+        $busy = [Math]::Round(($first.TotalProcessorTime - $used).TotalMilliseconds)
+        "In the background: $busy ms of processor time in 5 s, $([Math]::Round($first.PrivateMemorySize64 / 1MB)) MB" |
+            Tee-Object "$Results/startup.txt" -Append
+        # An idle program uses next to nothing; this is a tenth of one core.
+        if ($busy -gt 500) { throw 'The hidden program keeps the processor busy.' }
+
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $second = Start-App
+        if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'A second start did not hand over and exit with 0.' }
+        "A second start ended after $($watch.ElapsedMilliseconds) ms." | Tee-Object "$Results/startup.txt" -Append
+        Wait-Until { [FastFilesCheck.Window]::IsWindowVisible($window) } 'A second start did not show the window.'
+        $running = @(Get-Running)
+        if ($running.Count -ne 1 -or $running[0].Id -ne $first.Id) { throw 'There is not exactly one program.' }
+
+        # A start with a folder has a program of its own, which ends when it is closed.
+        $other = Start-App "`"$demo`""
+        $null = Get-Window $other
+        Close-Window $other
+        if (-not $other.WaitForExit(5000)) { throw 'A window with a folder did not end.' }
+
+        Close-Window $first
+        Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing again did not hide the window.'
+        [System.Windows.Forms.SendKeys]::SendWait('^% ')
+        Wait-Until { [FastFilesCheck.Window]::IsWindowVisible($window) } 'The hot key did not show the window.'
+        Save-Screen 'back'
+
+        # Maximized, then minimized, then closed: it comes back maximized. 3 = maximize, 6 = minimize.
+        $null = [FastFilesCheck.Window]::ShowWindow($window, 3)
+        Wait-Until { [FastFilesCheck.Window]::IsZoomed($window) } 'The window was not maximized.'
+        Start-Sleep -Seconds 1
+        $null = [FastFilesCheck.Window]::ShowWindow($window, 6)
+        Wait-Until { [FastFilesCheck.Window]::IsIconic($window) } 'The window was not minimized.'
+        Start-Sleep -Seconds 1
+        Close-Window $first
+        Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing a minimized window did not hide it.'
+        $second = Start-App
+        if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'A start after minimizing did not hand over.' }
+        Wait-Until { [FastFilesCheck.Window]::IsWindowVisible($window) -and -not [FastFilesCheck.Window]::IsIconic($window) -and [FastFilesCheck.Window]::IsZoomed($window) } 'The window did not come back maximized.'
+
+        # A first program that hangs must not make later starts end without a window.
+        Close-Window $first
+        Wait-Until { -not [FastFilesCheck.Window]::IsWindowVisible($window) } 'Closing before the hang did not hide the window.'
+        if ([FastFilesCheck.Window]::NtSuspendProcess($first.Handle) -ne 0) { throw 'The program could not be suspended.' }
+        try {
+            $own = Start-App
+            $null = Get-Window $own
+            if ($own.HasExited) { throw 'A start beside a hung program ended.' }
+            Close-Window $own
+            if (-not $own.WaitForExit(5000)) { throw 'The window beside a hung program did not end.' }
+        }
+        finally { $null = [FastFilesCheck.Window]::NtResumeProcess($first.Handle) }
+        Start-Sleep -Seconds 1
+        $second = Start-App
+        if (-not $second.WaitForExit(15000) -or $second.ExitCode -ne 0) { throw 'After the hang a start did not hand over.' }
+        $first.Kill()
+        $first.WaitForExit()
+
+        Set-Content $settings "background=off`nhotkey=off`ntold=yes"
+        $off = Start-App
+        $null = Get-Window $off
+        Close-Window $off
+        if (-not $off.WaitForExit(5000)) { throw 'With the setting off, closing did not end the program.' }
+        # Another kind of object with the name of the channel: the program runs on its own and ends when it is closed.
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        Remove-Item $settings
+        $taken = [System.Threading.Mutex]::new($false, "Local\FastFiles.Show.$sid")
+        try {
+            $alone = Start-App
+            $null = Get-Window $alone
+            Close-Window $alone
+            if (-not $alone.WaitForExit(5000)) { throw 'With the name taken, closing did not end the program.' }
+        }
+        finally { $taken.Dispose() }
+        'Staying in the background works.' | Tee-Object "$Results/startup.txt" -Append
+    }
+    finally {
+        foreach ($run in $started) { if (-not $run.HasExited) { $run.Kill(); $null = $run.WaitForExit(5000) } }
+        # One file that cannot be put back must not keep the others from it.
+        foreach ($file in $saved.Keys) {
+            try {
+                if ($null -ne $saved[$file]) { [IO.File]::WriteAllBytes($file, $saved[$file]) }
+                elseif (Test-Path $file) { Remove-Item $file }
+            }
+            catch { Write-Warning "Not put back: $file. $($_.Exception.Message)" }
+        }
+    }
+}
+Remove-Item $work -Recurse -Force

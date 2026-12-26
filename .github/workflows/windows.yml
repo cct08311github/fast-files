@@ -1,0 +1,90 @@
+name: Windows build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AVALONIA_TELEMETRY_OPTOUT: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastFiles.slnx --locked-mode
+      - name: Test reading, sorting, searching and what Windows does with files
+        shell: pwsh
+        env:
+          FASTFILES_SYSTEM_TESTS: 1
+          FASTFILES_FACTS: ${{ github.workspace }}/artifacts/results/facts.txt
+        run: |
+          dotnet test --project tests/FastFiles.Tests
+          $failed = $LASTEXITCODE
+          $source = Get-Content tests/FastFiles.Tests/Facts/FactCount.cs -Raw
+          if ($source -notmatch 'Tests = (\d+), Cases = (\d+);') { Write-Host '::error::FactCount.cs has no counts.'; exit 1 }
+          $tests = [int]$Matches[1]
+          $cases = [int]$Matches[2]
+          $lines = @()
+          if (Test-Path $env:FASTFILES_FACTS) { $lines = @(Get-Content $env:FASTFILES_FACTS -Encoding utf8) }
+          $lines
+          # A test that says it did not run has shown nothing.
+          $ran = @($lines | Where-Object { $_ -notmatch '^FACT [^|]*\| not run \|' })
+          $names = @($ran | ForEach-Object { if ($_ -match '^FACT [^|]*?\.(F\d\d)_') { $Matches[1] } } | Sort-Object -Unique)
+          $shown = @($ran | ForEach-Object { if ($_ -match '^FACT ([^|]+?) \|') { $Matches[1] } } | Sort-Object -Unique -CaseSensitive)
+          $different = @($lines | Where-Object { $_ -match '\| DIFFERS$' })
+          "Facts: $($names.Count) of $tests tests and $($shown.Count) of $cases cases ran; $($lines.Count) lines, $($different.Count) DIFFERS, tests exit $failed."
+          $different
+          if ($lines.Count -eq 0) { Write-Host '::error::facts.txt is missing or empty.'; exit 1 }
+          if ($names.Count -lt $tests) { Write-Host "::error::Only $($names.Count) of $tests fact tests ran."; exit 1 }
+          if ($shown.Count -lt $cases) { Write-Host "::error::Only $($shown.Count) of $cases fact test cases ran."; exit 1 }
+          if ($different.Count -gt 0) { Write-Host "::error::$($different.Count) facts differ from the design."; exit 1 }
+          exit $failed
+      - name: Build the program folder and the download
+        shell: pwsh
+        run: ./tools/pack.ps1
+      - name: Read the version for the name of the download
+        id: version
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FastFiles-${{ steps.version.outputs.version }}-win-x64
+          path: |
+            artifacts/FastFiles-*.zip
+            artifacts/FastFiles-*.sha256
+          retention-days: 30
+      - name: Run the program and measure it
+        shell: pwsh
+        run: ./tools/check-windows.ps1 -Program artifacts/FastFiles/FastFiles.exe -Results artifacts/results
+      - name: Measure version grouping on synthetic names (Release JIT)
+        shell: pwsh
+        run: |
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Force artifacts/measure-names).FullName
+          dotnet run -c Release --file tools/measure-names.cs | Tee-Object artifacts/results/measure-names.txt
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: check-results
+          path: artifacts/results
+          retention-days: 14

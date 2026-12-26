@@ -1,0 +1,446 @@
+# Stage A design: file operations in FastFiles.Core
+
+Status: rename, new folder, move on one volume, copy of files and undo are built; the rest is design. Section 11 holds what the tests on Windows showed. Where the code differs from the first design, this text follows the code.
+
+- **[D]** = documented by Microsoft.
+- **[A]** = assumed from general knowledge.
+- **[T]** = must be proven by a test on Windows before the code relies on it.
+
+## 0. The design in short
+
+- **Flow:** plan (read only) -> answers (data) -> execute. There are no questions in the middle of a run. A conflict that appears after planning is reported, never overwritten.
+- **Folders:** held by handle, and children are opened relative to that handle.
+- **File content:** copied by `CopyFile2`, using paths derived from the held handles. A hand-written copier would have to rebuild streams, EAs, compression, EFS and SMB offload, and each is a chance to lose data.
+- **Commit:** always a rename of a finished temp file in the target folder.
+- **Overwriting moves:** always copy, replace, then remove the source, also on one volume. There is only one overwrite path to review.
+- **Recycling:** only in FastFiles.Shell.exe. Everything else is handle-based in Core.
+
+### Findings in the current code that affect this
+- `FileEntry` has no file ID, so the planner must open each item and record its identity.
+- `FileEntry.IsLink` is true for every reparse point. Deduplicated and cloud files are reparse points but not links, so operations must decide by tag.
+- `Helper.Start` and the Shell protocol separate names by line. A name containing a newline would become two names, which is dangerous for delete. `recycle` needs NUL-separated fields, and names with control characters are refused.
+- `SafeNames.IsExact` does not reject `:`, `\`, `/` or control characters. New names need a stricter rule.
+- The comment in `Settings.TrySave` ("the only thing this library writes") becomes untrue.
+
+## 1. API (`src/FastFiles.Core/Operations/`)
+
+```csharp
+enum OperationKind { Copy, Move, Rename, CreateFolder, Delete }
+readonly record struct FileIdentity(ulong Volume, UInt128 File, bool OnServer);   // IsKnown: File is not 0 and not all FF
+sealed record ItemStamp(FileIdentity Id, long Size, long Modified, long Changed,
+                        FileAttributes Attributes, uint ReparseTag, uint Links);
+
+sealed class Selection   // the only way to name existing items
+{ static Selection? From(Listing listing, IEnumerable<int> indexes, out Reason why); }  // the listing knows its folder
+
+sealed record OperationRequest(OperationKind Kind, Selection? Items, string? TargetFolder, string? NewName);
+
+sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyList<PlannedItem> Items,
+                            long Files, long Bytes, IReadOnlyList<Warning> Warnings);
+sealed record PlannedItem(int Number, string RelativePath, ItemStamp Source, Conflict? Conflict, Reason Refused);
+sealed record Conflict(ItemStamp Target, bool MayOverwrite);       // both sizes and times for the question
+
+enum ConflictChoice { Unanswered = 0, Skip, Overwrite, KeepBoth }  // default never overwrites
+sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts, Confirmed Confirmed = Confirmed.None);
+[Flags] enum Confirmed { None = 0, PermanentDelete = 1, KeepsOldPermissions = 2, LosesStreams = 4 }
+
+enum Outcome { Unknown = 0, Done, Skipped, Refused, Failed, Cancelled, CopiedSourceKept }
+sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo);
+
+sealed class FileOperations(IFileSystem files, IRecycler recycler, IOperationJournal journal)
+{
+    OperationPlan Prepare(OperationRequest request, CancellationToken stop);
+    OperationResult Execute(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop);
+    OperationResult Undo(UndoRecord record, CancellationToken stop);
+}
+```
+
+**Rules**
+- `Selection.From` returns null when `Listing.Complete` is false. That covers "old content cannot be deleted or overwritten".
+- `Unanswered` gives `Skipped`, reason `NoAnswer`. A missing confirmation gives `Refused`.
+- An `Overwrite` answer is valid only for the target stamp in the plan. If the target's ID, size or time changed, the result is `Refused(TargetChanged)`.
+- `KeepBoth` tries `name (2).ext` onwards, always without replace.
+- Folder onto an existing folder: `Overwrite` means merge, and each file conflict inside is its own planned item. File against folder, or a link on either side, allows only Skip or KeepBoth.
+- **Cancellation** is checked before each item and in every `CopyFile2` callback. It is not checked between commit and source removal.
+- **Progress** holds bytes, files and the item number, without names. It is reported after every item. An error in the receiver is ignored and never ends an operation.
+- `Unknown` is never reported as failed or done. On a server a repeated rename can find the name it just assigned. Check the target once. A distinct name holding the expected known ID and exactly one link confirms success. A name conflict with a provably different item confirms refusal. A case-only change, an unavailable identity or an inconclusive lookup leaves that conflict unresolved. Other clear refusals include a sharing conflict, access denied, an invalid name, a different volume, a nonempty directory and a full disk. A lost answer without proof of success, an uncertain folder rollback, an unconfirmed target folder after a move or an unforeseen error during the change gives `Unknown`.
+- **A doubtful copy** (`CopiedWhileOpen`) is told apart from one that is simply done, and never replaces a file: overwrite becomes keep both, judged right before the replacing rename. A copy from a server replaces a file only after the comparison in 3.1. For plain copies from a server the result carries one note for the whole batch. `ItemResult.NotRecorded` says that the journal failed; `TempLeft` names what was left, with its full path when it is not in the target folder.
+- For a folder the listing's time of creation must agree with the folder that is opened.
+
+**Journal**
+- `IOperationJournal.Write(JournalRecord)` must return only when the record is safe. Any exception, even while recording a failure, stops the batch before another item can start. Preserve the original cause and set `NotRecorded`. After writing intent, check cancellation again before changing a name or creating or removing a folder.
+- Stage A has an in-memory version only. Stage B adds the file.
+- A record holds:
+  - operation ID, item number, step, UTC time
+  - source and target folder: final path and identity
+  - source and target name, temp name
+  - source stamp, replaced target stamp, result stamp
+  - replaced yes/no, same-volume yes/no
+- Steps: `Intended, TempComplete, Committed, SourceRemoved, Finished, Failed`.
+
+**Room for stage B:** the plan is plain data, one item is executed by one stateless method, and every step already passes through the journal. Queue, pause, parallel copying and resume are not built.
+
+## 2. Windows mechanism
+
+### 2.1 Holding a folder
+The user's path is opened once, normally. Links in ancestors are allowed because the user navigated there.
+
+```
+NtCreateFile(FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+  share FILE_SHARE_READ | FILE_SHARE_WRITE            // no FILE_SHARE_DELETE
+  FILE_OPEN, FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT)
+```
+
+What each part achieves:
+- **Rename or delete of the folder itself** needs DELETE access, which conflicts with the missing `FILE_SHARE_DELETE`. [D: [share check](https://learn.microsoft.com/openspecs/windows_protocols/ms-fsa/8c0e3f4f-0729-49f4-a14d-7f7add593819)]
+- **Attribute-only handles protect nothing.** The share check looks only at opens with read, execute, write, append or delete access. So the list/traverse rights are required. [D]
+- **The ancestor chain:** NTFS refuses to rename a directory with anything open beneath it. Holding the final folder therefore protects every real ancestor, whatever its share flags. [D: [rename](https://learn.microsoft.com/openspecs/windows_protocols/ms-fsa/87f86c9b-6c2a-4803-84b7-131a74a434fa), notes 185/186] This is NTFS behaviour; ReFS, Samba and NAS need [T].
+- **A junction in the path** can still be retargeted. The handle stays on the original folder, and paths come from the handle (2.3), not from the user's text.
+- **`FILE_SHARE_WRITE` must stay.** A rename into the folder opens it with FILE_WRITE_DATA. [D]
+- **Remaining gap:** an empty folder can be turned into a junction by anyone with write access, even while held. [D: the folder must be empty, write or write-attributes access is enough] A source folder is never empty. For a target, a file (`.hold`, deleted when closed) keeps the folder from being empty during a copy or move, and the held handle is read again after it was made and at the end. One such file and one handle for each folder serve the whole run; on a server the file is looked for by its name before every further item and made again when it is gone. A folder that takes no files refuses the operation and says so. That file shares reading and writing, not deleting, so nobody can move it away. On a server this rests on the server keeping to the rules of sharing (decision 11).
+- **Second line:** when the first stream starts, the real path of the destination handle must lie directly in the held folder; otherwise the copy is cancelled and the place is told. Only that first stream has to be readable; handles of named streams may not allow it.
+- **Reusing a server folder:** check each held folder before opening another child. If a check fails, reopen the folder and verify it against the plan. A lost handle without a known folder ID cannot be recovered from the name alone. Reopening the target requires a fresh anchor and a fresh answer about stream support.
+
+### 2.2 Children
+`NtCreateFile` with `RootDirectory` = folder handle, `ObjectName` = the exact listed name, `OBJ_CASE_INSENSITIVE`, and `FILE_OPEN_REPARSE_POINT`.
+
+- `FILE_OPEN_REPARSE_POINT` opens the link itself, so its tag can be read. The tag read back from the handle is the protection that counts. `OBJ_DONT_REPARSE` is documented to fail on any reparse [D] and is used in addition when descending into subfolders that must be ordinary; which links it really refuses is measured in F08. The folder the user is in is opened by its full path without the flag, because links above it are followed on purpose; from then on only the handle counts (2.1).
+- Names are one component. Refuse `\`, `/`, `:`, control characters, `.` and `..`.
+- `a.txt.` and `NUL` stay literal, because DOS name rules belong to the Win32 path layer. [A for NTFS; T for NTFS and SMB]
+- Refuse items whose folder also holds a name differing only by case.
+- Identity is `FileIdInfo`. The structure page lists no supported client, so [T] on Windows 11. An unknown ID (0 or all FF) means: no undo, and no overwrite if source and target could be the same file.
+
+### 2.3 Why `\\?\` paths are still used once
+`CopyFile2` takes paths. Both come from `GetFinalPathNameByHandleW` on held handles plus the raw name: volume-GUID form locally, UNC form on servers (GUID paths do not exist there [D]). On SMB, normalised names can fail with access denied [D]; then use `FILE_NAME_OPENED`. The `StreamStarted` callback supplies both open handles [D], so compare the source identity there and cancel on a mismatch. Record the temp file's ID at the same time.
+
+### 2.4 Copying one file
+1. Hold both folders. Open the source with `FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE`, share READ only. Nobody can then write, rename or delete it.
+2. If that fails because a program has it open for writing, see decision 3.
+3. Compare the stamp with the plan. Write journal `Intended`.
+4. `CopyFile2` to `~ff-<32 hex>.tmp` in the target folder, with `COPY_FILE_FAIL_IF_EXISTS`. Never pass `ALLOW_DECRYPTED_DESTINATION`.
+5. For a known ID, reopen the temp relative to the folder and check its ID. Otherwise keep a handle from the first stream and use [ReOpenFile](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-reopenfile) on that object for every later open, including cleanup. A different path vetoes the operation. Require one link to an ordinary file. For a read-only file, verify the object before clearing that attribute under read-only sharing. To finish, request write data, write attributes, read attributes and delete, with write-through and read-only sharing. Retry sharing violations for about 2 seconds.
+6. Set attributes and times through `FileBasicInfo`, then `FlushFileBuffers`. Compare both stream lists and sizes with the initial source list. When stream support is unknown, accept the exact list or an empty list with prior consent to any loss. Check the source through its handle and by name. For a known ID held against writers and renames, the stamp by name and the stream query on the original handle suffice. Check the held stamp separately in all other cases. Write `TempComplete` only after the checks.
+7. Rename on the same handle with `NtSetInformationFile(FileRenameInformation)`, `RootDirectory = NULL`, simple name, no replace. [D: valid for a same-folder rename; T over SMB]
+8. Write `Committed`.
+
+On failure or cancel, delete the temp through its verified handle. Never delete by name alone.
+
+| Property | Behaviour |
+|---|---|
+| Permissions | Temp inherits from the target folder; `CopyFile2` does not copy security [D] |
+| Zone.Identifier, other streams, EAs, attributes | Copied by `CopyFile2` [D], checked in step 6 |
+| Creation time | Kept for a move, new for a copy |
+| Sparse | May become fully allocated. `ENABLE_SPARSE_COPY` needs Windows 11 22H2 [D]; use where available |
+| Compressed | Follows the target folder [A, T] |
+| EFS | Refused when the target cannot encrypt [D: CopyFile fails] |
+| Hard links | Become independent files; reported |
+| Offline / online-only | Decision 7. Expose placeholders per thread with `RtlSetThreadPlaceholderCompatibilityMode(2)` [D] |
+
+### 2.5 Overwriting
+`ReplaceFile` is rejected. It is not one atomic step: errors 1176/1177 leave the old name missing. It also merges old streams into the new file, so an old internet mark could stick to a new file. [D: [ReplaceFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew)]
+
+**Permissions**
+- Compare the target's DACL with the temp's. If equal, do nothing.
+- Otherwise set the target's DACL on the temp, including the protected flag, before the rename. If that fails, nothing is replaced (decision 1). Owner and SACL are not copied.
+- A share with only "Change" permission probably refuses `WRITE_DAC` [T].
+
+**Local NTFS**
+- Open a guard on the target: `DELETE | FILE_READ_ATTRIBUTES | READ_CONTROL`, share READ | DELETE, no write.
+- That fails if another program has it open for writing or does not share delete, which is the wanted "file in use".
+- Check the stamp, then rename the temp with `FileRenameInformationEx`, `REPLACE_IF_EXISTS | POSIX_SEMANTICS`, while the guard is open. Check and replace are then one protected step. [D that open handles are allowed; T with this guard]
+- Never use POSIX without the guard, because it would replace a file someone has open.
+
+**Server**
+- `FileRenameInformationEx` is not among the SMB2 set classes. [D: [SET_INFO](https://learn.microsoft.com/openspecs/windows_protocols/ms-smb2/ee9614c4-be54-4a3c-98f1-769a7032a0e4)]
+- Check with the guard, close it, then immediately use classic `FileRenameInformation` with ReplaceIfExists. That fails if the target is open. [D]
+- A very short gap remains (decision 2).
+
+Refused in stage A: overwriting a read-only file, an EFS file, a link or a folder.
+
+### 2.6 Rename and move on one volume
+- Open the source with `DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE`, verify, and rename on the same handle without replace.
+- Move uses `RootDirectory` = target folder handle locally. On the SMB wire that field must be zero [D]. Whether the client translates it is [T]; otherwise pass the full name from the held target handle.
+- `STATUS_NOT_SAME_DEVICE` selects the cross-volume path. Volume serials are only used for the plan.
+- **Case-only rename** works without replace. [D]
+- **Trap:** renaming one hard link onto another link of the same file removes a name even without replace. [D in the algorithm] Refuse when the target has the same ID and is not a case-only change.
+
+### 2.7 Links
+| Tag | Treatment |
+|---|---|
+| Name surrogate bit `0x20000000` (symlink, junction, mount point) | A link. Rename, same-volume move and permanent delete act on the link through its own handle. Never entered |
+| Dedup, WOF | Ordinary file |
+| Cloud | Ordinary file with the offline rule |
+| Any other tag | Refused |
+
+A link inside a tree being moved across volumes is not copied, so its source folder stays and the result says so.
+
+### 2.8 Same file, folder into itself
+- Same file: equal `FileIdentity`. This also covers subst and `\\localhost`, provided the server passes real IDs [T].
+- Folder into itself:
+  1. Compare the source ID with the target's ancestors from its final path.
+  2. While scanning the source, stop if a child has the target folder's ID. This catches aliases where the share root hides the ancestors.
+  
+  Both happen before anything is written.
+- Second net: the source is held without sharing delete, so replacing it with itself fails.
+
+## 3. Move to another volume
+
+1. Before copying, open the source once with DELETE to check the right, then close it.
+2. Do 2.4 steps 1 to 6. The source must be opened without write sharing, with no fallback, and a file that somebody has open for writing is refused (`MayRemoveSourceAfterCopy`). The source is compared as in 3.1.
+3. Rename, then `FlushFileBuffers` again on the same handle. Without this, the source removal could reach its disk before the target's rename reaches the other.
+4. Close and reopen the target by name. Check ID, size, streams and time. Write `Committed`.
+5. Remove the source through the handle that was held since before the copy (3.1). Shown by F50.
+6. Compare ID, size, modified and changed time with the stamp taken before the copy.
+7. Equal: clear read-only if set, then `FileDispositionInformation`. Different, or not openable: keep the source, `CopiedSourceKept`.
+8. Remove source folders bottom-up, only when empty, never recursively. A folder with its own named streams is kept and reported.
+
+- **Source changed during a copy:** delete the temp, `Failed(SourceChanged)`, the target stays untouched.
+- **Cleanup rule for stage B:** never delete a temp automatically if its source is missing or its journal reached `TempComplete`. It may be the only copy.
+
+### 3.1 Comparing the contents
+
+What decides is whether the last good copy of something could be lost (decided on 2026-12-24):
+
+| Operation | Compared |
+|---|---|
+| Move to another volume, any source | Always, before the source is removed. There is no switch |
+| Copy that replaces a file, source on local NTFS | No: the source stays and the copy can be made again. Holding, size, time, streams and successful writing are checked, and the old file is replaced only by a finished one |
+| Copy that replaces a file, source on a server, FAT, exFAT or unclear | Before it replaces |
+| Plain copy | No |
+| Move or rename on one volume | Nothing is copied |
+
+**When a move compares:** the copy gets its final name first and can be used from then on; then it is compared, then the source is removed. The window shows the three steps "複製", "核對", "移除來源". Cancelling while it compares keeps both files and says so. When the copy was changed by somebody meanwhile, the source stays. A move that **replaces** a file compares before the replacing rename instead, so that the old file is still there if they differ; the handles stay open from there until the source is removed.
+
+1. The handle of the source stays open from before the copy until the end. It has the right to delete, so that the source is removed through this same handle and never by its name. `CopyFile2` can read the file meanwhile (F50).
+2. After the flush both files are read and compared byte by byte, named streams too. The source is read past the cache of this computer (`FILE_NO_INTERMEDIATE_BUFFERING`); reading it from the cache would only compare the first reading with itself. A source on this computer is read through the cache, which shows the same pages as a mapping. A copy on a server is read past the cache as well, because the cache only knows what was sent. A copy on this computer is read through the cache: that proves what was written, and the flush brings it to the disk.
+3. Then identity, size and times are compared again, and only then the source is removed or the file replaced.
+4. If reading past the cache is not possible, reading fails, a byte differs or the user cancels, the source and the existing file stay.
+5. The window says "正在核對", and the bytes of the comparison count in the progress.
+
+**Lifetime of the check.** Both proofs require the original two handles, in order, open for data and sharing only reads. On success the proof owns the copy and holds the named streams of both files. The caller keeps the source open. A failed check leaves both handles with the caller. Only the byte comparison of all streams can give a removal proof. A confirmed ordinary copy that loses a stream never gives one.
+
+Both file IDs must be complete, including the volume. A read through the last partial sector can return short. Check its end against the stream handle's own length. At issue and before use, check each held stream handle and its length. Then query the stamps and stream lists, copy first and source last. Only the original pair may use a proof. A failed recheck on that pair retires the proof permanently, even if the next query succeeds. Dispose the proof to release its handles. If the final rename changes a stamp, compare again before any removal. These checks are tested in isolation. The operations that replace or remove after copying are still design.
+
+**From this computer to a server:** before the source is removed the flush and the closing must have succeeded, and the file is opened again by its final name and compared by identity, size, times and list of streams. Its contents are read back from the server. How long that takes on a slow server is measured; it is not left out without a decision.
+
+**What is a server:** mapped drives and UNC paths alike, asked from the open handle and not from the path. When that gives no clear answer it is taken as a server.
+
+## 4. Recycle bin
+
+**When the app may ask Shell.exe to recycle** (all must hold):
+- `DRIVE_FIXED`, NTFS, local after resolving subst
+- the name is `IsExact`, without control characters, and the full path is under 260 characters [T whether longer works]
+- `NoRecycleFiles` policy is not set
+- the item is not a link, until [T] proves only the link is moved
+
+Everything else is refused for recycling and offered as permanent delete, which needs `Confirmed.PermanentDelete`. This covers servers, USB sticks and `a.txt.`.
+
+**Shell.exe `recycle`**
+1. Input is NUL-separated: folder path, folder ID, then name, ID, size and time per item.
+2. Shell.exe itself opens and holds the folder as in 2.1 and checks every ID. The path given to `SHCreateItemFromParsingName` comes from its own handle.
+3. Flags: `FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD | FOF_WANTNUKEWARNING | FOF_NO_CONNECTED_ELEMENTS | FOFX_NOCOPYHOOKS`. Do not set `FOF_NOCONFIRMATION`, `FOF_SILENT` or `FOF_NOERRORUI`, so Windows can still ask.
+4. `PreDeleteItem`: return `E_ABORT` unless `TSF_DELETE_RECYCLE_IF_POSSIBLE` (0x80) is set. An error cancels the item and all later ones. [D] Check the ID again here.
+5. `PostDeleteItem`: `psiNewlyCreated == NULL` means permanently deleted [D]. Report that loudly. Otherwise compare the recycled item's ID.
+
+**Limit of the guarantee:** the flag says "if possible". No documented call promises beforehand that an item will fit, so an oversized item depends on Windows' own warning. CI must prove that the warning appears and that the file still exists while it waits. If not, recycling must be refused above a measured size.
+
+**Remaining race:** another program could swap the item between check and move. The swapped item would be in the bin, not lost.
+
+**Permanent delete (Core):** open by handle with `FILE_OPEN_REPARSE_POINT`, check the stamp, recurse only into ordinary folders, delete bottom-up with `FileDispositionInformation`. No POSIX delete, so files in use stay visible.
+
+## 5. Undo
+
+| Operation | Undo | Checks |
+|---|---|---|
+| Rename, same-volume move | Rename back, no replace | Parent ID, item ID, size, time; old name free |
+| Create folder | Delete through the held handle | Original creation record, parent and folder IDs, timestamps, empty folder |
+| Cross-volume move | Move back per file by section 3 | Same, against the result stamp |
+
+- The attributes Archive and Normal are not compared: Windows may set Archive on a rename.
+- A new folder needs valid creation, last-write and change times. Check all three before writing the intent and again on the held folder. Keep it if any named stream exists or the stream list cannot be read. Recheck cancellation before deletion. Windows refuses the deletion of a nonempty folder.
+- A changed stamp, a named stream or a nonempty folder retires the creation record, even if the folder later appears empty with the original times. Copies of the record share one attempt. A cancellation, a busy handle or a journal failure before the delete allows a retry. An uncertain outcome does not. Rebuilding the public fields from a log cannot grant a new attempt.
+- For renamed and moved folders only the ID and parent are compared. Their time changes with their content, and renaming back loses nothing.
+- **Refused:** unknown file ID, changed item, occupied old name, missing folder, anything that replaced a file, permanent delete, copy (decision 5). Recycled items are restored from the Windows bin.
+- Every undo requires the record issued by the operation. Check the kind, both parent paths and IDs, both names, the result stamp and how each item was reached against that record, then check the opened items. The journal alone cannot prove an original name.
+
+## 6. Warning about permissions
+A same-volume move keeps the old permissions. [D: [KB 310316](https://learn.microsoft.com/troubleshoot/windows-client/windows-security/permissions-on-copying-moving-files)]
+
+- Warn when the item, or for a folder also what it passes on to files or folders, allows an account a right that the inheritable entries of the target folder would not give a new item, or lacks one of their denies. CREATOR OWNER is read as the owner that a new item would get, which for an elevated program is the group of administrators.
+- Warn when the owner of the item is neither the current user nor that owner, unless the target gives this owner full control anyway and refuses nothing.
+- Warn when an allow stands before a deny in the item's list, because Windows goes by the order. Lists inherited over several levels can have that too; then the warning is one too many.
+- Warn when a list or the current user cannot be read, or a list has an entry other than allow or deny.
+- The list of the target is read again before **every** item, because it can change during a long run. When a warning became due that was not asked about, that item stays where it is. At the end the result says when the list changed.
+- On a NAS where files belong to other accounts this warns on every move. The window therefore asks once for the whole batch, never file by file.
+- Not covered: nested groups, share permissions, deeper items with their own DACL. The text must say "may".
+
+## 7. What is on disk after a failure
+
+| Step | Crash | Disk full | In use | Connection lost |
+|---|---|---|---|---|
+| Plan | Unchanged | - | Reported | Unchanged |
+| Copying to temp | Old target intact, partial temp | Same, temp removed | Nothing or temp removed | Partial temp may stay on the server; `Failed` |
+| Temp complete, before rename | Old target intact, complete temp | - | Temp removed | Temp may stay |
+| Rename | Old or new target, whole; temp only if not done | Not done | Old target intact | `Unknown`; check IDs later |
+| After commit, before source removal (move) | Both copies | - | Both copies, `CopiedSourceKept` | Both copies |
+| Source removal | Target whole; source there or gone | - | Both copies | Target whole; source unknown |
+| Folder tree | Finished files whole; the rest not started | Same | That file reported, others continue | Stop at this item |
+| Permanent delete of a tree | Some items gone, as confirmed | - | Those stay, with their folders | Stop, remainder stays |
+| Recycle, Shell.exe dies | Item in place or in the bin; app checks by ID | Windows asks or fails | Item stays | - |
+
+Power loss is covered only as far as the flushes reach. CI cannot prove it.
+
+**What remains and cannot be excluded**
+- A program that writes through a mapping after closing its handle, or on the NAS itself past the share, is not seen. The end check of size, times and identity still applies.
+- Whether a server enforces sharing cannot be asked from here. A first version opened the file a second time and expected a refusal. The network layer of Windows very likely refuses that by itself when the file is already open on this computer, so the server is never asked. This is taken from the code of ReactOS, which rewrote that layer; it is not confirmed for Windows, and a share of the same computer cannot show it.
+- Windows gives a file the old time of creation when a file of the same name was removed or renamed away shortly before, also by a rename onto that name. The time of creation is therefore never the only proof of anything.
+- Between the end of the comparison (3.1) and the removal of the source somebody can still write, if the server lets them in spite of the open handle.
+- If a path was diverted in spite of the anchor, an empty file can exist elsewhere for a moment before the check cancels the copy.
+- A folder deleted and made again within about 15 seconds can get its old time of creation from Windows. This matters for deleting: before that is built, the listing needs the file number or the user must confirm the folder that was really opened.
+
+## 8. Tests
+
+**macOS and Windows:** the engine against an in-memory `IFileSystem`. A wrapper stops before and after every single call. After each stop: the source content or the target content exists whole, no final name has partial content, and nothing outside the test changed.
+
+**Windows CI only:** the real layer. System tests run when `FASTFILES_SYSTEM_TESTS=1`; with it set, a missing requirement is a failure, not a skip.
+
+| Rule | Test | Where |
+|---|---|---|
+| Temp first, no broken file | Stop at every step; a child program ends itself at step N | Both; Windows |
+| Time kept, target's permissions, old permissions on overwrite | Compare time and DACL; share with "Change" only | Windows |
+| No answer = no overwrite; changed target | Default answers; change target after the plan | Both |
+| Source removed only after success | Fault at flush, rename, verify; change source mid-copy | Both, Windows |
+| Never silently permanent | Bin off by policy, tiny bin, plain delete | Windows |
+| Links | Delete, move and scan junction and symlink; target unchanged | Both, Windows |
+| Swapped folder | Rename or replace parent and ancestor at every hook; empty target to junction | Windows |
+| `a.txt.`, NUL, newline | Delete `a.txt.`, `a.txt` stays; local and share | Windows |
+| Internet mark | Bytes equal after copy, both kinds of move, overwrite | Windows |
+| Undo refused | Change file; alter each record field | Both |
+| Same file, into itself | subst, `\\localhost`, junction, hard link | Windows |
+| Case-only rename, over 260 characters, Chinese names | Direct | Windows; partly both |
+| Old listing | `Selection.From` refuses | Both |
+| Disk full, second volume, FAT | Small VHD made with `diskpart`, file inside the test folder | Windows |
+| Connection lost | Local share, `Close-SmbSession` during a slowed copy | Windows |
+| Main program's loaded parts | Module list after recycling | Windows |
+
+- Whether `diskpart` VHDs and SMB sessions work on the hosted runner is [T]. `New-SmbShare` is already used in `check-windows.ps1`.
+- Recycle tests use the VHD, so they never touch the user's bin.
+- Each test creates its own folder with a marker file. Cleanup refuses without the marker and never follows links.
+
+## 9. Commits in order
+
+First let the uncommitted change in the tree land. Sizes are code + tests, estimated.
+
+| # | Content | Main files | Lines | Review focus |
+|---|---|---|---|---|
+| 1 | Types, `Selection`, new-name rules | `Operations/Types.cs`, `SafeNames.cs` | 200+150 | Defaults are safe |
+| 2 | Native layer and **fact tests** for every [T]; VHD and share fixtures | `Operations/Native.cs`, `WindowsFiles.cs`, `IFileSystem.cs`, workflow | 450+400 | Access, share, struct layout |
+| 3 | Fake file system, fault wrapper, rename, create folder, undo | `FileOperations.cs`, `Undo.cs` | 300+300 | Identity checks |
+| 4 | Same-volume move, into-itself, permission warning | `Planner.cs`, `Permissions.cs` | 300+250 | ID and DACL logic |
+| 5 | Copy one file | `CopyFile.cs` | 300+300 | Order, temp cleanup |
+| 6 | Overwrite | `Replace.cs` | 200+250 | Guard, DACL, server path |
+| 7 | Folder trees, merge, KeepBoth, links | `Planner.cs` | 250+250 | Never enters links |
+| 8 | Cross-volume move and undo | `MoveAcross.cs` | 200+300 | When the source is removed |
+| 9 | Permanent delete | `DeleteItems.cs` | 150+200 | Recursion |
+| 10 | Recycle | `Shell/Recycle.cs`, `Helper.cs`, `check-windows.ps1` | 350+200 | COM tables, warning, protocol |
+| 11 | Crash program, full failure matrix | `tests/FastFiles.Crash` | 50+250 | Covers section 7 |
+
+Commit 2 is a gate. If a fact is wrong, change the design before continuing. Commits 5, 6, 8, 9 and 10 need two reviews.
+
+**Left out:** queue, pause, parallelism, resume, journal file, elevation, copying owner/SACL, recreating links, overwriting read-only files, content hashing, restoring from the bin, FAT-specific support. One file at a time will not meet the robocopy target for many small files; that belongs to stage B.
+
+## 10. Decisions
+
+Decided by the coordinator of the project on 2026-12-24. They are defaults, not answers of the owner, and are listed when the program is handed over.
+
+1. **Old permissions cannot be kept when overwriting:** do not overwrite; offer to keep both.
+2. **Overwriting on a server:** one rename. Directly before it the identity, size and time of the target are compared again with what the user was shown; if they differ, stop and ask again. A file that someone has open for writing is not overwritten. A very short gap remains and is stated in the manual.
+3. **A file that is open elsewhere:** may be copied; if its size, times or identity change meanwhile the copy is discarded and listed. Windows updates the time of change only surely when the writing handle is closed, so "no change seen" proves nothing: a copy made while somebody had the file open for writing is marked "複製時檔案正在使用，內容可能不一致" for that file, and never replaces an existing file; both are kept. A move that removes the source refuses it. For plain copies from a server the result says once for the whole batch that changes by others at the same time cannot be excluded there; marking every file would only teach the user to overlook the mark.
+4. **The target cannot store the internet mark or other streams:** ask once for the whole batch before copying; refuse a move and say why.
+5. **Undo of a copy:** not offered; the window says why.
+6. **Links inside copied folders:** skipped and listed.
+7. **Files that are only online:** not handled yet; the reason is shown.
+8. **Every copied file is flushed to the disk.** Many small files are compared with robocopy; a large difference is reported, not removed by relaxing this.
+9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. The contents are compared byte by byte, wherever the source is. Replacing a file by a copy compares only when the source is not on local NTFS (table in 3.1).
+10. **Items too large for the recycle bin:** rely on the question of Windows if the tests prove that it always appears; otherwise do not recycle above a fixed size and ask for a permanent delete.
+11. **The target folder must not be exchanged during a copy:** the anchor and the checks after it are always used. On a server it cannot be proven that they hold, which is said in the manual. The risk that remains needs somebody who may already write in that target folder, and a server that does not keep to the rules of sharing: then a temporary file with a random name can land elsewhere. The folder is read again after the copy, and on any difference the operation stops and gives no final name.
+
+## 11. What the tests on Windows showed
+
+GitHub's Windows runner (f3cb3e7): all 32 facts in 67 cases ran on NTFS and through a share of the same computer. 353 checks hold, 9 differ. The share is served by Windows; **Samba and NAS devices are not covered.**
+
+Holds, on the disk and through the share unless noted:
+- A held folder and its parents cannot be renamed or removed (F01). A retargeted junction above does not move the handle (F04). A temporary file inside keeps an empty target folder from becoming a junction (F06).
+- `a.txt.`, `a.txt ` and `CON.txt` stay separate files (F07), also through derived paths (F26). Rename, move and delete act on a link itself (F14). Moving with `RootDirectory` works over the share as well (F12).
+- The guard is refused while another program uses the file (F17), and with it open nobody can write to the target (F16, disk). A changed target is seen at once through the share by identity, size or time (F21).
+- Permissions set on the temporary file survive the replace (F22). A share that only allows changes refuses to set them (F23). Copies take the permissions of the target folder (F27).
+- `CopyFile2` keeps the internet mark, streams, modified time and the hidden attribute (F25). Volumes without streams are recognised before copying; there the mark would be lost silently (F31).
+- Another volume (F29) and a full disk (F30) fail clearly and leave other files alone.
+
+What `OBJ_DONT_REPARSE` really does (F08): it refuses a junction or folder link **in the middle** of a path and a followed one at the end. It does **not** refuse a link that is opened itself with `FILE_OPEN_REPARSE_POINT`, which is how children are opened here. So for children the tag read from the handle is the only protection, and it was shown to refuse alone. Every step that opens a child must read the tag. A plain drive letter does not trip the flag, a `subst` drive does.
+
+Differs, and what follows:
+- F07: the server refuses to create, open or delete `NUL` and `COM1` with 0xC0000022, and nothing else is touched. Such names on a server are reported as not possible, never retried under another name.
+- F19: the POSIX replace over a share answers 0xC000000D instead of 0xC00000BB; the target stays the old one and the classic replace works. The program does not try the POSIX replace on servers, and treats **any** failure of it as "not replaced".
+
+Learned beside the expectations:
+- F32: when the connection broke, `CopyFile2` failed with 0x8007003B and left a temporary file on the server that already had the **full size** of the source (67108864 bytes). Size therefore never proves that a copy is complete. Only the successful return of the copy followed by the flush does. The journal must know the temporary name before the copy starts, and leftovers are never offered as a finished copy.
+- F32: the held folder answered again after the session was closed, because Windows reconnects by itself. During the gap nothing was held. On a server the identity of source, target and folder is read again right before the rename and before any source is deleted.
+- F31: FAT32 and exFAT, as on most USB sticks, give no file identity. "Unknown" means "may be the same file", so overwriting there is refused and "keep both" is offered, which stays the rule (section 10).
+
+Second run (2aea69d), with the expectations changed to the behaviour above: 372 checks hold, none differs, 32 are only noted. New in it:
+- F31: the older 64-bit file index is no way out for FAT32 and exFAT. It is there, but a rename changes it (FAT32 400020 to 4000A0, exFAT 54060 to 540C0), so it cannot tell whether a file is still the same one.
+- F31: the final path of one file was the same for another case, an 8.3 name and a `subst` drive. That is noted only; nothing relies on it. Mapped drives and server names were not part of it.
+- A volume serial number of 0 also means that there is no identity.
+
+### Runs of the operations themselves
+
+**51580885142 (33bd0a1), 400 tests, 6 failed; 51585938197 (551affe), 461 tests, 3 failed.** Each on the disk and on a share of the same computer. No file was lost or replaced.
+
+- **The internet mark stopped a copy.** In the callback of `CopyFile2` the destination handle of every named stream refuses to be read (error 5); the handle of the first stream can be read. Every downloaded file was therefore refused. Now only the first stream has to be readable, and files with a mark, read-only files, both, and files with two streams are copied whole.
+- **Archive is set late.** After a rename of a file without that attribute the open handle still shows it missing, and a new handle shows it set. Undo no longer compares it.
+- **Time says nothing about a mapping.** Writing through a mapping during a copy left the times of writing and change as they were, on the disk even after closing. The copy held the new content and was marked as made while the file was open.
+- **The anchor holds** against moving, deleting and deleting with POSIX semantics, on the disk and on the share of the same computer. For real servers this proves nothing (decision 11).
+- Still open after the second run: a warning about permissions between two like folders, and different reasons when a new folder that is not empty is not removed. The next run (51588912062, e9b7c86) showed that the second is chance and has nothing to do with the share.
+
+**51588912062 (e9b7c86), 840 tests, 4 failed; 51590348630 (3e120cb), 913 tests, 1 failed.** The operations were changed only for the second.
+- **The false warnings had the cause that was guessed:** what an elevated program makes belongs to the group of administrators. They are gone.
+- **A writer with only a mapping left** (F44): on the disk and on the share of the same computer, a file cannot be opened sharing only reading while such a writer exists (error 32). It therefore counts as in use. FAT and exFAT were not tried.
+- **Step 5 of section 3 works** (F50): a source held with the right to delete can be copied, read again and removed through the same handle.
+- **A copy inside one server** can be done by the server itself. 5 MB came in a single step. That cannot show how fast cancellation between steps is.
+
+### Progress, cancellation and comparison
+
+GitHub Windows runs 51595796664 (`0aa5a47`) and 51916230376 (`cec97a0`). The share was on the same computer. The figures include no separate NAS or network link.
+
+- In the first run F53 reported 16 MiB steps inside the share and 1 MiB in the other three directions. Cancellation during those steps took 1–12 ms to return. After the last step the flush gave no further progress for about 0.24 s at 64 MiB and 0.96 s at 256 MiB. A cancellation there still had to wait. Show "仍在進行" after a second without news and keep "正在取消" until the operation returns.
+- F54 could rename the copy and remove the source while the named streams were held. A rename can change a timestamp. Recheck the proof before removal and compare again if needed.
+- F55 timed the copy including its flush, then a byte comparison. Each cell gives copy / comparison in milliseconds. These are individual observations. Even if comparison takes longer than copying, a move to another volume always requires it.
+
+| Run | Destination | One 512 MiB file | 1,000 files of 4 KiB |
+|---|---|---:|---:|
+| 51595796664 | local | 2,568 / 132 | 912 / 133 |
+| 51595796664 | share | 3,283 / 3,657 | 4,570 / 1,939 |
+| 51916230376 | local | 2,269 / 122 | 966 / 126 |
+| 51916230376 | share | 2,672 / 1,052 | 4,692 / 2,024 |
+
+### Rechecking the proof and local volumes
+
+Run 51918337177 (`fa3e918`) passed all 56 tests in 115 cases. The files, share and virtual disks were on the Windows runner.
+
+- F49 got error 87 for both an unaligned length and an unaligned offset, locally and on the share.
+- F54 blocked writes to both main and named streams. After release the writers could change those streams. All twelve renames of equal copies invalidated the proof. The test checked the identity of the renamed copy and compared the bytes again before removing the synthetic source through its original handle.
+- On both FAT32 and exFAT virtual disks F56 saw zeroes for the file and volume in the file identity. A separate volume query gave the same serial for the folder and its file. The older file index changed on rename. Even a one-tick increase of the chosen last-write time read back two seconds later. Neither the time nor the serial identifies a file.
+- On both disks a writable mapped view left on its own prevented an open sharing only reads (error 32). A held reader prevented writing, renaming and deleting (32), all of which succeeded after release. Ordinary copying and a move on that same disk preserved the data. No undo was offered for the move and the comparison refused to authorise source removal (`UnknownIdentity`). This gives no approval for a move across volumes.
+
+### Retrying a folder undo
+
+Run 51922716138 (`5150862`) had one difference in F34 on local storage. After a refusal, the second attempt succeeded on an empty folder that had been used. Section 5 now accounts for the first refusal independently of timestamp resolution. F34 still requires both refusals and a successful undo of a freshly created empty folder.
+
+Run 51924707019 (`07af33e`) passed F34 on the local disk and on the same computer's share. Both showed no named streams for a new empty folder. Each reported the three-byte stream added to a folder, refused its undo and preserved the contents. Both also refused the second undo of the folder that had held a child and removed the unused folder on its first undo.
+
+### Keeping a temporary file open
+
+In F56, run 51933613359 (`e6fb2f3`), both FAT32 and exFAT allowed a second handle to the first stream during the copy. After the copy, reopening the object with the rights needed to finish succeeded. After a rename, reopening it still reached that object at its new name. This applies to a temporary copy only. The restrictions on replacement and removal with incomplete IDs stand.
+
+Run 51936512927 (`7cf0883`) confirmed F56 with the open-reparse-point flag on both volumes. The regular copy and the read-only copy kept their bytes and read-only state.

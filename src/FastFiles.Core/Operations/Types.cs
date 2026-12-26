@@ -1,0 +1,286 @@
+namespace FastFiles.Core.Operations;
+
+// Plain data of file operations. Every enum starts at its most careful value, so that a value nobody set never
+// overwrites, deletes or reports success.
+
+public enum OperationKind { Copy, Move, Rename, CreateFolder, Delete }
+
+/// <summary>
+/// Which file something is, whatever it is called: the number of its volume and its number there. A zero is a number
+/// that the system did not give.
+/// </summary>
+/// <remarks>
+/// Equality is the two numbers only, however the file was reached, also inside <see cref="ItemStamp"/> and
+/// <see cref="FolderRef"/>. It says that two unknown files are equal, so equality alone never decides about files: it
+/// takes <see cref="IsSameAs"/>, <see cref="MayBeSameAs"/>, or other evidence while <see cref="IsKnown"/> is false.
+/// </remarks>
+public readonly record struct FileIdentity(ulong Volume, UInt128 File)
+{
+    /// <summary>True for a file that is reached over a server, also one of this computer.</summary>
+    public bool OnServer { get; init; }
+
+    private bool FileKnown => File != 0 && File != UInt128.MaxValue;
+
+    /// <summary>Both numbers are there. Only then does the identity alone say which file it is.</summary>
+    public bool IsKnown => FileKnown && Volume != 0;
+
+    public bool Equals(FileIdentity other) => Volume == other.Volume && File == other.File;
+
+    public override int GetHashCode() => HashCode.Combine(Volume, File);
+
+    /// <summary>
+    /// What the answer to "how is this file reached" means. Only a file of this computer answers "invalid parameter";
+    /// an answer, and any other error, is a server, because that is the careful side.
+    /// </summary>
+    internal static bool IsServerAnswer(bool answered, int error) => answered || error != 87;
+
+    /// <summary>True only when both are known, because two unknown files are not one file.</summary>
+    public bool IsSameAs(FileIdentity other) => IsKnown && other.IsKnown && Equals(other);
+
+    /// <summary>
+    /// False only when the two are surely different; use this before anything that replaces a file. Different file
+    /// numbers prove it. A different volume proves it only when both numbers are there and no server is involved,
+    /// because a server can give one disk two numbers.
+    /// </summary>
+    public bool MayBeSameAs(FileIdentity other)
+    {
+        if (!FileKnown || !other.FileKnown) return true;
+        if (File != other.File) return false;
+        return Volume == other.Volume || Volume == 0 || other.Volume == 0 || OnServer || other.OnServer;
+    }
+}
+
+/// <summary>What an item was like when it was looked at. Times are UTC, in ticks.</summary>
+public sealed record ItemStamp(FileIdentity Id, long Size, long Modified, long Changed,
+    FileAttributes Attributes, uint ReparseTag, uint Links)
+{
+    /// <summary>When it was made, or 0 when not known. A folder's other times change with what is in it.</summary>
+    public long Created { get; init; }
+
+    public bool IsFolder => (Attributes & FileAttributes.Directory) != 0;
+
+    /// <summary>
+    /// A time of Windows (100 ns since 1601) as ticks, or 0 for a number that is no date, which a listing gives as 0
+    /// too, so that both say the same of the same file.
+    /// </summary>
+    internal static long Ticks(long fileTime) =>
+        fileTime >= 0 && fileTime <= 2_650_467_743_999_999_999 ? fileTime + 504_911_232_000_000_000 : 0;
+
+    /// <summary>A junction, symbolic link or mount point. Cloud and deduplicated files are not links.</summary>
+    public bool IsLink => (ReparseTag & 0x2000_0000) != 0;
+
+    /// <summary>
+    /// No reparse point, or one that is known to be an ordinary file or folder: deduplicated (0x80000013), compressed by
+    /// the system (0x80000017) or of a cloud (0x9000?01A). Anything else is refused.
+    /// </summary>
+    public bool IsOrdinary => ReparseTag is 0 or 0x8000_0013 or 0x8000_0017 || (ReparseTag & 0xFFFF_0FFF) == 0x9000_001A;
+}
+
+/// <summary>Why something was not done.</summary>
+public enum Reason
+{
+    None, IncompleteListing, NothingSelected, InvalidPath, InvalidName, NoAnswer, NotConfirmed, TargetChanged,
+    SourceChanged, NameTaken, InUse, SameFile, IntoItself, CaseTwin, ReadOnlyTarget, LinkConflict, UnsupportedLink,
+    OnlineOnly, CannotKeepPermissions, CannotKeepStreams,
+    /// <summary>The drive or server gives files no identity, so two cannot be told apart and nothing is overwritten.</summary>
+    UnknownIdentity,
+    ConnectionLost, Cancelled, SystemError,
+    DiskFull, OtherVolume,
+    /// <summary>The server does not take this name, such as that of a device. No other name is tried.</summary>
+    NameRefusedByServer,
+    JournalFailed,
+    /// <summary>Not built yet.</summary>
+    NotSupported,
+    /// <summary>
+    /// With <see cref="Outcome.Done"/>: the copy was made while another program had the file open. No change was seen,
+    /// which does not prove that there was none, so it may be half old and half new.
+    /// </summary>
+    CopiedWhileOpen,
+    /// <summary>
+    /// Files cannot be made in the target folder, such as one that is read-only or that lets only folders be made. A file
+    /// is needed there to keep it from being exchanged.
+    /// </summary>
+    TargetTakesNoFiles,
+    /// <summary>The copy was read back against its source and was not found equal.</summary>
+    ContentsDiffer,
+    /// <summary>With <see cref="Outcome.CopiedSourceKept"/>: cancelled while the copy was compared, so both stay.</summary>
+    ComparisonCancelled,
+    /// <summary>The time of writing of the source is no date, so whether it changes and what a copy keeps cannot be checked.</summary>
+    NoValidTime,
+}
+
+/// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
+public sealed record SelectedItem(string Name, long Size, long Modified, FileAttributes Attributes, bool HasCaseTwin)
+{
+    /// <summary>When it was made, or 0 when the listing did not say.</summary>
+    public long Created { get; init; }
+}
+
+/// <summary>
+/// The only way to name existing items: from a listing that is complete and current. Content of an earlier visit
+/// gives nothing, so it cannot be deleted or overwritten.
+/// </summary>
+public sealed class Selection
+{
+    private Selection(string folder, SelectedItem[] items) => (Folder, Items) = (folder, Array.AsReadOnly(items));
+
+    public string Folder { get; }
+    public IReadOnlyList<SelectedItem> Items { get; }
+
+    /// <summary>The folder is the one the listing was read from, so that names of one folder never act in another.</summary>
+    public static Selection? From(Listing listing, IEnumerable<int> indexes, out Reason why)
+    {
+        why = Reason.None;
+        var folder = listing.Folder;
+        if (!listing.Complete) why = Reason.IncompleteListing;
+        else if (folder is null || !SafeNames.IsExactFolder(folder)) why = Reason.InvalidPath;
+        if (why != Reason.None) return null;
+
+        var chosen = indexes.Distinct().ToArray();
+        if (chosen.Length == 0 || chosen.Any(i => i < 0 || i >= listing.Count))
+        {
+            why = Reason.NothingSelected;
+            return null;
+        }
+        var spellings = new Dictionary<string, int>(listing.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in listing.Entries) spellings[entry.Name] = spellings.GetValueOrDefault(entry.Name) + 1;
+
+        var items = new SelectedItem[chosen.Length];
+        for (var i = 0; i < items.Length; i++)
+        {
+            ref readonly var entry = ref listing[chosen[i]];
+            if (!SafeNames.IsOneName(entry.Name))
+            {
+                why = Reason.InvalidName;
+                return null;
+            }
+            items[i] = new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1) { Created = entry.Created };
+        }
+        return new Selection(folder!, items);
+    }
+}
+
+public sealed record OperationRequest(OperationKind Kind, Selection? Items, string? TargetFolder, string? NewName);
+
+public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped, OpenElsewhere }
+
+public sealed record Warning(WarningKind Kind, int Number);
+
+public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyList<PlannedItem> Items,
+    long Files, long Bytes, IReadOnlyList<Warning> Warnings)
+{
+    /// <summary>Which folders were looked at; a run refuses when the paths lead elsewhere by then.</summary>
+    public FolderRef? SourceFolder { get; init; }
+    public FolderRef? TargetFolder { get; init; }
+}
+
+public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Source, Conflict? Conflict, Reason Refused);
+
+/// <summary>
+/// Something already has the name. Both sizes and times are there for the question, and when it may not be overwritten
+/// <see cref="WhyNot"/> says why; with <see cref="Reason.UnknownIdentity"/> keeping both is what to offer first.
+/// </summary>
+public sealed record Conflict(ItemStamp Target, bool MayOverwrite, Reason WhyNot = Reason.None);
+
+public enum ConflictChoice { Unanswered = 0, Skip, Overwrite, KeepBoth }
+
+[Flags]
+public enum Confirmed { None = 0, PermanentDelete = 1, KeepsOldPermissions = 2, LosesStreams = 4 }
+
+/// <summary>What the user answered before the run. A missing answer never overwrites.</summary>
+public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts, Confirmed Confirmed = Confirmed.None)
+{
+    public ConflictChoice For(int number) => Conflicts.GetValueOrDefault(number, ConflictChoice.Unanswered);
+
+    /// <summary>True only when every needed confirmation was given.</summary>
+    public bool Confirms(Confirmed needed) => (Confirmed & needed) == needed;
+}
+
+public enum Outcome { Unknown = 0, Done, Skipped, Refused, Failed, Cancelled, CopiedSourceKept }
+
+public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo)
+{
+    /// <summary>
+    /// The name of a temporary file in the target folder that could not be removed, or null. When the copy was seen
+    /// going somewhere else than the target folder, its full path there.
+    /// </summary>
+    public string? TempLeft { get; init; }
+
+    /// <summary>A journal write failed. <see cref="Reason"/> may describe a separate problem with the item.</summary>
+    public bool NotRecorded { get; init; }
+}
+
+public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)
+{
+    /// <summary>
+    /// Files were copied from a server, where nothing can prove that others did not change them at the same time. Said
+    /// once for the batch: a mark on every file would only teach the user to overlook marks.
+    /// </summary>
+    public bool ServerChangesNotExcluded { get; init; }
+
+    /// <summary>
+    /// The access list of the target folder was not the same after a move as before it, so what was asked about kept
+    /// permissions may not hold for what was moved.
+    /// </summary>
+    public bool TargetRightsChanged { get; init; }
+
+    /// <summary>After a move the access list of the target folder could not be read, so it is not known whether it changed.</summary>
+    public bool TargetRightsUnread { get; init; }
+}
+
+/// <summary>Holds no names, so that it can be shown and kept anywhere.</summary>
+public readonly record struct OperationProgress(long Bytes, long Files, int Number)
+{
+    public OperationPhase Phase { get; init; }
+
+    /// <summary>
+    /// When there was last a sign of life, as a timestamp of the engine's clock. A copy can be silent for long, so a
+    /// window that has heard nothing for more than a second says "仍在進行"; the run is over only when it returns.
+    /// </summary>
+    public long HeardAt { get; init; }
+}
+
+/// <summary>
+/// What is being done: the window says "複製", "核對" and "移除來源". <see cref="Cancelling"/> from the moment cancelling
+/// is asked until the copy has really stopped, when the window says "正在取消".
+/// </summary>
+public enum OperationPhase { Working, Copying, Comparing, RemovingSource, Cancelling }
+
+/// <summary>A folder by the path Windows gives for its handle, and by which folder it is.</summary>
+public sealed record FolderRef(string FinalPath, FileIdentity Id);
+
+/// <summary>Only a record issued by the operation and still matching what is on disk can take an item back.</summary>
+public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, FolderRef TargetFolder,
+    string SourceName, string TargetName, ItemStamp Result)
+{
+    // The disk cannot tell us the original name or location. Copies share the original record and, for a new
+    // folder, the one attempt to remove it. Reconstructing public fields alone cannot authorise an undo.
+    internal Original? Issued { get; init; }
+
+    internal sealed class Original(OperationKind kind, JournalRecord record, ItemStamp left)
+    {
+        private int _taken;
+
+        // FileIdentity equality ignores how the file was reached. That too must match the issued record.
+        internal bool TryTake(UndoRecord undo) =>
+            undo.Kind == kind && undo.SourceName == record.SourceName && undo.TargetName == record.TargetName
+            && undo.SourceFolder == record.SourceFolder && undo.SourceFolder.Id.OnServer == record.SourceFolder.Id.OnServer
+            && undo.TargetFolder == record.TargetFolder && undo.TargetFolder.Id.OnServer == record.TargetFolder.Id.OnServer
+            && undo.Result == left && undo.Result.Id.OnServer == left.Id.OnServer
+            && (kind != OperationKind.CreateFolder || Interlocked.Exchange(ref _taken, 1) == 0);
+
+        internal void AllowRetry() => Volatile.Write(ref _taken, 0);
+    }
+}
+
+public enum JournalStep { Intended, TempComplete, Committed, SourceRemoved, Finished, Failed }
+
+public sealed record JournalRecord(Guid Operation, int Number, JournalStep Step, DateTime Utc,
+    FolderRef SourceFolder, FolderRef TargetFolder, string SourceName, string TargetName, string? TempName,
+    ItemStamp Source, ItemStamp? Replaced, ItemStamp? Result, bool DidReplace, bool SameVolume);
+
+public interface IOperationJournal
+{
+    /// <summary>Returns only when the record is safe. When it throws, the operation must not take its next step.</summary>
+    void Write(JournalRecord record);
+}
