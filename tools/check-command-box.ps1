@@ -6,6 +6,7 @@ if ($env:CI -ne 'true') { throw 'The keyboard and mouse checks need an isolated 
 Add-Type -Namespace FastFilesCheck -Name Input -MemberDefinition @'
 [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
+[DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
 [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
 [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
 [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
@@ -17,19 +18,38 @@ public struct Rect { public int Left, Top, Right, Bottom; }
 public struct Mouse { public int X, Y, Data, Flags, Time; public UIntPtr Extra; }
 public struct MouseInput { public uint Type; public Mouse Mouse; }
 
-public static bool InFront(int process)
-{
-    return GetWindowThreadProcessId(GetForegroundWindow(), out var id) != 0 && id == process;
-}
+static bool BelongsTo(IntPtr window, int process) =>
+    GetWindowThreadProcessId(window, out var id) != 0 && id == process;
+
+public static bool InFront(int process) => BelongsTo(GetForegroundWindow(), process);
 
 public static bool ClickLeftPane(IntPtr window, int process)
 {
     // Well below the results, inside the blank part of the file list.
     if (!GetClientRect(window, out var rect)) return false;
-    var point = new Point { X = rect.Right / 10, Y = rect.Bottom * 3 / 4 };
-    if (!ClientToScreen(window, ref point) || WindowFromPoint(point) != window || !InFront(process) ||
+    return Click(window, process, new Point { X = rect.Right / 10, Y = rect.Bottom * 3 / 4 });
+}
+
+public static bool ClickCommand(IntPtr window, int process)
+{
+    // Below the centred command box there must be a separate popup with a status line and one result.
+    if (!InFront(process) || !BelongsTo(window, process) || !GetClientRect(window, out var rect)) return false;
+    var scale = GetDpiForWindow(window) / 96.0;
+    var probe = new Point { X = rect.Right / 2, Y = (int)(50 * scale) };
+    if (scale <= 0 || !ClientToScreen(window, ref probe)) return false;
+    var popup = WindowFromPoint(probe);
+    if (popup == window || !BelongsTo(popup, process) || !GetClientRect(popup, out var panel)) return false;
+    // Tokens.ListWidth is 640, Tokens.RoomyRow is 24. Aim halfway up the row, away from the border.
+    if (Math.Abs(panel.Right / scale - 640) > 2 || panel.Bottom / scale < 48 || panel.Bottom / scale > 82)
+        throw new InvalidOperationException($"Unexpected command panel size {panel.Right} x {panel.Bottom} at scale {scale}.");
+    return Click(popup, process, new Point { X = panel.Right / 2, Y = panel.Bottom - (int)(12 * scale) });
+}
+
+static bool Click(IntPtr window, int process, Point point)
+{
+    if (!ClientToScreen(window, ref point) || WindowFromPoint(point) != window || !BelongsTo(window, process) || !InFront(process) ||
         !SetCursorPos(point.X, point.Y) || !GetCursorPos(out var at) || at.X != point.X || at.Y != point.Y ||
-        WindowFromPoint(at) != window || !InFront(process)) return false;
+        WindowFromPoint(at) != window || !BelongsTo(window, process) || !InFront(process)) return false;
     var click = new MouseInput[2];
     click[0].Mouse.Flags = 2; // left down
     click[1].Mouse.Flags = 4; // left up
@@ -148,6 +168,17 @@ Wait-Title $app $b 'The command typed in full did not run.'
 Send-Key '^k'
 Set-BoxText '上一層'
 Assert-FreshBox $b "$b\InB" 'pressing Ctrl+K again while typing a command'
+
+# A partial name matches only Up. Enter alone must do nothing. One click must run exactly that command.
+Send-Key '^k'
+Set-BoxText '一層'
+Send-Key '{ENTER}' 600
+$app.Refresh()
+if (!$app.MainWindowTitle.EndsWith("$b\InB")) { throw 'An unpicked partial command ran.' }
+if (![FastFilesCheck.Input]::ClickCommand($window, $app.Id)) { throw 'Could not click the command result.' }
+Wait-Title $app $b 'Clicking the command result did not go up one level.'
+Assert-FreshBox $b "$b\InB" 'clicking a command result'
+
 Send-Key '^k'
 Set-BoxText $needle
 if (![FastFilesCheck.Input]::ClickLeftPane($window, $app.Id)) { throw 'Could not switch panes with the mouse.' }
