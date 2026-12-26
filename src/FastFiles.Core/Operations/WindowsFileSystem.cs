@@ -14,6 +14,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         public SafeFileHandle Handle { get; } = handle;
         public bool KeepsWritersOut => !Handle.IsClosed && !Handle.IsInvalid && share == Native.ShareRead
             && (access & (Native.FileReadData | Native.FileWriteData)) != 0;
+        public bool HeldFor(Use use) => KeepsWritersOut && access == Rights(use).Access;
         public void Dispose() => Handle.Dispose();
     }
 
@@ -48,6 +49,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
             Use.ChangeFolder => (change, Native.ShareRead | Native.ShareWrite, 0u),
             Use.ListFolder => (Native.FileListDirectory | Native.FileReadAttributes, all, Native.DirectoryFile),
             Use.Read => (read, Native.ShareRead, 0u),
+            Use.ReadForMove => (read | Native.Delete, Native.ShareRead, Native.NonDirectoryFile | Native.OpenNoRecall),
             Use.ReadShared => (read, all, 0u),
             Use.Attributes => (Native.FileReadAttributes | Native.FileWriteAttributes, all, 0u),
             Use.TempAttributes => (Native.FileReadData | Native.FileReadAttributes | Native.FileWriteAttributes, Native.ShareRead, 0u),
@@ -61,18 +63,27 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     {
         var (access, share, options) = Rights(use);
         var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options,
-            refuseReparse: use == Use.ListFolder);
+            refuseReparse: use is Use.ListFolder or Use.ReadForMove);
         return Give(status, handle, out item, access, share);
     }
 
     public FsError Reopen(IHeld original, Use use, out IHeld? item)
     {
+        // ReOpenFile cannot enforce all the original NT create options for a move guard.
         item = null;
-        var first = Of(original);
-        if (first.IsClosed || first.IsInvalid) return new(FsKind.Other);
+        if (use == Use.ReadForMove) return new(FsKind.Other);
         var (access, share, options) = Rights(use);
         const uint writeThrough = 0x80000000; // FILE_FLAG_WRITE_THROUGH, not the NT create option.
         var flags = Native.OpenReparsePoint | (options == Native.WriteThrough ? writeThrough : 0);
+        var error = Reopen(Of(original), access, share, flags, out var handle);
+        item = error.Ok ? new Held(handle!, access, share) : null;
+        return error;
+    }
+
+    private static FsError Reopen(SafeFileHandle first, uint access, uint share, uint flags, out SafeFileHandle? reopened)
+    {
+        reopened = null;
+        if (first.IsClosed || first.IsInvalid) return new(FsKind.Other);
         var handle = Native.ReOpenFile(first, access, share, flags);
         if (handle.IsInvalid)
         {
@@ -80,7 +91,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
             handle.Dispose();
             return error == 0 ? new(FsKind.Other) : FsError.OfWin32(error);
         }
-        item = new Held(handle, access, share);
+        reopened = handle;
         return default;
     }
 

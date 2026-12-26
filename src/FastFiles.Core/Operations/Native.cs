@@ -157,6 +157,18 @@ internal static unsafe partial class Native
     public static partial int GetSecurityInfo(SafeFileHandle handle, int kind, uint what, nint* owner, nint* group, nint* dacl,
         nint* sacl, nint* descriptor);
 
+    [LibraryImport("advapi32")]
+    public static partial int SetSecurityInfo(SafeFileHandle handle, int kind, uint what, nint owner, nint group, nint dacl,
+        nint sacl);
+
+    [LibraryImport("advapi32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetSecurityDescriptorControl(nint descriptor, ushort* control, uint* revision);
+
+    [LibraryImport("advapi32")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool IsValidAcl(nint acl);
+
     [LibraryImport("kernel32")]
     public static partial nint LocalFree(nint memory);
 

@@ -4,7 +4,7 @@ namespace FastFiles.Core.Operations;
 public sealed partial class FileOperations
 {
     // Offline, or only in a cloud: reading it would fetch it, which is not handled yet.
-    private const FileAttributes OnlineOnly = FileAttributes.Offline | (FileAttributes)0x0044_0000;
+    internal const FileAttributes OnlineOnly = FileAttributes.Offline | (FileAttributes)0x0044_0000;
     private const long TwoSeconds = 2 * TimeSpan.TicksPerSecond; // The coarsest time of last write, that of FAT.
 
     private static Reason Uncopyable(SelectedItem listed) =>

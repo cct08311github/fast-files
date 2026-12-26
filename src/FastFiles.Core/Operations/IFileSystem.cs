@@ -94,6 +94,8 @@ internal enum Use
     TempAttributes,
     /// <summary>To finish a new copy: write through, set, flush, rename or delete, with nobody else writing.</summary>
     Finish,
+    /// <summary>Read the file and its access list, holding the right to rename it and sharing only reads.</summary>
+    ReadForMove,
 }
 
 /// <summary>A named stream of a file, such as the internet mark, without the content of the file itself.</summary>
@@ -172,6 +174,14 @@ internal interface IFileSystem
 
     /// <summary>Who may do what with the held item. Null when it cannot be read or not all of it is understood.</summary>
     AccessList? ReadAccess(IHeld item);
+
+    /// <summary>
+    /// Compare the ordered DACL and its protection against inheritance. The caller must have verified the old
+    /// destination (ReadForMove) and the temporary file (Finish) against the plan and first copy callback.
+    /// Only when requested, try to correct a difference on the copy and verify again. Never change the original.
+    /// An error after an attempt can still mean the temporary DACL was changed. Do not publish that copy.
+    /// </summary>
+    FsError MatchPermissions(IHeld original, IHeld copy, bool apply);
 
     /// <summary>Who makes new items, as the SIDs in an access list are written. Null when not known.</summary>
     Account? CurrentUser();

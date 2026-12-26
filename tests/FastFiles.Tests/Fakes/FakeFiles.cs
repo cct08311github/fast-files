@@ -33,6 +33,7 @@ internal sealed partial class FakeFiles : IFileSystem
         public byte[] Data = [];
         public readonly Dictionary<string, byte[]> Streams = new(StringComparer.OrdinalIgnoreCase);
         public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
+        public bool Protected;
         public long Created, Modified, Changed;
         public readonly List<Handle> Open = [];
     }
@@ -54,6 +55,7 @@ internal sealed partial class FakeFiles : IFileSystem
         public Dictionary<string, byte[]> Streams => Body.Streams;
         /// <summary>Who may do what. The usual one lets everyone, and passes that on.</summary>
         public AccessList? Access { get => Body.Access; set => Body.Access = value; }
+        public bool Protected { get => Body.Protected; set => Body.Protected = value; }
         public long Created { get => Body.Created; set => Body.Created = value; }
         public long Modified { get => Body.Modified; set => Body.Modified = value; }
         public long Changed { get => Body.Changed; set => Body.Changed = value; }
@@ -274,7 +276,7 @@ internal sealed partial class FakeFiles : IFileSystem
     public FsError Reopen(IHeld original, Use use, out IHeld? item)
     {
         item = null;
-        if (Lost(original)) return Error(FsKind.Other);
+        if (use == Use.ReadForMove || Lost(original)) return Error(FsKind.Other);
         var node = Of(original);
         if (node.Parent is null || !node.Parent.Children.Contains(node)) return Error(FsKind.NotFound);
         return OpenNode(node, use, out item);
@@ -295,6 +297,7 @@ internal sealed partial class FakeFiles : IFileSystem
         Use.ChangeFile => (Right.Delete, Right.Read),
         Use.ChangeFolder => (Right.Delete, Right.Read | Right.Write),
         Use.Read or Use.TempAttributes => (Right.Read, Right.Read),
+        Use.ReadForMove => (Right.Read | Right.Delete, Right.Read),
         Use.ReadShared or Use.ListFolder => (Right.Read, Right.All),
         Use.Finish => (Right.Write | Right.Delete, Right.Read),
         _ => (Right.None, Right.All),
@@ -539,6 +542,32 @@ internal sealed partial class FakeFiles : IFileSystem
     }
 
     public AccessList? ReadAccess(IHeld item) => Lost(item) ? null : Of(item).Access;
+
+    /// <summary>A share with Change but not Full Control refuses a request to change a DACL.</summary>
+    public bool RefusePermissionChange;
+    public Action? AfterPermissionChange;
+
+    public FsError MatchPermissions(IHeld original, IHeld copy, bool apply)
+    {
+        if (original is not Handle { Use: Use.ReadForMove, KeepsWritersOut: true } guard
+            || copy is not Handle { Use: Use.Finish, KeepsWritersOut: true } temp
+            || !Stamp(guard, out var old).Ok || !Stamp(temp, out var made).Ok || !PermissionPair.CanMatch(old, made)
+            || guard.Node.Access is not { } wanted || temp.Node.Access is not { } before) return Error(FsKind.Other);
+        var protect = guard.Node.Protected;
+        var entries = wanted.Aces.ToArray();
+        bool Matches(Node node) => node.Protected == protect && node.Access is { } list && entries.SequenceEqual(list.Aces);
+        if (Matches(temp.Node)) return default;
+        if (!apply) return Error(FsKind.Other);
+        if (RefusePermissionChange) return new(FsKind.AccessDenied, 5);
+        temp.Node.Access = new AccessList(before.Owner, [.. entries]);
+        temp.Node.Protected = protect;
+        temp.Node.Changed = Now();
+        AfterPermissionChange?.Invoke();
+        return guard.KeepsWritersOut && temp.KeepsWritersOut && Matches(guard.Node) && Matches(temp.Node)
+            && Stamp(guard, out var current).Ok && Stamp(temp, out var actual).Ok && PermissionPair.CanMatch(current, actual)
+            && current == old && actual!.Id.IsSameAs(made!.Id) && actual.Id.OnServer == made.Id.OnServer
+            ? default : Error(FsKind.Other);
+    }
 
     public string? User = Owner;
     /// <summary>The owner of what is made, when that is not the user, as for an elevated program.</summary>
