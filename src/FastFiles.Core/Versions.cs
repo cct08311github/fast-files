@@ -79,30 +79,43 @@ public static class Versions
     /// </summary>
     public static VersionGroups Find(Listing listing, CancellationToken stop = default)
     {
+        stop.ThrowIfCancellationRequested();
+        // In every sort order the folders come first. Fewer than two files cannot form a group.
+        var firstFile = 0;
+        while (firstFile < listing.Count && listing[firstFile].IsFolder) firstFile++;
+        if (listing.Count - firstFile < 2) return new VersionGroups([], []);
         var read = new NameParts?[listing.Count];
-        Parallel.For(0, read.Length, new ParallelOptions { CancellationToken = stop }, i =>
+        Parallel.For(firstFile, read.Length, new ParallelOptions { CancellationToken = stop }, i =>
         {
             ref readonly var entry = ref listing[i];
-            if (entry.IsFolder || SafeNames.IsProgram(entry.Name)) return;
+            if (SafeNames.IsProgram(entry.Name)) return;
             var parts = NameParts.Read(entry.Name);
             if (parts.Eligible) read[i] = parts;
         });
         stop.ThrowIfCancellationRequested();
 
+        // A changing directory may also list a file with the very same name. Keep both rows visible.
+        HashSet<string>? folders = null;
+        if (firstFile > 0)
+        {
+            folders = new(firstFile, StringComparer.Ordinal);
+            for (var i = 0; i < firstFile; i++) folders.Add(listing[i].Name);
+        }
+
         // Instead of comparing every pair: only files with the same loose stem can have anything to do with each other.
         // Each of them points to the next one, which costs far less than a list for every stem.
-        var first = new Dictionary<string, int>(read.Length, StringComparer.Ordinal);
+        var first = new Dictionary<string, int>(read.Length - firstFile, StringComparer.Ordinal);
         var next = new int[read.Length];
-        for (var i = read.Length - 1; i >= 0; i--)
+        for (var i = read.Length - 1; i >= firstFile; i--)
         {
-            if (read[i] is not { } p) continue;
+            if (read[i] is not { } p || folders?.Contains(p.Name) == true) continue;
             next[i] = first.GetValueOrDefault(p.LooseStem, -1);
             first[p.LooseStem] = i;
         }
         stop.ThrowIfCancellationRequested();
 
         var joined = new int[read.Length];
-        for (var i = 0; i < joined.Length; i++) joined[i] = i;
+        for (var i = firstFile; i < joined.Length; i++) joined[i] = i;
         var stacks = new List<VersionStack>();
         var suggestions = new List<IReadOnlyList<int>>();
         var files = new List<int>();

@@ -101,6 +101,21 @@ public sealed class VersionTests
     public void NamesThatMustNotBeStacked(string a, string b) => Assert.Equal("", Found(Files(a, b)).Stacks);
 
     [Fact]
+    public void FewerThanTwoFilesNeedNoGroupingAndStillRespectCancellation()
+    {
+        var directory = new FileEntry("leaf_v1.txt", 0, 1, FileAttributes.Directory);
+        var file = new FileEntry("leaf_v2.txt", 1, 2, FileAttributes.Normal);
+        foreach (var listing in new[] { Listing.Empty, Listing.Create([directory], default),
+            Listing.Create([file], default), Listing.Create([file, directory], default) })
+        {
+            var found = Versions.Find(listing, TestContext.Current.CancellationToken);
+            Assert.Empty(found.Stacks);
+            Assert.Empty(found.Suggestions);
+            Assert.ThrowsAny<OperationCanceledException>(() => Versions.Find(listing, new CancellationToken(true)));
+        }
+    }
+
+    [Fact]
     public void FoldersProgramsAndScriptsAreNeverInAStack()
     {
         var listing = Listing.Create(

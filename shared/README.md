@@ -55,7 +55,7 @@ answer describes how the names look. It never proves identity, equal contents or
 | Mark | How to recognise it |
 |---|---|
 | Version | `v`, `ver`, `version` or `版本` immediately followed by one to four groups of one to four digits separated by dots. A Latin marker cannot immediately follow an ASCII letter. No space or dot is allowed before the first digit. Also `第2版` or `第二版`. |
-| Version word | 最終版 最終 定稿 定版 修正版 修訂版 初稿 草稿 may touch the preceding name. 修正 修訂 重跑 need a separator. English `old new draft rerun final` need a separator other than space, or a bracket. A word may have a one- or two-digit count. |
+| Version word | 最終版 最終 定稿 定版 修正版 修訂版 初稿 草稿 may touch the preceding name. 修正 修訂 重跑 need a separator. English `old new draft rerun final` need an underscore, hyphen, en dash, em dash or bracket. A word may have a one- or two-digit count. |
 | Copy | 複製 副本 拷貝 and `copy` follow the separated-word rules. A copy word can also precede a space and one to three digits. A bracket around one to three digits gives a number. It counts as a copy number only immediately after a copy word or with a copy prefix. |
 | Full date | `20260105`, `2026-01-05`, `2026.01.05`, `2026_01_05`, `2026年1月5日` and corresponding three-digit Republic years such as `1150105`. Require a valid day, Gregorian year 1990–2099, and a Republic year of at least 100 when used. Optional 24-hour time follows an underscore, as in `_1430` or `_143005`. |
 | Period | Gregorian year or year and month, such as `2026`, `202601` or `2026-01` (also dot or underscore). |
@@ -65,7 +65,8 @@ answer describes how the names look. It never proves identity, equal contents or
 
 Check dates and periods before version numbers. For example, the years in `甲乙_v2025.docx` and
 `甲乙_v2026.docx` make the pair `possible`. A bare month and day in `甲乙_v1224.docx` stays in the stem.
-The media exception for series numbers also applies inside brackets.
+The media exception for series numbers also applies inside brackets. A dot or spaces alone before an English word
+do not make it a mark. For example, `leaf.copy.docx` and `leaf.docx` are different. A trailing `.old` is still a backup.
 
 The start of a bracket's contents can also start a separated word. Environment labels are `prod prd test uat sit dev qa
 stg staging`, 正式 測試 生產, optionally followed by digits, spaces, underscores or hyphens.
@@ -97,6 +98,7 @@ longer word. For example, `part_1.sql` counts things and `notepart_1.sql` can ca
 ### Groups and visibility in FastFiles
 
 Leave out directories and every runnable ending, including scripts even when a pair of scripts is judged `same`.
+When a reading includes a directory and a file with identical names, leave that file out of grouping too.
 Join the connected components of `same`, including through intermediate names. A `possible` pair never causes a
 join. Offer a suggestion for names sharing a stem after removing internal version marks when more than one
 component remains. Apply the 200-file limit to each stack and to the whole suggestion separately.

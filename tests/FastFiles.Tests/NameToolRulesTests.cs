@@ -100,11 +100,35 @@ public sealed class NameToolRulesTests
     public void AWordOfTheNameIsNoMark(string a, string b) => Assert.NotEqual(VersionVerdict.Same, Versions.Judge(a, b));
 
     [Theory]
+    [InlineData("leaf.copy.docx")]
+    [InlineData("leaf.draft2.docx")]
+    [InlineData("leaf.old.docx")]
+    [InlineData("leaf.new.docx")]
+    [InlineData("leaf. final.docx")]
+    [InlineData("leaf.rerun.docx")]
+    [InlineData("leaf．copy 2.docx")]
+    public void AnEnglishWordAfterADotIsNotAVersion(string name)
+    {
+        const string other = "leaf.docx";
+        Assert.Equal(VersionVerdict.Different, Versions.Judge(name, other));
+        Assert.Equal(VersionVerdict.Different, Versions.Judge(other, name));
+        var files = Files((name, 1), (other, 2));
+        var groups = Versions.Find(files);
+        Assert.Empty(groups.Stacks);
+        Assert.Equal(2, StackView.Arrange(files, groups, new HashSet<string>()).Rows.Length);
+    }
+
+    [Theory]
     [InlineData("甲乙定稿.docx", "甲乙.docx")]
     [InlineData("甲乙最終版.docx", "甲乙.docx")]
     [InlineData("甲乙 修正.docx", "甲乙.docx")]
     [InlineData("甲乙 副本.docx", "甲乙.docx")]
     [InlineData("甲乙-draft.docx", "甲乙.docx")]
+    [InlineData("甲乙_draft.docx", "甲乙.docx")]
+    [InlineData("甲乙 – draft.docx", "甲乙.docx")]
+    [InlineData("甲乙 — draft.docx", "甲乙.docx")]
+    [InlineData("甲乙[copy].docx", "甲乙.docx")]
+    [InlineData("甲乙.docx.old", "甲乙.docx")]
     [InlineData("甲乙(new).docx", "甲乙.docx")]
     [InlineData("甲乙 - Copy (2).docx", "甲乙.docx")]
     public void AWordSetApartIsAMark(string a, string b) => Assert.Equal(VersionVerdict.Same, Versions.Judge(a, b));

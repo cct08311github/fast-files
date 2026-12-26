@@ -318,8 +318,8 @@ internal sealed class NameParts
     {
         if (Array.IndexOf(Free, word) >= 0 || start == from) return true;
         var (i, sign) = (start, false);
-        while (i > from && Separators.Contains(name[i - 1])) sign |= name[--i] != ' ';
-        // A space alone is how English words follow each other.
+        while (i > from && Separators.Contains(name[i - 1])) sign |= name[--i] is '_' or '-' or '\u2013' or '\u2014';
+        // In English a space or dot alone can separate ordinary words of a name.
         return char.IsAsciiLetter(word[0]) ? sign : i < start;
     }
 

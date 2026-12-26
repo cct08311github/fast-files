@@ -214,6 +214,20 @@ public class StackViewTests
     }
 
     [Theory]
+    [InlineData(SortColumn.Name)]
+    [InlineData(SortColumn.Modified)]
+    [InlineData(SortColumn.Unsorted)]
+    public void A_directory_and_a_file_with_the_same_name_stay_visible_after_regrouping(SortColumn sort)
+    {
+        var listing = Listing.Create([File_("leaf_v1.txt", 1), File_("leaf_v2.txt", 2),
+            new FileEntry("leaf_v1.txt", 0, 3, FileAttributes.Directory),
+            File_("bark_v1.txt", 4), File_("bark_v2.txt", 5)], new SortOrder(sort, true));
+        var groups = Versions.Find(listing, TestContext.Current.CancellationToken);
+        var view = StackView.Arrange(listing, groups, None);
+        Assert.Equal(Enumerable.Range(0, listing.Count).Except([At(listing, "bark_v1.txt")]), view.Rows.Order());
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void A_repeated_member_in_a_group_does_not_remove_or_duplicate_a_row(bool firm)
