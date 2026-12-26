@@ -7,9 +7,10 @@ public sealed partial class FileOperations
 
     private Conflict? InTheWay(Folder folder, string name, ItemStamp source)
     {
-        if (Taken(folder, name) is not { } other) return null;
+        if (Taken(folder, name, true, out var actual) is not { } other) return null;
         // Overwriting is not built. Without identities it is refused for good, and keeping both is what to offer.
-        return new Conflict(other, false, source.Id.IsKnown && other.Id.IsKnown ? Reason.NotSupported : Reason.UnknownIdentity);
+        return new Conflict(other, false, source.Id.IsKnown && other.Id.IsKnown ? Reason.NotSupported : Reason.UnknownIdentity)
+        { ExistingName = actual, DetailsUnavailable = ReferenceEquals(other, NoStamp) };
     }
 
     /// <summary>What a planned conflict comes to. Nothing is replaced, whatever was answered.</summary>
@@ -102,7 +103,7 @@ public sealed partial class FileOperations
 
     private ItemResult Move(Run run, PlannedItem planned)
     {
-        if (planned.Conflict is not null) return Answered(run, planned);
+        if (planned.Conflict is not null && !KeepingBoth(run, planned)) return Answered(run, planned);
         var request = run.Plan.Request;
         var listed = Listed(request, planned);
         var source = SourceOf(run);
@@ -112,7 +113,7 @@ public sealed partial class FileOperations
         using (item)
         {
             if (IntoItself(item, stamp, target)) throw Refuse(Reason.IntoItself);
-            if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
+            var destination = DestinationName(run, planned, target, listed.Name);
             // Looked at again, so that a warning that became due since the question is not passed over: the list of the
             // target before every item, because it can change while a long run goes on.
             var there = _files.ReadAccess(target.Held);
@@ -120,14 +121,15 @@ public sealed partial class FileOperations
             if ((run.KeptPermissions.Contains(planned.Number) || DueNow(run, item, stamp, there))
                 && !run.Answers.ConfirmsFor(planned.Number, Confirmed.KeepsOldPermissions))
                 throw Refuse(Reason.NotConfirmed);
-            var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp);
+            var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, destination, stamp);
             // The anchor keeps the empty target from becoming a junction between the look at it and the rename.
             Anchored(run, target);
             Log(run.Now, record, JournalStep.Intended);
             StillThatFolder(target);
             if (!Unchanged(Read(item, listed.Name, source.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
-            if (run.Stop.IsCancellationRequested) return new(planned.Number, Outcome.Cancelled, Reason.Cancelled, 0, null);
-            Commit(run.Now, record, item, target, true, listed.Name, stamp.Id);
+            if (planned.Conflict is not null) MustBeFree(target, destination, stamp);
+            Cancelled(run);
+            Commit(run.Now, record, item, target, true, destination, stamp.Id);
             MovedThere(target);
             return Done(run.Now, planned.Number, record, OperationKind.Move, item);
         }

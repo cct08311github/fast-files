@@ -193,7 +193,7 @@ public sealed partial class FileOperations
 
     private ItemResult Copy(Run run, PlannedItem planned)
     {
-        if (planned.Conflict is not null) return Answered(run, planned);
+        if (planned.Conflict is not null && !KeepingBoth(run, planned)) return Answered(run, planned);
         var request = run.Plan.Request;
         var listed = Listed(request, planned);
         if (Uncopyable(listed) is var why and not Reason.None) throw Refuse(why);
@@ -216,13 +216,13 @@ public sealed partial class FileOperations
         {
             if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
             StillLocal(stamp);
-            if (Taken(target, listed.Name) is not null) throw Refuse(Reason.NameTaken);
+            var destination = DestinationName(run, planned, target, listed.Name);
             var keeps = run.Streams ??= KeepsStreams(target);
             var streams = StreamsOf(item, listed.Name, source.OnServer);
             if (keeps != true && streams.Count > 0 && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
             var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
-            var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, listed.Name, stamp) with { TempName = temp.Name };
+            var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, destination, stamp) with { TempName = temp.Name };
             // A path is made from the target folder only while something in it keeps it from becoming a junction.
             Anchored(run, target);
             // The name is on record before there is a file of that name.
@@ -233,8 +233,9 @@ public sealed partial class FileOperations
                 Check(source, target, item, stamp, temp, listed.Name, streams, keeps);
                 Cancelled(run);
                 Log(run.Now, record, JournalStep.TempComplete);
+                if (planned.Conflict is not null) MustBeFree(target, destination, temp.Made!);
                 Cancelled(run);
-                Commit(run.Now, record, temp.Held!, target, false, listed.Name, temp.Made!.Id);
+                Commit(run.Now, record, temp.Held!, target, false, destination, temp.Made!.Id);
                 run.Bytes += stamp.Size;
                 run.Files++;
                 run.FromServer |= source.OnServer || stamp.Id.OnServer;

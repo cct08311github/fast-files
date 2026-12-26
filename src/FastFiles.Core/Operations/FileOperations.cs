@@ -55,6 +55,7 @@ public sealed partial class FileOperations
         /// <summary>True from just before a call that changes what is under a name that the user sees.</summary>
         public bool Changing;
         public FolderRetention? Retention;
+        public string? AlternateName;
     }
 
     /// <summary>What is common to the items of one run, and what is held and looked up only once for all of them.</summary>
@@ -64,6 +65,8 @@ public sealed partial class FileOperations
     {
         /// <summary>The folders, held from the first item that needs them to the end of the run.</summary>
         public Folder? Source, Target;
+        public HashSet<string>? Reserved;
+        public HashSet<string>? TypedNames;
         /// <summary>The file that keeps the target folder from being empty, and its name.</summary>
         public IHeld? Anchor;
         public string AnchorName = "";
@@ -247,6 +250,8 @@ public sealed partial class FileOperations
     private ItemResult End(Step at, ItemResult result)
     {
         if (at.Unfinished is { } record && result.Outcome != Outcome.Unknown) TryLog(at, record, JournalStep.Failed);
+        if (at.AlternateName is not null && result.Outcome is Outcome.Done or Outcome.Unknown)
+            result = result with { AlternateName = at.AlternateName };
         if (at.Retention is not null) result = result with { Retention = at.Retention };
         return at.NotRecorded ? result with { NotRecorded = true } : result;
     }
@@ -374,14 +379,26 @@ public sealed partial class FileOperations
     }
 
     /// <summary>What has the name in a folder, or null when it is free.</summary>
-    private ItemStamp? Taken(Folder folder, string name)
+    private ItemStamp? Taken(Folder folder, string name) => Taken(folder, name, false, out _);
+
+    private ItemStamp? Taken(Folder folder, string name, bool askName, out string? actual)
     {
+        actual = null;
         var error = _files.Open(folder.Held, name, Use.Look, out var item);
         if (error.Kind == FsKind.NotFound) return null;
         // Somebody has it open and shares nothing: it is there.
         if (error.Kind == FsKind.InUse) return NoStamp;
         if (!error.Ok) throw Fail(error, name, folder.OnServer, Reason.TargetChanged);
-        using (item) return Read(item!, name, folder.OnServer, Reason.TargetChanged);
+        using (item)
+        {
+            var stamp = Read(item!, name, folder.OnServer, Reason.TargetChanged);
+            if (askName && _files.FinalPath(item!, out var path).Ok && path.LastIndexOf('\\') is var split and >= 0)
+            {
+                var leaf = path[(split + 1)..];
+                if (SafeNames.IsOneName(leaf) && OnlyCase(ChildPath(folder, leaf), path)) actual = leaf;
+            }
+            return stamp;
+        }
     }
 
     private JournalRecord Record(Guid operation, int number, Folder source, Folder target, string sourceName,

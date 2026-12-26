@@ -61,7 +61,7 @@ sealed class FileOperations(IFileSystem files, IRecycler recycler, IOperationJou
 - Use `Answers.ForPlan` with the exact plan that was shown. Selection, items and warnings are immutable. Only the first confirmation can be used, once. Warning consent is limited to each item and kind that appeared in the plan. Plain answers cannot grant overwrite or keep-both rights.
 - `Unanswered` gives `Skipped`, reason `NoAnswer`. A missing confirmation gives `Refused`.
 - An `Overwrite` answer is valid only for the target stamp in the plan. If the target's ID, size or time changed, the result is `Refused(TargetChanged)`.
-- `KeepBoth` tries `name (2).ext` onwards, always without replace.
+- `DecideConflicts` presents the actual spelling from the destination handle when available. Applying a choice to the rest never changes previous answers. Entered names apply to just that item, and the chosen name is checked again before use. For an automatic `KeepBoth`, try `name (2).ext` onwards without replacing. Reserve both the original selection and all names entered for this batch. Keep the full extension and shorten only at a text element boundary. A failed rename cannot switch to an overwrite. The journal, result and move undo refer to the name actually chosen.
 - Folder onto an existing folder: `Overwrite` means merge, and each file conflict inside is its own planned item. File against folder, or a link on either side, allows only Skip or KeepBoth.
 - **Cancellation** is checked before each item and in every `CopyFile2` callback. It is not checked between commit and source removal.
 - **Progress** holds bytes, files and the item number, without names. It is reported after every item. An error in the receiver is ignored and never ends an operation.

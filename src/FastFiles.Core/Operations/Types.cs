@@ -180,6 +180,7 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
     // A record copy shares this ticket but is not its owner.
     private sealed class Ticket(OperationPlan original)
     {
+        internal bool Owns(OperationPlan plan) => ReferenceEquals(plan, original);
         private readonly Lock _gate = new();
         private Answers? _answer;
         private bool _started;
@@ -216,6 +217,7 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
         return this;
     }
 
+    internal bool IsOriginal => _ticket?.Owns(this) == true;
     internal void Bind(Answers answers) => _ticket?.Bind(this, answers);
     internal bool Accept(Answers answers) => _ticket?.Accept(this, answers) == true;
 }
@@ -226,7 +228,12 @@ public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Sour
 /// Something already has the name. Both sizes and times are there for the question, and when it may not be overwritten
 /// <see cref="WhyNot"/> says why; with <see cref="Reason.UnknownIdentity"/> keeping both is what to offer first.
 /// </summary>
-public sealed record Conflict(ItemStamp Target, bool MayOverwrite, Reason WhyNot = Reason.None);
+public sealed record Conflict(ItemStamp Target, bool MayOverwrite, Reason WhyNot = Reason.None)
+{
+    /// <summary>The actual spelling of the existing name when the handle supplied it.</summary>
+    public string? ExistingName { get; init; }
+    public bool DetailsUnavailable { get; init; }
+}
 
 public enum ConflictChoice { Unanswered = 0, Skip, Overwrite, KeepBoth }
 
@@ -239,10 +246,14 @@ public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts,
     // The dictionary may come from a live dialog. Keep exactly the choices and warnings that were accepted.
     private FrozenDictionary<int, Confirmed>? Accepted { get; init; }
     internal bool Bound => Accepted is not null;
+    internal FrozenDictionary<int, string> Names { get; private init; } = FrozenDictionary<int, string>.Empty;
 
     /// <summary>Confirm this plan once. Preparing it again always requires fresh answers.</summary>
     public static Answers ForPlan(OperationPlan plan, IReadOnlyDictionary<int, ConflictChoice> conflicts,
-        Confirmed confirmed = Confirmed.None)
+        Confirmed confirmed = Confirmed.None) => ForPlan(plan, conflicts, confirmed, FrozenDictionary<int, string>.Empty);
+
+    internal static Answers ForPlan(OperationPlan plan, IReadOnlyDictionary<int, ConflictChoice> conflicts,
+        Confirmed confirmed, IReadOnlyDictionary<int, string> names)
     {
         var byItem = new Dictionary<int, Confirmed>();
         var shown = Confirmed.None;
@@ -259,7 +270,10 @@ public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts,
             byItem[warning.Number] = byItem.GetValueOrDefault(warning.Number) | permission;
             shown |= permission;
         }
-        var answers = new Answers(conflicts.ToFrozenDictionary(), shown) { Accepted = byItem.ToFrozenDictionary() };
+        var answers = new Answers(conflicts.ToFrozenDictionary(), shown)
+        {
+            Accepted = byItem.ToFrozenDictionary(), Names = names.ToFrozenDictionary(),
+        };
         plan.Bind(answers);
         return answers;
     }
@@ -286,6 +300,9 @@ public sealed record FolderRetention(string OriginalPath, string? ProposedPath, 
 
 public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo)
 {
+    /// <summary>The chosen name for Keep Both. With an unknown outcome it is only a possible location.</summary>
+    public string? AlternateName { get; init; }
+
     /// <summary>Where to find a folder kept during undo or when creation did not finish.</summary>
     public FolderRetention? Retention { get; init; }
 
