@@ -9,6 +9,11 @@
     <OptimizationPreference>Size</OptimizationPreference>
     <ControlFlowGuard>Guard</ControlFlowGuard>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../FastFiles.Core/SafeNames.Paths.cs" Link="SafeNames.Paths.cs" />
+    <Compile Include="../FastFiles.Core/Launching.cs" Link="Launching.cs" />
+    <Compile Include="../FastFiles.Core/ShellInput.cs" Link="ShellInput.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
     <!-- Windows loads this program's own dependencies from System32 only, even before Main runs. -->
     <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />

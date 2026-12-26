@@ -201,7 +201,8 @@ public sealed class FileJournal : IOperationJournal, IDisposable
                     _open.Remove(previous);
                 }
             }
-            if (record.Step is JournalStep.Finished or JournalStep.Failed or JournalStep.Retained or JournalStep.SourceKept) return;
+            if (record.Step is JournalStep.Finished or JournalStep.Failed or JournalStep.Retained
+                || record.Step == JournalStep.SourceKept && record.ContentsVerified) return;
             if (record.Attempt == Guid.Empty)
             {
                 var id = (record.Operation, record.Number);
@@ -362,6 +363,12 @@ public sealed class FileJournal : IOperationJournal, IDisposable
         writer.Write(record.SameVolume);
         writer.Write(record.RetainsFolder);
         writer.Write(record.Attempt.ToByteArray());
+        if (record.Step == JournalStep.SourceKept)
+        {
+            if (record.ContentsVerified && record.Result is null) throw new InvalidDataException();
+            writer.Write(record.ContentsVerified);
+        }
+        else if (record.ContentsVerified) throw new InvalidDataException();
     }
 
     private static JournalRecord Decode(byte[] bytes, int length, Guid id, long expected)
@@ -380,6 +387,13 @@ public sealed class FileJournal : IOperationJournal, IDisposable
             new(Text(reader), Identity(reader)), Text(reader), Text(reader), Flag(reader) ? Text(reader) : null,
             Stamp(reader), Flag(reader) ? Stamp(reader) : null, Flag(reader) ? Stamp(reader) : null, Flag(reader), Flag(reader))
         { RetainsFolder = Flag(reader), Attempt = new Guid(reader.ReadBytes(16)) };
+        // Before the flag existed SourceKept covered both cancellation and success. Such
+        // records remain pending. A saved result can inform the user, never issue a live proof.
+        if (step == JournalStep.SourceKept && body.Position < body.Length)
+        {
+            record = record with { ContentsVerified = Flag(reader) };
+            if (record.ContentsVerified && record.Result is null) throw new InvalidDataException();
+        }
         if (body.Position != body.Length) throw new InvalidDataException();
         return record;
     }

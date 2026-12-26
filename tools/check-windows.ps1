@@ -95,6 +95,39 @@ try {
 }
 finally { Remove-SmbShare -Name $share -Force }
 
+# The helper rejects the entire request before asking Windows to open anything or show a menu.
+function Assert-ShellInputRejected([string]$Mode, [byte[]]$Request, [int]$Expected = 2) {
+    $start = [System.Diagnostics.ProcessStartInfo]::new($menuProgram, $Mode)
+    $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $start.RedirectStandardOutput = $true
+    $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    $helper = [System.Diagnostics.Process]::Start($start)
+    try {
+        if ($Request.Length -gt 0) {
+            $helper.StandardInput.BaseStream.Write($Request, 0, $Request.Length)
+        }
+        $helper.StandardInput.Close()
+        if (-not $helper.WaitForExit(20000)) { throw 'The helper did not reject the request in time.' }
+        if ($helper.ExitCode -ne $Expected -or $helper.StandardOutput.ReadToEnd().Length -ne 0) {
+            throw 'The helper accepted invalid input or failed for another reason.'
+        }
+    }
+    finally {
+        if (-not $helper.HasExited) { $helper.Kill(); $helper.WaitForExit() }
+        $helper.Dispose()
+    }
+}
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
+$ordinary = $demo.Replace('/', '\')
+Assert-ShellInputRejected 'open unexpected' ([byte[]]::new(0)) 1
+Assert-ShellInputRejected 'menu 300 300' ($utf8.GetBytes("$ordinary`n檔案2.txt`nleaf.`n"))
+Assert-ShellInputRejected 'menu 300 300' ($utf8.GetBytes("$ordinary\..`nleaf`n"))
+Assert-ShellInputRejected 'menu 300 300' ($utf8.GetBytes("$ordinary`n" + ('a' * 256) + "`n"))
+Assert-ShellInputRejected 'menu 300 300' ($utf8.GetBytes("$ordinary`n" + ("a`n" * 100001)))
+Assert-ShellInputRejected 'open' ($utf8.GetBytes("$ordinary`nunfinished"))
+Assert-ShellInputRejected 'open' ([byte[]]($utf8.GetBytes("$ordinary`nleaf") + @(0xEE, 10)))
+'Shell input: malformed requests were refused before dispatch.'
+
 # The menu program alone: how long until the menu can be seen.
 $times = foreach ($n in 1..$Starts) {
     $start = [System.Diagnostics.ProcessStartInfo]::new($menuProgram, 'menu 300 300')
@@ -102,7 +135,7 @@ $times = foreach ($n in 1..$Starts) {
     $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $menu = [System.Diagnostics.Process]::Start($start)
-    $menu.StandardInput.Write("$($demo -replace '/', '\')`n檔案2.txt`n檔案10.txt`n")
+    $menu.StandardInput.Write("$ordinary`n檔案2.txt`n檔案10.txt`n")
     $menu.StandardInput.Close()
     $line = $menu.StandardOutput.ReadLineAsync()
     if (-not $line.Wait(20000) -or $line.Result -ne 'shown') { Save-Screen 'menu-failed'; if (-not $menu.HasExited) { $menu.Kill() }; $menu.WaitForExit(); throw "The menu did not open ($($menu.ExitCode))." }

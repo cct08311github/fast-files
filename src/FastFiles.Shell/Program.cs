@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using FastFiles.Core;
 
 namespace FastFiles.Shell;
 
@@ -21,21 +22,19 @@ internal static unsafe partial class Program
         if (!OperatingSystem.IsWindows()) return 2;
         int x = 0, y = 0;
         var open = args is ["open"];
-        if (!open && !(args is ["menu", var left, var top] && int.TryParse(left, out x) && int.TryParse(top, out y))) return 2;
+        if (!open && !(args is ["menu", var left, var top] && int.TryParse(left, out x) && int.TryParse(top, out y))) return 1;
         _output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
-        using var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
-        var folder = input.ReadLine();
-        var names = new List<string>();
-        while (input.ReadLine() is { } name) names.Add(name);
-        if (folder is null || names.Count == 0) return 2;
+        using var input = Console.OpenStandardInput();
+        var request = ShellInput.Read(input, open);
+        if (request is null) return 2;
         if (OleInitialize(0) < 0) return 3;
-        var result = !open ? ShowMenu(folder, names, x, y) : names.Count == 1 ? Open(folder, names[0]) : 2;
+        var result = open ? Open(request.Folder, request.Names[0]) : ShowMenu(request.Folder, request.Names, x, y);
         // Parts of other companies can hang while a process ends in the usual way.
         TerminateProcess(-1, (uint)result);
         return result;
     }
 
-    private static int ShowMenu(string folder, List<string> names, int x, int y)
+    private static int ShowMenu(string folder, IReadOnlyList<string> names, int x, int y)
     {
         nint folderId, shellFolder, contextMenu;
         fixed (char* path = folder) if (SHParseDisplayName(path, 0, &folderId, 0, null) < 0) return 4;

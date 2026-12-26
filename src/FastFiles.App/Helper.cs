@@ -26,6 +26,7 @@ internal static partial class Helper
     {
         // Only one menu at a time, also when the last one hangs.
         CloseMenu();
+        if (names.Length > Launching.MenuLimit) return $"右鍵選單一次最多可處理 {Launching.MenuLimit:N0} 個項目，請減少選取數量。";
         var round = _menuRound;
         var shown = false;
         Process? process = null;

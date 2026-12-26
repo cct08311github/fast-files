@@ -92,6 +92,7 @@ public sealed partial class OperationFacts
         Assert.DoesNotContain(records, r => r.Step is JournalStep.SourceRemoved or JournalStep.Failed);
         Assert.NotEqual(Guid.Empty, committed.Attempt);
         Assert.Equal(committed.Attempt, kept.Attempt);
+        Assert.Equal(!cancel, kept.ContentsVerified);
         foreach (var record in new[] { committed, kept })
         {
             Assert.Equal(result.Id, record.Operation);
@@ -108,6 +109,10 @@ public sealed partial class OperationFacts
 
         var comparing = reports.Where(r => r.Progress.Phase == OperationPhase.Comparing).ToArray();
         Assert.NotEmpty(comparing);
+        var bytes = reports.Select(r => r.Progress.Bytes).ToArray();
+        Assert.Equal(bytes.Order(), bytes);
+        Assert.All(reports, r => Assert.InRange(r.Progress.Bytes, 0L,
+            r.Progress.Phase == OperationPhase.Copying ? total : 2 * total));
         Assert.Contains(reports.TakeWhile(r => r.Progress.Phase != OperationPhase.Comparing),
             r => r.Progress.Phase == OperationPhase.Copying);
         Assert.Contains(committed, records.Take(comparing[0].Logged));

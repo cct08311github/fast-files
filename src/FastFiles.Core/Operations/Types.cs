@@ -398,6 +398,9 @@ public sealed record JournalRecord(Guid Operation, int Number, JournalStep Step,
 
     /// <summary>One execution of this item. A retry of the same plan must not close an earlier attempt.</summary>
     public Guid Attempt { get; init; }
+
+    /// <summary>On SourceKept, whether the entire comparison completed. Never authorises any removal.</summary>
+    public bool ContentsVerified { get; init; }
 }
 
 public interface IOperationJournal

@@ -15,10 +15,18 @@ public static class Launching
     /// </summary>
     public static string? NoSettings(string command, bool stays) => command == "tools.settings" && !stays ? NoSettingsReason : null;
 
+    // Bounds of the line protocol, in UTF-16 code units and items. The receiver enforces
+    // these while reading, before it can allocate an unbounded line or list.
+    internal const int FolderLimit = 32_767, NameLimit = 255;
+    public const int MenuLimit = 100_000;
+
+    internal static bool CanSendName(string name) => name.Length <= NameLimit && SafeNames.IsReachable(name);
+
     /// <summary>Only an ordinary, complete folder which Windows will use as written can leave the pane.</summary>
     public static bool CanSendFolder(string folder)
     {
-        if (!SafeNames.IsWellFormedUtf16(folder) || !SafeNames.IsOrdinaryPath(folder) || !SafeNames.IsExactFolder(folder))
+        if (folder.Length > FolderLimit || !SafeNames.IsWellFormedUtf16(folder)
+            || !SafeNames.IsOrdinaryPath(folder) || !SafeNames.IsExactFolder(folder))
             return false;
         var windows = folder.Replace('/', '\\');
         if (windows.StartsWith(@"\\", StringComparison.Ordinal) && windows.Split('\\') is not [_, _, _, { Length: > 0 }, ..])
@@ -34,11 +42,12 @@ public static class Launching
     /// <summary>One folder and one name per line. Refuse anything that could arrive as a different path.</summary>
     public static string[] Lines(string folder, IReadOnlyList<string> names)
     {
-        if (!CanSendFolder(folder)) throw new InvalidOperationException();
+        if (!CanSendFolder(folder) || names.Count is 0 or > MenuLimit) throw new InvalidOperationException();
         // Check the exact snapshot that will be sent, before the helper can receive even its first line.
         string[] lines = [folder, .. names];
+        if (lines.Length is < 2 or > MenuLimit + 1) throw new InvalidOperationException();
         for (var i = 1; i < lines.Length; i++)
-            if (!SafeNames.IsReachable(lines[i])) throw new InvalidOperationException();
+            if (!CanSendName(lines[i])) throw new InvalidOperationException();
         return lines;
     }
 

@@ -641,4 +641,87 @@ public sealed class FileJournalTests : IDisposable
         Assert.True(pages[^1].EarlierUnfinished);
         Assert.Equal(later, Assert.Single(pages[^1].Unfinished));
     }
+
+    [Theory]
+    [InlineData(JournalStep.Committed)]
+    [InlineData(JournalStep.SourceKept)]
+    public void AVerificationFlagRequiresBothAKeptSourceAndAResult(JournalStep step)
+    {
+        using var journal = new FileJournal(Data);
+        var row = Entry() with { Step = step, ContentsVerified = true };
+        if (step == JournalStep.SourceKept) row = row with { Result = null };
+        Assert.Throws<InvalidDataException>(() => journal.Write(row));
+        Assert.Empty(FileJournal.Read(Data, journal.Id).Records);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AKeptSourceWithoutAVerificationFlagIsPendingAndABadFlagIsDamage(bool legacy)
+    {
+        var entry = Entry() with { Step = JournalStep.SourceKept, Attempt = Guid.NewGuid() };
+        Guid id;
+        using (var journal = new FileJournal(Data))
+        {
+            id = journal.Id;
+            journal.Write(entry);
+        }
+
+        // Build a single version-one record with either the old layout or an invalid flag.
+        var bytes = File.ReadAllBytes(Assert.Single(Directory.GetFiles(Settings)));
+        const int header = 20, checksum = 32;
+        var length = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(header));
+        Assert.Equal(bytes.Length, header + length + checksum);
+        Assert.Equal(0, bytes[header + length - 1]);
+        if (legacy)
+        {
+            length--;
+            BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(header), length);
+        }
+        else bytes[header + length - 1] = 2;
+        System.Security.Cryptography.SHA256.HashData(bytes.AsSpan(header, length), bytes.AsSpan(header + length, checksum));
+        using var stream = new MemoryStream(bytes, 0, header + length + checksum);
+        var history = FileJournal.Read(stream, id);
+        if (legacy)
+        {
+            Assert.Equal(JournalProblem.None, history.Problem);
+            Assert.Equal(entry, Assert.Single(history.Unfinished));
+            Assert.False(Assert.Single(history.Records).ContentsVerified);
+        }
+        else
+        {
+            Assert.Equal(JournalProblem.Damaged, history.Problem);
+            Assert.Empty(history.Records);
+        }
+    }
+
+    [Fact]
+    public void AValidFrameCannotClaimVerificationWithoutAnObservedResult()
+    {
+        Guid id;
+        using (var journal = new FileJournal(Data))
+        {
+            id = journal.Id;
+            journal.Write(Entry() with { Step = JournalStep.SourceKept, Result = null });
+        }
+
+        var bytes = File.ReadAllBytes(Assert.Single(Directory.GetFiles(Settings)));
+        const int header = 20, checksum = 32;
+        int length = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(header));
+        Assert.Equal(bytes.Length, header + length + checksum);
+        Assert.Equal(0, bytes[header + length - 1]);
+        using (var original = new MemoryStream(bytes))
+        {
+            var previous = FileJournal.Read(original, id);
+            Assert.Equal(JournalProblem.None, previous.Problem);
+            Assert.Null(Assert.Single(previous.Records).Result);
+            Assert.False(Assert.Single(previous.Unfinished).ContentsVerified);
+        }
+        bytes[header + length - 1] = 1;
+        System.Security.Cryptography.SHA256.HashData(bytes.AsSpan(header, length), bytes.AsSpan(header + length, checksum));
+        using var stream = new MemoryStream(bytes);
+        var history = FileJournal.Read(stream, id);
+        Assert.Equal(JournalProblem.Damaged, history.Problem);
+        Assert.Empty(history.Records);
+    }
 }

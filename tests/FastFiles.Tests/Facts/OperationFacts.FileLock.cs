@@ -109,6 +109,7 @@ public sealed partial class OperationFacts
                 // Both secondary opens are relative to the held file. No ambient transaction or path fallback.
                 ReadRelative(held, "", main);
                 ReadRelative(held, first + ":$DATA", extra);
+                Note("transaction availability", "open succeeded, see the three writer checks");
             }
             finally
             {
@@ -122,7 +123,7 @@ public sealed partial class OperationFacts
         {
             // ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED, or an explicitly unsupported TxF operation.
             if (error is 50 or 120 || (opening && error == 6853))
-                Note(step, $"unsupported, error {error}. No protection established");
+                Note("transaction availability", $"{step} unsupported, error {error}. No protection established");
             else
                 Expect(step, "success or explicitly unsupported", $"error {error}", false);
         }

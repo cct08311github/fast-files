@@ -382,7 +382,7 @@ public sealed partial class FileOperations
         if (!error.Ok) throw Fail(error, name, target.OnServer);
         // Without the callback it was never seen which file was made and where, so nothing is taken for the copy.
         if (temp.Made is null) throw new Halt(Outcome.Failed, Reason.SystemError);
-        Open(target, stamp, temp);
+        Open(target, stamp, temp, run.Plan.AcrossVolumes);
     }
 
     // An unknown ID is never matched by name. The path can veto work on an object that moved, never authorise it.
@@ -406,11 +406,12 @@ public sealed partial class FileOperations
     /// Opens the finished copy to set, flush and rename it. A copy of a read-only file is read-only and could not be
     /// opened to be written through, so that is cleared first; any other copy is opened at once.
     /// </summary>
-    private void Open(Folder target, ItemStamp source, Temp temp)
+    private void Open(Folder target, ItemStamp source, Temp temp, bool moving)
     {
         var error = (source.Attributes & FileAttributes.ReadOnly) != 0
             ? new FsError(FsKind.AccessDenied) : OpenToFinish(target, temp);
-        if (error.Kind == FsKind.AccessDenied)
+        // A transfer refuses read-only sources. Never clear a newly observed restriction.
+        if (!moving && error.Kind == FsKind.AccessDenied)
         {
             ClearReadOnly(target, temp);
             error = OpenToFinish(target, temp);

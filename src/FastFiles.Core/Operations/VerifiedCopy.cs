@@ -130,7 +130,7 @@ public sealed partial class FileOperations
 
         ItemResult Keep(Reason why)
         {
-            TryLog(run.Now, record, JournalStep.SourceKept);
+            TryLog(run.Now, record with { ContentsVerified = why == Reason.SourceRemovalUnavailable }, JournalStep.SourceKept);
             return new(number, Outcome.CopiedSourceKept, why, 0, null);
         }
     }
