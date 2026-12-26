@@ -151,9 +151,16 @@ public sealed partial class OperationFacts
         // Without comparing: only for a source that is surely on local NTFS.
         Box.File(from, "plain.txt", "content");
         var plain = Item(there, "plain.txt", Use.Read);
-        var other = Stamp(Item(there, "plain.txt", Use.Look), Files) with { Id = new FileIdentity(1, 1) };
+        Box.File(to, "plain.txt", "content");
+        var other = Item(target, "plain.txt", Use.Finish);
         using var without = ReplaceProof.WithoutComparing(Files, plain, Stamp(plain, Files), other);
         Expect("a proof without comparing", share ? "none" : "given", without is null ? "none" : "given", without is null == share);
+        if (!share)
+        {
+            var reopened = Item(there, "plain.txt", Use.Read);
+            Expect("only the held pair", "original only", $"{without?.IsFor(plain, other)}, {without?.IsFor(reopened, other)}",
+                without is not null && without.IsFor(plain, other) && !without.IsFor(reopened, other));
+        }
     }
 
     [Theory]

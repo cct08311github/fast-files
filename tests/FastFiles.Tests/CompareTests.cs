@@ -41,7 +41,7 @@ public sealed class CompareTests
             Made = made!;
         }
 
-        private IHeld Open(string folder, Use use)
+        public IHeld Open(string folder, Use use)
         {
             Disk.HoldFolder(folder, out var held);
             using (held)
@@ -223,6 +223,49 @@ public sealed class CompareTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProofIsOnlyForTheTwoObjectsThatWereHeld(bool compare)
+    {
+        using var pair = new Pair(20);
+        using var other = new Pair(20);
+        using var sourceAgain = pair.Open(From, Use.Read);
+        using var copyAgain = pair.Open(To, Use.Look);
+        Assert.Equal(pair.Before, other.Before);
+        Assert.Equal(pair.Made, other.Made);
+        using var proof = compare ? pair.Compare().Proof
+            : ReplaceProof.WithoutComparing(pair.Disk, pair.Source, pair.Before, pair.Copy);
+        Assert.NotNull(proof);
+        var alone = FileOperations.Writers.From(default);
+        Assert.True(proof.IsFor(pair.Source, pair.Copy));
+        Assert.Equal(ConflictChoice.Overwrite, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, pair.Source, pair.Copy));
+        if (compare) Assert.True(FileOperations.MayRemoveSourceAfterCopy(alone, Assert.IsType<RemovalProof>(proof), pair.Source, pair.Copy));
+        foreach (var (source, copy) in new[]
+        {
+            (sourceAgain, pair.Copy), (pair.Source, copyAgain), (pair.Copy, pair.Source),
+            (other.Source, pair.Copy), (pair.Source, other.Copy), (other.Source, other.Copy),
+        })
+        {
+            Assert.False(proof.IsFor(source, copy));
+            Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, source, copy));
+            if (compare) Assert.False(FileOperations.MayRemoveSourceAfterCopy(alone, Assert.IsType<RemovalProof>(proof), source, copy));
+        }
+    }
+
+    [Fact]
+    public void NoProofWhenNeitherFileHasANumber()
+    {
+        using var pair = new Pair(20);
+        pair.From.Body.Volume = pair.To.Body.Volume = new FakeFiles.Volume(@"C:\", 0) { GivesIds = false };
+        Assert.True(pair.Disk.Stamp(pair.Source, out var source).Ok);
+        Assert.True(pair.Disk.Stamp(pair.Copy, out var copy).Ok);
+        Assert.Equal(default, source!.Id);
+        Assert.Equal(default, copy!.Id);
+        Assert.Null(ReplaceProof.WithoutComparing(pair.Disk, pair.Source, source, pair.Copy));
+        Assert.Equal((null, Reason.UnknownIdentity), RemovalProof.Compare(pair.Disk, pair.Source, source, pair.Copy, true, default, null, default));
+    }
+
+    [Theory]
     [InlineData("NTFS", false, true)]
     [InlineData("ntfs", false, true)]
     [InlineData("NTFS", true, false)]
@@ -233,10 +276,10 @@ public sealed class CompareTests
     {
         using var pair = new Pair(10, server, false);
         pair.From.Volume.FileSystem = fileSystem;
-        using var proof = ReplaceProof.WithoutComparing(pair.Disk, pair.Source, pair.Before, pair.Made);
+        using var proof = ReplaceProof.WithoutComparing(pair.Disk, pair.Source, pair.Before, pair.Copy);
         Assert.Equal(may, proof is not null);
         Assert.Equal(!may, pair.Disk.MayWrite(CompareTests.From + @"\a", Mark));
-        if (proof is not null) Assert.True(proof.IsFor(pair.Before, pair.Made));
+        if (proof is not null) Assert.True(proof.IsFor(pair.Source, pair.Copy));
     }
 
     [Fact]
@@ -245,21 +288,21 @@ public sealed class CompareTests
         using (var whole = new Pair(10))
         {
             var counting = new Faulty(whole.Disk, new MemoryJournal());
-            using (var proof = ReplaceProof.WithoutComparing(counting, whole.Source, whole.Before, whole.Made))
+            using (var proof = ReplaceProof.WithoutComparing(counting, whole.Source, whole.Before, whole.Copy))
                 Assert.NotNull(proof);
             for (var at = 1; at <= counting.Calls; at++)
             {
                 using var pair = new Pair(10);
                 Assert.Null(ReplaceProof.WithoutComparing(
-                    new Faulty(pair.Disk, new MemoryJournal(), at, Fault.Refused), pair.Source, pair.Before, pair.Made));
+                    new Faulty(pair.Disk, new MemoryJournal(), at, Fault.Refused), pair.Source, pair.Before, pair.Copy));
             }
         }
         using var changed = new Pair(10);
         changed.From.Modified++;
-        Assert.Null(ReplaceProof.WithoutComparing(changed.Disk, changed.Source, changed.Before, changed.Made));
+        Assert.Null(ReplaceProof.WithoutComparing(changed.Disk, changed.Source, changed.Before, changed.Copy));
         using var writing = new Pair(10);
         using var writer = new FakeFiles.Handle(writing.From, FakeFiles.Right.Write, FakeFiles.Right.All) { Stream = Mark };
-        Assert.Null(ReplaceProof.WithoutComparing(writing.Disk, writing.Source, writing.Before, writing.Made));
+        Assert.Null(ReplaceProof.WithoutComparing(writing.Disk, writing.Source, writing.Before, writing.Copy));
         Assert.Equal((null, Reason.InUse), writing.Compare());
     }
 

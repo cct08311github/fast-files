@@ -237,15 +237,14 @@ public sealed class CopyOperationTests
         using var _ = source;
         using var __ = copy;
         disk.Stamp(source, out var stamp);
-        disk.Stamp(copy, out var made);
         using var proof = RemovalProof.Compare(disk, source, stamp!, copy, true, default, null, default).Proof!;
-        Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, open, proof, stamp!, made!));
-        Assert.Equal(ConflictChoice.Skip, FileOperations.BeforeReplacing(ConflictChoice.Skip, open, proof, stamp!, made!));
-        Assert.Equal(ConflictChoice.Overwrite, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, stamp!, made!));
-        Assert.False(FileOperations.MayRemoveSourceAfterCopy(open, proof, stamp!, made!));
-        Assert.True(FileOperations.MayRemoveSourceAfterCopy(alone, proof, stamp!, made!));
+        Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, open, proof, source, copy));
+        Assert.Equal(ConflictChoice.Skip, FileOperations.BeforeReplacing(ConflictChoice.Skip, open, proof, source, copy));
+        Assert.Equal(ConflictChoice.Overwrite, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, source, copy));
+        Assert.False(FileOperations.MayRemoveSourceAfterCopy(open, proof, source, copy));
+        Assert.True(FileOperations.MayRemoveSourceAfterCopy(alone, proof, source, copy));
         // A proof is for its own source and copy and for nothing else.
-        foreach (var (source1, copy1) in new[] { (made!, stamp!), (stamp!, stamp!), (made!, made!) })
+        foreach (var (source1, copy1) in new[] { (copy, source), (source, source), (copy, copy) })
         {
             Assert.Equal(ConflictChoice.KeepBoth, FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, source1, copy1));
             Assert.False(FileOperations.MayRemoveSourceAfterCopy(alone, proof, source1, copy1));

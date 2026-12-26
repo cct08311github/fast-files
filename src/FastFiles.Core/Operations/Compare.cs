@@ -10,15 +10,14 @@ namespace FastFiles.Core.Operations;
 /// </summary>
 internal class ReplaceProof : IDisposable
 {
+    private readonly IHeld _source, _copy;
     private readonly IReadOnlyList<IContent> _held;
 
-    private protected ReplaceProof(FileIdentity source, FileIdentity copy, IReadOnlyList<IContent> held) =>
-        (Source, Copy, _held) = (source, copy, held);
+    private protected ReplaceProof(IHeld source, IHeld copy, IReadOnlyList<IContent> held) =>
+        (_source, _copy, _held) = (source, copy, held);
 
-    public FileIdentity Source { get; }
-    public FileIdentity Copy { get; }
-
-    public bool IsFor(ItemStamp source, ItemStamp copy) => Source.Equals(source.Id) && Copy.Equals(copy.Id);
+    // A stamp, even one with a known ID, cannot attest to holding either file continuously.
+    public bool IsFor(IHeld source, IHeld copy) => ReferenceEquals(source, _source) && ReferenceEquals(copy, _copy);
 
     public void Dispose()
     {
@@ -31,13 +30,14 @@ internal class ReplaceProof : IDisposable
     /// on its own, so the named streams are held one by one. Null for a source on a server, on FAT, exFAT or anything
     /// that does not say what it is, and on any doubt; then it has to be compared.
     /// </summary>
-    public static ReplaceProof? WithoutComparing(IFileSystem files, IHeld source, ItemStamp before, ItemStamp copy)
+    public static ReplaceProof? WithoutComparing(IFileSystem files, IHeld source, ItemStamp before, IHeld copy)
     {
-        if (before.Id.OnServer || before.Id.MayBeSameAs(copy.Id)) return null;
+        if (before.Id.OnServer || ReferenceEquals(source, copy)) return null;
         var held = new List<IContent>();
         ReplaceProof? proof = null;
         try
         {
+            if (!files.Stamp(copy, out var made).Ok || before.Id.MayBeSameAs(made!.Id)) return null;
             if (!files.FileSystem(source, out var name).Ok || !name.Equals("NTFS", StringComparison.OrdinalIgnoreCase))
                 return null;
             if (!files.Streams(source, out var streams).Ok) return null;
@@ -51,7 +51,7 @@ internal class ReplaceProof : IDisposable
             if (!files.Streams(source, out var still).Ok || !SameStreams(streams, still)) return null;
             if (!files.Stamp(source, out var now).Ok || !FileOperations.Unchanged(now!, before) || now!.Changed != before.Changed)
                 return null;
-            return proof = new ReplaceProof(before.Id, copy.Id, held);
+            return proof = new ReplaceProof(source, copy, held);
         }
         catch (Exception) { return null; }
         finally
@@ -71,7 +71,7 @@ internal sealed class RemovalProof : ReplaceProof
     // Large enough for a server, and a multiple of every sector size, which reading past the cache asks for.
     private const int Chunk = 1 << 20, Sector = 4096;
 
-    private RemovalProof(FileIdentity source, FileIdentity copy, IReadOnlyList<IContent> held) : base(source, copy, held) { }
+    private RemovalProof(IHeld source, IHeld copy, IReadOnlyList<IContent> held) : base(source, copy, held) { }
 
     /// <summary>
     /// Reads the source a second time and compares it byte by byte with the flushed copy, named streams too. A file on a
@@ -94,7 +94,7 @@ internal sealed class RemovalProof : ReplaceProof
             var error = files.Stamp(copy, out var made);
             if (!error.Ok) return (null, Of(error));
             // A file compared with itself is always equal, and would be removed with its "copy".
-            if (before.Id.MayBeSameAs(made!.Id))
+            if (before.Id.MayBeSameAs(made!.Id) || ReferenceEquals(source, copy))
                 return (null, before.Id.IsKnown && made.Id.IsKnown ? Reason.SameFile : Reason.UnknownIdentity);
             error = files.Streams(source, out var expected);
             if (!error.Ok) return (null, Of(error));
@@ -156,7 +156,7 @@ internal sealed class RemovalProof : ReplaceProof
             if (!error.Ok) return (null, Of(error));
             if (written!.Size != before.Size || written.Modified != made.Modified || !SameStreams(found, kept))
                 return (null, Reason.ContentsDiffer);
-            return (proof = new RemovalProof(before.Id, made.Id, held), Reason.None);
+            return (proof = new RemovalProof(source, copy, held), Reason.None);
         }
         catch (Exception) { return (null, Reason.SystemError); }
         finally

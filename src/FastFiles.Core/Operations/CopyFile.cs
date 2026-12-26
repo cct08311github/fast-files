@@ -108,7 +108,7 @@ public sealed partial class FileOperations
     /// the plan can be older than the writer. A proof of another source or copy counts as doubt too.
     /// </summary>
     internal static ConflictChoice BeforeReplacing(ConflictChoice answer, Writers writers, ReplaceProof proof,
-        ItemStamp source, ItemStamp copy)
+        IHeld source, IHeld copy)
     {
         ArgumentNullException.ThrowIfNull(proof);
         return answer == ConflictChoice.Overwrite && (writers.Doubt != Reason.None || !proof.IsFor(source, copy))
@@ -120,7 +120,7 @@ public sealed partial class FileOperations
     /// file that nobody can be writing, and that was compared with this copy. It refuses any other before copying, and
     /// never opens it with <see cref="Use.ReadShared"/>.
     /// </summary>
-    internal static bool MayRemoveSourceAfterCopy(Writers writers, RemovalProof proof, ItemStamp source, ItemStamp copy)
+    internal static bool MayRemoveSourceAfterCopy(Writers writers, RemovalProof proof, IHeld source, IHeld copy)
     {
         ArgumentNullException.ThrowIfNull(proof);
         return writers.Doubt == Reason.None && proof.IsFor(source, copy);
