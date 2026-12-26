@@ -103,9 +103,18 @@ public sealed partial class OperationFacts
                 Assert.True(changed);
                 Assert.False(stale);
                 Both("retained", saved);
-                Require("restore by the original source handle", Files.Rename(source, null, name));
                 Assert.False(proof.IsFor(source, final));
             }
+
+            // Restoration is a separate operation. Release the retired proof and its stream handles
+            // before restoring, keeping the original source handle throughout both renames.
+            Assert.False(proof.IsFor(source, final));
+            Assert.True(source.KeepsWritersOut);
+            Check(source, before.Id);
+            ExpectNames("before restore", from, saved, busy);
+            Require("restore by the original source handle", Files.Rename(source, null, name));
+            Assert.False(proof.IsFor(source, final));
+            Check(source, before.Id);
         }
         source.Dispose();
         Both("restored", name);
