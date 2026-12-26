@@ -45,7 +45,7 @@ public sealed partial class OperationFacts : WindowsFacts
         Expect(what, expected, Names(folder), Names(folder) == expected);
     }
 
-    private void ExpectUndo(string what, ItemResult done)
+    private ItemResult ExpectUndo(string what, ItemResult done)
     {
         Expect($"{what}: undo offered", "yes", done.Undo is null ? "no" : "yes", done.Undo is not null);
         if (done.Undo is { } found)
@@ -55,7 +55,8 @@ public sealed partial class OperationFacts : WindowsFacts
             Note($"{what}: stamp in the undo record", $"{found.Result}");
             Note($"{what}: stamp before taking back", error.Ok ? $"{now}" : $"error {error.Code}");
         }
-        if (done.Undo is { } undo) ExpectItem($"{what}: taken back", Outcome.Done, Reason.None, Operations.Undo(undo, default));
+        Assert.NotNull(done.Undo);
+        return ExpectItem($"{what}: taken back", Outcome.Done, Reason.None, Operations.Undo(done.Undo, default));
     }
 
     [Theory]
@@ -97,12 +98,23 @@ public sealed partial class OperationFacts : WindowsFacts
         ExpectItem("undo of a folder that something happened to", Outcome.Refused, Reason.SourceChanged,
             Operations.Undo(made.Undo!, default));
         Directory.Delete(Path.Combine(local, "新資料夾"));
-        ExpectUndo("new folder", ExpectItem("another new folder", Outcome.Done, Reason.None, Do(request)));
-        ExpectNames("after the undo", local);
+        var fresh = ExpectItem("another new folder", Outcome.Done, Reason.None, Do(request));
+        var taken = ExpectUndo("new folder", fresh);
+        var saved = taken.Retention;
+        Assert.NotNull(saved?.Restore);
+        var reserved = saved.Restore.TargetName;
+        Assert.NotEqual("新資料夾", reserved);
+        Assert.Equal(WindowsFiles.Join(fresh.Undo!.TargetFolder.FinalPath, reserved), saved.Location);
+        ExpectNames("after the undo", local, reserved);
+        Assert.False(Directory.Exists(Path.Combine(local, "新資料夾")));
+        Assert.True(Files.LookAt(saved.Location!, out var retained).Ok && retained!.Id.IsSameAs(fresh.Undo.Result.Id));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(local, reserved)));
 
         // A folder can have a data stream of its own without having a single child.
         var kept = ExpectItem("folder for a named stream", Outcome.Done, Reason.None, Do(request));
         Assert.NotNull(kept.Undo);
+        ExpectItem("restore with original name occupied", Outcome.Refused, Reason.NameTaken, Operations.Undo(saved.Restore, default));
+        ExpectNames("after refusing to overwrite the new owner", local, reserved, "新資料夾");
         var parent = HeldFolder(seen);
         using (var empty = Item(parent, "新資料夾", Use.ChangeFolder))
         {

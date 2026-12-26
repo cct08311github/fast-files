@@ -20,9 +20,10 @@ public sealed partial class FileOperations
         catch (Halt halt) { result = new(0, halt.Outcome, halt.Reason, halt.Code, null); }
         catch (Exception e) { result = Faulted(at, 0, e); }
         result = End(at, result);
-        // Only a cancellation or transient refusal before the delete can be retried. Never forget evidence of use.
-        if (record.Kind == OperationKind.CreateFolder && !at.Changing
-            && (result.Outcome == Outcome.Cancelled || result.Reason is Reason.InUse or Reason.JournalFailed))
+        // Never retry a possible change or forget evidence of use. A name conflict can be resolved before restoring.
+        if ((record.Kind == OperationKind.CreateFolder || record.Issued.RestoresFolder) && !at.Changing
+            && (result.Outcome == Outcome.Cancelled || result.Reason is Reason.InUse or Reason.JournalFailed
+                || record.Issued.RestoresFolder && result.Reason == Reason.NameTaken))
             record.Issued.AllowRetry();
         return new OperationResult(id, [result]);
     }
@@ -34,7 +35,7 @@ public sealed partial class FileOperations
     private static bool HasFolderTimes(ItemStamp stamp) =>
         stamp.Created > ItemStamp.Ticks(0) && stamp.Modified > ItemStamp.Ticks(0) && stamp.Changed > ItemStamp.Ticks(0);
 
-    // Removing a new folder is only right while nothing has happened to it at all.
+    // A new folder can be taken back only while nothing has happened to it at all.
     private static bool Untouched(ItemStamp now, ItemStamp left) =>
         now.Created == left.Created && now.Modified == left.Modified && now.Changed == left.Changed;
 
@@ -63,44 +64,30 @@ public sealed partial class FileOperations
             var stamp = Read(item!, undo.TargetName, now.OnServer);
             if (!AsLeft(stamp, undo.Result)) throw Refuse(Reason.SourceChanged);
             using var back = undo.Kind == OperationKind.Move ? Hold(undo.SourceFolder.FinalPath, undo.SourceFolder) : null;
-            var record = Record(id, 0, now, back ?? now, undo.TargetName, undo.SourceName, stamp);
-
             if (undo.Kind == OperationKind.CreateFolder)
             {
                 if (!folderItself || !Untouched(stamp, undo.Result)) throw Refuse(Reason.SourceChanged);
-                Log(at, record, JournalStep.Intended);
-                StillThatFolder(now);
-                var latest = Read(item!, undo.TargetName, now.OnServer);
-                if (!AsLeft(latest, undo.Result) || !Untouched(latest, undo.Result)) throw Refuse(Reason.SourceChanged);
-                // The folder itself can have data even when it has no children.
-                var asked = _files.Streams(item!, out var streams);
-                if (!asked.Ok) throw Fail(asked, undo.TargetName, now.OnServer);
-                if (streams.Count != 0) throw Refuse(Reason.SourceChanged);
-                if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
-                at.Changing = true;
-                // Windows refuses to delete a folder that has something in it.
-                var refused = _files.Delete(item!);
-                if (!refused.Ok)
-                {
-                    // Something was put in it since it was made. A share may not have shown that by the times yet, and
-                    // the user is told the same either way.
-                    if (refused.Kind == FsKind.NotEmpty) throw Refuse(Reason.SourceChanged);
-                    // "Name taken" can explain a rename, but cannot confirm that a delete did nothing.
-                    if (MayHaveHappened(refused, now.OnServer) || now.OnServer && refused.Kind == FsKind.NameTaken)
-                        throw new Halt(Outcome.Unknown, Why(refused, undo.TargetName, now.OnServer), refused.Code);
-                    throw Fail(refused, undo.TargetName, now.OnServer);
-                }
-                return new(0, Outcome.Done, TryLog(at, record, JournalStep.Finished) ? Reason.None : Reason.JournalFailed, 0, null);
+                return RetainFolder(at, id, now, undo.TargetName, item!, stamp, stop, recovering: false);
             }
 
+            var record = Record(id, 0, now, back ?? now, undo.TargetName, undo.SourceName, stamp);
+            if (undo.Issued!.RestoresFolder) VerifyLocation(now, item!, undo.TargetName, undo.Result);
             if (back is not null || !OnlyCase(undo.TargetName, undo.SourceName)) MustBeFree(back ?? now, undo.SourceName, stamp);
             Log(at, record, JournalStep.Intended);
             if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
             using var anchor = back is null ? null : Anchor(back, out _);
             if (back is not null) StillThatFolder(back);
+            if (undo.Issued.RestoresFolder) VerifyLocation(now, item!, undo.TargetName, undo.Result);
             if (!AsLeft(Read(item!, undo.TargetName, now.OnServer), undo.Result)) throw Refuse(Reason.SourceChanged);
             if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
-            Commit(at, record, item!, back ?? now, back is not null, undo.SourceName, stamp.Id);
+            try { Commit(at, record, item!, back ?? now, back is not null, undo.SourceName, stamp.Id); }
+            catch (Halt failure) when (undo.Issued.RestoresFolder && !now.OnServer
+                && failure.Outcome is Outcome.Refused or Outcome.Failed && failure.Reason is Reason.NameTaken or Reason.InUse)
+            {
+                // The local rename explicitly did nothing. Resolve the conflict and retry with the same record.
+                at.Changing = false;
+                throw;
+            }
             if (back is not null) MovedThere(back);
             // Taking back is not itself offered to be taken back.
             return Done(at, 0, record, undo.Kind, item!) with { Undo = null };

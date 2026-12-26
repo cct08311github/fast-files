@@ -36,12 +36,21 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     /// <summary>Change only the length reported by the stream handle. The stamp and stream listing stay as they were.</summary>
     public long HandleSizeDifference;
 
+    /// <summary>Exercise the separate recovery path after the creation itself succeeded.</summary>
+    public bool RefuseCreatedCheck;
+    public bool RefusedCreatedCheck { get; private set; }
+
     private FsError Do(string name, Func<FsError> call)
     {
         if (_crashed) throw new Crash();
         Names.Add(name);
         Calls++; // Not inside the call below: without a listener that argument is not even counted.
         Meanwhile?.Invoke(Calls);
+        if (RefuseCreatedCheck && name == "Stamp" && Calls > 1 && Names[^2] == "CreateFolder")
+        {
+            RefusedCreatedCheck = true;
+            return new(FsKind.AccessDenied, 5);
+        }
         if (fault == Fault.LostFrom && at > 0 && Calls >= at) return new(FsKind.ConnectionLost, 59);
         if (Calls != at) return call();
         switch (fault)

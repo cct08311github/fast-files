@@ -1,3 +1,4 @@
+using FastFiles.Core;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Fakes;
 using Xunit;
@@ -155,7 +156,7 @@ public sealed class RenameOperationTests
         var folder = disk.Find(Work + @"\新資料夾")!;
         var (changed, modified) = (folder.Changed, folder.Modified);
         var file = disk.AddFile(Work + @"\新資料夾", "late.txt");
-        // Should its times not tell, Windows still refuses a folder with something in it.
+        // A listing of the same held folder must still detect its children when times do not.
         (folder.Changed, folder.Modified) = (changed, modified);
         Assert.Equal(Reason.SourceChanged, ReasonOf(operations.Undo(undo, default)));
         FakeFiles.Remove(file);
@@ -517,6 +518,46 @@ public sealed class RenameOperationTests
             run => OneNameOrTheOther(run, before, Work + @"\b.txt", Work + @"\a.txt"));
     }
 
+    // Only the original item, with its identity and all its contents, may have moved to the recorded name.
+    private static bool CheckRetention(Matrix.Run run, SortedDictionary<string, string> after, bool remains)
+    {
+        var intent = run.Journal.Records.SingleOrDefault(r =>
+            r.RetainsFolder && r.Step is JournalStep.Intended or JournalStep.Retaining);
+        var result = run.Result?.Items[0];
+        if (intent is null)
+        {
+            Assert.Null(result?.Retention?.Location);
+            return false;
+        }
+        Assert.Equal(Work, intent.SourceFolder.FinalPath);
+        Assert.Equal(intent.SourceFolder, intent.TargetFolder);
+        Assert.True(intent.SourceFolder.Id.IsKnown && intent.Source.Id.IsKnown && intent.SameVolume && !intent.DidReplace);
+        Assert.Equal("new", intent.SourceName);
+        Assert.True(SafeNames.IsNewName(intent.TargetName));
+        Assert.StartsWith("FastFiles-保留-", intent.TargetName, StringComparison.Ordinal);
+        var kept = Work + @"\" + intent.TargetName;
+        var original = Work + @"\new";
+        var found = after.Remove(kept, out var actual);
+        Assert.NotEqual(remains, found);
+        var path = found ? kept : original;
+        var folder = run.Disk.Find(path);
+        Assert.NotNull(folder);
+        Assert.Equal(intent.Source.Id.File, (UInt128)folder.Id);
+        Assert.Equal(intent.Source.Id.Volume, folder.Volume.Serial);
+        var pristine = Disk();
+        pristine.AddFolder(Work, "new");
+        Assert.Equal(pristine.Snapshot()[original], found ? actual : run.Disk.Snapshot()[original]);
+        if (result?.Retention?.Location is { } where)
+        {
+            Assert.True(found);
+            Assert.Equal(kept, where);
+            Assert.NotNull(result.Retention.Restore);
+        }
+        if (found && result is not null && result.Outcome != Outcome.Unknown)
+            Assert.Equal(kept, result.Retention?.Location);
+        return found;
+    }
+
     [Fact]
     public void UndoOfANewFolderBrokenAtAnyCallLeavesEverythingElseAlone()
     {
@@ -533,11 +574,12 @@ public sealed class RenameOperationTests
         {
             var after = run.Disk.Snapshot();
             var remains = after.Remove(Work + @"\new");
+            Assert.Equal(!remains, CheckRetention(run, after, remains));
             Assert.Equal(before, after);
             if (!remains) Assert.Contains(run.Journal.Records, r => r.Step == JournalStep.Intended);
             var result = run.Result?.Items[0];
             if (result is null) return;
-            if (run.Call == "Streams")
+            if (run.Call is "Streams" or "CheckEmpty")
             {
                 Assert.True(remains);
                 // LostFrom also prevents the journal from receiving the final entry.
@@ -545,15 +587,18 @@ public sealed class RenameOperationTests
                     ? [JournalStep.Intended] : [JournalStep.Intended, JournalStep.Failed];
                 Assert.Equal(written, run.Journal.Records.Select(r => r.Step));
             }
-            if (run.Call == "Delete" && run.Fault is Fault.LostAfter or Fault.OtherAfter or Fault.TakenAfter)
+            if (run.Call == "Rename" && run.Fault is Fault.LostAfter or Fault.OtherAfter or Fault.TakenAfter)
             {
                 Assert.Equal(Outcome.Unknown, result.Outcome);
+                Assert.Equal(Work + @"\new", result.Retention?.OriginalPath);
+                Assert.Equal(Work + @"\" + Assert.Single(run.Journal.Records).TargetName, result.Retention?.ProposedPath);
+                Assert.Null(result.Retention?.Restore);
                 Assert.Equal([JournalStep.Intended], run.Journal.Records.Select(r => r.Step));
             }
             if (result.Outcome == Outcome.Done) Assert.False(remains);
             if (result.Outcome is Outcome.Failed or Outcome.Refused) Assert.True(remains);
             if (result.Reason == Reason.JournalFailed && result.Outcome == Outcome.Failed
-                || result.Reason == Reason.InUse && run.Call != "Delete")
+                || result.Reason == Reason.InUse && run.Call != "Rename")
             {
                 Assert.Equal(Outcome.Done, Over(run.Disk).Undo(undo!, default).Items[0].Outcome);
                 Assert.Null(run.Disk.Find(Work + @"\new"));
@@ -576,6 +621,8 @@ public sealed class RenameOperationTests
         {
             var after = run.Disk.Snapshot();
             var made = after.Remove(Work + @"\new");
+            var kept = CheckRetention(run, after, made);
+            if (kept) Assert.Contains(run.Journal.Records, r => r.Step == JournalStep.Retaining);
             Assert.Equal(before, after);
             switch (run.Result?.Items[0].Outcome)
             {
@@ -653,25 +700,30 @@ public sealed class RenameOperationTests
         var operations = new FileOperations(faulty, faulty);
         var plan = operations.Prepare(new(OperationKind.CreateFolder, null, @"C:\to", "new"), default);
         var made = false;
+        var added = false;
         faulty.Meanwhile = call =>
         {
-            // The look after the new folder finds a junction, and removing it fails.
-            if (made && faulty.Names[call - 1] == "Stamp")
+            // The look after the new folder finds a junction. Even a relative rename is withheld.
+            if (made && !added && faulty.Names[call - 1] == "Stamp")
             {
                 if (withStream) disk.Find(@"C:\to\new")!.Streams[":note:$DATA"] = [3];
+                else disk.AddFile(@"C:\to\new", "inside", "new data");
+                added = true;
                 disk.MakeJunction(disk.Find(@"C:\to")!, disk.Find(@"C:\elsewhere")!);
             }
             if (faulty.Names[call - 1] == "CreateFolder") made = true;
-            if (!withStream && faulty.Names[call - 1] == "Delete") disk.AddFile(@"C:\to\new", "inside");
         };
         var item = operations.Execute(plan, new(new Dictionary<int, ConflictChoice>()), null, default).Items[0];
         Assert.Equal(Outcome.Unknown, item.Outcome);
         Assert.Equal([JournalStep.Intended], journal.Records.Select(r => r.Step));
-        if (withStream)
-        {
-            Assert.DoesNotContain("Delete", faulty.Names);
-            Assert.Equal(new byte[] { 3 }, disk.Find(@"C:\to\new")!.Streams[":note:$DATA"]);
-        }
+        Assert.True(added);
+        Assert.DoesNotContain("Delete", faulty.Names);
+        Assert.DoesNotContain("Rename", faulty.Names);
+        Assert.Equal(@"C:\to\new", item.Retention?.OriginalPath);
+        Assert.Null(item.Retention?.ProposedPath);
+        Assert.Null(item.Retention?.Restore);
+        if (withStream) Assert.Equal(new byte[] { 3 }, disk.Find(@"C:\to\new")!.Streams[":note:$DATA"]);
+        else Assert.Equal("new data", disk.Text(disk.Find(@"C:\to\new\inside")!));
     }
 
     // The time of a folder may or may not have moved by the time of the undo, so both ways are forced here.
@@ -695,8 +747,10 @@ public sealed class RenameOperationTests
         var mark = faulty.Calls;
         var item = operations.Undo(undo, default).Items[0];
         Assert.Equal((Outcome.Refused, Reason.SourceChanged), (item.Outcome, item.Reason));
-        // With the time as it was only Windows notices, when it is asked to delete.
-        Assert.Equal(!timeMoved, faulty.Names.Skip(mark).Contains("Delete"));
+        // When the time did not change, a separate enumeration must still prove that this is a used folder.
+        Assert.Equal(!timeMoved, faulty.Names.Skip(mark).Contains("CheckEmpty"));
+        Assert.DoesNotContain("Delete", faulty.Names);
+        Assert.DoesNotContain("Rename", faulty.Names);
         Assert.NotNull(disk.Find(@"C:\to\new"));
     }
 }

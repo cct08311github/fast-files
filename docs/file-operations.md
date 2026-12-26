@@ -76,7 +76,7 @@ sealed class FileOperations(IFileSystem files, IRecycler recycler, IOperationJou
   - source and target name, temp name
   - source stamp, replaced target stamp, result stamp
   - replaced yes/no, same-volume yes/no
-- Steps: `Intended, TempComplete, Committed, SourceRemoved, Finished, Failed`.
+- The steps are `Intended`, `TempComplete`, `Committed`, `SourceRemoved`, `Finished` and `Failed`. To keep an incomplete creation, use `Retaining` then `Retained`.
 
 **Room for stage B:** the plan is plain data, one item is executed by one stateless method, and every step already passes through the journal. Queue, pause, parallel copying and resume are not built.
 
@@ -253,12 +253,12 @@ Everything else is refused for recycling and offered as permanent delete, which 
 | Operation | Undo | Checks |
 |---|---|---|
 | Rename, same-volume move | Rename back, no replace | Parent ID, item ID, size, time; old name free |
-| Create folder | Delete through the held handle | Original creation record, parent and folder IDs, timestamps, empty folder |
+| Create folder | Retain under a fresh name in the same folder and offer restoration | Original creation record, parent and folder IDs, timestamps, no children or named streams |
 | Cross-volume move | Move back per file by section 3 | Same, against the result stamp |
 
 - The attributes Archive and Normal are not compared: Windows may set Archive on a rename.
-- A new folder needs valid creation, last-write and change times. Check all three before writing the intent and again on the held folder. Keep it if any named stream exists or the stream list cannot be read. Recheck cancellation before deletion. Windows refuses the deletion of a nonempty folder.
-- A changed stamp, a named stream or a nonempty folder retires the creation record, even if the folder later appears empty with the original times. Copies of the record share one attempt. A cancellation, a busy handle or a journal failure before the delete allows a retry. An uncertain outcome does not. Rebuilding the public fields from a log cannot grant a new attempt.
+- A new folder needs valid creation, last-write and change times. Check all three before writing the intent and again on the held folder. Keep it if any named stream exists or the stream list cannot be read. Read the children through a second handle to the same folder. Recheck the held folder and cancellation after enumerating the children and streams. A late write stays with the original object.
+- A changed stamp, a named stream or a nonempty folder retires the creation record, even if the folder later appears empty with the original times. Copies of the record share one attempt. A cancellation, a busy handle or a journal failure before the rename allows a retry. An uncertain outcome does not. Rebuilding the public fields from a log cannot grant a new attempt.
 - For renamed and moved folders only the ID and parent are compared. Their time changes with their content, and renaming back loses nothing.
 - **Refused:** unknown file ID, changed item, occupied old name, missing folder, anything that replaced a file, permanent delete, copy (decision 5). Recycled items are restored from the Windows bin.
 - Every undo requires the record issued by the operation. Check the kind, both parent paths and IDs, both names, the result stamp and how each item was reached against that record, then check the opened items. The journal alone cannot prove an original name.
@@ -268,6 +268,10 @@ Everything else is refused for recycling and offered as permanent delete, which 
 The new decision replaces removal on undo and on an incomplete creation with retention in the same parent. Keep the original object, make the location clear, offer restoration without overwriting, and do not clean it up automatically. When the parent, item or recording of the intended change cannot be confirmed, leave it where it is and say what is known.
 
 F60 tests the Windows prerequisites before the operations rely on them. Open a second handle for listing only, sharing deletion with the first handle, and check that both identify the same folder. Start a fresh enumeration with [FileFullDirectoryRestartInfo](https://learn.microsoft.com/en-us/windows/win32/api/minwinbase/ne-minwinbase-file_info_by_handle_class), then continue with FileFullDirectoryInfo. In the [returned entries](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_full_dir_info), ignore at most one exact `.` and one exact `..`. Require an explicit end and stop on a child, an invalid response or any other error. Check named streams separately. A relative, non-replacing rename on the original handle must keep both a late child and a late stream. F60 also tests restoration on the local disk and through a share of the same computer.
+
+Before moving the folder aside, record the intended recovery name. Undo writes `Intended` then `Finished`. An incomplete creation already has an intent, so recovery writes `Retaining` then `Retained` and keeps the original reason. Both use the original handle and a fresh name without replacement. Report a recovery location and offer an engine-issued restore record only after the rename succeeds. A lost reply leaves both possible names for inspection, never an instruction to try again.
+
+Restoration checks the parent, folder, creation time, tag and path again, without requiring current contents to be empty. A conflict before renaming, or a definite local refusal because the name was taken or in use, allows another attempt. An uncertain change consumes the record. F34 checks undo and refusal to replace another item. F61 checks both undo and incomplete creation, including a late file and a late named stream, before and after restoration.
 
 ## 6. Warning about permissions
 A same-volume move keeps the old permissions. [D: [KB 310316](https://learn.microsoft.com/troubleshoot/windows-client/windows-security/permissions-on-copying-moving-files)]

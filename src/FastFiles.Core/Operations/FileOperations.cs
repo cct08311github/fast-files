@@ -53,6 +53,7 @@ public sealed partial class FileOperations
         public bool NotRecorded;
         /// <summary>True from just before a call that changes what is under a name that the user sees.</summary>
         public bool Changing;
+        public FolderRetention? Retention;
     }
 
     /// <summary>What is common to the items of one run, and what is held and looked up only once for all of them.</summary>
@@ -236,6 +237,7 @@ public sealed partial class FileOperations
     private ItemResult End(Step at, ItemResult result)
     {
         if (at.Unfinished is { } record && result.Outcome != Outcome.Unknown) TryLog(at, record, JournalStep.Failed);
+        if (at.Retention is not null) result = result with { Retention = at.Retention };
         return at.NotRecorded ? result with { NotRecorded = true } : result;
     }
 
@@ -382,11 +384,11 @@ public sealed partial class FileOperations
     private bool TryLog(Step at, JournalRecord record, JournalStep step)
     {
         // Whether or not an end can be written, it is written only once.
-        if (step is JournalStep.Committed or JournalStep.Finished or JournalStep.Failed) at.Unfinished = null;
+        if (step is JournalStep.Committed or JournalStep.Finished or JournalStep.Failed or JournalStep.Retained) at.Unfinished = null;
         try
         {
             _journal.Write(record with { Step = step, Utc = DateTime.UtcNow });
-            if (step == JournalStep.Intended) at.Unfinished = record;
+            if (step is JournalStep.Intended or JournalStep.Retaining) at.Unfinished = record;
             return true;
         }
         catch (Exception)
@@ -424,6 +426,8 @@ public sealed partial class FileOperations
         // A request that was sent again can find the name taken by what it did itself the first time.
         var repeated = error.Kind == FsKind.NameTaken && into.OnServer;
         if (!repeated && !MayHaveHappened(error, into.OnServer)) throw Fail(error, name, into.OnServer);
+        // A lost reply to a retention must leave both candidate names visible, without automatic recovery.
+        if (record.RetainsFolder) throw new Halt(Outcome.Unknown, Why(error, name, into.OnServer), error.Code);
         // Either spelling can find the same file after a case-only rename. Another hard link can also look like success.
         var telling = move || !OnlyCase(record.TempName ?? record.SourceName, record.TargetName);
         var there = telling ? LookedAt(into, name) : null;

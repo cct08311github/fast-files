@@ -198,8 +198,18 @@ public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts,
 
 public enum Outcome { Unknown = 0, Done, Skipped, Refused, Failed, Cancelled, CopiedSourceKept }
 
+/// <summary>Only a confirmed move has a location and a live record for restoring it without replacement.
+/// With an uncertain outcome show both possible names, without offering either as a verified target.</summary>
+public sealed record FolderRetention(string OriginalPath, string? ProposedPath, UndoRecord? Restore)
+{
+    public string? Location => Restore is null ? null : ProposedPath;
+}
+
 public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int WindowsError, UndoRecord? Undo)
 {
+    /// <summary>Where to find a folder kept during undo or when creation did not finish.</summary>
+    public FolderRetention? Retention { get; init; }
+
     /// <summary>
     /// The name of a temporary file in the target folder that could not be removed, or null. When the copy was seen
     /// going somewhere else than the target folder, its full path there.
@@ -254,12 +264,13 @@ public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, Fold
     string SourceName, string TargetName, ItemStamp Result)
 {
     // The disk cannot tell us the original name or location. Copies share the original record and, for a new
-    // folder, the one attempt to remove it. Reconstructing public fields alone cannot authorise an undo.
+    // folder, the one attempt to keep or restore it. Reconstructing public fields alone cannot authorise an undo.
     internal Original? Issued { get; init; }
 
     internal sealed class Original(OperationKind kind, JournalRecord record, ItemStamp left)
     {
         private int _taken;
+        internal bool RestoresFolder => record.RetainsFolder;
 
         // FileIdentity equality ignores how the file was reached. That too must match the issued record.
         internal bool TryTake(UndoRecord undo) =>
@@ -267,17 +278,21 @@ public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, Fold
             && undo.SourceFolder == record.SourceFolder && undo.SourceFolder.Id.OnServer == record.SourceFolder.Id.OnServer
             && undo.TargetFolder == record.TargetFolder && undo.TargetFolder.Id.OnServer == record.TargetFolder.Id.OnServer
             && undo.Result == left && undo.Result.Id.OnServer == left.Id.OnServer
-            && (kind != OperationKind.CreateFolder || Interlocked.Exchange(ref _taken, 1) == 0);
+            && (kind != OperationKind.CreateFolder && !RestoresFolder || Interlocked.Exchange(ref _taken, 1) == 0);
 
         internal void AllowRetry() => Volatile.Write(ref _taken, 0);
     }
 }
 
-public enum JournalStep { Intended, TempComplete, Committed, SourceRemoved, Finished, Failed }
+public enum JournalStep { Intended, TempComplete, Committed, SourceRemoved, Finished, Failed, Retaining, Retained }
 
 public sealed record JournalRecord(Guid Operation, int Number, JournalStep Step, DateTime Utc,
     FolderRef SourceFolder, FolderRef TargetFolder, string SourceName, string TargetName, string? TempName,
-    ItemStamp Source, ItemStamp? Replaced, ItemStamp? Result, bool DidReplace, bool SameVolume);
+    ItemStamp Source, ItemStamp? Replaced, ItemStamp? Result, bool DidReplace, bool SameVolume)
+{
+    /// <summary>The target is a recovery name in the same parent. Never automatically remove it.</summary>
+    public bool RetainsFolder { get; init; }
+}
 
 public interface IOperationJournal
 {

@@ -89,10 +89,7 @@ public sealed partial class FileOperations
             }
             catch (Halt halt)
             {
-                var removed = _files.Streams(made!, out var streams).Ok && streams.Count == 0 && _files.Delete(made!).Ok;
-                if (removed) throw;
-                // The folder is there or may be: neither "failed" nor "committed" would be known to be true.
-                throw new Halt(Outcome.Unknown, halt.Reason, halt.Code);
+                return RecoverCreation(run, record, parent, made!, halt);
             }
             return Done(run.Now, planned.Number, record, OperationKind.CreateFolder, made!);
         }
