@@ -1,0 +1,155 @@
+using System.Runtime.Versioning;
+using FastFiles.Core;
+using FastFiles.Core.Operations;
+using Xunit;
+
+namespace FastFiles.Tests.Facts;
+
+[SupportedOSPlatform("windows")]
+public sealed class PreviewFacts : WindowsFacts
+{
+    private static Listing List(string folder) => FolderReader.Read(folder, default, null, default);
+
+    private static FileEntry Entry(Listing listing, string name) =>
+        Assert.Single(listing.Entries.ToArray(), e => e.Name == name);
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(4097)]
+    public void F57_PreviewReadsOnlyTheMainStreamRegardlessOfTheEnding(int length)
+    {
+        var folder = Box.Folder("grove");
+        const string name = "松林𠮷.dat";
+        var file = Path.Combine(folder, name);
+        var bytes = new byte[length];
+        new Random(57).NextBytes(bytes);
+        File.WriteAllBytes(file, bytes);
+        File.WriteAllText(file + ":leaf", "another stream");
+        var listing = List(folder);
+        var entry = Entry(listing, name);
+        var previous = Native.RtlSetThreadPlaceholderCompatibilityMode(1);
+        Assert.InRange((int)previous, 0, 2);
+        try
+        {
+            var check = PreviewFile.Read(listing, entry, 0, null, TestContext.Current.CancellationToken);
+            var mode = Native.RtlSetThreadPlaceholderCompatibilityMode(1);
+            Expect("restore placeholder mode", "read and restored", $"{mode}, {check.Problem ?? "read"}", mode == 1 && check.Problem is null);
+            using var busy = File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Refused("busy", listing, entry);
+            mode = Native.RtlSetThreadPlaceholderCompatibilityMode(1);
+            Expect("restore mode on refusal", "restored", mode.ToString(), mode == 1);
+        }
+        finally { Native.RtlSetThreadPlaceholderCompatibilityMode(previous); }
+        var result = new List<byte>();
+        ItemStamp? original = null;
+        for (long at = 0; at == 0 || at < length; at += PreviewFile.PageSize)
+        {
+            var page = PreviewFile.Read(listing, entry, at, original, TestContext.Current.CancellationToken);
+            Expect($"page at {at}", "read", page.Problem ?? "read", page.Problem is null && page.Stamp is not null);
+            if (page.Problem is not null) break;
+            original ??= page.Stamp;
+            result.AddRange(page.Bytes.ToArray());
+        }
+        Expect("contents", "main bytes only", $"{result.Count} bytes", result.SequenceEqual(bytes));
+        Expect("unchanged", "both streams", "read back", File.ReadAllBytes(file).SequenceEqual(bytes)
+            && File.ReadAllText(file + ":leaf") == "another stream");
+        using var exclusive = File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        Expect("handles released", "yes", "exclusive access", exclusive.Length == length);
+    }
+
+    [Fact]
+    public void F58_PreviewRefusesRedirectedPathsAndLinksEvenAfterListing()
+    {
+        var folder = Box.Folder("grove");
+        var target = Box.Folder("other");
+        var name = "leaves.bin";
+        var file = Box.File(folder, name, "rain");
+        var destination = Box.File(target, name, "mist");
+        var listing = List(folder);
+        var item = Entry(listing, name);
+        var share = Share(Box.Root);
+        var mapped = Keep(new MappedDrive(share.Unc));
+        var subst = Keep(new Subst(Box.Root));
+        var link = Path.Combine(Box.Root, "orchard");
+        Other.Junction(link, folder);
+        var parent = Path.Combine(Box.Root, "forest");
+        Directory.CreateSymbolicLink(parent, Box.Folder("trees"));
+        Box.File(Box.Folder("trees", "grove"), name, "rain");
+        foreach (var (label, location) in new[]
+        {
+            ("share", share.Of(folder)), ("mapped drive", mapped.Drive + @"\grove"),
+            ("subst drive", subst.Drive + @"\grove"), ("junction", link), ("ancestor link", Path.Combine(parent, "grove")),
+        })
+        {
+            var other = Listing.Create([item], default, true, folder: location);
+            using var handle = WindowsFiles.OpenPreview(location, name, out _);
+            Expect($"{label} before reading a leaf", "no handle", handle is null ? "none" : "opened", handle is null);
+            Refused(label, other, item);
+        }
+        File.Move(file, file + ".old");
+        File.CreateSymbolicLink(file, destination);
+        CheckLeaf("local target", folder, name);
+        Refused("leaf replaced by symlink", listing, item);
+        File.Move(file, file + ".link");
+        File.CreateSymbolicLink(file, share.Of(destination));
+        CheckLeaf("share target", folder, name);
+        Refused("leaf replaced by a link to a share", listing, item);
+        Expect("unchanged target", "unchanged", "read back", File.ReadAllText(destination) == "mist");
+    }
+
+    private void CheckLeaf(string label, string folder, string name)
+    {
+        using var held = WindowsFiles.OpenPreview(folder, name, out _);
+        Expect(label, "no data handle", held is null ? "none" : "opened", held is null);
+    }
+
+    private void Refused(string label, Listing listing, FileEntry item)
+    {
+        var page = PreviewFile.Read(listing, item, 0, null, TestContext.Current.CancellationToken);
+        Expect(label, "no preview", page.Problem ?? "read", page.Problem is not null && page.Bytes.Length == 0 && page.Stamp is null);
+    }
+
+    [Fact]
+    public void F59_PreviewSharesWritingAndRenamingAndDoesNotSwitchObjects()
+    {
+        var folder = Box.Folder("grove");
+        const string name = "maple.txt";
+        var path = Box.File(folder, name, new string('x', 300));
+        var listing = List(folder);
+        var item = Entry(listing, name);
+        var page = PreviewFile.Read(listing, item, 0, null, TestContext.Current.CancellationToken);
+        Expect("first page", "read", page.Problem ?? "read", page.Stamp is not null && page.Bytes.Length == 256);
+        Assert.NotNull(page.Stamp);
+
+        using (var writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            var read = PreviewFile.Read(listing, item, 256, page.Stamp, TestContext.Current.CancellationToken);
+            Expect("open writer", "last 44 bytes", read.Problem ?? $"{read.Bytes.Length} bytes",
+                read.Problem is null && read.Bytes.Length == 44);
+        }
+        var moved = path + ".old";
+        var handle = WindowsFiles.OpenPreview(folder, name, out var expected);
+        Assert.NotNull(handle);
+        using (handle)
+        {
+            var same = WindowsFiles.PreviewPathStillMatches(handle, folder, name, expected);
+            Expect("path while unchanged", "matches", same.ToString(), same);
+            File.Move(path, moved);
+            File.WriteAllText(path, new string('y', 300));
+            same = WindowsFiles.PreviewPathStillMatches(handle, folder, name, expected);
+            Expect("path after rename", "different", same.ToString(), !same);
+            var bytes = new byte[4];
+            var error = WindowsFiles.Read(handle, 0, bytes, out var read);
+            Expect("still on the first object", "original data", $"{read} bytes, error {error}",
+                error == 0 && read == 4 && bytes.AsSpan().SequenceEqual("xxxx"u8));
+        }
+        var replacement = List(folder);
+        var next = PreviewFile.Read(replacement, Entry(replacement, name), 256, page.Stamp, TestContext.Current.CancellationToken);
+        Expect("do not join two files", "no bytes", next.Problem ?? "read", next.Problem is not null && next.Bytes.IsEmpty);
+        Expect("both files", "preserved", "read back", File.ReadAllText(moved) == new string('x', 300)
+            && File.ReadAllText(path) == new string('y', 300));
+    }
+}

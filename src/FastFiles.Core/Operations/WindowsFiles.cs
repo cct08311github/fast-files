@@ -71,6 +71,61 @@ internal static unsafe class WindowsFiles
         return error == 0 ? NtStatus.ReparsePointEncountered : NtStatus.AccessDenied;
     }
 
+    // Query only the drive letter. Never traverse a drive path to find out whether it touches a server.
+    private static string? PreviewDirectory(string folder)
+    {
+        if (!PreviewFile.LocalPath(folder)) return null;
+        var names = stackalloc char[512];
+        var length = Native.QueryDosDeviceW(folder[..2], names, 512);
+        if (length is 0 or > 512) return null;
+        var list = new ReadOnlySpan<char>(names, (int)length);
+        var end = list.IndexOf('\0'); // Only the first mapping is current.
+        if (end < 1 || !PreviewFile.LocalVolume(list[..end])) return null;
+        var rest = folder[2..].Replace('/', '\\');
+        return string.Concat(list[..end], rest.Length == 1 ? rest : rest.TrimEnd('\\'));
+    }
+
+    /// <summary>Open the resolved device, never the drive letter again. Neither ancestors nor the leaf may redirect.</summary>
+    internal static SafeFileHandle? OpenPreview(string folder, string name, out string path)
+    {
+        path = "";
+        if (!SafeNames.IsReachable(name) || PreviewDirectory(folder) is not { } directory) return null;
+        const uint share = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
+        const uint options = Native.OpenReparsePoint | Native.OpenNoRecall;
+        const uint attributes = Native.ObjectDontReparse | Native.ObjectCaseInsensitive;
+        const uint disk = 1;
+        var status = Create(null, directory, HoldAccess, share, Native.FileOpen,
+            Native.DirectoryFile | options, attributes, out var parent);
+        using (parent)
+        {
+            if (!NtStatus.Ok(status) || Native.GetFileType(parent) != disk || ReadStamp(parent, out var stamp) != 0
+                || stamp is not { IsFolder: true, Id.IsKnown: true, Id.OnServer: false, ReparseTag: 0 }
+                || !PreviewFile.Ordinary(stamp.Attributes)) return null;
+            // Ask only for metadata first. Never request data from a reparse point or a placeholder.
+            status = Create(parent, name, Native.FileReadAttributes | Native.Synchronize, share,
+                Native.FileOpen, Native.NonDirectoryFile | options, attributes, out var first);
+            using (first)
+            {
+                if (!NtStatus.Ok(status) || Native.GetFileType(first) != disk || ReadStamp(first, out var seen) != 0
+                    || seen is not { IsFolder: false, Id.IsKnown: true, Id.OnServer: false, ReparseTag: 0 }
+                    || !PreviewFile.Ordinary(seen.Attributes)) return null;
+                path = Join(directory, name);
+                if (!PreviewPathStillMatches(first, folder, name, path)) return null;
+                const uint noRecall = 0x0010_0000; // FILE_FLAG_OPEN_NO_RECALL, not the NT create option.
+                var item = Native.ReOpenFile(first, Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
+                    share, Native.OpenReparsePoint | noRecall);
+                if (!item.IsInvalid && Native.GetFileType(item) == disk
+                    && ReadStamp(item, out var reopened) == 0 && reopened == seen && !reopened!.Id.OnServer) return item;
+                item.Dispose();
+                return null;
+            }
+        }
+    }
+
+    internal static bool PreviewPathStillMatches(SafeFileHandle item, string folder, string name, string expected) =>
+        PreviewDirectory(folder) is { } directory && Join(directory, name) == expected
+        && FinalPath(item, Native.VolumeNameNt, out var current) == 0 && current == expected;
+
     /// <summary>Opens or creates one item of a held folder by its exact name. A link is opened itself.</summary>
     public static uint Open(SafeFileHandle folder, string name, uint access, uint share, out SafeFileHandle item,
         uint disposition = Native.FileOpen, uint options = 0)

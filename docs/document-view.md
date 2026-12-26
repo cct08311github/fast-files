@@ -1,10 +1,16 @@
 # Showing and comparing documents
 
-Status: reviewed twice and ready to be built after the file operations (`reviews/2026-12-24-document-view-programs.md`; M and S below are its numbers, N those of the second look). Nothing is built. [D] documented by Microsoft or seen in the source, [T] must be proven on Windows before anything relies on it.
+Status: reviewed twice and ready to be built after the file operations (`reviews/2026-12-24-document-view-programs.md`; M and S below are its numbers, N those of the second look). The first step now covers raw bytes independently of document parsing. Sections 2–8 describe the document design. [D] documented by Microsoft or seen in the source, [T] must be proven on Windows before anything relies on it.
 
 First step: plain text, `docx`, `xlsx`, `pptx`, and comparing them. **PDF pages and pictures get a design of their own** once the gate in section 8 holds: they bring foreign native code, fonts and paging. They are **postponed, not dropped**: they belong to the complete version that the user gets for testing. Until then PDF opens in FastPdf.
 
 **Who builds what** (decided 2026-12-24). The restricted reader, its container, its gate and the reading of ZIP and OOXML (sections 2 to 5) are built once for all tools in the public repository `fast-common`, under the name FastRead, **following this document**. FastFiles does not build a reader or a container of its own. FastFiles builds the byte comparison (section 1), comparing (section 6) and the window; its input is the answer of FastRead (section 5), which stays untrusted. FastFiles also builds one small launcher in C# for its own starts, the shell helper first: an explicit list of handles, put into the job while it is created, every result checked. No restriction beyond that.
+
+## Single-file byte view
+
+The byte view takes no dependency on a document format. It reads a single page of at most 256 bytes from the main stream of an ordinary file on a local disk, up to 200 MB. It runs no shell handler, application or parser. Document rendering still requires the FastProbe check on the target computer before FastRead can be connected.
+
+Resolve the drive letter to a local disk device before walking the path. Refuse redirected drives, reparse points, offline files and recall flags. Check the file through a metadata handle, then reopen the same object for data. Keep sharing open for writers and renames. Check the path and stamp before and after the read, close the handles and discard a failed or cancelled page. Bind later pages to the first stamp. The listing has no file ID, so matching all its fields cannot prove identity before the first open. A displayed page is a snapshot, with no claim of equality. Windows checks F57–F59 cover the handle and path assumptions.
 
 ## 1. What it does
 - F3 shows text and tables without Office and without locking the file. Ctrl+Q keeps a view beside the list that follows the cursor: after 300 ms of rest, one process at a time, the old one ended at once. On servers it does not follow; there a key asks for each file. The manual says that following reads every file the cursor rests on, which a company's auditing may record.

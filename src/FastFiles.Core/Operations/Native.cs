@@ -19,7 +19,7 @@ internal static unsafe partial class Native
     // NtCreateFile: CreateDisposition, CreateOptions, OBJECT_ATTRIBUTES.Attributes.
     public const uint FileOpen = 1, FileCreate = 2;
     public const uint DirectoryFile = 0x1, WriteThrough = 0x2, SynchronousIoNonAlert = 0x20, NonDirectoryFile = 0x40,
-        OpenReparsePoint = 0x0020_0000;
+        OpenReparsePoint = 0x0020_0000, OpenNoRecall = 0x0040_0000;
     public const uint NoIntermediateBuffering = 0x8, SequentialOnly = 0x4;
     public const uint ObjectCaseInsensitive = 0x40, ObjectDontReparse = 0x1000;
 
@@ -66,7 +66,7 @@ internal static unsafe partial class Native
     [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool ReadFile(SafeFileHandle handle, byte* buffer, uint length, uint* read, void* overlapped);
-    public const uint FileNameOpened = 0x8, VolumeNameDos = 0x0, VolumeNameGuid = 0x1;
+    public const uint FileNameOpened = 0x8, VolumeNameDos = 0x0, VolumeNameGuid = 0x1, VolumeNameNt = 0x2;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct UnicodeString
@@ -131,6 +131,9 @@ internal static unsafe partial class Native
     }
 
     [LibraryImport("ntdll")]
+    public static partial sbyte RtlSetThreadPlaceholderCompatibilityMode(sbyte mode);
+
+    [LibraryImport("ntdll")]
     public static partial uint NtCreateFile(out SafeFileHandle handle, uint access, ObjectAttributes* attributes, IoStatusBlock* status,
         long* allocationSize, uint fileAttributes, uint share, uint disposition, uint options, void* ea, uint eaLength);
 
@@ -140,6 +143,12 @@ internal static unsafe partial class Native
     [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetFileInformationByHandleEx(SafeFileHandle handle, int kind, void* information, uint size);
+
+    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)]
+    public static partial uint QueryDosDeviceW(string drive, char* target, uint count);
+
+    [LibraryImport("kernel32")]
+    public static partial uint GetFileType(SafeFileHandle handle);
 
     [LibraryImport("kernel32", SetLastError = true)]
     public static partial uint GetFinalPathNameByHandleW(SafeFileHandle handle, char* path, uint size, uint flags);
