@@ -34,7 +34,19 @@ public sealed class PreviewFacts : WindowsFacts
         Assert.InRange((int)previous, 0, 2);
         try
         {
+            using (var probe = WindowsFiles.OpenPreview(folder, name, out _, why => Note("open stage", why)))
+                Expect("verified handle", "opened", probe is null ? "refused" : "opened", probe is not null);
             var check = PreviewFile.Read(listing, entry, 0, null, TestContext.Current.CancellationToken);
+            if (check.Problem is not null)
+            {
+                var before = Native.RtlSetThreadPlaceholderCompatibilityMode(2);
+                try
+                {
+                    using var probe = WindowsFiles.OpenPreview(folder, name, out _, why => Note("exposed open stage", why));
+                    Note("exposed handle", probe is null ? "refused" : "opened");
+                }
+                finally { Native.RtlSetThreadPlaceholderCompatibilityMode(before); }
+            }
             var mode = Native.RtlSetThreadPlaceholderCompatibilityMode(1);
             Expect("restore placeholder mode", "read and restored", $"{mode}, {check.Problem ?? "read"}", mode == 1 && check.Problem is null);
             using var busy = File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -131,7 +143,7 @@ public sealed class PreviewFacts : WindowsFacts
                 read.Problem is null && read.Bytes.Length == 44);
         }
         var moved = path + ".old";
-        var handle = WindowsFiles.OpenPreview(folder, name, out var expected);
+        var handle = WindowsFiles.OpenPreview(folder, name, out var expected, why => Note("open stage", why));
         Assert.NotNull(handle);
         using (handle)
         {

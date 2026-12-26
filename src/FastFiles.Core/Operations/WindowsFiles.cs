@@ -86,38 +86,56 @@ internal static unsafe class WindowsFiles
     }
 
     /// <summary>Open the resolved device, never the drive letter again. Neither ancestors nor the leaf may redirect.</summary>
-    internal static SafeFileHandle? OpenPreview(string folder, string name, out string path)
+    internal static SafeFileHandle? OpenPreview(string folder, string name, out string path, Action<string>? refused = null)
     {
+        // The Windows tests need to distinguish a native error from refusal of an unexpected object.
+        SafeFileHandle? Reject(string stage, uint code = 0)
+        {
+            refused?.Invoke($"{stage} (0x{code:X8})");
+            return null;
+        }
         path = "";
-        if (!SafeNames.IsReachable(name) || PreviewDirectory(folder) is not { } directory) return null;
+        if (!SafeNames.IsReachable(name) || PreviewDirectory(folder) is not { } directory) return Reject("mapping");
         const uint share = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
         const uint options = Native.OpenReparsePoint | Native.OpenNoRecall;
         const uint attributes = Native.ObjectDontReparse | Native.ObjectCaseInsensitive;
         const uint disk = 1;
-        var status = Create(null, directory, HoldAccess, share, Native.FileOpen,
-            Native.DirectoryFile | options, attributes, out var parent);
+        // FILE_DIRECTORY_FILE restricts the allowed create options. Keep both safeguards, ask for
+        // metadata only and require a directory in the returned stamp before any relative open.
+        const uint metadata = Native.FileReadAttributes | Native.Synchronize;
+        var status = Create(null, directory, metadata, share, Native.FileOpen, options, attributes, out var parent);
         using (parent)
         {
-            if (!NtStatus.Ok(status) || Native.GetFileType(parent) != disk || ReadStamp(parent, out var stamp) != 0
-                || stamp is not { IsFolder: true, Id.IsKnown: true, Id.OnServer: false, ReparseTag: 0 }
-                || !PreviewFile.Ordinary(stamp.Attributes)) return null;
+            if (!NtStatus.Ok(status)) return Reject("directory open", status);
+            if (Native.GetFileType(parent) != disk) return Reject("directory type");
+            var error = ReadStamp(parent, out var stamp);
+            if (error != 0) return Reject("directory stamp", (uint)error);
+            if (stamp is not { IsFolder: true, Id.IsKnown: true, Id.OnServer: false, ReparseTag: 0 }
+                || !PreviewFile.Ordinary(stamp.Attributes)) return Reject("directory check");
             // Ask only for metadata first. Never request data from a reparse point or a placeholder.
-            status = Create(parent, name, Native.FileReadAttributes | Native.Synchronize, share,
-                Native.FileOpen, Native.NonDirectoryFile | options, attributes, out var first);
+            status = Create(parent, name, metadata, share, Native.FileOpen, Native.NonDirectoryFile | options, attributes, out var first);
             using (first)
             {
-                if (!NtStatus.Ok(status) || Native.GetFileType(first) != disk || ReadStamp(first, out var seen) != 0
-                    || seen is not { IsFolder: false, Id.IsKnown: true, Id.OnServer: false, ReparseTag: 0 }
-                    || !PreviewFile.Ordinary(seen.Attributes)) return null;
+                if (!NtStatus.Ok(status)) return Reject("file open", status);
+                if (Native.GetFileType(first) != disk) return Reject("file type");
+                error = ReadStamp(first, out var seen);
+                if (error != 0) return Reject("file stamp", (uint)error);
+                if (seen is not { IsFolder: false, Id.IsKnown: true, Id.OnServer: false, ReparseTag: 0 }
+                    || !PreviewFile.Ordinary(seen.Attributes)) return Reject("file check");
                 path = Join(directory, name);
-                if (!PreviewPathStillMatches(first, folder, name, path)) return null;
+                if (!PreviewPathStillMatches(first, folder, name, path))
+                {
+                    error = FinalPath(first, Native.VolumeNameNt, out var now);
+                    return Reject(now.Equals(path, StringComparison.OrdinalIgnoreCase) ? "path case or mapping" : "final path", (uint)error);
+                }
                 const uint noRecall = 0x0010_0000; // FILE_FLAG_OPEN_NO_RECALL, not the NT create option.
                 var item = Native.ReOpenFile(first, Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
                     share, Native.OpenReparsePoint | noRecall);
+                error = item.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
                 if (!item.IsInvalid && Native.GetFileType(item) == disk
-                    && ReadStamp(item, out var reopened) == 0 && reopened == seen && !reopened!.Id.OnServer) return item;
+                    && (error = ReadStamp(item, out var reopened)) == 0 && reopened == seen && !reopened!.Id.OnServer) return item;
                 item.Dispose();
-                return null;
+                return Reject("data handle", (uint)error);
             }
         }
     }
