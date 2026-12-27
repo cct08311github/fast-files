@@ -14,7 +14,7 @@ public sealed class RecycleInspectionTests
     [InlineData(@"grove\seed🌱.bin")]
     public void Only_the_GUID_root_is_used_for_the_drive_query(string rest)
     {
-        Assert.True(RecycleInspection.VolumeRoot(Root + rest, out var root, out var id));
+        Assert.True(FixedDirectory.VolumeRoot(Root + rest, out var root, out var id));
         Assert.Equal(Root, root);
         Assert.Equal(new Guid("2ddecfe7-1a1c-419f-8c17-01a7e8818dff"), id);
     }
@@ -33,7 +33,7 @@ public sealed class RecycleInspectionTests
     [InlineData(@"\\?\Volume{2ddecfe7-1a1c-419f-8c17-01a7e8818dfg}\grove")]
     public void An_unknown_or_incomplete_volume_has_no_usable_root(string path)
     {
-        Assert.False(RecycleInspection.VolumeRoot(path, out var root, out var id));
+        Assert.False(FixedDirectory.VolumeRoot(path, out var root, out var id));
         Assert.Empty(root);
         Assert.Equal(Guid.Empty, id);
     }

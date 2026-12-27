@@ -200,6 +200,28 @@ A link inside a tree being moved across volumes is not copied, so its source fol
   Both happen before anything is written.
 - Second net: the source is held without sharing delete, so replacing it with itself fails.
 
+### 2.9 Reading a drop from Explorer
+
+These are test requirements. See the [handoff](HANDOFF.md) for actual Windows results.
+
+F93 and F94 test the file list before it can become a request. Ask for Unicode CF_HDROP in global
+memory only. Copy at most 8 MiB while the block is locked. The input must be one complete list of
+ordinary drive paths with one parent. A malformed name, ambiguous spelling, extra data or missing
+terminator rejects the entire list. Never turn an unexpected file medium into a request to delete it.
+A clipboard copy, a cut in this window and an incoming drop are separate operations.
+
+F95 through F97 check the actual directories and entries, independently of the path spelling. Use the
+same fixed NTFS and handle checks as the recycle inspection. Read the entire source directory through
+the held folder, including later pages that might contain a case twin. Keep every selected main stream
+open while checking the identities again. At most 1,024 files can be held in one inspection. Release
+all handles on return, including on cancellation or refusal. Neither this inspection nor a new matching
+inspection gives permission to copy. A confirmed operation must obtain its own guards.
+
+F98 checks the optional reparse flag on an ordinary file and separately on a test link with a locked
+target. Links remain ineligible. No drop target, disk write from a drop or move request is enabled by
+these checks. Cross-process behaviour, cancellation, actual copy decisions and a responsive window
+still need separate verification.
+
 ## 3. Move to another volume
 
 **Copy and compare only, F70.** An internal entry point exercises copying and comparison between two different local NTFS volumes. It requires an answer bound to the plan. It never replaces a destination or removes the source. The public move still refuses a different volume.

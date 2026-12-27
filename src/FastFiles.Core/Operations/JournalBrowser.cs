@@ -1,7 +1,5 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
-using Microsoft.Win32.SafeHandles;
 
 namespace FastFiles.Core.Operations;
 
@@ -124,7 +122,7 @@ public static class JournalBrowser
             using var directory = LocalStateFiles.OpenListing(folder);
             var buffer = new long[4096 / sizeof(long)];
             var kind = Native.FileFullDirectoryRestartInfo;
-            while (ReadDirectory(directory, buffer, kind))
+            while (DirectoryEntries.ReadPage(directory, buffer, kind))
             {
                 var offset = 0;
                 int next;
@@ -166,18 +164,5 @@ public static class JournalBrowser
         if (!Candidate(name, attributes, out var id)) return null;
         var ticks = ItemStamp.Ticks(BinaryPrimitives.ReadInt64LittleEndian(entry[24..]));
         return new(id, ticks > ItemStamp.Ticks(0) ? new DateTime(ticks, DateTimeKind.Utc) : null);
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static unsafe bool ReadDirectory(SafeFileHandle directory, long[] buffer, int kind)
-    {
-        Array.Clear(buffer);
-        fixed (long* start = buffer)
-        {
-            if (Native.GetFileInformationByHandleEx(directory, kind, start, (uint)(buffer.Length * sizeof(long)))) return true;
-            const int noMoreFiles = 18;
-            if (Marshal.GetLastPInvokeError() == noMoreFiles) return false;
-            throw new IOException();
-        }
     }
 }

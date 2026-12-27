@@ -49,90 +49,17 @@ internal static partial class RecycleInspection
     [SupportedOSPlatform("windows")]
     private static RecycleObservation? Observe(string folder, FileEntry entry, CancellationToken stop, Action? beforeFinalCheck)
     {
-        if (WindowsFiles.DeviceDirectory(folder) is not { } physical || stop.IsCancellationRequested) return null;
-        // Resolve the drive first. Open the NT device path without following links, never a drive alias.
-        IFileSystem files = new WindowsFileSystem();
-        using var initial = new WindowsFileSystem.Held(WindowsFiles.OpenStateFolder(physical));
-        if (Stamp(files, initial, directory: true) is not { } originalParent
-            || WindowsFiles.FinalPath(initial.Handle, Native.VolumeNameGuid, out var path) != 0
-            || !VolumeRoot(path, out var root, out var volume)
-            || GetDriveTypeW(root) != DriveType.Fixed
-            || !PathsMatch(initial.Handle, folder, physical, root)
-            || stop.IsCancellationRequested) return null;
-
-        // Attribute access alone does not exclude a rename. Reopen this same directory for listing,
-        // sharing reads and writes but not deletes, and hold it until both final checks finish.
-        var status = WindowsFiles.ReopenStateFolder(initial.Handle, out var listing);
-        using var parent = new WindowsFileSystem.Held(listing);
-        if (!NtStatus.Ok(status) || Stamp(files, parent, directory: true) != originalParent
-            || !PathsMatch(listing, folder, physical, root)
-            || stop.IsCancellationRequested) return null;
-
-        // Inspect the leaf's metadata before asking for a read handle. Neither open follows a link.
-        const uint options = Native.NonDirectoryFile | Native.OpenNoRecall;
-        status = WindowsFiles.Open(parent.Handle, entry.Name, Native.FileReadAttributes,
-            Native.ShareRead | Native.ShareWrite | Native.ShareDelete, out var first, options: options, refuseReparse: true);
-        using var metadata = new WindowsFileSystem.Held(first);
-        var full = WindowsFiles.Join(folder, entry.Name);
-        var native = WindowsFiles.Join(physical, entry.Name);
-        if (!NtStatus.Ok(status) || Stamp(files, metadata, directory: false) is not { } original
-            || !PreviewFile.Matches(entry, original, null) || original.Id.Volume != originalParent.Id.Volume
-            || original.Id.IsSameAs(originalParent.Id) || !PathsMatch(first, full, native, root)
-            || stop.IsCancellationRequested) return null;
-
-        // Share reads only while checking the main stream. No file data is read. This does not guard other streams.
-        const uint read = Native.FileReadData | Native.FileReadAttributes;
-        status = WindowsFiles.Open(parent.Handle, entry.Name, read, Native.ShareRead, out var handle,
-            options: options, refuseReparse: true);
-        using var file = new WindowsFileSystem.Held(handle, read, Native.ShareRead);
-        if (!NtStatus.Ok(status) || !file.KeepsWritersOut || Stamp(files, file, directory: false) != original
-            || !PathsMatch(handle, full, native, root) || stop.IsCancellationRequested) return null;
+        using var parent = FixedDirectory.Open(folder, stop);
+        if (parent is null) return null;
+        using var file = parent.OpenFile(entry, stop, out var original);
+        if (file is null || original is null) return null;
 
         var (policy, elevated) = ReadSettings();
         beforeFinalCheck?.Invoke(); // The Windows test requests rename access while both objects must still be held.
-        if (Stamp(files, parent, directory: true) != originalParent || !PathsMatch(parent.Handle, folder, physical, root)
-            || Stamp(files, file, directory: false) != original || !PathsMatch(handle, full, native, root)
-            || WindowsFiles.DeviceDirectory(folder) != physical || stop.IsCancellationRequested) return null;
-        var device = physical[..^(folder.Length - 2)];
-        return new(folder, full, originalParent, original, device, DriveType.Fixed, "NTFS", policy, elevated, volume);
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static unsafe ItemStamp? Stamp(IFileSystem files, WindowsFileSystem.Held item, bool directory)
-    {
-        const uint disk = 1;
-        Native.StandardInfo standard;
-        if (Native.GetFileType(item.Handle) != disk || !files.FileSystem(item, out var system).Ok
-            || !string.Equals(system, "NTFS", StringComparison.OrdinalIgnoreCase)
-            || !files.Stamp(item, out var stamp).Ok
-            || stamp is not { Id.IsKnown: true, Id.OnServer: false, ReparseTag: 0, Links: 1 }
-            || stamp.IsFolder != directory || !PreviewFile.Ordinary(stamp.Attributes)
-            || !Native.GetFileInformationByHandleEx(item.Handle, Native.FileStandardInfo, &standard, (uint)sizeof(Native.StandardInfo))
-            || standard.DeletePending != 0 || standard.NumberOfLinks != 1 || (standard.Directory != 0) != directory
-            || !directory && standard.EndOfFile != stamp.Size) return null;
-        return stamp;
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static bool PathsMatch(SafeFileHandle handle, string dos, string physical, string root) =>
-        WindowsFiles.FinalPath(handle, Native.VolumeNameNt, out var nt) == 0 && nt == physical
-        && WindowsFiles.FinalPath(handle, Native.VolumeNameDos, out var drive) == 0 && drive == @"\\?\" + dos
-        && WindowsFiles.FinalPath(handle, Native.VolumeNameGuid, out var volume) == 0 && volume == root + dos[3..];
-
-    internal static bool VolumeRoot(string path, out string root, out Guid volume)
-    {
-        const string prefix = @"\\?\Volume{";
-        var end = prefix.Length + 36;
-        root = "";
-        volume = default;
-        if (path.Length < end + 2 || !path.StartsWith(prefix, StringComparison.Ordinal)
-            || path[end] != '}' || path[end + 1] != '\\') return false;
-        var text = path.AsSpan(prefix.Length, 36);
-        if (!Guid.TryParseExact(text, "D", out var id) || id == Guid.Empty
-            || !text.Equals(id.ToString("D").AsSpan(), StringComparison.OrdinalIgnoreCase)) return false;
-        volume = id;
-        root = path[..(end + 2)];
-        return true;
+        if (!parent.Current() || !parent.Matches(file, entry.Name, original)
+            || !parent.SameDrive() || stop.IsCancellationRequested) return null;
+        return new(folder, WindowsFiles.Join(folder, entry.Name), parent.Original, original, parent.Device, DriveType.Fixed,
+            "NTFS", policy, elevated, parent.Volume);
     }
 
     [SupportedOSPlatform("windows")]
@@ -168,10 +95,6 @@ internal static partial class RecycleInspection
         0 when type == 4 && length == sizeof(uint) && value <= 1 => value == 1,
         _ => null,
     };
-
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    [LibraryImport("kernel32", StringMarshalling = StringMarshalling.Utf16)]
-    private static partial DriveType GetDriveTypeW(string root);
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("advapi32")]

@@ -508,7 +508,8 @@ internal static unsafe class WindowsFiles
     /// CopyFile2 that never replaces a file. It copies all streams, attributes and the time of the last write, not the
     /// permissions. Gives the HRESULT; a copy that the watch stops is removed by Windows.
     /// </summary>
-    public static int Copy(string from, string to, ICopyWatch watch, SafeFileHandle targetFolder)
+    public static int Copy(string from, string to, ICopyWatch watch, SafeFileHandle targetFolder,
+        bool openReparsePoint = false)
     {
         var state = new Copying(watch, targetFolder);
         var held = GCHandle.Alloc(state);
@@ -517,7 +518,7 @@ internal static unsafe class WindowsFiles
             var parameters = new Native.CopyParameters
             {
                 Size = (uint)sizeof(Native.CopyParameters),
-                Flags = Native.CopyFailIfExists,
+                Flags = Native.CopyFailIfExists | (openReparsePoint ? Native.CopyOpenAndCopyReparsePoint : 0),
                 Progress = &Report,
                 Context = (void*)GCHandle.ToIntPtr(held),
             };

@@ -1,10 +1,26 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Win32.SafeHandles;
 
 namespace FastFiles.Core.Operations;
 
 /// <summary>Checks FILE_FULL_DIR_INFO pages for children. Only one "." and one ".." can be ignored across pages.</summary>
 internal struct DirectoryEntries
 {
+    [SupportedOSPlatform("windows")]
+    internal static unsafe bool ReadPage(SafeFileHandle directory, long[] buffer, int kind)
+    {
+        Array.Clear(buffer);
+        fixed (long* start = buffer)
+        {
+            if (Native.GetFileInformationByHandleEx(directory, kind, start, (uint)(buffer.Length * sizeof(long)))) return true;
+            const int noMoreFiles = 18;
+            if (Marshal.GetLastPInvokeError() == noMoreFiles) return false;
+            throw new IOException();
+        }
+    }
+
     internal const int NameOffset = 68;
     private bool _self, _parent;
 

@@ -38,6 +38,7 @@ internal static unsafe partial class Native
     public const uint FileNamedStreams = 0x0004_0000;
     public const int FileStreamInfo = 7, FileFullDirectoryInfo = 14, FileFullDirectoryRestartInfo = 15;
     public const uint DeleteOnClose = 0x1000, CopyFailIfExists = 0x1;
+    public const uint CopyOpenAndCopyReparsePoint = 0x0020_0000;
 
     /// <summary>COPYFILE2_EXTENDED_PARAMETERS.</summary>
     [StructLayout(LayoutKind.Sequential)]

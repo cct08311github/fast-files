@@ -196,7 +196,7 @@ public sealed class RecycleFacts : WindowsFacts
         var mounted = Hold(disk.Root);
         var direct = Hold(disk.Drive);
         var path = FinalPath(mounted);
-        Assert.True(RecycleInspection.VolumeRoot(path, out var root, out var volume)
+        Assert.True(FixedDirectory.VolumeRoot(path, out var root, out var volume)
             && root == path && FinalPath(direct) == root && volume != Guid.Empty);
         var identity = Stamp(mounted).Id;
         Assert.True(identity is { IsKnown: true, OnServer: false } && identity.IsSameAs(Stamp(direct).Id)
