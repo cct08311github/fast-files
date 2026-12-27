@@ -37,6 +37,15 @@ public sealed class ExtractFaultTests
         Assert.Equal(ExtractRig.Mark, Encoding.UTF8.GetString(file.Streams[ExtractRig.Stream]));
     }
 
+    // Holds at every moment, also when the program ended or the connection was lost.
+    private static void NoContentWithoutMark(ExtractRig rig, IReadOnlyList<FakeFiles.Node>? theirs = null)
+    {
+        foreach (var made in rig.Disk.Find(ExtractRig.Out)!.Children.Where(c => c.IsFolder && c.Name != "kept"))
+            foreach (var file in ExtractRig.Below(made).Values)
+                if (file.Data.Length > 0 && theirs?.Contains(file) != true)
+                    Assert.True(file.Streams.ContainsKey(ExtractRig.Stream), "content without the mark: " + file.Path);
+    }
+
     private static void Check(ExtractRig rig, ExtractResult? result, bool interrupted)
     {
         rig.Kept();
@@ -94,12 +103,20 @@ public sealed class ExtractFaultTests
             {
                 var rig = Rig();
                 var faulty = new Faulty(rig.Disk, rig.Journal, at, fault);
+                var unmarked = new List<string>();
+                faulty.Meanwhile = n =>
+                {
+                    try { NoContentWithoutMark(rig); }
+                    catch (Exception e) { unmarked.Add($"before call {n}: {e.Message}"); }
+                };
                 ExtractResult? result = null;
                 try { result = rig.Extract(rig.Engine(faulty, faulty)); }
                 catch (Crash) { }
                 if (faulty.Crashed) result = null;
                 try
                 {
+                    Assert.Empty(unmarked);
+                    NoContentWithoutMark(rig);
                     if (!faulty.Crashed) Assert.Equal(0, rig.Disk.OpenHandles);
                     Check(rig, result, faulty.Crashed);
                     // One failed call, with the connection still there, never leaves an unmarked or half file.
@@ -130,13 +147,21 @@ public sealed class ExtractFaultTests
         {
             var rig = Rig();
             using var stop = new CancellationTokenSource();
-            var faulty = new Faulty(rig.Disk, rig.Journal) { Meanwhile = n => { if (n == at) stop.Cancel(); } };
+            var faulty = new Faulty(rig.Disk, rig.Journal)
+            {
+                Meanwhile = n =>
+                {
+                    NoContentWithoutMark(rig);
+                    if (n == at) stop.Cancel();
+                },
+            };
             ExtractResult? result = null;
             try { result = rig.Extract(rig.Engine(faulty, faulty), stop.Token); }
             catch (OperationCanceledException) { }
             try
             {
                 Assert.Equal(0, rig.Disk.OpenHandles);
+                NoContentWithoutMark(rig);
                 Check(rig, result, false);
                 if (result is { Outcome: ExtractOutcome.Cancelled })
                 {
@@ -187,6 +212,7 @@ public sealed class ExtractFaultTests
                 try
                 {
                     Assert.Equal(0, rig.Disk.OpenHandles);
+                    NoContentWithoutMark(rig, [.. theirs.Select(t => t.Node)]);
                     rig.Kept();
                     foreach (var (node, content) in theirs)
                     {

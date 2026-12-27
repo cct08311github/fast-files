@@ -10,6 +10,9 @@ internal sealed partial class WindowsFileSystem
         const uint access = Native.FileWriteData | Native.FileWriteAttributes | Native.FileReadAttributes | Native.Delete;
         var status = WindowsFiles.Open(Of(folder), name, access, Native.ShareRead, out var handle, Native.FileCreate,
             Native.NonDirectoryFile, refuseReparse: true);
+        // A folder that has the name answers "is a directory" instead of "name collision".
+        const uint fileIsADirectory = 0xC000_00BA;
+        if (status == fileIsADirectory) return new(FsKind.NameTaken, unchecked((int)status));
         return Give(status, handle, out made, access, Native.ShareRead);
     }
 

@@ -106,11 +106,6 @@ public sealed class ArchiveFacts : WindowsFacts
         ExpectError("another program opens it to write", 32, Other.TryOpen(path, Native.FileWriteData));
         ExpectError("another program deletes it", 32, Other.DeleteFile(path));
 
-        var content = new byte[18 << 20];
-        new Random(1).NextBytes(content);
-        Put(file, 0, content[..(1 << 20)]);
-        Put(file, 1 << 20, content[(1 << 20)..]);
-
         const string stream = ":Zone.Identifier:$DATA", mark = "[ZoneTransfer]\r\nZoneId=3\r\n";
         ExpectKind("named stream written on the held file", FsKind.None,
             _files.WriteStream(file, stream, Encoding.ASCII.GetBytes(mark)));
@@ -118,6 +113,11 @@ public sealed class ArchiveFacts : WindowsFacts
         Expect("the stream is listed", stream, $"{listed.Kind} {string.Join(' ', streams.Select(s => s.Name))}",
             streams.Any(s => s.Name == stream && s.Size == mark.Length));
         ExpectKind("the same stream made again", FsKind.NameTaken, _files.WriteStream(file, stream, "x"u8));
+
+        var content = new byte[18 << 20];
+        new Random(1).NextBytes(content);
+        Put(file, 0, content[..(1 << 20)]);
+        Put(file, 1 << 20, content[(1 << 20)..]);
 
         var modified = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc).Ticks;
         ExpectKind("modification time set", FsKind.None, _files.SetBasic(file, FileAttributes.Archive, modified));
@@ -154,6 +154,12 @@ public sealed class ArchiveFacts : WindowsFacts
             var error = _files.CreateFile(folder, name, out var made);
             made?.Dispose();
             ExpectKind($"new file named {name}", FsKind.NameTaken, error);
+        }
+        foreach (var name in (string[])["file.txt", "dir"])
+        {
+            var error = _files.CreateFolder(folder, name, out var made);
+            made?.Dispose();
+            ExpectKind($"new folder named {name}", FsKind.NameTaken, error);
         }
         var after = Names(work);
         Expect("names after the refusals", before, after, after == before);

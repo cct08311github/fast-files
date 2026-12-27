@@ -306,9 +306,6 @@ public sealed partial class FileOperations
     private sealed class Extraction(FileOperations engine, ExtractPlan plan, IProgress<OperationProgress>? progress,
         CancellationToken stop) : IDisposable
     {
-        private static readonly TimeSpan[] Waits =
-            [.. new[] { 100, 200, 400, 800, 1500 }.Select(n => TimeSpan.FromMilliseconds(n))];
-
         private readonly IFileSystem _files = engine._files;
         private readonly OperationReports _reports = new(progress, engine._clock, stop);
         private readonly Step _step = new();
@@ -523,6 +520,19 @@ public sealed partial class FileOperations
                 var settled = false;
                 try
                 {
+                    // Before any content, so that even a program that ends here leaves no content without the mark.
+                    if (plan.Archive.Zone == ZoneState.Marked)
+                    {
+                        var marked = _files.WriteStream(held!, ZoneStream, _mark);
+                        if (!marked.Ok)
+                        {
+                            _failures.Add(new(path, false, ZipFault.None, Reason.CannotKeepStreams, marked.Code));
+                            settled = true;
+                            Discard(held!);
+                            if (marked.Kind is FsKind.DiskFull or FsKind.ConnectionLost or FsKind.Cancelled) throw Ends(marked);
+                            return;
+                        }
+                    }
                     long at = 0;
                     ZipFault fault;
                     try
@@ -544,19 +554,7 @@ public sealed partial class FileOperations
                         Discard(held!);
                         return;
                     }
-                    if (plan.Archive.Zone == ZoneState.Marked)
-                    {
-                        var marked = _files.WriteStream(held!, ZoneStream, _mark);
-                        if (!marked.Ok)
-                        {
-                            _failures.Add(new(path, false, ZipFault.None, Reason.CannotKeepStreams, marked.Code));
-                            settled = true;
-                            Discard(held!);
-                            if (marked.Kind is FsKind.DiskFull or FsKind.ConnectionLost or FsKind.Cancelled) throw Ends(marked);
-                            return;
-                        }
-                    }
-                    // Last of the changes, as writing a stream moves the time. A time that cannot be set is left.
+                    // Last of the changes, as writing moves the time. A time that cannot be set is left.
                     if (entry.ModifiedUtc != 0 && _files.SetBasic(held!, FileAttributes.Archive, entry.ModifiedUtc).Ok)
                         time = entry.ModifiedUtc;
                     if (_files.Stamp(held!, out var open).Ok) id = open!.Id;
@@ -626,62 +624,18 @@ public sealed partial class FileOperations
             }
         }
 
-        // The content is complete here: nothing is removed any more, and cancelling no longer counts.
         private ExtractResult Place(Folder target, IHeld made, ItemStamp ours, string temp)
         {
             var mark = _failures.Count > 0 ? Unfinished : "";
-            var waited = 0;
-            var error = new FsError(FsKind.NameTaken);
-            try
-            {
-                for (int number = plan.Number, tried = 0; tried < 10_000; number++, tried++)
-                {
-                    if (Candidate(plan.BaseName, mark, number) is not { } name)
-                        return new(ExtractOutcome.NotRenamed, Reason.InvalidName, 0) { Left = temp };
-                    while (true)
-                    {
-                        // A look that fails decides nothing: the rename never replaces.
-                        if (engine.LookedAt(target, name) is not null)
-                        {
-                            error = new(FsKind.NameTaken);
-                            break;
-                        }
-                        error = _files.Rename(made, null, name);
-                        if (error.Ok) return Placed(target, made, ours, name);
-                        if (error.Kind == FsKind.NameTaken) break;
-                        if (error.Kind is FsKind.InUse or FsKind.AccessDenied)
-                        {
-                            if (waited == Waits.Length) return NotRenamed();
-                            engine.Pause(Waits[waited++]);
-                            continue;
-                        }
-                        var there = engine.LookedAt(target, name);
-                        if (there is not null && there.Id.IsSameAs(ours.Id)) return Placed(target, made, ours, name);
-                        if (there is null && error.Kind == FsKind.ConnectionLost)
-                            return new(ExtractOutcome.Unknown, Reason.ConnectionLost, error.Code) { Left = temp };
-                        return NotRenamed();
-                    }
-                }
-                return NotRenamed();
-            }
-            catch (Exception e)
-            {
-                _step.Fault = e;
-                return new(ExtractOutcome.Unknown, Reason.SystemError, e.HResult) { Left = temp };
-            }
-
-            ExtractResult NotRenamed() =>
-                new(ExtractOutcome.NotRenamed, Why(error, "", false, Reason.TargetChanged), error.Code) { Left = temp };
-        }
-
-        private ExtractResult Placed(Folder target, IHeld made, ItemStamp ours, string name)
-        {
-            (_finalName, _finalStamp) = (name, ours);
-            try { if (_files.Stamp(made, out var now).Ok) _finalStamp = now; }
-            catch (Exception) { }
+            var placed = engine.PlaceNew(_step, target, made, ours, plan.Number,
+                number => Candidate(plan.BaseName, mark, number));
+            if (placed.How != Placing.Done)
+                return new(placed.How == Placing.NotRenamed ? ExtractOutcome.NotRenamed : ExtractOutcome.Unknown,
+                    placed.Reason, placed.Code) { Left = temp };
+            (_finalName, _finalStamp) = (placed.Name, placed.Stamp);
             return new(_failures.Count > 0 ? ExtractOutcome.Partial : ExtractOutcome.Complete, Reason.None, 0)
             {
-                Location = ChildPath(target, name),
+                Location = ChildPath(target, placed.Name),
             };
         }
     }
