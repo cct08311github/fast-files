@@ -6,6 +6,15 @@ namespace FastFiles.Tests;
 
 public sealed class MeasurementReportTests
 {
+    [Fact]
+    public void A_file_that_could_not_be_written_is_removed()
+    {
+        var made = new MemoryStream([], writable: false);
+        var removed = new List<Stream>();
+        Assert.Throws<NotSupportedException>(() => MeasurementReport.Save(Folder, "result", _ => made, removed.Add));
+        Assert.Same(made, Assert.Single(removed));
+    }
+
     private const string Folder = @"C:\Oak\Nest";
 
     [Theory]

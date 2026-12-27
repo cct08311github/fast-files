@@ -5,6 +5,16 @@ namespace FastFiles.Tests;
 
 public class ListRowsTests
 {
+    [Fact]
+    public void WithoutACursorMarkingStartsAtTheRowGoneTo()
+    {
+        var rows = new ListRows();
+        rows.Show(Folder(["a.txt", "b.txt", "c.txt"]), null, "gone.txt", true, false, false, false, true, requireCurrent: true);
+        Assert.True(rows.Current < 0);
+        rows.MoveTo(2, mark: true);
+        Assert.Equal(1, rows.Marks.Count);
+    }
+
     private static readonly SortOrder ByName = new(SortColumn.Name, false);
 
     private static Listing Folder(params string[] names) =>

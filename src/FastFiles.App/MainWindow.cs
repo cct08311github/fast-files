@@ -477,28 +477,41 @@ internal sealed partial class MainWindow : Window
             pane.Note = "無法原樣傳送資料夾路徑，已取消拖曳。";
             return;
         }
-        _dragging = drag.Source.Args;
-        SayHidden(pane, choice);
-        var data = new DataTransfer();
-        foreach (var entry in choice.Items)
+        try
         {
-            // Windows would give the other program a different file.
-            if (!SafeNames.IsReachable(entry.Name)) continue;
-            var path = Path.Combine(folder, entry.Name);
-            IStorageItem? item = entry.IsFolder ? await StorageProvider.TryGetFolderFromPathAsync(path)
-                : await StorageProvider.TryGetFileFromPathAsync(path);
-            if (_dragging != drag.Source.Args || pane.Visit != drag.Source.Visit || _closed) return;
-            if (item is not null) data.Add(DataTransferItem.CreateFile(item));
+            _dragging = drag.Source.Args;
+            SayHidden(pane, choice);
+            var data = new DataTransfer();
+            foreach (var entry in choice.Items)
+            {
+                // Windows would give the other program a different file.
+                if (!SafeNames.IsReachable(entry.Name)) continue;
+                var path = Path.Combine(folder, entry.Name);
+                IStorageItem? item = entry.IsFolder ? await StorageProvider.TryGetFolderFromPathAsync(path)
+                    : await StorageProvider.TryGetFileFromPathAsync(path);
+                if (_dragging != drag.Source.Args || pane.Visit != drag.Source.Visit || _closed) return;
+                if (item is not null) data.Add(DataTransferItem.CreateFile(item));
+            }
+            _dragging = null;
+            if (choice.Items.Length - data.Items.Count is var lost and > 0)
+                pane.Note = $"{choice.SaysLeftOut}有 {lost:N0} 個項目的名稱不能交給其他程式，沒有放進拖曳。";
+            // Only copying is offered, so that no other program can move files away.
+            if (data.Items.Count == 0) return;
+            // Also seen by the other pane, which takes drops from other programs only.
+            _draggingOut = true;
+            await DragDrop.DoDragDropAsync(drag.Source.Args, data, DragDropEffects.Copy);
         }
-        _dragging = null;
-        if (choice.Items.Length - data.Items.Count is var lost and > 0)
-            pane.Note = $"{choice.SaysLeftOut}有 {lost:N0} 個項目的名稱不能交給其他程式，沒有放進拖曳。";
-        // Only copying is offered, so that no other program can move files away.
-        if (data.Items.Count == 0) return;
-        // Also seen by the other pane, which takes drops from other programs only.
-        _draggingOut = true;
-        try { await DragDrop.DoDragDropAsync(drag.Source.Args, data, DragDropEffects.Copy); }
-        finally { _draggingOut = false; }
+        // Nothing may end the program from here: the storage of other companies takes part.
+        catch (Exception error)
+        {
+            Program.Reports?.Report(DiagnosticStage.Interface, error);
+            pane.Note = "無法拖曳這些項目。";
+        }
+        finally
+        {
+            if (_dragging == drag.Source.Args) _dragging = null;
+            _draggingOut = false;
+        }
     }
 
     private static void SayHidden(PaneView pane, Choice choice)

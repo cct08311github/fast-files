@@ -32,12 +32,46 @@ internal static partial class Helper
         Process? process = null;
         try
         {
-            process = await Start(["menu", $"{x}", $"{y}"], folder, names, true);
-            // Closed, or followed by another menu, while Windows was still starting it.
-            if (round != _menuRound) return null;
-            _menu = process;
+            // Covers starting, writing and the first answer.
             using var waiting = new CancellationTokenSource(Patience);
-            var answer = await process.StandardOutput.ReadLineAsync(waiting.Token);
+            var starting = Start(["menu", $"{x}", $"{y}"], folder, names, true, waiting.Token, started =>
+            {
+                // Closed, or followed by another menu, while Windows was still starting it.
+                if (round != _menuRound) throw new OperationCanceledException();
+                _menu = process = started;
+            });
+            try { process = await starting.WaitAsync(waiting.Token); }
+            catch (OperationCanceledException) when (!starting.IsCompleted)
+            {
+                End(process);
+                if (process == _menu) _menu = null;
+                // Start ends and releases what it has not handed over. The pipes are still in use until then.
+                process = null;
+                _ = starting.ContinueWith(static late =>
+                {
+                    if (!late.IsCompletedSuccessfully) { _ = late.Exception; return; }
+                    End(late.Result);
+                    late.Result.Dispose();
+                }, TaskScheduler.Default);
+                throw;
+            }
+            // Reading a pipe cannot be cancelled; only waiting for it can.
+            var first = process.StandardOutput.ReadLineAsync();
+            string? answer;
+            try { answer = await first.WaitAsync(waiting.Token); }
+            catch (OperationCanceledException)
+            {
+                var abandoned = process;
+                End(abandoned);
+                if (abandoned == _menu) _menu = null;
+                process = null;
+                _ = first.ContinueWith(read =>
+                {
+                    _ = read.Exception;
+                    abandoned.Dispose();
+                }, TaskScheduler.Default);
+                throw;
+            }
             if (answer != "shown")
             {
                 if (process != _menu) return null;
@@ -93,6 +127,7 @@ internal static partial class Helper
     {
         try
         {
+            // No time limit: Windows may ask the user something first.
             using var process = await Start(["open"], folder, [name], false);
             await process.WaitForExitAsync();
             if (process.ExitCode is 0 or Cancelled) return null;
@@ -107,7 +142,9 @@ internal static partial class Helper
 
     private const int Cancelled = 20;
 
-    private static async Task<Process> Start(string[] arguments, string folder, string[] names, bool endWithWindow)
+    // A stop that comes while Windows is still starting the program ends it as soon as it is there.
+    private static async Task<Process> Start(string[] arguments, string folder, string[] names, bool endWithWindow,
+        CancellationToken stop = default, Action<Process>? started = null)
     {
         // The last door: whatever asks, a raised window starts nothing.
         if (!OperatingSystem.IsWindows() || Program.Raised) throw new InvalidOperationException();
@@ -126,11 +163,15 @@ internal static partial class Helper
         {
             // An antivirus program can take its time before it lets a program start.
             if (!await Task.Run(process.Start)) throw new InvalidOperationException();
+            stop.ThrowIfCancellationRequested();
             if (endWithWindow) TieToThisProcess(process);
             // Without this, Windows does not let the menu close when somebody clicks elsewhere.
             _ = AllowSetForegroundWindow(process.Id);
+            started?.Invoke(process);
             input = process.StandardInput;
             foreach (var line in lines) await input.WriteLineAsync(line);
+            // Closing would write what is left on this thread.
+            await input.FlushAsync(stop);
             input.Close();
             return process;
         }

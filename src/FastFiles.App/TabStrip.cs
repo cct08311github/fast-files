@@ -77,9 +77,7 @@ internal sealed class TabStrip : Control
     }
 
     /// <summary>A long name keeps its beginning and its end, where numbers and versions usually are.</summary>
-    private static string Shorten(string name) => name.Length <= 22 ? name : $"{name[..Cut(name, 13)]}…{name[Cut(name, name.Length - 7)..]}";
-
-    private static int Cut(string text, int at) => char.IsLowSurrogate(text[at]) ? at - 1 : at;
+    private static string Shorten(string name) => name.Length <= 22 ? name : SafeNames.Shortened(name, 13, 7);
 
     private void Reveal()
     {
@@ -95,8 +93,18 @@ internal sealed class TabStrip : Control
     protected override void OnSizeChanged(SizeChangedEventArgs e)
     {
         base.OnSizeChanged(e);
+        // The wheel may have moved away from the current tab; only one that was in sight is kept there.
+        var was = e.PreviousSize.Width;
+        var seen = was <= 0;
+        if (!seen && _set is not null && _set.Active < _tabs.Count)
+        {
+            var (_, x, width) = _tabs[_set.Active];
+            var view = Math.Max(0, was - (_total > was + 0.5 ? Arrow * 2 : 0));
+            seen = x >= _offset - 0.5 && x + width <= _offset + view + 0.5;
+        }
         Limit();
-        Reveal();
+        if (seen) Reveal();
+        InvalidateVisual();
     }
 
     public override void Render(DrawingContext context)
@@ -155,9 +163,11 @@ internal sealed class TabStrip : Control
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
-        e.Handled = true;
         var point = e.GetPosition(this);
         var properties = e.GetCurrentPoint(this).Properties;
+        // The buttons at the side of a mouse mean something else.
+        if (!(properties.IsLeftButtonPressed || properties.IsRightButtonPressed || properties.IsMiddleButtonPressed)) return;
+        e.Handled = true;
         if (Overflows && point.X >= View)
         {
             Scroll(point.X < View + Arrow ? -120 : 120);

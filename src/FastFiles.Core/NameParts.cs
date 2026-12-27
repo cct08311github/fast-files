@@ -560,7 +560,9 @@ internal sealed class NameParts
             if (stem[i] == 'V' && i > 0 && Separators.Contains(stem[i - 1]))
             {
                 var end = i + 1;
-                while (end < stem.Length && (char.IsAsciiDigit(stem[end]) || stem[end] == '.' && end > i + 1)) end++;
+                // A dot belongs to the number only with a digit behind it; otherwise it sets the next word apart.
+                while (end < stem.Length && (char.IsAsciiDigit(stem[end])
+                    || stem[end] == '.' && end > i + 1 && end + 1 < stem.Length && char.IsAsciiDigit(stem[end + 1]))) end++;
                 if (end > i + 1 && end < stem.Length && Separators.Contains(stem[end]))
                 {
                     i = end;

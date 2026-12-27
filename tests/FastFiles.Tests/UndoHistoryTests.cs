@@ -6,6 +6,9 @@ namespace FastFiles.Tests;
 
 public sealed class UndoHistoryTests
 {
+    [Fact]
+    public void AKeptFolderIsShownAsAFolder() => Assert.True(KeepFolder().IsFolder);
+
     private const string From = @"C:\forest", To = @"C:\grove";
     private readonly FakeFiles _disk = new();
     private readonly MemoryJournal _journal = new();

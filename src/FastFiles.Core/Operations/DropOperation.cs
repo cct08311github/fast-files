@@ -23,7 +23,7 @@ public sealed partial class FileOperations
             var engine = ForDrop(now, from, to);
             var prepared = engine.PrepareInteractive(request, stop);
             return Fits(prepared, now) && from.Current() && to.Current() ? prepared : null;
-        }, out var restored);
+        }, out var restored, restoreFailed: () => _reports?.Report(DiagnosticStage.Copying));
         stop.ThrowIfCancellationRequested();
         return restored ? plan : null;
     }
@@ -37,7 +37,7 @@ public sealed partial class FileOperations
 
     // A suggestion and the eventual operation each need their own fresh inspection. Never retry after a refusal.
     private T? WithDrop<T>(OperationPlan plan, DropInspection expected, CancellationToken stop,
-        Func<FileOperations, T?> action, out bool restored) where T : class
+        Func<FileOperations, T?> action, out bool restored, Action? restoreFailed = null) where T : class
     {
         restored = false;
         if (!CanDrop() || !Fits(plan, expected)) return null;
@@ -45,7 +45,7 @@ public sealed partial class FileOperations
         {
             if (!OperatingSystem.IsWindows() || stop.IsCancellationRequested) return null;
             return action(ForDrop(expected, from, to));
-        }, out restored);
+        }, out restored, restoreFailed: restoreFailed);
     }
 
     private static bool Fits(OperationPlan plan, DropInspection expected)

@@ -11,9 +11,11 @@ public static class MeasurementReport
 
     public static string? Save(string? localData, string text) =>
         OperatingSystem.IsWindows() ? Save(localData, text, name =>
-            LocalStateFiles.Open(localData!, name, create: true, prepareFolder: true)) : null;
+            LocalStateFiles.Open(localData!, name, create: true, prepareFolder: true, removable: true),
+            // By the handle it was made with, so that no other file can be meant.
+            output => { if (OperatingSystem.IsWindows() && output is FileStream file) _ = WindowsFiles.Delete(file.SafeFileHandle); }) : null;
 
-    internal static string? Save(string? localData, string text, Func<string, Stream> create)
+    internal static string? Save(string? localData, string text, Func<string, Stream> create, Action<Stream>? remove = null)
     {
         if (localData is null || !PreviewFile.LocalPath(localData) || text.Length is 0 or > MaxBytes
             || Encoding.UTF8.GetByteCount(text) > MaxBytes) return null;
@@ -30,10 +32,19 @@ public static class MeasurementReport
             }
             using (output)
             {
-                if (output is FileStream file) LocalStateFiles.CheckOutput(file);
-                output.Write(bytes);
-                if (output is FileStream disk) disk.Flush(flushToDisk: true);
-                else output.Flush();
+                try
+                {
+                    if (output is FileStream file) LocalStateFiles.CheckOutput(file);
+                    output.Write(bytes);
+                    if (output is FileStream disk) disk.Flush(flushToDisk: true);
+                    else output.Flush();
+                }
+                catch
+                {
+                    // Never leaves a report that is cut short.
+                    remove?.Invoke(output);
+                    throw;
+                }
             }
             return Path.Combine(localData, "FastFiles", name);
         }

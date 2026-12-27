@@ -395,7 +395,7 @@ public sealed partial class FileOperations
         if (!error.Ok) throw Fail(error, name, target.OnServer);
         // Without the callback it was never seen which file was made and where, so nothing is taken for the copy.
         if (temp.Made is null) throw new Halt(Outcome.Failed, Reason.SystemError);
-        Open(target, stamp, temp, run.Plan.AcrossVolumes || protectedCopy);
+        Open(run, target, stamp, temp, run.Plan.AcrossVolumes || protectedCopy);
     }
 
     // An unknown ID is never matched by name. The path can veto work on an object that moved, never authorise it.
@@ -419,28 +419,29 @@ public sealed partial class FileOperations
     /// Opens the finished copy to set, flush and rename it. A copy of a read-only file is read-only and could not be
     /// opened to be written through, so that is cleared first; any other copy is opened at once.
     /// </summary>
-    private void Open(Folder target, ItemStamp source, Temp temp, bool moving)
+    private void Open(Run run, Folder target, ItemStamp source, Temp temp, bool moving)
     {
         var error = (source.Attributes & FileAttributes.ReadOnly) != 0
-            ? new FsError(FsKind.AccessDenied) : OpenToFinish(target, temp);
+            ? new FsError(FsKind.AccessDenied) : OpenToFinish(run, target, temp);
         // A transfer refuses read-only sources. Never clear a newly observed restriction.
         if (!moving && error.Kind == FsKind.AccessDenied)
         {
             ClearReadOnly(target, temp);
-            error = OpenToFinish(target, temp);
+            error = OpenToFinish(run, target, temp);
         }
         if (!error.Ok) throw Fail(error, temp.Name, target.OnServer, Reason.TargetChanged);
         if (!Ours(temp, temp.Held!, Read(temp.Held!, temp.Name, target.OnServer, Reason.TargetChanged))) throw Refuse(Reason.TargetChanged);
     }
 
     // A scanner for viruses can hold a new file for a moment.
-    private FsError OpenToFinish(Folder target, Temp temp)
+    private FsError OpenToFinish(Run run, Folder target, Temp temp)
     {
         for (var tries = 1; ; tries++)
         {
             var error = OpenTemp(target, temp, Use.Finish, out temp.Held);
             if (error.Kind != FsKind.InUse || tries == 20) return error;
-            Thread.Sleep(100);
+            run.Stop.WaitHandle.WaitOne(100);
+            Cancelled(run);
         }
     }
 

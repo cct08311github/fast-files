@@ -223,6 +223,16 @@ internal sealed partial class PaneView : Border
     {
         if (!SafeNames.IsOrdinaryPath(folder))
         {
+            // Asked for another tab than what is shown: nothing of the one before may stay.
+            if (Folder.Length == 0)
+            {
+                ++_visit;
+                _stop.Cancel();
+                _reading = false;
+                _stale = null;
+                _space.Text = _path.Text = "";
+                Accept(Listing.Create([], _order), null, true);
+            }
             Note = "不能開啟這種路徑。";
             return;
         }
@@ -306,14 +316,19 @@ internal sealed partial class PaneView : Border
 
         void Partial(Listing soFar)
         {
-            var index = new RowIndex(soFar);
+            // The order may have been changed while the folder is read.
+            var wanted = _order;
+            var sorted = soFar.Order == wanted || wanted.Column == SortColumn.Unsorted ? soFar : soFar.SortBy(wanted);
+            var index = new RowIndex(sorted);
             Dispatcher.UIThread.Post(() =>
             {
+                // Changed once more since: the next part, or the whole, comes in the new order.
+                if (wanted != _order) return;
                 // Content from an earlier visit is more complete than the first part of the new one.
                 if (stop.IsCancellationRequested || !_reading || first.Task.IsCompleted && _listing.Count > soFar.Count) return;
-                Accept(soFar, List.Moves == moves ? current : null, false, fromTop: List.Moves == moves && current is null,
+                Accept(sorted, List.Moves == moves ? current : null, false, fromTop: List.Moves == moves && current is null,
                     index: index, expectedFolder: expectedFolder);
-                Restore(soFar);
+                Restore(sorted);
                 first.TrySetResult();
             });
         }
@@ -351,6 +366,14 @@ internal sealed partial class PaneView : Border
                 if (listing.Problem is null) _ = ShowSpace(folder, visit);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Program.Reports?.Report(DiagnosticStage.Interface, e);
+                if (visit != _visit) return;
+                _reading = false;
+                Note = "讀取這個資料夾時發生錯誤。";
+                ShowState();
+            }
             finally { first.TrySetResult(); }
         }
     }

@@ -108,16 +108,24 @@ public sealed record Session
             {
                 // The path comes last, because it may contain commas.
                 var fields = value.Split(',', 4);
+                if (fields.Length == 4 && (fields[1] is not ("asc" or "desc") || fields[2] is not ("locked" or "free"))) understood = false;
                 if (fields.Length == 4 && tabs[side].Count < TabSet.Most && Array.IndexOf(Columns, fields[0]) is var column and >= 0 && CanRemember(fields[3]))
                     tabs[side].Add(new SavedTab(fields[3], ColumnValues[column], fields[1] == "desc", fields[2] == "locked"));
                 else understood = false;
             }
             else if (side >= 0 && name == "active" && Number(value, 0, TabSet.Most) is { } tab) active[side] = (int)tab;
-            else if (side >= 0 && name == "view") brief[side] = value == "brief";
+            else if (side >= 0 && name == "view")
+            {
+                brief[side] = value == "brief";
+                if (value is not ("brief" or "full")) understood = false;
+            }
             else if (name == "window" && value.Split(',') is [var x, var y, var w, var h, var max]
                      && Number(x, -100_000, 100_000) is { } left && Number(y, -100_000, 100_000) is { } top
                      && Number(w, 200, 20_000) is { } width && Number(h, 150, 20_000) is { } height)
+            {
                 session = session with { Window = new WindowPlace((int)left, (int)top, width, height, max == "yes") };
+                if (max is not ("yes" or "no")) understood = false;
+            }
             else if (name == "widths" && value.Split(',') is { Length: 4 } widths && widths.All(v => Number(v, 20, 600) is not null))
                 session = session with { Widths = [.. widths.Select(v => Number(v, 20, 600)!.Value)] };
             else if (name == "rows" && value is "compact" or "comfortable") session = session with { Comfortable = value == "comfortable" };

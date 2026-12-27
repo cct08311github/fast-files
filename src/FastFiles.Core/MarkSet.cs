@@ -85,7 +85,8 @@ public sealed class MarkSet
     public int Version { get; private set; }
 
     public int Count => _marked.Count;
-    public bool CanRestore => _previous.Count > 0;
+    private bool _kept;
+    public bool CanRestore => _kept;
     public bool CanRecall => _remembered.Count > 0;
 
     public bool Contains(string name) => _marked.ContainsKey(name);
@@ -144,6 +145,7 @@ public sealed class MarkSet
         _ambiguous = null;
         _marked.Clear();
         _previous.Clear();
+        _kept = false;
         _remembered.Clear();
         Version++;
     }
@@ -212,16 +214,18 @@ public sealed class MarkSet
         Version++;
     }
 
+    // Having nothing marked is a state to return to as well.
     private void Keep()
     {
-        if (_marked.Count > 0) _previous = new(_marked, StringComparer.Ordinal);
+        _previous = new(_marked, StringComparer.Ordinal);
+        _kept = true;
     }
 
     /// <summary>The marks before the last change of many. Again brings back what was there before this.</summary>
     public void Restore()
     {
         Own();
-        if (_previous.Count == 0) return;
+        if (!_kept) return;
         (_marked, _previous) = (_previous, _marked);
         Version++;
     }

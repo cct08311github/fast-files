@@ -10,6 +10,9 @@ public sealed class ShellInput
     public string Folder { get; }
     public IReadOnlyList<string> Names { get; }
 
+    /// <summary>A text of a menu as it is shown: "&amp;" marks the letter of the key, and two of them are one sign.</summary>
+    public static string MenuText(string text) => string.Join('&', text.Split("&&").Select(part => part.Replace("&", "")));
+
     public static ShellInput? Read(Stream source, bool open)
     {
         try
