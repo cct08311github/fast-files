@@ -13,6 +13,8 @@ public class ListRowsTests
         Assert.True(rows.Current < 0);
         rows.MoveTo(2, mark: true);
         Assert.Equal(1, rows.Marks.Count);
+        // There is no row for ".." here, so row 2 is the third name.
+        Assert.Equal(["c.txt"], new[] { "a.txt", "b.txt", "c.txt" }.Where(rows.Marks.Contains));
     }
 
     private static readonly SortOrder ByName = new(SortColumn.Name, false);

@@ -131,6 +131,9 @@ foreach ($name in $leftFiles.Keys) {
 foreach ($name in 'only.txt', 'same.txt', 'second.txt') {
     $untouched[(Join-Path $destination $name)] = Get-FileFacts (Join-Path $destination $name)
 }
+# Kept as it is until the overwrite is agreed to.
+$replaced = Join-Path $destination 'changed.txt'
+$untouched[$replaced] = Get-FileFacts $replaced
 $leftTotal = '1 個資料夾、4 個檔案，16 B'
 $rightTotal = '4 個檔案，18 B'
 Assert-SyncFiles
@@ -143,6 +146,21 @@ $first = '建立 1 個資料夾、新增 2 個檔案、可覆寫 2 個、只在�
 # Enter at the second question takes its default, which changes nothing.
 $dialog = Start-Scan $first
 Select-SecondReplacement $dialog
+
+# Escape on the open list of the filter closes that list only, and what was checked stays.
+$opening = (Find-Control $dialog SyncFilter).GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+Assert-Front $dialog.Handle
+$opening.Expand()
+Wait-Until { $opening.Current.ExpandCollapseState -eq [ExpandCollapseState]::Expanded } 'The filter did not open.'
+Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+Wait-Until { $opening.Current.ExpandCollapseState -eq [ExpandCollapseState]::Collapsed } 'Escape did not close the filter.'
+$dialog = Wait-Dialog '同步差異清單' SyncSummary
+if (@(Get-SyncRows $dialog | Where-Object { $_.Current.Name.StartsWith('已勾選', [StringComparison]::Ordinal) }).Count -ne 4 -or
+    (Find-Control $dialog SyncRun).Current.Name -cne '建立 1 個資料夾、新增 2 個、覆寫 1 個') {
+    throw 'Closing the filter changed what was checked.'
+}
+
 Invoke-Choice $dialog SyncRun '建立 1 個資料夾、新增 2 個、覆寫 1 個'
 $dialog = Wait-Dialog '確認覆寫' SyncOverwriteQuestion
 Assert-Front $dialog.Handle
@@ -158,12 +176,14 @@ $dialog = Wait-Dialog '確認覆寫' SyncOverwriteQuestion
 if ((Read-Label $dialog SyncOverwriteQuestion) -cne '要覆寫 1 個檔案嗎？' -or
     (Read-Label $dialog SyncOverwriteNotice) -cne '原內容不能復原。') { throw 'Unexpected second question.' }
 Assert-SyncFiles
+$untouched.Remove($replaced)
 Invoke-Choice $dialog SyncOverwriteProceed '覆寫並同步'
 $result = Wait-Dialog '同步結果' SyncResultSummary
 if ((Read-Label $result SyncResultTitle) -cne '同步完成' -or
     (Read-Label $result SyncResultSummary) -cne ('共 4 項　完成 4' + [char]10 + '可以再掃描一次核對。')) {
     throw 'Expected four completed items.'
 }
+Save-Screen 'folder-sync-result'
 $rightFiles = [ordered]@{ 'changed.txt' = 'blue'; 'new.txt' = 'seed'; 'only.txt' = 'corn'; 'same.txt' = 'mint'; 'second.txt' = 'lead!'; 'sub' = $null; 'sub\inner.txt' = 'leaf' }
 $rightTotal = '1 個資料夾、5 個檔案，21 B'
 Assert-SyncFiles
@@ -176,9 +196,29 @@ if ((Find-Control $dialog SyncRun).Current.IsEnabled) { throw 'Nothing to replac
 Invoke-Choice $dialog SyncClose '關閉'
 Wait-Views $source $leftTotal $rightTotal
 Assert-SyncFiles
+
+# A list longer than its seven rows, for a picture with its scroll bar. Only the rows in sight exist, so they are not
+# counted, and nothing is run.
+foreach ($number in 1..9) {
+    $name = "extra$number.txt"
+    $path = Join-Path $source $name
+    New-Sample $path 'reed'
+    [IO.File]::SetLastWriteTimeUtc($path, $old.AddDays(1))
+    $leftFiles[$name] = 'reed'
+    $untouched[$path] = Get-FileFacts $path
+}
+$leftTotal = '1 個資料夾、13 個檔案，52 B'
+Assert-Front $window
+[System.Windows.Forms.SendKeys]::SendWait('^r')
+Wait-Views $source $leftTotal $rightTotal
+$dialog = Start-Scan '建立 0 個資料夾、新增 9 個檔案、可覆寫 1 個、只在目的地 1 個、其他不能處理 0 個'
+Save-Screen 'folder-sync-long'
+Invoke-Choice $dialog SyncClose '關閉'
+Wait-Views $source $leftTotal $rightTotal
+Assert-SyncFiles
 Assert-Front $window
 Close-Window $app
 if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'The folder synchronisation window did not close normally.' }
 Assert-SyncFiles
 Assert-PlainPath $log
-'Folder synchronisation passed for one new folder, two new files, one overwrite, one cancellation and a second scan.' | Tee-Object -FilePath $log -Append
+'Folder synchronisation passed for one new folder, two new files, one overwrite, Escape on the filter, one cancellation, a second scan and a long list.' | Tee-Object -FilePath $log -Append

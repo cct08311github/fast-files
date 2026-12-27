@@ -52,6 +52,28 @@ public class HighContrastTests
     }
 }
 
+public class DropDownTests
+{
+    // A window that takes Escape before its controls do would close over an open list and throw away what was chosen.
+    [Fact]
+    public void A_window_that_takes_Escape_first_leaves_it_to_its_drop_down()
+    {
+        var windows = Directory.EnumerateFiles(Source.App, "*.cs", SearchOption.TopDirectoryOnly)
+            .Select(file => (Name: Path.GetFileName(file), Text: File.ReadAllText(file)))
+            .Where(file => file.Text.Contains("new ComboBox", StringComparison.Ordinal)
+                && file.Text.Contains("RoutingStrategies.Tunnel", StringComparison.Ordinal)
+                && file.Text.Contains("Key.Escape", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Contains(windows, file => file.Name == "SyncPreviewWindow.cs");
+        Assert.All(windows, file =>
+        {
+            var first = file.Text.IndexOf("Key.Escape", StringComparison.Ordinal);
+            var line = file.Text[first..file.Text.IndexOf('\n', first)];
+            Assert.True(line.Contains(".IsDropDownOpen", StringComparison.Ordinal), file.Name);
+        });
+    }
+}
+
 /// <summary>The source of the program, for what no test can ask a window that is not there.</summary>
 internal static class Source
 {

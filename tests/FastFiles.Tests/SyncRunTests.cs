@@ -170,7 +170,7 @@ public sealed class SyncRunTests
     [Fact]
     public void OnlyWhatWasAskedForAndIsAsItWasIsWritten()
     {
-        int done = 0, refused = 0;
+        int done = 0, refused = 0, unknown = 0;
         for (var seed = 0; seed < 600; seed++)
         {
             var random = new Random(seed * 7919);
@@ -200,13 +200,44 @@ public sealed class SyncRunTests
                     done++;
                     Assert.True(after.ContainsKey(SyncRig.Path(scan, item.Row, source: false)), $"seed {seed}");
                 }
-                else refused++;
+                else if (item.Outcome is SyncOutcome.NotDone or SyncOutcome.NotStarted) refused++;
+                else if (item.Outcome == SyncOutcome.Unknown) unknown++;
             }
             Assert.All(after.Keys.Where(path => path.StartsWith(@"C:\far\", StringComparison.Ordinal)),
                 path => Assert.Equal(before[path], after[path]));
             Assert.Equal(0, rig.Disk.OpenHandles);
         }
         Assert.True(done > 500 && refused > 200, $"{done} {refused}");
+        // No call fails here, so every result is known.
+        Assert.Equal(0, unknown);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARunWithTheRootOfADiskOnOneSideAddsReplacesAndMakesFolders(bool rootIsTarget)
+    {
+        const string disk = @"D:\";
+        var rig = new SyncRig();
+        rig.Disk.AddVolume(disk, 2);
+        var (source, target) = rootIsTarget ? (A, disk) : (disk, B);
+        rig.Disk.AddFile(source, "add", "new file");
+        rig.Disk.AddFile(source, "change", "new content");
+        rig.Disk.AddFile(target, "change", "old");
+        rig.Disk.AddFolder(source, "made");
+        rig.Disk.AddFile(source.TrimEnd('\\') + @"\made", "inner", "inside");
+        var scan = rig.Scan(left: source, right: target);
+        var rows = SyncRig.Runnable(scan);
+        Assert.Equal(["add=Add", "change=Replace", "made=CreateFolder", @"made\inner=Add"], SyncRig.Described(scan));
+        var before = rig.Disk.Snapshot();
+        var result = rig.Sync(scan);
+        Assert.True(result.Whole, string.Join(", ", result.Items.Select(i => $"{scan.PathOf(i.Row)} {i.Outcome} {i.Reason}")));
+        OnlyTheAsked(rig, scan, rows, before);
+        AsTold(rig, scan, result, before);
+        var under = target.TrimEnd('\\') + @"\";
+        Assert.Equal("new content", rig.Disk.Text(rig.Node(under + "change")));
+        Assert.Equal("inside", rig.Disk.Text(rig.Node(under + @"made\inner")));
+        Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
     private static SyncRig Two()
@@ -305,6 +336,7 @@ public sealed class SyncRunTests
             return rig;
         }
 
+        var struck = new List<int>();
         int Once(int at)
         {
             var rig = Make();
@@ -319,13 +351,18 @@ public sealed class SyncRunTests
                 if (call != at) return;
                 if (what == "new name")
                 {
-                    if (rig.Disk.Find(B + @"\add") is null) rig.Disk.AddFile(B, "add", agreed = "somebody else's");
+                    if (rig.Disk.Find(B + @"\add") is null)
+                    {
+                        rig.Disk.AddFile(B, "add", agreed = "somebody else's");
+                        struck.Add(at);
+                    }
                     return;
                 }
                 if (rig.Disk.Find((what == "target" ? B : A) + @"\change") is not { } node
                     || !FakeFiles.Allows(node, FakeFiles.Right.Write)) return;
                 node.Data = Encoding.UTF8.GetBytes(agreed = "somebody else's");
                 node.Changed = node.Modified = rig.Disk.Now();
+                struck.Add(at);
             };
             var result = new FileOperations(faulty, faulty).RunSync(scan, SyncRig.Runnable(scan),
                 new FileOperations(faulty, new SyncRig.Untouched()), null, default);
@@ -360,6 +397,11 @@ public sealed class SyncRunTests
             try { Once(at); }
             catch (Exception e) { Assert.Fail($"call {at}: {e.Message}"); }
         }
+        // The other program got its way early in the run and late in it, not only in calls where it could do nothing.
+        // A new name is free only until the run takes it itself, which it does before it replaces anything.
+        Assert.True(struck.Count > calls / 3, $"{struck.Count} of {calls}");
+        Assert.Contains(struck, at => at <= calls / 4);
+        Assert.Contains(struck, at => at > (what == "new name" ? calls / 3 : calls * 3 / 4));
     }
 
     [Fact]
@@ -388,6 +430,25 @@ public sealed class SyncRunTests
             Assert.Equal("old", rig.Disk.Text(rig.Node(B + @"\change")));
         }
         Assert.True(told > 0);
+    }
+
+    [Fact]
+    public void ASourceThatChangedAfterItsCopyIsTheReasonThatTheRunStops()
+    {
+        var rig = Two();
+        rig.Disk.AddFile(A, "later", "newer words");
+        rig.Disk.AddFile(B, "later", "x");
+        var scan = rig.Scan();
+        rig.Disk.AtTransfer = point =>
+        {
+            if (point == TransferPoint.Committed) rig.Node(A + @"\change").Changed++;
+            return default;
+        };
+        var result = rig.Sync(scan);
+        Assert.True(result.Items.Single(i => i.Row == Row(scan, "change")).SourceChangedAfter);
+        Assert.Equal((true, Reason.SourceChanged), (result.Stopped, result.StopReason));
+        Assert.Contains("停止原因：" + FastFiles.App.OperationText.ReasonText(Reason.SourceChanged) + "\n",
+            FastFiles.App.SyncText.Summary(scan, result));
     }
 
     private static SyncRig Deep()

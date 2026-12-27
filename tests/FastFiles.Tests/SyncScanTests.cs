@@ -87,7 +87,7 @@ internal sealed class SyncRig
         [.. Enumerable.Range(0, scan.Rows.Length).Where(i => scan.Rows[i].CanRun)];
 
     public static string Path(SyncScan scan, int row, bool source) =>
-        (scan.Rows[row].ToRight == source ? scan.LeftRoot : scan.RightRoot) + "\\" + scan.PathOf(row);
+        (scan.Rows[row].ToRight == source ? scan.LeftRoot : scan.RightRoot).TrimEnd('\\') + "\\" + scan.PathOf(row);
 
     public static string[] Described(SyncScan scan) =>
         [.. Enumerable.Range(0, scan.Rows.Length).Select(i => $"{scan.PathOf(i)}={scan.Rows[i].Kind}").Order(StringComparer.Ordinal)];
@@ -418,10 +418,10 @@ public sealed class SyncScanTests
     }
 
     [Theory]
-    [InlineData("folders", new[] { "a=CreateFolder", @"a\b=Unverified" })]
+    [InlineData("folders", new[] { "a=Unverified", @"a\b=Unverified" })]
     [InlineData("visited", new[] { "a=Unverified", @"a\b=Unverified", "z=Unverified" })]
     [InlineData("runnable", new[] { "a=Unverified" })]
-    [InlineData("depth", new[] { "a=CreateFolder", @"a\b=TooDeep", "z=CreateFolder" })]
+    [InlineData("depth", new[] { "a=Unverified", @"a\b=TooDeep", "z=CreateFolder" })]
     public void AFolderThatALimitLeftUnreadIsNotOfferedToBeMade(string which, string[] expected)
     {
         Disk.AddFolder(A, "a");
@@ -468,6 +468,87 @@ public sealed class SyncScanTests
             SyncRig.Runnable(scan).Length);
     }
 
+    // What a limit left unread takes the folders above it along, as far as nothing else in them can be run.
+    [Theory]
+    [InlineData("alone", new[] { "a=Unverified", @"a\b=Unverified", @"a\b\c=Unverified" })]
+    [InlineData("a file above", new[] { "a=CreateFolder", @"a\b=Unverified", @"a\b\c=Unverified", @"a\one=Add" })]
+    public void AFolderWithNothingButWhatALimitLeftUnreadIsNotOfferedToBeMade(string which, string[] expected)
+    {
+        Disk.AddFolder(A, "a");
+        Disk.AddFolder(A + @"\a", "b");
+        Disk.AddFolder(A + @"\a\b", "c");
+        Disk.AddFile(A + @"\a\b\c", "deep");
+        if (which == "a file above") Disk.AddFile(A + @"\a", "one");
+        // The root, a and b.
+        var scan = _rig.Scan(limits: new(Folders: 3));
+        Assert.Equal(SyncState.Limited, scan.State);
+        Assert.Equal(expected.Order(StringComparer.Ordinal), SyncRig.Described(scan));
+        Assert.Equal(expected.Count(line => line.EndsWith("=Add", StringComparison.Ordinal)
+            || line.EndsWith("=CreateFolder", StringComparison.Ordinal)), SyncRig.Runnable(scan).Length);
+    }
+
+    [Fact]
+    public void AFolderBesideOneThatALimitLeftUnreadKeepsTheFolderAbove()
+    {
+        Disk.AddFolder(A, "a");
+        Disk.AddFolder(A + @"\a", "b");
+        Disk.AddFolder(A + @"\a\b", "c");
+        Disk.AddFile(A + @"\a\b\c", "deep");
+        Disk.AddFolder(A + @"\a", "beside");
+        // Names are read in the order of the listing, so b and what is below it come before "beside".
+        var scan = _rig.Scan(limits: new(Folders: 3));
+        Assert.Equal(SyncState.Limited, scan.State);
+        Assert.Equal(new[] { "a=Unverified", @"a\b=Unverified", @"a\b\c=Unverified", @"a\beside=Unverified" }
+            .Order(StringComparer.Ordinal), SyncRig.Described(scan));
+        Assert.Empty(SyncRig.Runnable(scan));
+        scan = _rig.Scan(limits: new(Depth: 2));
+        Assert.Equal(SyncState.Limited, scan.State);
+        Assert.Equal(new[] { "a=CreateFolder", @"a\b=Unverified", @"a\b\c=TooDeep", @"a\beside=CreateFolder" }
+            .Order(StringComparer.Ordinal), SyncRig.Described(scan));
+        Assert.Equal(2, SyncRig.Runnable(scan).Length);
+    }
+
+    [Fact]
+    public void AFolderThatIsTooDeepCountsAlsoWhenItIsNotListed()
+    {
+        Disk.AddFolder(A, "a");
+        Disk.AddFolder(A + @"\a", "b");
+        var scan = _rig.Scan(limits: new(Others: 0, Depth: 1));
+        Assert.Equal(["a=Unverified"], SyncRig.Described(scan));
+        Assert.Equal(1, scan.NotListed);
+    }
+
+    // Over random trees: what is offered to be made with nothing in it that can be run was seen whole.
+    [Fact]
+    public void WhateverTheLimitsAFolderWithNothingToRunInItWasSeenWhole()
+    {
+        var looked = 0;
+        for (var seed = 0; seed < 320; seed++)
+        {
+            var rig = SyncRunTests.Tree(seed);
+            foreach (var direction in new[] { SyncDirection.LeftToRight, SyncDirection.RightToLeft, SyncDirection.Both })
+                foreach (var limits in new SyncLimits[] { new(Folders: 1 + seed % 5), new(Visited: 1 + seed % 23),
+                    new(Runnable: seed % 7), new(Depth: seed % 3) })
+                {
+                    var scan = rig.Scan(direction, readAll: true, limits: limits);
+                    for (var row = 0; row < scan.Rows.Length; row++)
+                    {
+                        if (scan.Rows[row].Kind != SyncKind.CreateFolder) continue;
+                        var path = scan.PathOf(row);
+                        var inside = Enumerable.Range(0, scan.Rows.Length)
+                            .Where(i => scan.PathOf(i) == path + "\\" + scan.Rows[i].Name).ToArray();
+                        if (inside.Any(i => scan.Rows[i].CanRun)) continue;
+                        looked++;
+                        var listing = rig.Disk.List(SyncRig.Path(scan, row, source: true));
+                        Assert.Equal(Enumerable.Range(0, listing.Count).Select(i => listing[i].Name).Order(StringComparer.Ordinal),
+                            inside.Select(i => scan.Rows[i].Name).Order(StringComparer.Ordinal));
+                        Assert.DoesNotContain(inside, i => scan.Rows[i].Kind is SyncKind.TooDeep or SyncKind.Unverified);
+                    }
+                }
+        }
+        Assert.True(looked > 0);
+    }
+
     [Fact]
     public void CancellingThrowsAwayAllThatWasFound()
     {
@@ -495,15 +576,24 @@ public sealed class SyncScanTests
     public void EveryCallThatFailsOrIsCancelledLeavesNothingOpenOrChanged()
     {
         Mixed();
+        // A pair of folders with a difference below them, which a failure at the folders must not hide.
+        Disk.AddFolder(A, "both");
+        Disk.AddFolder(B, "both");
+        Disk.AddFile(A + @"\both", "below", "left");
+        Disk.AddFile(B + @"\both", "below", "right");
         var before = Disk.Snapshot();
         var counting = new Faulty(Disk, _rig.Log);
-        _rig.Scan(engine: new(counting, counting));
+        var clean = _rig.Scan(engine: new(counting, counting));
+        var listed = SyncRig.Described(clean);
+        var runnable = SyncRig.Runnable(clean).Select(i => $"{clean.PathOf(i)}={clean.Rows[i].Kind}").ToHashSet();
+        Assert.Contains(@"both\below=Replace", runnable);
         foreach (var fault in new[] { Fault.Refused, Fault.InUse, Fault.Lost })
             for (var at = 1; at <= counting.Calls; at++)
             {
                 var faulty = new Faulty(Disk, _rig.Log, at, fault);
                 var scan = _rig.Scan(engine: new(faulty, faulty));
                 Assert.True(scan.State is SyncState.Complete or SyncState.Unavailable);
+                if (scan.State == SyncState.Complete) NothingLeftOut(scan, listed, runnable, $"{fault} at call {at}");
                 Untouched(before);
             }
         for (var at = 1; at <= counting.Calls; at++)
@@ -513,7 +603,25 @@ public sealed class SyncScanTests
             var faulty = new Faulty(Disk, _rig.Log) { Meanwhile = call => { if (call == number) stop.Cancel(); } };
             var scan = _rig.Scan(engine: new(faulty, faulty), stop: stop.Token);
             Assert.True(scan.State == SyncState.Cancelled ? scan.Rows.IsEmpty : scan.State == SyncState.Complete);
+            if (scan.State == SyncState.Complete) NothingLeftOut(scan, listed, runnable, $"cancelled at call {at}");
             Untouched(before);
         }
+    }
+
+    // Every difference that a scan without a fault lists is still listed, or it or a folder above it is listed as
+    // one that cannot be run. Nothing can be run that could not be run without the fault.
+    private static void NothingLeftOut(SyncScan scan, string[] listed, HashSet<string> runnable, string when)
+    {
+        var rows = Enumerable.Range(0, scan.Rows.Length).ToDictionary(scan.PathOf, i => scan.Rows[i]);
+        foreach (var line in listed)
+        {
+            var path = line[..line.LastIndexOf('=')];
+            var told = rows.ContainsKey(path);
+            for (var end = path.LastIndexOf('\\'); !told && end > 0; end = path.LastIndexOf('\\', end - 1))
+                told = rows.TryGetValue(path[..end], out var above) && !above.CanRun;
+            Assert.True(told, $"{when}: left out {line}");
+        }
+        foreach (var i in SyncRig.Runnable(scan))
+            Assert.Contains($"{scan.PathOf(i)}={scan.Rows[i].Kind}", runnable);
     }
 }

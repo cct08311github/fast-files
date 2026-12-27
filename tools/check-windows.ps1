@@ -46,8 +46,6 @@ Add-Type -Namespace FastFilesCheck -Name Window -MemberDefinition @'
 [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(System.IntPtr token, int kind, out int value, int size, out int needed);
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint process);
-[DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr window, out Area area);
-public struct Area { public int Left, Top, Right, Bottom; }
 '@
 function Wait-Until([scriptblock]$Done, [string]$Failure, [int]$Tries = 100) {
     for ($i = 0; $i -lt $Tries; $i++) {
@@ -69,27 +67,13 @@ function Get-FrontProcess {
 }
 
 function Save-Screen([string]$Name) {
-    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    # Anywhere but on a disposable desktop the rest of the screen is private: only a window of the program.
+    # Anywhere but on a disposable desktop the screen is private: an invisible border of a window or a notice over it
+    # would be pictured too.
     if ($env:CI -ne 'true') {
-        $area = [FastFilesCheck.Window+Area]::new()
-        # Asked for once: the window that is checked is the window that is pictured.
-        $front = [FastFilesCheck.Window]::GetForegroundWindow()
-        [uint32]$owner = 0
-        $null = [FastFilesCheck.Window]::GetWindowThreadProcessId($front, [ref]$owner)
-        $own = $Program, $menuProgram, $measure, (Join-Path $measureFolder 'FastFiles.Shell.exe')
-        if ((Get-Process -Id $owner -ErrorAction SilentlyContinue).Path -notin $own -or
-            -not [FastFilesCheck.Window]::GetWindowRect($front, [ref]$area)) {
-            Write-Warning "No picture ${Name}: the program is not in front."
-            return
-        }
-        # The window that owns the menu of Windows has no size.
-        if ($area.Right -le $area.Left -or $area.Bottom -le $area.Top) {
-            Write-Warning "No picture ${Name}: the window in front has no size."
-            return
-        }
-        $screen = [System.Drawing.Rectangle]::FromLTRB($area.Left, $area.Top, $area.Right, $area.Bottom)
+        Write-Warning "No picture ${Name}: pictures are taken only where `$env:CI is true."
+        return
     }
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
     try {
         $graphics = [System.Drawing.Graphics]::FromImage($picture)

@@ -75,6 +75,45 @@ public sealed class SyncTextTests
     }
 
     [Fact]
+    public void AFinishedItemThatCouldNotBeRecordedIsNamed()
+    {
+        static SyncRig Make()
+        {
+            var rig = new SyncRig();
+            rig.Disk.AddFile(SyncRig.A, "add", "new file");
+            rig.Disk.AddFile(SyncRig.A, "change", "new content");
+            rig.Disk.AddFile(SyncRig.B, "change", "old");
+            rig.Disk.AddFolder(SyncRig.A, "made");
+            return rig;
+        }
+        var first = Make();
+        var calls = new Faulty(first.Disk, first.Log);
+        var whole = first.Scan();
+        new FileOperations(calls, calls).RunSync(whole, SyncRig.Runnable(whole), first.Checking, null, default);
+        var named = 0;
+        for (var at = 1; at <= calls.Calls; at++)
+        {
+            if (!calls.Names[at - 1].StartsWith("Journal ", StringComparison.Ordinal)) continue;
+            var rig = Make();
+            var scan = rig.Scan();
+            var faulty = new Faulty(rig.Disk, rig.Log, at, Fault.Refused);
+            var result = new FileOperations(faulty, faulty).RunSync(scan, SyncRig.Runnable(scan), rig.Checking, null, default);
+            Assert.Equal(Reason.JournalFailed, result.StopReason);
+            var unrecorded = result.Items.Where(item => item.Reason == Reason.JournalFailed).ToArray();
+            Assert.NotEmpty(unrecorded);
+            foreach (var item in unrecorded.Where(item => item.Outcome == SyncOutcome.Done))
+            {
+                named++;
+                Assert.True(SyncText.Listed(item), $"call {at}");
+                Assert.True(SyncText.Attention(item), $"call {at}");
+                Assert.Contains(OperationText.ReasonText(Reason.JournalFailed), SyncText.Item(scan, item, false));
+                Assert.Equal("同步未完成", SyncText.Title(result));
+            }
+        }
+        Assert.True(named > 0);
+    }
+
+    [Fact]
     public void TheSecondQuestionSaysWhatCannotBeTakenBack()
     {
         Assert.Equal("要覆寫 3 個檔案嗎？", SyncText.OverwriteQuestion(3));

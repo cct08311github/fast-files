@@ -156,7 +156,9 @@ internal sealed class SyncPreviewWindow : OperationWindow
         var held = false;
         AddHandler(KeyDownEvent, (_, e) =>
         {
-            if (e.Key == Key.Escape) { e.Handled = true; Close(null); }
+            // Escape is the filter's while its list is open: it closes the list, and the checks are not thrown away.
+            if (e.Key == Key.Escape && filter.IsDropDownOpen) { filter.IsDropDownOpen = false; e.Handled = true; }
+            else if (e.Key == Key.Escape) { e.Handled = true; Close(null); }
             else if (e.Key == Key.Enter && run.IsKeyboardFocusWithin) e.Handled = true;
             else if (e.Key == Key.Space && (rows.IsKeyboardFocusWithin || toggle.IsKeyboardFocusWithin))
             {

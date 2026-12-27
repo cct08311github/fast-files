@@ -102,12 +102,13 @@ internal static class SyncText
 
     /// <summary>Whether the result window names this item.</summary>
     internal static bool Listed(SyncItem item) =>
-        item.Outcome != SyncOutcome.Done || item.SourceChangedAfter || !string.IsNullOrEmpty(item.Left);
+        item.Outcome != SyncOutcome.Done || item.Reason == Reason.JournalFailed || item.SourceChangedAfter
+        || !string.IsNullOrEmpty(item.Left);
 
     /// <summary>Whether this item is one to look at before anything else is done.</summary>
     internal static bool Attention(SyncItem item) =>
-        item.Outcome is SyncOutcome.Unknown or SyncOutcome.DoneWhileOpen || item.SourceChangedAfter
-        || !string.IsNullOrEmpty(item.Left);
+        item.Outcome is SyncOutcome.Unknown or SyncOutcome.DoneWhileOpen || item.Reason == Reason.JournalFailed
+        || item.SourceChangedAfter || !string.IsNullOrEmpty(item.Left);
 
     internal static string Summary(SyncScan scan, SyncResult result)
     {

@@ -12,10 +12,18 @@ public static class MeasurementReport
     public static string? Save(string? localData, string text) =>
         OperatingSystem.IsWindows() ? Save(localData, text, name =>
             LocalStateFiles.Open(localData!, name, create: true, prepareFolder: true, removable: true),
-            // By the handle it was made with, so that no other file can be meant.
-            output => { if (OperatingSystem.IsWindows() && output is FileStream file) _ = WindowsFiles.Delete(file.SafeFileHandle); }) : null;
+            // By the handle it was made with, so that no other file can be meant. The handle is taken before anything is
+            // written: asking the stream for it writes its buffer out first, which fails again after a failed write.
+            output =>
+            {
+                if (!OperatingSystem.IsWindows() || output is not FileStream file) return () => { };
+                var handle = file.SafeFileHandle;
+                return () => { if (OperatingSystem.IsWindows()) _ = WindowsFiles.Delete(handle); };
+            }) : null;
 
-    internal static string? Save(string? localData, string text, Func<string, Stream> create, Action<Stream>? remove = null)
+    /// <param name="removal">Asked before anything is written for the way to remove what was made.</param>
+    internal static string? Save(string? localData, string text, Func<string, Stream> create,
+        Func<Stream, Action>? removal = null, Action<FileStream>? check = null)
     {
         if (localData is null || !PreviewFile.LocalPath(localData) || text.Length is 0 or > MaxBytes
             || Encoding.UTF8.GetByteCount(text) > MaxBytes) return null;
@@ -30,21 +38,24 @@ public static class MeasurementReport
             {
                 continue;
             }
-            using (output)
+            Action? remove = null;
+            try
             {
-                try
-                {
-                    if (output is FileStream file) LocalStateFiles.CheckOutput(file);
-                    output.Write(bytes);
-                    if (output is FileStream disk) disk.Flush(flushToDisk: true);
-                    else output.Flush();
-                }
-                catch
-                {
-                    // Never leaves a report that is cut short.
-                    remove?.Invoke(output);
-                    throw;
-                }
+                remove = removal?.Invoke(output);
+                if (output is FileStream file) (check ?? LocalStateFiles.CheckOutput)(file);
+                output.Write(bytes);
+                if (output is FileStream disk) disk.Flush(flushToDisk: true);
+                else output.Flush();
+                output.Dispose();
+            }
+            catch
+            {
+                // Never leaves a report that is cut short. Neither removing nor closing may replace the failure.
+                try { remove?.Invoke(); }
+                catch (Exception) { }
+                try { output.Dispose(); }
+                catch (Exception) { }
+                throw;
             }
             return Path.Combine(localData, "FastFiles", name);
         }

@@ -22,9 +22,9 @@ public sealed partial class FileOperations
         var chosen = rows.ToArray();
         var picked = new HashSet<int>();
         if (chosen.Length == 0 || chosen.Any(row => (uint)row >= (uint)scan.Rows.Length || !picked.Add(row)
-            || !scan.Rows[row].CanRun)) throw new ArgumentException(nameof(rows));
+            || !scan.Rows[row].CanRun)) throw new ArgumentException(null, nameof(rows));
         if (chosen.Any(row => scan.FolderRowOf(row) is { } folder && !picked.Contains(folder)))
-            throw new ArgumentException(nameof(rows));
+            throw new ArgumentException(null, nameof(rows));
         if (!scan.Claim()) throw new InvalidOperationException();
         return new SyncRunner(this, checking, scan, chosen, progress, stop).Run();
     }
@@ -226,13 +226,15 @@ public sealed partial class FileOperations
                 outcome = SyncOutcome.Unknown;
                 if (reason == Reason.None) reason = Reason.TargetChanged;
             }
+            // A finished item that the journal does not have is told as such, also when its own answer gave no reason.
+            if (item.NotRecorded && outcome == SyncOutcome.Done && reason == Reason.None) reason = Reason.JournalFailed;
             var left = item.TempLeft is { Length: > 0 } temp
                 ? temp.Contains('\\') ? temp : PathBelow(targetPath, temp)
                 : item.Retention is { } kept ? kept.ProposedPath ?? kept.OriginalPath : null;
             Settle(n, outcome, reason, item.WindowsError, left, item.SourceChangedAfterCopy);
             if (!halt) return;
             var why = item.NotRecorded ? Reason.JournalFailed
-                : item.SourceChangedAfterCopy ? Reason.PriorSourceChanged
+                : item.SourceChangedAfterCopy ? Reason.SourceChanged
                 : item.Reason != Reason.None ? item.Reason : Reason.SystemError;
             Halted(item.Outcome == Outcome.Cancelled ? Reason.Cancelled : why);
         }

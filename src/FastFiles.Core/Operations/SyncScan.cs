@@ -101,6 +101,8 @@ public sealed partial class FileOperations
         private readonly List<SyncFolder> _folders = [];
         private readonly List<SyncRow> _rows = [];
         private readonly Stack<int> _pending = new();
+        // Folders with a folder in them that is too deep to be read, whether or not that one is listed.
+        private readonly HashSet<int> _tooDeep = [];
         private int _same, _sameTime, _visited, _notListed, _runnable, _others, _read;
         private bool _limited, _full;
         private FolderRef _leftRef = null!, _rightRef = null!;
@@ -127,17 +129,30 @@ public sealed partial class FileOperations
                 catch (Exception) { }
             }
             stop.ThrowIfCancellationRequested();
-            // What a limit left unread is not offered to be made: the folder would look complete and be empty.
-            foreach (var number in _pending)
-                if (_folders[number].CreateRow is not null) Withdraw(number, SyncKind.Unverified);
-            // The same for the folder that a limit cut short, when nothing that can be run in it was listed.
-            if (_full && _folders[last].CreateRow is not null && !_rows.Any(row => row.Folder == last && row.CanRun))
-                Withdraw(last, SyncKind.Unverified);
+            WithdrawUnread(_full ? last : null);
             return new(_limited ? SyncState.Limited : SyncState.Complete, SyncRefusal.None, leftRoot, rightRoot,
                 [.. _rows], _folders, options.Direction)
             {
                 Same = _same, SameTime = _sameTime, Visited = _visited, NotListed = _notListed,
             };
+        }
+
+        // What a limit left unread is not offered to be made: the folder would look complete and be empty. A folder
+        // with something in it that can be run is still made; one that loses the last such thing goes too.
+        private void WithdrawUnread(int? cutShort)
+        {
+            var runnable = new int[_folders.Count];
+            foreach (var row in _rows)
+                if (row.CanRun) runnable[row.Folder]++;
+            IEnumerable<int> unread = [.. _pending, .. _tooDeep];
+            if (cutShort is { } last) unread = unread.Append(last);
+            foreach (var start in unread)
+                for (var number = start; _folders[number].CreateRow is not null && runnable[number] == 0;)
+                {
+                    Withdraw(number, SyncKind.Unverified);
+                    number = _folders[number].Parent;
+                    runnable[number]--;
+                }
         }
 
         /// <summary>One side of a pair while it is read and compared.</summary>
@@ -368,6 +383,7 @@ public sealed partial class FileOperations
             if (depth > limits.Depth)
             {
                 _limited = true;
+                _tooDeep.Add(number);
                 return new(new SyncRow(number, name, SyncKind.TooDeep, toRight));
             }
             var child = new SyncFolder(number, name, depth)

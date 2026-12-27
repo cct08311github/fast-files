@@ -168,50 +168,72 @@ public sealed class MarkSet
         Version++;
     }
 
+    // A choice of many keeps what was there only when it changes something, so that one which finds nothing does not
+    // take the place of what can be restored.
+    private void Set(string name, bool folder, ref bool changed)
+    {
+        if (_marked.TryGetValue(name, out var was) && was == folder) return;
+        Change(ref changed);
+        _marked[name] = folder;
+    }
+
+    private void Unset(string name, ref bool changed)
+    {
+        if (!_marked.ContainsKey(name)) return;
+        Change(ref changed);
+        _marked.Remove(name);
+    }
+
+    // Before the first change of a choice of many.
+    private void Change(ref bool changed)
+    {
+        if (changed) return;
+        changed = true;
+        Keep();
+        Version++;
+    }
+
     public void All(IEnumerable<FileEntry> shown)
     {
         Own();
-        Keep();
+        var changed = false;
         foreach (var entry in shown)
-            if (!Ambiguous(entry.Name)) _marked[entry.Name] = entry.IsFolder;
-        Version++;
+            if (!Ambiguous(entry.Name)) Set(entry.Name, entry.IsFolder, ref changed);
     }
 
     public void Match(IEnumerable<FileEntry> shown, Pattern pattern, bool mark)
     {
         Own();
-        Keep();
+        var changed = false;
         foreach (var entry in shown)
         {
             if (entry.IsFolder || Ambiguous(entry.Name) || !pattern.Matches(entry.Name)) continue;
-            if (mark) _marked[entry.Name] = false;
-            else _marked.Remove(entry.Name);
+            if (mark) Set(entry.Name, false, ref changed);
+            else Unset(entry.Name, ref changed);
         }
-        Version++;
     }
 
     public void Invert(IEnumerable<FileEntry> shown)
     {
         Own();
-        Keep();
+        var changed = false;
         foreach (var entry in shown)
         {
             if (entry.IsFolder || Ambiguous(entry.Name)) continue;
-            if (Contains(entry)) _marked.Remove(entry.Name);
-            else _marked[entry.Name] = false;
+            if (Contains(entry)) Unset(entry.Name, ref changed);
+            else Set(entry.Name, false, ref changed);
         }
-        Version++;
     }
 
     public void SameEnding(IEnumerable<FileEntry> shown, FileEntry like)
     {
         Own();
         if (like.IsFolder) return;
-        Keep();
+        var changed = false;
         var ending = like.Extension.ToString();
         foreach (var entry in shown)
-            if (!entry.IsFolder && !Ambiguous(entry.Name) && entry.Extension.Equals(ending, StringComparison.OrdinalIgnoreCase)) _marked[entry.Name] = false;
-        Version++;
+            if (!entry.IsFolder && !Ambiguous(entry.Name) && entry.Extension.Equals(ending, StringComparison.OrdinalIgnoreCase))
+                Set(entry.Name, false, ref changed);
     }
 
     // Having nothing marked is a state to return to as well.
@@ -239,7 +261,8 @@ public sealed class MarkSet
     public void Recall()
     {
         Own();
-        if (_remembered.Count == 0) return;
+        if (_remembered.Count == 0 || _remembered.Count == _marked.Count
+            && _remembered.All(mark => _marked.TryGetValue(mark.Key, out var folder) && folder == mark.Value)) return;
         Keep();
         _marked = new(_remembered, StringComparer.Ordinal);
         Version++;

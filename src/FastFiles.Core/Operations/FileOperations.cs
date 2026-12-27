@@ -120,14 +120,14 @@ public sealed partial class FileOperations
     // until the final removal has its own protection and verification.
     internal OperationPlan PrepareCrossVolume(OperationRequest request, CancellationToken stop)
     {
-        if (request.Kind != OperationKind.Move) throw new ArgumentException(nameof(request));
+        if (request.Kind != OperationKind.Move) throw new ArgumentException(null, nameof(request));
         return Prepare(request, stop, true);
     }
 
     // Kept separate from both the copy-only probe and the public same-volume move.
     internal OperationPlan PrepareVerifiedMove(OperationRequest request, CancellationToken stop)
     {
-        if (request.Kind != OperationKind.Move) throw new ArgumentException(nameof(request));
+        if (request.Kind != OperationKind.Move) throw new ArgumentException(null, nameof(request));
         return Prepare(request, stop, acrossVolumes: true, removeVerifiedSource: true);
     }
 
