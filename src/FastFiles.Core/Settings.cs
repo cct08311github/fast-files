@@ -28,8 +28,13 @@ public sealed record Settings(bool Background = true, HotKey HotKey = HotKey.Ctr
     ];
 
     /// <summary>A complete path that does not begin like a path to a server or a device.</summary>
-    public static bool IsLocalFull(string path) =>
-        !path.StartsWith(@"\\", StringComparison.Ordinal) && !path.StartsWith("//", StringComparison.Ordinal) && Path.IsPathFullyQualified(path);
+    public static bool IsLocalFull(string path)
+    {
+        // Windows takes either slash, also mixed.
+        var text = path.Replace('/', '\\');
+        return !text.StartsWith(@"\\", StringComparison.Ordinal) && !text.StartsWith(@"\??\", StringComparison.Ordinal)
+            && Path.IsPathFullyQualified(path);
+    }
 
     /// <summary>
     /// Where the choices are kept below the folder for local program data, or null when that is not a complete local
