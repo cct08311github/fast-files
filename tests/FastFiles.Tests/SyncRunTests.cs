@@ -1,0 +1,816 @@
+using System.Text;
+using FastFiles.Core;
+using FastFiles.Core.Operations;
+using FastFiles.Tests.Fakes;
+using Xunit;
+
+namespace FastFiles.Tests;
+
+public sealed class SyncRunTests
+{
+    private const string A = SyncRig.A, B = SyncRig.B;
+
+    private static readonly string[] Names = ["a", "A", "b", "c.txt", "d", "e", "f"];
+    private static readonly string[] Contents = ["", "one", "two", "three", "a longer content"];
+
+    private static void Grow(Random random, SyncRig rig, string left, string right, int depth)
+    {
+        foreach (var name in Names.OrderBy(_ => random.Next()))
+        {
+            var sides = random.Next(5);
+            if (sides == 0) continue;
+            var folder = depth < 3 && random.Next(4) == 0;
+            FakeFiles.Node? first = null;
+            if (left.Length > 0 && sides != 2 && rig.Disk.Find(left + "\\" + name) is null)
+                first = rig.Disk.Add(left, name, folder, folder ? "" : Contents[random.Next(Contents.Length)]);
+            var otherFolder = random.Next(10) == 0 ? !folder : folder;
+            FakeFiles.Node? second = null;
+            if (right.Length > 0 && sides != 1 && rig.Disk.Find(right + "\\" + name) is null)
+            {
+                second = rig.Disk.Add(right, name, otherFolder,
+                    otherFolder ? "" : Contents[random.Next(Contents.Length)]);
+                if (first is not null && random.Next(3) == 0) second.Modified = first.Modified;
+            }
+            foreach (var node in new[] { first, second })
+                if (node is { IsFolder: false } && random.Next(12) == 0) node.Attributes |= FileAttributes.ReadOnly;
+            var below = first is { IsFolder: true } ? left + "\\" + name : "";
+            var other = second is { IsFolder: true } ? right + "\\" + name : "";
+            if (below.Length > 0 || other.Length > 0) Grow(random, rig, below, other, depth + 1);
+        }
+    }
+
+    private static SyncRig Tree(int seed)
+    {
+        var rig = new SyncRig();
+        Grow(new Random(seed), rig, A, B, 0);
+        return rig;
+    }
+
+    private static string Content(string line) => line[..line.IndexOf('|')];
+
+    /// <summary>
+    /// Nothing is gone, and each name that is new or different is the target of a row that was asked for and holds
+    /// exactly what its source held.
+    /// </summary>
+    private static void OnlyTheAsked(SyncRig rig, SyncScan scan, int[] rows, SortedDictionary<string, string> before)
+    {
+        var after = rig.Disk.Snapshot();
+        var targets = rows.ToDictionary(row => SyncRig.Path(scan, row, source: false), StringComparer.Ordinal);
+        Assert.All(before.Keys, path => Assert.True(after.ContainsKey(path), "gone: " + path));
+        foreach (var (path, now) in after)
+        {
+            if (before.TryGetValue(path, out var was) && was == now) continue;
+            Assert.True(targets.TryGetValue(path, out var row), "changed without being asked: " + path);
+            if (scan.Rows[row].Kind == SyncKind.CreateFolder) Assert.StartsWith("<folder>", now);
+            else
+            {
+                // A source whose name only changed its case is still that file, and is added as it was listed.
+                var from = SyncRig.Path(scan, row, source: true);
+                var held = before.Single(p => p.Key.Equals(from, StringComparison.OrdinalIgnoreCase)).Value;
+                Assert.Equal(Content(held), Content(now));
+            }
+            if (scan.Rows[row].Kind != SyncKind.Replace) Assert.False(before.ContainsKey(path), "overwritten: " + path);
+        }
+    }
+
+    [Fact]
+    public void RunningAllOfRandomTreesLeavesNothingToRunAndTheSourceAsItWas()
+    {
+        var ran = new int[3];
+        for (var seed = 0; seed < 320; seed++)
+            foreach (var direction in new[] { SyncDirection.LeftToRight, SyncDirection.RightToLeft, SyncDirection.Both })
+            {
+                var rig = Tree(seed);
+                var readAll = seed % 2 == 0;
+                var scan = rig.Scan(direction, readAll);
+                // Every scan is checked to be consistent, so these only have to be made.
+                rig.Scan(direction, readAll, limits: new(Folders: 1 + seed % 5));
+                rig.Scan(direction, readAll, limits: new(Visited: 1 + seed % 23));
+                rig.Scan(direction, readAll, limits: new(Runnable: seed % 7, Others: seed % 3));
+                rig.Scan(direction, readAll, limits: new(Depth: seed % 3));
+                var rows = SyncRig.Runnable(scan);
+                if (rows.Length == 0) continue;
+                var before = rig.Disk.Snapshot();
+                var result = rig.Sync(scan);
+                Assert.True(result.Whole, $"seed {seed} {direction}: " + string.Join(", ",
+                    result.Items.Where(i => i.Outcome != SyncOutcome.Done).Select(i => $"{scan.PathOf(i.Row)} {i.Reason}")));
+                OnlyTheAsked(rig, scan, rows, before);
+                Assert.All(rows, row => Assert.True(rig.Disk.Snapshot().ContainsKey(SyncRig.Path(scan, row, source: false))));
+                if (direction == SyncDirection.Both) Assert.DoesNotContain(scan.Rows, row => row.Kind == SyncKind.Replace);
+                Assert.Empty(SyncRig.Runnable(rig.Scan(direction, readAll)));
+                Assert.Equal(0, rig.Disk.OpenHandles);
+                ran[(int)direction - 1] += rows.Length;
+            }
+        Assert.All(ran, count => Assert.True(count > 1000, count.ToString()));
+    }
+
+    // What another program can do between the scan and the run.
+    private static void Disturb(Random random, SyncRig rig, SyncScan scan, int row)
+    {
+        var source = SyncRig.Path(scan, row, source: true);
+        var target = SyncRig.Path(scan, row, source: false);
+        var file = random.Next(2) == 0 ? rig.Disk.Find(source) : rig.Disk.Find(target);
+        var parent = target[..target.LastIndexOf('\\')];
+        switch (random.Next(8))
+        {
+            case 0 when file is { IsFolder: false }:
+                file.Data = Encoding.UTF8.GetBytes("changed meanwhile");
+                file.Modified = rig.Disk.Now();
+                break;
+            case 1 when file is { IsFolder: false }: file.Id += 100_000; break;
+            case 2 when file is { IsFolder: false }: file.Attributes ^= FileAttributes.Hidden; break;
+            case 3 when file is { IsFolder: false }: file.Name = file.Name.ToUpperInvariant() == file.Name
+                ? file.Name.ToLowerInvariant() : file.Name.ToUpperInvariant(); break;
+            case 4 when rig.Disk.Find(target) is null && rig.Disk.Find(parent) is { IsFolder: true }:
+                rig.Disk.AddFile(parent, target[(parent.Length + 1)..], "somebody else's");
+                break;
+            case 5 when rig.Disk.Find(source) is { IsFolder: false } gone: FakeFiles.Remove(gone); break;
+            case 6 or 7 when parent != A && parent != B && rig.Disk.Find(parent) is { IsFolder: true } folder:
+                var above = folder.Parent!.Path;
+                var name = folder.Name;
+                folder.Name = "moved-" + folder.Id;
+                var fresh = rig.Disk.AddFolder(above, name);
+                if (random.Next(2) == 0) break;
+                rig.Disk.MakeJunction(fresh, rig.Disk.Find(@"C:\far")!);
+                break;
+        }
+    }
+
+    [Fact]
+    public void OnlyWhatWasAskedForAndIsAsItWasIsWritten()
+    {
+        int done = 0, refused = 0;
+        for (var seed = 0; seed < 600; seed++)
+        {
+            var random = new Random(seed * 7919);
+            var rig = Tree(seed);
+            rig.Disk.AddFolder(@"C:\", "far");
+            rig.Disk.AddFile(@"C:\far", "a", "far away");
+            var direction = (SyncDirection)(1 + seed % 3);
+            var scan = rig.Scan(direction, readAll: true);
+            var picked = new HashSet<int>();
+            foreach (var row in SyncRig.Runnable(scan))
+                if (random.Next(3) > 0 && (scan.FolderRowOf(row) is not { } made || picked.Contains(made))) picked.Add(row);
+            if (picked.Count == 0) continue;
+            var rows = picked.OrderBy(_ => random.Next()).ToArray();
+            // Also rows that were not asked for are disturbed.
+            foreach (var row in SyncRig.Runnable(scan))
+                if (random.Next(5) == 0) Disturb(random, rig, scan, row);
+            var before = rig.Disk.Snapshot();
+            var result = rig.Sync(scan, rows);
+            Assert.Equal(rows, result.Items.Select(item => item.Row));
+            OnlyTheAsked(rig, scan, rows, before);
+            var after = rig.Disk.Snapshot();
+            foreach (var item in result.Items)
+            {
+                if (item.Outcome == SyncOutcome.Done)
+                {
+                    done++;
+                    Assert.True(after.ContainsKey(SyncRig.Path(scan, item.Row, source: false)), $"seed {seed}");
+                }
+                else refused++;
+            }
+            Assert.All(after.Keys.Where(path => path.StartsWith(@"C:\far\", StringComparison.Ordinal)),
+                path => Assert.Equal(before[path], after[path]));
+            Assert.Equal(0, rig.Disk.OpenHandles);
+        }
+        Assert.True(done > 500 && refused > 200, $"{done} {refused}");
+    }
+
+    private static SyncRig Two()
+    {
+        var rig = new SyncRig();
+        rig.Disk.AddFile(A, "add", "new file");
+        rig.Disk.AddFile(A, "change", "new content");
+        rig.Disk.AddFile(B, "change", "old");
+        return rig;
+    }
+
+    private static int Row(SyncScan scan, string path) =>
+        Enumerable.Range(0, scan.Rows.Length).Single(i => scan.PathOf(i) == path);
+
+    [Theory]
+    [InlineData("content", Reason.TargetChanged)]
+    [InlineData("another file", Reason.TargetChanged)]
+    [InlineData("attributes", Reason.TargetChanged)]
+    [InlineData("change time", Reason.TargetChanged)]
+    [InlineData("case", Reason.TargetChanged)]
+    [InlineData("read only", Reason.TargetChanged)]
+    [InlineData("removed", Reason.TargetChanged)]
+    [InlineData("source content", Reason.SourceChanged)]
+    [InlineData("source change time", Reason.SourceChanged)]
+    public void AFileThatIsNotAsItWasSeenIsNotReplaced(string what, Reason why)
+    {
+        var rig = Two();
+        var scan = rig.Scan();
+        var target = rig.Node(B + @"\change");
+        var source = rig.Node(A + @"\change");
+        switch (what)
+        {
+            case "content": target.Data = "xyz"u8.ToArray(); target.Changed = rig.Disk.Now(); break;
+            case "another file": target.Id += 1000; break;
+            case "attributes": target.Attributes |= FileAttributes.Hidden; break;
+            case "change time": target.Changed++; break;
+            case "case": target.Name = "CHANGE"; break;
+            case "read only": target.Attributes |= FileAttributes.ReadOnly; break;
+            case "removed": FakeFiles.Remove(target); break;
+            case "source content": source.Data = "other words"u8.ToArray(); source.Modified = rig.Disk.Now(); break;
+            case "source change time": source.Changed++; break;
+        }
+        var before = rig.Disk.Snapshot();
+        var result = rig.Sync(scan);
+        var item = result.Items.Single(i => i.Row == Row(scan, "change"));
+        Assert.Equal((SyncOutcome.NotDone, why), (item.Outcome, item.Reason));
+        Assert.Equal(SyncOutcome.Done, result.Items.Single(i => i.Row == Row(scan, "add")).Outcome);
+        Assert.False(result.Whole);
+        OnlyTheAsked(rig, scan, [Row(scan, "add")], before);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void ANameThatAppearsAfterThePlanIsNotReplaced()
+    {
+        var rig = Two();
+        var scan = rig.Scan();
+        var appeared = false;
+        var journal = new Listening(rig.Log, _ =>
+        {
+            if (appeared) return;
+            appeared = true;
+            rig.Disk.AddFile(B, "add", "somebody else's");
+        });
+        var result = new FileOperations(rig.Disk, journal).RunSync(scan, [Row(scan, "add")], rig.Checking, null, default);
+        Assert.True(appeared);
+        Assert.Equal((SyncOutcome.NotDone, Reason.NameTaken), (result.Items[0].Outcome, result.Items[0].Reason));
+        Assert.Equal("somebody else's", rig.Disk.Text(rig.Node(B + @"\add")));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    private sealed class Listening(IOperationJournal journal, Action<JournalRecord> before) : IOperationJournal
+    {
+        public void Write(JournalRecord record)
+        {
+            before(record);
+            journal.Write(record);
+        }
+    }
+
+    // Another program strikes before any one of the calls of the run, those of both preparations among them.
+    [Theory]
+    [InlineData("target")]
+    [InlineData("source")]
+    [InlineData("new name")]
+    public void WhateverChangesDuringTheRunNothingUnagreedIsReplaced(string what)
+    {
+        SyncRig Make()
+        {
+            var rig = Two();
+            rig.Disk.AddFile(A, "other", "more");
+            rig.Disk.AddFile(B, "other", "less!");
+            rig.Disk.AddFile(A, "stale", "fresh words");
+            rig.Disk.AddFile(B, "stale", "x");
+            return rig;
+        }
+
+        int Once(int at, out bool second)
+        {
+            var rig = Make();
+            var scan = rig.Scan();
+            // One item is stale from the start, so that the rest is prepared a second time.
+            rig.Node(B + @"\stale").Changed++;
+            var agreed = "agreed";
+            var faulty = new Faulty(rig.Disk, rig.Log);
+            faulty.Meanwhile = call =>
+            {
+                if (call != at) return;
+                if (what == "new name")
+                {
+                    if (rig.Disk.Find(B + @"\add") is null) rig.Disk.AddFile(B, "add", agreed = "somebody else's");
+                    return;
+                }
+                if (rig.Disk.Find((what == "target" ? B : A) + @"\change") is not { } node
+                    || !FakeFiles.Allows(node, FakeFiles.Right.Write)) return;
+                node.Data = Encoding.UTF8.GetBytes(agreed = "somebody else's");
+                node.Changed = node.Modified = rig.Disk.Now();
+            };
+            var result = new FileOperations(faulty, faulty).RunSync(scan, SyncRig.Runnable(scan),
+                new FileOperations(faulty, new SyncRig.Untouched()), null, default);
+            if (what == "target" && agreed != "agreed")
+            {
+                var now = rig.Disk.Text(rig.Node(B + @"\change"));
+                // Changed before it was replaced it stays; changed afterwards it is the other program's.
+                Assert.Equal(agreed, now);
+            }
+            if (what == "new name" && agreed != "agreed") Assert.Equal(agreed, rig.Disk.Text(rig.Node(B + @"\add")));
+            Assert.Equal("x", rig.Disk.Text(rig.Node(B + @"\stale")));
+            Assert.Equal(0, rig.Disk.OpenHandles);
+            second = false;
+            return faulty.Calls;
+        }
+
+        var calls = Once(0, out _);
+        for (var at = 1; at <= calls; at++)
+        {
+            try { Once(at, out _); }
+            catch (Exception e) { Assert.Fail($"call {at}: {e.Message}"); }
+        }
+    }
+
+    private static SyncRig Deep()
+    {
+        var rig = new SyncRig();
+        rig.Disk.AddFolder(A, "one");
+        rig.Disk.AddFolder(A + @"\one", "two");
+        rig.Disk.AddFolder(A + @"\one\two", "three");
+        rig.Disk.AddFile(A + @"\one", "high", "1");
+        rig.Disk.AddFile(A + @"\one\two", "middle", "2");
+        rig.Disk.AddFile(A + @"\one\two\three", "low", "3");
+        rig.Disk.AddFolder(@"C:\", "far");
+        return rig;
+    }
+
+    private sealed class Heard(Action<OperationProgress> hear) : IProgress<OperationProgress>
+    {
+        public void Report(OperationProgress value) => hear(value);
+    }
+
+    [Theory]
+    [InlineData("another folder")]
+    [InlineData("junction")]
+    [InlineData("file")]
+    public void AFolderThatIsExchangedAfterItWasMadeGetsNothing(string what)
+    {
+        var rig = Deep();
+        var scan = rig.Scan();
+        var exchanged = false;
+        var progress = new Heard(_ =>
+        {
+            if (exchanged || rig.Disk.Find(B + @"\one\two") is not { } made || made.Open.Count > 0) return;
+            exchanged = true;
+            made.Name = "moved";
+            if (what == "file") rig.Disk.AddFile(B + @"\one", "two", "a file");
+            else
+            {
+                var fresh = rig.Disk.AddFolder(B + @"\one", "two");
+                if (what == "junction") rig.Disk.MakeJunction(fresh, rig.Node(@"C:\far"));
+            }
+        });
+        var result = rig.Sync(scan, progress: progress);
+        Assert.True(exchanged);
+        var outcomes = result.Items.ToDictionary(i => scan.PathOf(i.Row), i => (i.Outcome, i.Reason));
+        foreach (var path in new[] { "one", @"one\two", @"one\high" }) Assert.Equal(SyncOutcome.Done, outcomes[path].Outcome);
+        foreach (var path in new[] { @"one\two\three", @"one\two\middle", @"one\two\three\low" })
+            Assert.Equal((SyncOutcome.NotDone, Reason.TargetChanged), outcomes[path]);
+        Assert.Empty(rig.Node(B + @"\one\moved").Children);
+        Assert.Empty(rig.Node(@"C:\far").Children);
+        if (what == "another folder") Assert.Empty(rig.Node(B + @"\one\two").Children);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData("folder")]
+    [InlineData("file")]
+    [InlineData("junction")]
+    public void ANameForANewFolderThatIsTakenIsNotUsed(string what)
+    {
+        var rig = Deep();
+        var scan = rig.Scan();
+        if (what == "file") rig.Disk.AddFile(B, "one", "taken");
+        else
+        {
+            var taken = rig.Disk.AddFolder(B, "one");
+            if (what == "junction") rig.Disk.MakeJunction(taken, rig.Node(@"C:\far"));
+        }
+        var before = rig.Disk.Snapshot();
+        var result = rig.Sync(scan);
+        Assert.Equal((SyncOutcome.NotDone, Reason.NameTaken),
+            (result.Items.Single(i => i.Row == Row(scan, "one")).Outcome, result.Items.Single(i => i.Row == Row(scan, "one")).Reason));
+        Assert.All(result.Items, item => Assert.Equal(SyncOutcome.NotDone, item.Outcome));
+        Assert.Equal(before, rig.Disk.Snapshot());
+        Assert.Empty(rig.Log.Records);
+    }
+
+    // The new folder loses its identity before the engine records it, so what was made cannot be told.
+    private static (SyncScan, SyncResult) RunWithoutRecordOf(SyncRig rig, string name)
+    {
+        var scan = rig.Scan();
+        var faulty = new Faulty(rig.Disk, rig.Log);
+        var made = false;
+        faulty.Meanwhile = _ =>
+        {
+            if (!made && faulty.Names[^1] == "Stamp" && faulty.Names.Count > 1 && rig.Disk.Find(B + "\\" + name) is { } folder)
+            {
+                made = true;
+                folder.Id = 0;
+            }
+        };
+        var result = new FileOperations(faulty, faulty).RunSync(scan, SyncRig.Runnable(scan), rig.Checking, null, default);
+        Assert.True(made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        return (scan, result);
+    }
+
+    [Fact]
+    public void WithoutARecordOfTheNewFolderNothingGoesIntoIt()
+    {
+        var rig = Deep();
+        var (scan, result) = RunWithoutRecordOf(rig, "one");
+        var first = result.Items.Single(i => scan.PathOf(i.Row) == "one");
+        Assert.Equal((SyncOutcome.Unknown, Reason.TargetChanged), (first.Outcome, first.Reason));
+        Assert.All(result.Items.Where(i => i != first),
+            item => Assert.Equal((SyncOutcome.NotDone, Reason.TargetChanged), (item.Outcome, item.Reason)));
+        Assert.False(result.Stopped);
+        Assert.Empty(rig.Node(B + @"\one").Children);
+    }
+
+    [Fact]
+    public void AnEmptyFolderThatCannotBeConfirmedDoesNotMakeTheRunWhole()
+    {
+        var rig = new SyncRig();
+        rig.Disk.AddFolder(A, "empty");
+        rig.Disk.AddFile(A, "file", "1");
+        var (scan, result) = RunWithoutRecordOf(rig, "empty");
+        var folder = result.Items.Single(i => scan.PathOf(i.Row) == "empty");
+        Assert.Equal((SyncOutcome.Unknown, Reason.TargetChanged), (folder.Outcome, folder.Reason));
+        // It does not stop the rest.
+        Assert.Equal(SyncOutcome.Done, result.Items.Single(i => i != folder).Outcome);
+        Assert.False(result.Stopped);
+        Assert.False(result.Whole);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASubfolderThatIsNoLongerTheOneThatWasSeenGetsNothing(bool target)
+    {
+        var rig = new SyncRig();
+        rig.Disk.AddFolder(A, "sub");
+        rig.Disk.AddFolder(B, "sub");
+        rig.Disk.AddFile(A + @"\sub", "add", "1");
+        rig.Disk.AddFolder(A + @"\sub", "folder");
+        var scan = rig.Scan();
+        var side = target ? B : A;
+        rig.Node(side + @"\sub").Name = "moved";
+        var fresh = rig.Disk.AddFolder(side, "sub");
+        if (!target) rig.Disk.AddFile(side + @"\sub", "add", "1");
+        var before = rig.Disk.Snapshot();
+        var result = rig.Sync(scan);
+        var file = result.Items.Single(i => i.Row == Row(scan, @"sub\add"));
+        Assert.Equal((SyncOutcome.NotDone, target ? Reason.TargetChanged : Reason.SourceChanged), (file.Outcome, file.Reason));
+        Assert.False(before.ContainsKey(B + @"\sub\add"));
+        Assert.False(rig.Disk.Snapshot().ContainsKey(B + @"\sub\add"));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ARootThatIsExchangedStopsTheRun(bool target)
+    {
+        var rig = Two();
+        var scan = rig.Scan();
+        rig.Node(target ? B : A).Name = "moved";
+        rig.Disk.AddFolder(@"C:\", target ? "brook" : "meadow");
+        var before = rig.Disk.Snapshot();
+        var result = rig.Sync(scan);
+        Assert.Equal((true, false, target ? Reason.TargetChanged : Reason.SourceChanged),
+            (result.Stopped, result.Cancelled, result.StopReason));
+        Assert.All(result.Items, item => Assert.Equal(SyncOutcome.NotStarted, item.Outcome));
+        Assert.Equal(before, rig.Disk.Snapshot());
+        Assert.Empty(rig.Log.Records);
+    }
+
+    [Fact]
+    public void WhatIsAskedForIsCheckedBeforeAnythingIsDone()
+    {
+        var rig = Deep();
+        rig.Disk.AddFile(B, "extra", "1");
+        var scan = rig.Scan();
+        var before = rig.Disk.Snapshot();
+        var all = SyncRig.Runnable(scan);
+        foreach (var rows in new int[][] { [], [all[0], all[0]], [-1], [scan.Rows.Length], [Row(scan, "extra")],
+            [Row(scan, @"one\high")], [Row(scan, "one"), Row(scan, @"one\two\three")] })
+            Assert.Throws<ArgumentException>(() => rig.Sync(scan, rows));
+        Assert.Equal(before, rig.Disk.Snapshot());
+        Assert.Empty(rig.Log.Records);
+        // A refused call does not use up the scan; a run does.
+        var asked = all.ToArray();
+        var result = rig.Sync(scan, asked, new Heard(_ => Array.Fill(asked, 0)));
+        Assert.True(result.Whole);
+        Assert.Equal(all, result.Items.Select(item => item.Row));
+        Assert.Throws<InvalidOperationException>(() => rig.Sync(scan, all));
+        Assert.Throws<InvalidOperationException>(() => rig.Sync(rig.Scan(SyncDirection.Unspecified), [0]));
+    }
+
+    [Fact]
+    public void OnlyAFileThatWasChosenToBeReplacedIsAnsweredWithOverwrite()
+    {
+        var rig = Two();
+        var plan = rig.Checking.PrepareInteractive(
+            new(OperationKind.Copy, rig.Disk.Choose(A, "add", "change"), B, null), default);
+        Assert.Empty(FileOperations.Overwrites(plan, [SyncKind.Add, SyncKind.Add]));
+        Assert.Equal([1], FileOperations.Overwrites(plan, [SyncKind.Add, SyncKind.Replace]).Keys);
+    }
+
+    [Theory]
+    [InlineData(Outcome.Done, Reason.None, "", SyncOutcome.Done, false)]
+    [InlineData(Outcome.Done, Reason.CopiedWhileOpen, "", SyncOutcome.DoneWhileOpen, false)]
+    [InlineData(Outcome.Done, Reason.JournalFailed, "", SyncOutcome.Done, true)]
+    [InlineData(Outcome.Failed, Reason.JournalFailed, "", SyncOutcome.NotDone, true)]
+    [InlineData(Outcome.Done, Reason.None, "not recorded", SyncOutcome.Done, true)]
+    [InlineData(Outcome.Unknown, Reason.None, "not recorded", SyncOutcome.Unknown, true)]
+    [InlineData(Outcome.Done, Reason.None, "source changed", SyncOutcome.Done, true)]
+    [InlineData(Outcome.Failed, Reason.PriorSourceChanged, "", SyncOutcome.NotStarted, true)]
+    [InlineData(Outcome.Failed, Reason.SystemError, "temp left", SyncOutcome.NotDone, true)]
+    [InlineData(Outcome.Done, Reason.None, "retention", SyncOutcome.Done, true)]
+    [InlineData(Outcome.Unknown, Reason.SystemError, "", SyncOutcome.Unknown, true)]
+    [InlineData(Outcome.CopiedSourceKept, Reason.None, "", SyncOutcome.Unknown, true)]
+    [InlineData(Outcome.Failed, Reason.ConnectionLost, "", SyncOutcome.NotDone, true)]
+    [InlineData(Outcome.Failed, Reason.DiskFull, "", SyncOutcome.NotDone, true)]
+    [InlineData(Outcome.Refused, Reason.NotConfirmed, "", SyncOutcome.NotDone, true)]
+    [InlineData(Outcome.Done, Reason.None, "worker", SyncOutcome.Done, true)]
+    [InlineData(Outcome.Cancelled, Reason.Cancelled, "", SyncOutcome.NotDone, true)]
+    [InlineData(Outcome.Skipped, Reason.None, "", SyncOutcome.NotDone, false)]
+    [InlineData(Outcome.Refused, Reason.NameTaken, "", SyncOutcome.NotDone, false)]
+    [InlineData(Outcome.Failed, Reason.SystemError, "", SyncOutcome.NotDone, false)]
+    public void TheTableOfWhatStops(Outcome outcome, Reason reason, string with, SyncOutcome counted, bool stops)
+    {
+        var result = new ItemResult(0, outcome, reason, 0, null)
+        {
+            NotRecorded = with == "not recorded", SourceChangedAfterCopy = with == "source changed",
+            TempLeft = with == "temp left" ? "~ff-left.tmp" : null,
+            Retention = with == "retention" ? new FolderRetention("kept", null, null) : null,
+        };
+        Assert.Equal((counted, stops), FileOperations.Judge(result, with == "worker"));
+    }
+
+    private static SyncRig Mixture()
+    {
+        var rig = new SyncRig();
+        rig.Disk.AddFile(A, "add", "added file");
+        rig.Disk.AddFile(A, "change", "new content of change");
+        rig.Disk.AddFile(B, "change", "old");
+        rig.Disk.AddFolder(A, "sub");
+        rig.Disk.AddFile(A + @"\sub", "inner", "inner file");
+        rig.Disk.AddFile(A + @"\sub", "second", "second file");
+        return rig;
+    }
+
+    // Each name holds what it held or all of its source; only a temporary file may be left over.
+    private static void Whole(SyncRig rig, SortedDictionary<string, string> before)
+    {
+        var after = rig.Disk.Snapshot();
+        foreach (var (path, was) in before)
+        {
+            Assert.True(after.TryGetValue(path, out var now), "gone: " + path);
+            if (path.StartsWith(A, StringComparison.Ordinal) || !path.EndsWith(@"\change", StringComparison.Ordinal))
+                Assert.Equal(was, now);
+            else Assert.Contains(Content(now), new[] { Content(was), Content(before[A + @"\change"]) });
+        }
+        foreach (var (path, now) in after)
+        {
+            if (before.ContainsKey(path) || path.EndsWith(".tmp", StringComparison.Ordinal) || now.StartsWith("<folder>")) continue;
+            Assert.Equal(Content(before[A + path[B.Length..]]), Content(now));
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("CrashBefore")]
+    [InlineData("CrashAfter")]
+    [InlineData("Refused")]
+    [InlineData("InUse")]
+    [InlineData("DiskFull")]
+    [InlineData("Lost")]
+    [InlineData("LostAfter")]
+    [InlineData("LostFrom")]
+    public void EveryCallOfARunCanFailOrBeCancelled(string how)
+    {
+        // Without a fault the run is cancelled at each call instead.
+        Fault? fault = how.Length == 0 ? null : Enum.Parse<Fault>(how);
+        (Faulty, SyncResult) Once(int at)
+        {
+            var rig = Mixture();
+            var scan = rig.Scan();
+            var before = rig.Disk.Snapshot();
+            using var stop = new CancellationTokenSource();
+            var faulty = new Faulty(rig.Disk, rig.Log, fault is null ? 0 : at, fault ?? default);
+            if (fault is null) faulty.Meanwhile = call => { if (call == at) stop.Cancel(); };
+            var result = new FileOperations(faulty, faulty).RunSync(scan, SyncRig.Runnable(scan),
+                new FileOperations(faulty, new SyncRig.Untouched()), null, stop.Token);
+            Assert.Equal(0, rig.Disk.OpenHandles);
+            Whole(rig, before);
+            if (!faulty.Crashed)
+                foreach (var item in result.Items.Where(i => i.Outcome == SyncOutcome.Done))
+                    Assert.True(rig.Disk.Snapshot().ContainsKey(SyncRig.Path(scan, item.Row, source: false)));
+            return (faulty, result);
+        }
+
+        var (counted, clean) = Once(0);
+        Assert.True(clean.Whole);
+        for (var at = 1; at <= counted.Calls; at++)
+        {
+            try { Once(at); }
+            catch (Exception e) { Assert.Fail($"{fault} at call {at} ({counted.Names[at - 1]}): {e.Message}"); }
+        }
+    }
+
+    [Theory]
+    [InlineData(TransferPoint.Begin)]
+    [InlineData(TransferPoint.OpenSource)]
+    [InlineData(TransferPoint.OpenCopy)]
+    [InlineData(TransferPoint.OpenOriginal)]
+    [InlineData(TransferPoint.Replace)]
+    [InlineData(TransferPoint.Replaced)]
+    [InlineData(TransferPoint.Commit)]
+    [InlineData(TransferPoint.Committed)]
+    [InlineData(TransferPoint.VerifyReplacement)]
+    public void AFailingTransactionLeavesOneOfTheTwoContents(TransferPoint point)
+    {
+        var rig = Mixture();
+        var scan = rig.Scan();
+        var before = rig.Disk.Snapshot();
+        rig.Disk.AtTransfer = at => at == point ? new(FsKind.Other, 1) : default;
+        var result = rig.Sync(scan);
+        Assert.Contains(point, rig.Disk.TransferCalls);
+        var item = result.Items.Single(i => i.Row == Row(scan, "change"));
+        Assert.NotEqual(SyncOutcome.Done, item.Outcome);
+        Assert.False(result.Whole);
+        Whole(rig, before);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    private sealed class Failing(int at) : IOperationJournal
+    {
+        public int Writes;
+        public Action<int>? Written;
+        public readonly MemoryJournal Log = new();
+        public void Write(JournalRecord record)
+        {
+            if (++Writes >= at) throw new IOException("full");
+            Log.Write(record);
+            Written?.Invoke(Writes);
+        }
+    }
+
+    [Fact]
+    public void OnceTheJournalFailsNoNameIsChangedAnyMore()
+    {
+        var total = new Failing(int.MaxValue);
+        var rig = Mixture();
+        var scan = rig.Scan();
+        Assert.True(new FileOperations(rig.Disk, total).RunSync(scan, SyncRig.Runnable(scan), rig.Checking, null, default).Whole);
+        for (var at = 1; at <= total.Writes; at++)
+        {
+            rig = Mixture();
+            scan = rig.Scan();
+            var before = rig.Disk.Snapshot();
+            var journal = new Failing(at);
+            var last = before;
+            journal.Written = _ => last = rig.Disk.Snapshot();
+            var result = new FileOperations(rig.Disk, journal).RunSync(scan, SyncRig.Runnable(scan), rig.Checking, null, default);
+            Assert.True(result.Stopped, $"write {at}");
+            Assert.Equal(Reason.JournalFailed, result.StopReason);
+            Whole(rig, before);
+            var after = rig.Disk.Snapshot();
+            // After the failed write at most the change that was recorded as intended by the writes before it is there.
+            var changed = after.Where(p => !p.Key.EndsWith(".tmp", StringComparison.Ordinal)
+                && (!last.TryGetValue(p.Key, out var was) || was != p.Value)).Select(p => p.Key).ToArray();
+            Assert.True(changed.Length <= 1, $"write {at}: {string.Join(", ", changed)}");
+            Assert.Equal(0, rig.Disk.OpenHandles);
+        }
+    }
+
+    private sealed class Written(TaskCompletionSource<string> ready) : MemoryStream
+    {
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) ready.TrySetResult(Encoding.ASCII.GetString(ToArray()));
+            base.Dispose(disposing);
+        }
+    }
+
+    [Theory]
+    [InlineData("roots", "Planning")]
+    [InlineData("prepare", "Planning")]
+    [InlineData("run", "Copying")]
+    public async Task AnExceptionThatEndsTheRunLeavesAReportWithoutNames(string where, string stage)
+    {
+        var rig = Two();
+        var scan = rig.Scan();
+        var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var events = new DiagnosticEvents(() =>
+            new DiagnosticLog(@"C:\Grove\Seed", new Version(1, 2, 3), _ => new Written(received)));
+        var faulty = new Faulty(rig.Disk, rig.Log);
+        faulty.Meanwhile = _ =>
+        {
+            if (faulty.Names[^1] == (where == "roots" ? "HoldFolder" : "Open Read") && where != "run")
+                throw new InvalidOperationException(B + @"\change");
+        };
+        // A handle that fails to close is met after the engine's own guard around each item.
+        var journal = new Listening(rig.Log, _ =>
+        {
+            if (where != "run") return;
+            foreach (var handle in rig.Node(B).Open)
+                handle.OnClose = () => throw new InvalidOperationException(B + @"\change");
+        });
+        var result = new FileOperations(rig.Disk, journal, reports: events).RunSync(scan, SyncRig.Runnable(scan),
+            new FileOperations(faulty, new SyncRig.Untouched()), null, default);
+        Assert.Equal((true, Reason.SystemError), (result.Stopped, result.StopReason));
+        var report = await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains("stage=" + stage, report);
+        Assert.Contains("exception=InvalidOperationException", report);
+        Assert.DoesNotContain("brook", report);
+        Assert.DoesNotContain("change", report);
+    }
+
+    [Fact]
+    public void AListenerThatFailsDecidesNothing()
+    {
+        var rig = Mixture();
+        var scan = rig.Scan();
+        var heard = 0;
+        var result = rig.Sync(scan, progress: new Heard(_ =>
+        {
+            heard++;
+            throw new InvalidOperationException();
+        }));
+        Assert.True(heard > 0);
+        Assert.True(result.Whole);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    private static SyncRig Many(int count)
+    {
+        var rig = new SyncRig();
+        for (var i = 0; i < count; i++) rig.Disk.AddFile(A, $"file{i:D4}", "content " + i);
+        for (var i = 0; i < count; i += 100)
+        {
+            rig.Disk.AddFile(B, $"file{i:D4}", "old");
+        }
+        return rig;
+    }
+
+    [Fact]
+    public void MoreThanABatchIsRunAsSeveralOperationsOfOneJournal()
+    {
+        var rig = Many(600);
+        var scan = rig.Scan();
+        var heard = new List<OperationProgress>();
+        var result = rig.Sync(scan, progress: new Heard(heard.Add));
+        Assert.True(result.Whole);
+        Assert.Equal(3, rig.Log.Records.Select(r => r.Operation).Distinct().Count());
+        Assert.Equal((600, 600L), (heard[^1].Number, heard[^1].Files));
+        Assert.Equal(scan.BytesOf(SyncRig.Runnable(scan)), heard[^1].Bytes);
+        Assert.Equal(heard.Select(h => h.Number), heard.Select(h => h.Number).Order());
+        Assert.Equal(heard.Select(h => h.Bytes), heard.Select(h => h.Bytes).Order());
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void CancellingInTheSecondBatchLeavesARecordThatCanBeReadAndStartsNoMore()
+    {
+        var rig = Many(600);
+        var scan = rig.Scan();
+        using var stop = new CancellationTokenSource();
+        var result = rig.Sync(scan, progress: new Heard(h => { if (h.Number == 300) stop.Cancel(); }), stop: stop.Token);
+        Assert.Equal((true, true, Reason.Cancelled), (result.Stopped, result.Cancelled, result.StopReason));
+        Assert.Equal(300, result.Items.Count(i => i.Outcome == SyncOutcome.Done));
+        Assert.Equal(212, result.Items.Count(i => i.Outcome == SyncOutcome.NotDone));
+        Assert.Equal(88, result.Items.Count(i => i.Outcome == SyncOutcome.NotStarted));
+        Assert.Equal(2, rig.Log.Records.Select(r => r.Operation).Distinct().Count());
+        Assert.All(rig.Log.Records.GroupBy(r => (r.Operation, r.Number)),
+            item => Assert.Contains(item.Last().Step, new[] { JournalStep.Finished, JournalStep.Failed }));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void CancelledBeforeItStartsNothingIsDone()
+    {
+        var rig = Two();
+        var scan = rig.Scan();
+        var before = rig.Disk.Snapshot();
+        var result = rig.Sync(scan, stop: new CancellationToken(true));
+        Assert.True(result.Cancelled);
+        Assert.All(result.Items, item => Assert.Equal((SyncOutcome.NotStarted, Reason.Cancelled), (item.Outcome, item.Reason)));
+        Assert.Equal(before, rig.Disk.Snapshot());
+    }
+
+    [Fact]
+    public void RetiringTheUndoListKeepsNothingToTakeBack()
+    {
+        var disk = new SyncRig();
+        disk.Disk.AddFile(A, "one", "1");
+        var history = new UndoHistory();
+        var plan = disk.Run.Prepare(new(OperationKind.Rename, disk.Disk.Choose(A, "one"), null, "two"), default);
+        Assert.True(history.Begin(plan));
+        Assert.Throws<InvalidOperationException>(history.Retire);
+        Assert.True(history.Finish(plan, disk.Run.Execute(plan, new(new Dictionary<int, ConflictChoice>()), null, default)));
+        var row = history.Next;
+        Assert.NotNull(row);
+        history.Retire();
+        Assert.Null(history.Next);
+        Assert.Empty(history.Batch);
+        Assert.False(row.Available);
+    }
+}

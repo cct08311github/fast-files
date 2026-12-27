@@ -54,7 +54,7 @@ public static class FileComparison
     // Callers have checked complete local listings, exact membership, unique spellings and supported entries.
     // Checking those once per listing avoids scanning both directories for every file in a folder comparison.
     internal static Observation CompareListed(Listing left, FileEntry a, Listing right, FileEntry b,
-        CancellationToken stop, IProgress<long>? progress, Func<string, string, IInput?> acquire)
+        CancellationToken stop, IProgress<long>? progress, Func<string, string, IInput?> acquire, bool sizesDecide = false)
     {
         stop.ThrowIfCancellationRequested();
         using var first = acquire(left.Folder!, a.Name);
@@ -73,6 +73,7 @@ public static class FileComparison
             if (one != two || first.Device is not { } volume || volume != second.Device) return default;
             observation = new(ComparisonKind.SameFile);
         }
+        else if (sizesDecide && a.Size != b.Size) observation = new(ComparisonKind.Different);
         else observation = MainStreams(first.Read, a.Size, second.Read, b.Size, stop, progress);
 
         stop.ThrowIfCancellationRequested();
