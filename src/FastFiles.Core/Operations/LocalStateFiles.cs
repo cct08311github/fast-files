@@ -21,11 +21,11 @@ internal static class LocalStateFiles
         return folder;
     }
 
-    internal static FileStream Open(string localData, string name, bool create, bool prepareFolder = false)
+    internal static FileStream Open(string localData, string name, bool create, bool prepareFolder = false, bool removable = false)
     {
         if (!SafeNames.IsNewName(name)) throw new IOException();
         var folder = Folder(localData);
-        if (OperatingSystem.IsWindows()) return OpenWindows(folder, name, create, create && prepareFolder);
+        if (OperatingSystem.IsWindows()) return OpenWindows(folder, name, create, create && prepareFolder, create && removable);
 
         var path = Path.Combine(folder, name);
         if (!create)
@@ -126,7 +126,7 @@ internal static class LocalStateFiles
     }
 
     [SupportedOSPlatform("windows")]
-    private static FileStream OpenWindows(string folder, string name, bool create, bool prepareFolder)
+    private static FileStream OpenWindows(string folder, string name, bool create, bool prepareFolder, bool removable)
     {
         var user = CurrentUser();
         var physical = WindowsFiles.DeviceDirectory(folder) ?? throw new IOException();
@@ -134,7 +134,7 @@ internal static class LocalStateFiles
         CheckFolder(parent, physical, user);
 
         const uint metadata = Native.FileReadAttributes | Native.ReadControl;
-        var status = WindowsFiles.Open(parent, name, create ? metadata | Native.FileWriteData : metadata,
+        var status = WindowsFiles.Open(parent, name, create ? metadata | Native.FileWriteData | (removable ? Native.Delete : 0) : metadata,
             create ? Native.ShareRead : Native.ShareRead | Native.ShareWrite,
             out var file, create ? Native.FileCreate : Native.FileOpen,
             Native.NonDirectoryFile | Native.OpenNoRecall, refuseReparse: true);
