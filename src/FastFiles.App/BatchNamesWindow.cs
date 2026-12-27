@@ -19,7 +19,8 @@ internal sealed class BatchNamesWindow : OperationWindow
         AutomationProperties.SetAutomationId(this, "BatchNamesWindow");
         var count = Label("BatchCount", "", Palette.Ink, true);
         var lines = new ObservableCollection<string>(Enumerable.Range(0, draft.Count).Select(draft.Line));
-        var rows = new ListBox { ItemsSource = lines, Height = Tokens.RoomyRow * 7 };
+        var rows = SevenRows();
+        rows.ItemsSource = lines;
         AutomationProperties.SetAutomationId(rows, "BatchRows");
         AutomationProperties.SetName(rows, "原名稱與新名稱");
         var detail = Label("BatchDetail", "", Palette.Ink);

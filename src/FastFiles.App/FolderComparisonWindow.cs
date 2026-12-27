@@ -21,15 +21,12 @@ internal sealed class FolderComparisonWindow : OperationWindow
         var count = Label("FolderCount", "", Palette.Ink, true);
         var detail = Label("FolderDetail", "", Palette.Ink);
         // Only rows in sight get a control and words.
-        var rows = new ListBox
+        var rows = SevenRows();
+        rows.ItemTemplate = new FuncDataTemplate<int>((row, _) =>
         {
-            Height = Tokens.RoomyRow * 7,
-            ItemTemplate = new FuncDataTemplate<int>((row, _) =>
-            {
-                var line = view.Line(row);
-                return new TextBlock { Text = line, FontFamily = Look.FaceOf(line).FontFamily, TextTrimming = TextTrimming.CharacterEllipsis };
-            }, supportsRecycling: false),
-        };
+            var line = view.Line(row);
+            return new TextBlock { Text = line, FontFamily = Look.FaceOf(line).FontFamily, TextTrimming = TextTrimming.CharacterEllipsis };
+        }, supportsRecycling: false);
         AutomationProperties.SetAutomationId(rows, "FolderRows");
         AutomationProperties.SetName(rows, "比對結果");
         var same = new CheckBox { Content = "也顯示相同的項目" };

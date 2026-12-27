@@ -51,7 +51,8 @@ internal abstract class SideWindow : OperationWindow
         Detail = Label(id + "Detail", "", Palette.Ink);
         StartButton = Press(id + "Start", startText, () => { if (Running) Halt(); else Start(); });
         StartButton.Margin = default;
-        Rows = new ListBox { Height = Tokens.RoomyRow * 7, AutoScrollToSelectedItem = false };
+        Rows = SevenRows();
+        Rows.AutoScrollToSelectedItem = false;
         AutomationProperties.SetAutomationId(Rows, id + "Rows");
         AutomationProperties.SetName(Rows, "搜尋結果");
         Rows.SelectionChanged += (_, _) => Display();

@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
 
@@ -60,6 +61,23 @@ internal abstract class OperationWindow : Window
         if (click is not null) button.Click += (_, _) => click();
         AutomationProperties.SetAutomationId(button, id);
         return button;
+    }
+
+    /// <summary>A list of seven whole rows. The theme pads a row to far more than that, and a row out of sight has no
+    /// control, so a screen reader would not find it.</summary>
+    protected static ListBox SevenRows()
+    {
+        var list = new ListBox { Height = Tokens.RoomyRow * 7 };
+        list.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
+        {
+            Setters =
+            {
+                new Setter(ListBoxItem.PaddingProperty, new Thickness(Tokens.Gap, 0)),
+                new Setter(HeightProperty, Tokens.RoomyRow),
+                new Setter(ListBoxItem.VerticalContentAlignmentProperty, VerticalAlignment.Center),
+            },
+        });
+        return list;
     }
 
     protected void Actions(Button last, params ReadOnlySpan<Button> before)
