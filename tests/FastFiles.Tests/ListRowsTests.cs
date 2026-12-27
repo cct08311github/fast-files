@@ -210,24 +210,25 @@ public class ListRowsTests
         var window = File.ReadAllText(Path.Combine(Source.App, "MainWindow.cs")).ReplaceLineEndings("\n");
         var commands = File.ReadAllText(Path.Combine(Source.App, "MainWindow.Commands.cs")).ReplaceLineEndings("\n");
         // One method from its signature to the brace that closes it, so that each way is held to it by itself.
+        // Every run of white space counts as one blank: how deep a line stands says nothing about what it does.
         static string Method(string source, string signature)
         {
             var start = source.IndexOf(signature, StringComparison.Ordinal);
             Assert.True(start >= 0, signature);
             var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
             Assert.True(end > start, signature);
-            return source[start..end];
+            return System.Text.RegularExpressions.Regex.Replace(source[start..end], @"\s+", " ");
         }
         Assert.Contains("if (choice.SaysLeftOut is { } said) pane.Note = said;",
             Method(window, "private static void SayHidden("), StringComparison.Ordinal);
 
         var copy = Method(commands, "private async Task Copy(");
         Assert.Contains("SayHidden(pane, choice);", copy, StringComparison.Ordinal);
-        Assert.Contains("個名稱到剪貼簿。\"\n                + choice.SaysLeftOut;", copy, StringComparison.Ordinal);
+        Assert.Contains("個名稱到剪貼簿。\" + choice.SaysLeftOut;", copy, StringComparison.Ordinal);
 
         var drag = Method(window, "private async void Moved(");
         Assert.Contains("SayHidden(pane, choice);", drag, StringComparison.Ordinal);
-        Assert.Contains("if (choice.Items.Length - data.Items.Count is var lost and > 0)\n            pane.Note = $\"{choice.SaysLeftOut}",
+        Assert.Contains("if (choice.Items.Length - data.Items.Count is var lost and > 0) pane.Note = $\"{choice.SaysLeftOut}",
             drag, StringComparison.Ordinal);
 
         var menu = Method(window, "private async Task ShowMenu(");
