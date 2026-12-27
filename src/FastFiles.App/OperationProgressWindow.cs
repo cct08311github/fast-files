@@ -1,0 +1,152 @@
+using System.Diagnostics;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Threading;
+using FastFiles.Core;
+using FastFiles.Core.Operations;
+
+namespace FastFiles.App;
+
+/// <summary>Pass the window directly to Execute. Only the worker's return, never a counter or a click, ends the dialog.</summary>
+internal sealed class OperationProgressWindow : OperationWindow, IProgress<OperationProgress>
+{
+    private readonly Lock _gate = new();
+    private OperationProgress? _latest;
+    private long _heard = Stopwatch.GetTimestamp();
+
+    // Only the UI thread reads or changes the controls. A burst of reports costs one snapshot, not a queue of posts.
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(125) };
+    private readonly Action _cancel;
+    private readonly string _working;
+    private readonly int _items;
+    private readonly long _bytes;
+    private readonly TextBlock _state, _counts, _hint;
+    private readonly Button _stop;
+    private readonly ProgressBar _bar;
+    private OperationProgress? _shown;
+    private bool _quiet, _stopping, _ended;
+
+    /// <summary>While preparing a plan, neither the total work nor an item number is known.</summary>
+    public OperationProgressWindow(OperationKind kind, Action cancel) : this(kind, null, cancel) { }
+
+    public OperationProgressWindow(OperationPlan plan, Action cancel) : this(plan.Request.Kind, plan, cancel) { }
+
+    public OperationProgressWindow(UndoRecord record, Action cancel) : this(record.Kind, null, cancel, undo: true) { }
+
+    private OperationProgressWindow(OperationKind kind, OperationPlan? plan, Action cancel, bool undo = false)
+        : base(undo ? "復原進度" : OperationText.Verb(kind) + "進度", Tokens.SettingsWidth, Tokens.PreviewShort)
+    {
+        _cancel = cancel;
+        _working = undo ? "正在復原" : (plan is null ? "正在準備" : "正在") + OperationText.Verb(kind);
+        _items = plan?.Items.Count ?? 0;
+        _bytes = plan?.Bytes ?? 0;
+        _state = Label("OperationPhase", _working, Palette.Ink, true);
+        AutomationProperties.SetLiveSetting(_state, AutomationLiveSetting.Polite);
+        _counts = Label("OperationCounts", _items > 0 ? $"共 {_items:N0} 項" : "", Palette.Ink);
+        _counts.TextAlignment = TextAlignment.Right;
+        _bar = new ProgressBar { IsVisible = false, Maximum = 1, Foreground = Palette.Accent, Background = Palette.Sheet };
+        AutomationProperties.SetAutomationId(_bar, "OperationBytes");
+        AutomationProperties.SetName(_bar, "資料處理進度");
+        _hint = Label("OperationProgressHint", plan is null && !undo ? "正在檢查這次操作的項目。"
+            : "取消可能需要一點時間，已完成的變更不會自動復原。", Palette.Quiet);
+        Body.Children.AddRange([_state, _counts, _bar, _hint]);
+        _stop = Press("OperationStop", "取消操作", RequestStop);
+        Actions(_stop);
+        AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            e.Handled = true;
+            RequestStop();
+        }, RoutingStrategies.Tunnel);
+        _timer.Tick += (_, _) => RefreshProgress();
+        Opened += (_, _) => _timer.Start();
+        Closing += (_, e) =>
+        {
+            if (_ended) return;
+            // Like the main window, never hold up system shutdown.
+            if (e.CloseReason is not (WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown))
+                e.Cancel = true;
+            RequestStop();
+        };
+        Closed += (_, _) => { _ended = true; _timer.Stop(); };
+    }
+
+    public void Report(OperationProgress value)
+    {
+        lock (_gate)
+        {
+            if (_latest?.Phase == OperationPhase.Cancelling) return;
+            _latest = value;
+            _heard = Stopwatch.GetTimestamp();
+        }
+    }
+
+    private void RequestStop()
+    {
+        if (_stopping || _ended) return;
+        _stopping = true;
+        _timer.Stop();
+        _stop.IsEnabled = false;
+        _state.Text = "正在取消";
+        _hint.Text = "請等候目前的工作結束，再核對實際結果。";
+        lock (_gate)
+            if (_latest?.Phase == OperationPhase.Cancelling) return;
+        // Never invoke cancellation under the lock: the engine can report back synchronously.
+        try { _cancel(); }
+        catch (Exception error)
+        {
+            Program.Reports?.Report(DiagnosticStage.Interface, error);
+            _state.Text = "無法確認取消要求";
+            _state.Foreground = Palette.Warning;
+        }
+    }
+
+    private void RefreshProgress()
+    {
+        if (_stopping || _ended) return;
+        OperationProgress? snapshot;
+        long heard;
+        lock (_gate) (snapshot, heard) = (_latest, _heard);
+        if (snapshot?.Phase == OperationPhase.Cancelling) { RequestStop(); return; }
+        var quiet = Stopwatch.GetElapsedTime(heard) >= TimeSpan.FromSeconds(1);
+        if (_shown == snapshot && _quiet == quiet) return;
+        _shown = snapshot;
+        _quiet = quiet;
+        var phase = snapshot?.Phase switch
+        {
+            OperationPhase.Copying => "正在複製",
+            OperationPhase.Comparing => "正在核對",
+            OperationPhase.RemovingSource => "正在移除來源",
+            _ => _working,
+        };
+        _state.Text = quiet ? phase + "　仍在進行" : phase;
+        if (snapshot is not { } p) return;
+        var count = (uint)p.Number < (uint)_items ? $"第 {p.Number + 1:N0} 項，共 {_items:N0} 項" : "";
+        if (p.Files > 0) count += $"　已處理 {p.Files:N0} 個檔案";
+        if (p.Bytes > 0 || p.Phase is OperationPhase.Copying or OperationPhase.Comparing)
+        {
+            count += $"　{FileList.ShowSize(Math.Max(0, p.Bytes))}";
+            // Streams, skipped items and comparisons can change the amount of work.
+            _bar.IsVisible = _bytes > 0 && p.Bytes >= 0 && p.Bytes <= _bytes;
+            if (_bar.IsVisible)
+            {
+                _bar.Value = (double)p.Bytes / _bytes;
+                count += $" / 預估 {FileList.ShowSize(_bytes)}";
+            }
+        }
+        else _bar.IsVisible = false;
+        _counts.Text = count;
+    }
+
+    /// <summary>Call on the UI thread in a finally block after awaiting the work, even if it failed.</summary>
+    public void Finish()
+    {
+        if (_ended) return;
+        _ended = true;
+        _timer.Stop();
+        Close();
+    }
+}

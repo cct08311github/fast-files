@@ -340,6 +340,10 @@ public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int 
 
 public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)
 {
+    // For displaying this call only. The result of Undo has its own operation ID.
+    internal UndoRecord? SubmittedUndo { get; init; }
+    public bool IsUndoOf(UndoRecord record) => SubmittedUndo is not null && ReferenceEquals(SubmittedUndo, record);
+
     /// <summary>
     /// Files were copied from a server, where nothing can prove that others did not change them at the same time. Said
     /// once for the batch: a mark on every file would only teach the user to overlook marks.

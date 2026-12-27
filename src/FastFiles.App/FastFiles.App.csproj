@@ -10,6 +10,13 @@
     <ControlFlowGuard>Guard</ControlFlowGuard>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
+  <!-- A separate executable and output tree for Windows measurements. Never part of the download. -->
+  <PropertyGroup Condition="'$(FastFilesMeasure)' == 'true'">
+    <AssemblyName>FastFiles.Measure</AssemblyName>
+    <IntermediateOutputPath>obj/Measure/$(Configuration)/</IntermediateOutputPath>
+    <OutputPath>bin/Measure/$(Configuration)/</OutputPath>
+    <DefineConstants>$(DefineConstants);FASTFILES_MEASURE</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.2" />

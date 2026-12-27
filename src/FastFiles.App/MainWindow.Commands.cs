@@ -138,7 +138,19 @@ internal sealed partial class MainWindow
         });
         On("pane.same", () => _ = Other.Go(_active.Folder, List().CurrentEntry?.Name, expectedFolder: List().CurrentEntry?.IsFolder));
         On("tools.settings", () => Run(OpenSettings()), () => _instance is not null);
-        On("tools.measure", () => _ = MeasureActive(), () => !_measuring && _options.BenchFile is null);
+        On("tools.journal", () => Run(OpenJournal()), JournalAllowed);
+        On("tools.measure", () => _ = MeasureActive(), () => !_measuring && !_options.Measuring);
+    }
+
+    // The browser only reads the current Windows profile. Never fall back to it from an isolated test window.
+    private bool JournalAllowed() => Launching.CanReadJournal(!_closed && !_hidden, _measuring || _options.Measuring,
+        _options.DataFolder is null, OwnedWindows.OfType<JournalWindow>().Any(), OperatingSystem.IsWindows());
+
+    private async Task OpenJournal()
+    {
+        if (!JournalAllowed() || Program.Raised) return;
+        await new JournalWindow().ShowDialog(this);
+        if (!_hidden && !_closed) _active.Filter.Focus();
     }
 
     private static KeyChord ChordOf(KeyEventArgs e) => new(

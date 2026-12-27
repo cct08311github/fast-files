@@ -12,8 +12,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace FastFiles.App;
 
-/// <summary>What the command line asked for: up to two folders, and maybe a file for measured times.</summary>
-internal sealed record StartOptions(string[] Folders, string? BenchFile, string Mode)
+/// <summary>What the command line asked for: folders or a measurement that replies only on a pipe.</summary>
+internal sealed record StartOptions(string[] Folders, MeasurementMode Mode)
 {
     /// <summary>Set by test programs, which must never write to the clipboard of the computer they run on.</summary>
     public IClipboardText? Clipboard { get; init; }
@@ -21,14 +21,7 @@ internal sealed record StartOptions(string[] Folders, string? BenchFile, string 
     /// <summary>Set only by test programs, so that they never touch what the user has kept. No command line sets it.</summary>
     public string? DataFolder { get; init; }
 
-    public static bool Measuring(string[] args) =>
-        args.Length >= 2 && args[0] is ("--bench" or "--time-start" or "--drawing" or "--compare");
-
-    public static StartOptions Parse(string[] args)
-    {
-        var bench = Measuring(args) ? Path.GetFullPath(args[1]) : null;
-        return new StartOptions([.. (bench is null ? args : args[2..]).Select(Path.GetFullPath)], bench, bench is null ? "" : args[0]);
-    }
+    public bool Measuring => Mode != MeasurementMode.None;
 }
 
 internal static partial class Program
@@ -61,6 +54,10 @@ internal static partial class Program
         if (args is ["--start-only"]) return (int)Math.Clamp(Timing.SinceCreation(), 0, 60_000);
         Timing.MarkStart();
         var checks = Stopwatch.GetTimestamp();
+        // FILE_TYPE_PIPE only. A command line cannot name a file, even by redirecting stdout to a disk handle.
+        var pipe = OperatingSystem.IsWindows() && GetFileType(GetStdHandle(-11)) == 3;
+        var mode = Measurement.Parse(args, pipe, Environment.GetEnvironmentVariable("FASTFILES_DRAWING"));
+        if (mode == MeasurementMode.Invalid) return 2;
         if (OperatingSystem.IsWindows())
         {
             // From a server, others could replace parts of the program, and the protection against that stops it anyway.
@@ -71,7 +68,8 @@ internal static partial class Program
             }
             var refused = ProcessHardening.Apply();
             Raised = IsRaised();
-            if (!Raised && !StartOptions.Measuring(args))
+            if (Raised && mode != MeasurementMode.None) return 2;
+            if (!Raised && mode == MeasurementMode.None)
             {
                 StartReports();
                 if (refused.Count > 0) Reports?.Report(DiagnosticStage.Protection);
@@ -86,7 +84,8 @@ internal static partial class Program
             if (handedOver) return 0;
         }
         Timing.Checks = Stopwatch.GetElapsedTime(checks).TotalMilliseconds;
-        var options = StartOptions.Parse(args);
+        var folders = mode == MeasurementMode.None ? args : args[1..];
+        var options = new StartOptions([.. folders.Select(Path.GetFullPath)], mode);
         Timing.UseExactSteps(true);
         Timing.Configuring = Timing.SinceProcessStart;
         var builder = AppBuilder.Configure(() => new FastFilesApp(options, instance))
@@ -157,6 +156,12 @@ internal static partial class Program
         if (folder.StartsWith(@"\\", StringComparison.Ordinal)) return true;
         return Path.GetPathRoot(folder) is { Length: > 0 } root && new DriveInfo(root).DriveType == DriveType.Network;
     }
+
+    [LibraryImport("kernel32")]
+    private static partial nint GetStdHandle(int kind);
+
+    [LibraryImport("kernel32")]
+    private static partial uint GetFileType(nint handle);
 
     [LibraryImport("user32")]
     private static partial int GetSystemMetrics(int index);

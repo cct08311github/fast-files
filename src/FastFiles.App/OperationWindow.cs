@@ -1,0 +1,300 @@
+using System.Text;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
+using FastFiles.Core;
+using FastFiles.Core.Operations;
+
+namespace FastFiles.App;
+
+/// <summary>The notices scroll, but the choices and the way to the next item stay in reach.</summary>
+internal abstract class OperationWindow : Window
+{
+    protected readonly Look Palette = Look.For(Application.Current?.ActualThemeVariant);
+    private readonly ScrollViewer _scroll = new()
+    {
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+    };
+    private readonly StackPanel _bottom = new() { Spacing = Tokens.Gap, Margin = new Thickness(0, Tokens.Gap, 0, 0) };
+    protected readonly StackPanel Body = new() { Spacing = Tokens.Gap };
+
+    protected OperationWindow(string title, double width = Tokens.ResultWidth, double height = Tokens.ResultHeight)
+    {
+        Title = title;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        FontFamily = Look.Font;
+        FontSize = Tokens.Text;
+        Background = Palette.Ground;
+        Foreground = Palette.Ink;
+        if (Screens.Primary is { } screen)
+        {
+            width = Math.Min(width, screen.WorkingArea.Width / screen.Scaling);
+            height = Math.Min(height, screen.WorkingArea.Height / screen.Scaling - Tokens.TitleBar);
+        }
+        (Width, Height) = (width, height);
+        (MinWidth, MinHeight) = (Math.Min(width, Tokens.PromptWidth), Math.Min(height, Tokens.PreviewShort));
+        _scroll.Content = Body;
+        DockPanel.SetDock(_bottom, Dock.Bottom);
+        Content = new DockPanel { Margin = new Thickness(Tokens.Wide), Children = { _bottom, _scroll } };
+    }
+
+    protected static TextBlock Label(string id, string text, IBrush ink, bool bold = false)
+    {
+        var label = new TextBlock
+        {
+            Text = text, Foreground = ink, TextWrapping = TextWrapping.Wrap, FontSize = Tokens.Text,
+            FontWeight = bold ? FontWeight.SemiBold : FontWeight.Normal,
+        };
+        AutomationProperties.SetAutomationId(label, id);
+        return label;
+    }
+
+    protected static Button Press(string id, string text, Action? click = null)
+    {
+        var button = new Button { Content = text, Margin = new Thickness(Tokens.Gap, 0, 0, 0) };
+        if (click is not null) button.Click += (_, _) => click();
+        AutomationProperties.SetAutomationId(button, id);
+        return button;
+    }
+
+    protected void Actions(Button last, Button? first = null)
+    {
+        var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        if (first is not null) row.Children.Add(first);
+        row.Children.Add(last);
+        _bottom.Children.Add(row);
+        Opened += (_, _) => last.Focus();
+    }
+
+    /// <summary>Only format the visible item, even for a large batch. The reminder button cycles past ordinary items.</summary>
+    protected void Browse(int count, Func<int, string> detail, Func<int, bool> attention, int start = 0)
+    {
+        if (count == 0) return;
+        var position = Label("OperationPosition", "", Palette.Ink, true);
+        var text = Label("OperationDetail", "", Palette.Ink);
+        AutomationProperties.SetLiveSetting(position, AutomationLiveSetting.Polite);
+        var sheet = new Border
+        {
+            Background = Palette.Sheet, Padding = new Thickness(Tokens.Wide),
+            Child = new StackPanel { Spacing = Tokens.Gap, Children = { position, text } },
+        };
+        Body.Children.Add(sheet);
+        var index = start;
+        var previous = Press("OperationPrevious", "上一項");
+        var next = Press("OperationNext", "下一項");
+        int Find(int from)
+        {
+            for (var i = from; i < count; i++)
+                if (attention(i)) return i;
+            return -1;
+        }
+        var first = Find(0);
+        var multiple = first >= 0 && Find(first + 1) >= 0;
+        var reminder = Press("OperationNextNotice", multiple ? "下一項提醒" : "查看提醒");
+        reminder.IsVisible = first >= 0;
+        void Display(int number)
+        {
+            if ((uint)number >= (uint)count) return;
+            index = number;
+            previous.IsEnabled = index > 0;
+            next.IsEnabled = index < count - 1;
+            reminder.IsEnabled = multiple || index != first;
+            var note = attention(index);
+            position.Foreground = note ? Palette.Warning : Palette.Ink;
+            position.Text = $"第 {index + 1:N0} 項，共 {count:N0} 項" + (note ? "　請留意" : "");
+            var value = detail(index);
+            text.FontFamily = Look.FaceOf(value).FontFamily;
+            text.Text = value;
+            _scroll.Offset = new Vector(0, sheet.Bounds.Top);
+        }
+        Display(index);
+        if (count == 1) return;
+        previous.Click += (_, _) => Display(index - 1);
+        next.Click += (_, _) => Display(index + 1);
+        reminder.Click += (_, _) =>
+        {
+            var following = multiple ? Find(index + 1) : first;
+            Display(following < 0 ? first : following);
+        };
+        _bottom.Children.Add(new WrapPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Right, Children = { previous, next, reminder },
+        });
+        AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.KeyModifiers != KeyModifiers.Alt || e.Key is not (Key.Left or Key.Right)) return;
+            e.Handled = true;
+            Display(e.Key == Key.Left ? index - 1 : index + 1);
+        }, RoutingStrategies.Tunnel);
+    }
+}
+
+/// <summary>ShowDialog&lt;Confirmed?&gt; returns null on cancellation, including closing the window.</summary>
+internal sealed class OperationConfirmWindow : OperationWindow
+{
+    public OperationConfirmWindow(OperationPlan plan) : base("確認" + OperationText.Verb(plan.Request.Kind))
+    {
+        var kind = plan.Request.Kind;
+        var valid = Enum.IsDefined(kind);
+        var notes = new Dictionary<int, string>();
+        var permanent = new HashSet<int>();
+        var needed = Confirmed.None;
+        foreach (var warning in plan.Warnings)
+        {
+            if ((uint)warning.Number >= (uint)plan.Items.Count) valid = false;
+            var (label, consent) = warning.Kind switch
+            {
+                WarningKind.PermanentDelete => ("永久刪除", Confirmed.PermanentDelete),
+                WarningKind.KeepsOldPermissions => ("保留原有權限", Confirmed.KeepsOldPermissions),
+                WarningKind.LosesStreams => ("可能遺失附加資料", Confirmed.LosesStreams),
+                WarningKind.HardLinked => ("有硬連結", Confirmed.None),
+                WarningKind.LinkSkipped => ("略過連結", Confirmed.None),
+                WarningKind.OpenElsewhere => ("檔案正在使用", Confirmed.None),
+                _ => ("", Confirmed.None),
+            };
+            if (label.Length == 0) valid = false;
+            if (consent == Confirmed.PermanentDelete)
+            {
+                if (!valid || kind != OperationKind.Delete || plan.Items[warning.Number].Refused != Reason.None)
+                    valid = false;
+                else permanent.Add(warning.Number);
+            }
+            needed |= consent;
+            notes[warning.Number] = notes.TryGetValue(warning.Number, out var previous) ? previous + "、" + label : label;
+        }
+        int refused = 0, conflicts = 0, disguised = 0;
+        for (var i = 0; i < plan.Items.Count; i++)
+        {
+            var item = plan.Items[i];
+            if (item.Number != i) valid = false;
+            if (item.Refused != Reason.None) refused++;
+            else if (item.Conflict is not null) conflicts++;
+            if (!item.Source.IsFolder && (SafeNames.IsDisguised(item.RelativePath) ||
+                kind == OperationKind.Rename && plan.Request.NewName is { } name && SafeNames.IsDisguised(name)))
+            {
+                disguised++;
+                notes.TryAdd(i, "請核對程式檔的副檔名");
+            }
+        }
+        var available = plan.Items.Count - refused;
+        var action = permanent.Count > 0 && permanent.Count == available ? "永久刪除" : OperationText.Verb(kind);
+        var heading = !valid ? "無法核對這次操作，請取消。" : OperationText.Question(kind, available, permanent.Count);
+        Body.Children.Add(Label("OperationQuestion", heading, Palette.Ink, true));
+        if (refused > 0) Body.Children.Add(Label("OperationRefused", $"有 {refused:N0} 項無法處理，請查看個別原因。", Palette.Warning));
+        if (conflicts > 0) Body.Children.Add(Label("OperationConflicts", $"{conflicts:N0} 項同名，稍後請另選處理方式。", Palette.Quiet));
+        if (disguised > 0) Body.Children.Add(Label("OperationPrograms", $"{disguised:N0} 項看似文件，最後的副檔名卻屬於程式檔。", Palette.Warning, true));
+        var warnings = OperationText.Warnings(plan);
+        if (warnings.Length != 0) Body.Children.Add(Label("OperationWarnings", warnings, Palette.Warning, true));
+
+        var accepted = Confirmed.None;
+        var allow = valid && available > 0;
+        var proceed = Press("OperationProceed", action, () =>
+        {
+            if (allow && accepted == needed) Close(accepted);
+        });
+        proceed.IsEnabled = allow && needed == Confirmed.None;
+        proceed.IsVisible = allow;
+        void Ask(Confirmed flag, string id, string caption)
+        {
+            if (!allow || !needed.HasFlag(flag)) return;
+            var check = new CheckBox { Content = Label(id + "Text", caption, Palette.Ink), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetAutomationId(check, id);
+            AutomationProperties.SetName(check, caption);
+            check.IsCheckedChanged += (_, _) =>
+            {
+                if (check.IsChecked == true) accepted |= flag;
+                else accepted &= ~flag;
+                proceed.IsEnabled = accepted == needed;
+            };
+            Body.Children.Add(check);
+        }
+        Ask(Confirmed.PermanentDelete, "OperationPermanentDelete", "我了解永久刪除無法復原");
+        Ask(Confirmed.KeepsOldPermissions, "OperationPermissions", "同意保留原有權限，可能讓更多人存取");
+        Ask(Confirmed.LosesStreams, "OperationStreams", "同意複本可能遺失來源標記或其他附加資料");
+        Browse(plan.Items.Count, i => Planned(plan, plan.Items[i], notes.GetValueOrDefault(i)),
+            i => notes.ContainsKey(i) || plan.Items[i].Refused != Reason.None || plan.Items[i].Conflict is not null);
+        var cancel = Press("OperationCancel", allow ? "取消" : "關閉", () => Close(null));
+        cancel.IsCancel = true;
+        Actions(cancel, proceed);
+        AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Escape) { e.Handled = true; Close(null); }
+            else if (e.Key == Key.Enter && proceed.IsKeyboardFocusWithin && (kind == OperationKind.Delete || needed != Confirmed.None))
+                e.Handled = true;
+        }, RoutingStrategies.Tunnel);
+    }
+
+    private static string Planned(OperationPlan plan, PlannedItem item, string? note)
+    {
+        var request = plan.Request;
+        var from = request.Items?.Folder ?? plan.SourceFolder?.FinalPath;
+        var to = request.Kind == OperationKind.Rename ? from : request.TargetFolder ?? plan.TargetFolder?.FinalPath;
+        var name = request.Kind is OperationKind.CreateFolder or OperationKind.Rename ? request.NewName : item.RelativePath;
+        var text = new StringBuilder();
+        if (item.Refused != Reason.None) text.Append("無法處理。").AppendLine(OperationText.ReasonText(item.Refused));
+        else if (item.Conflict is not null) text.AppendLine("目的地有同名項目，尚未決定如何處理。");
+        if (note is not null) text.AppendLine(note);
+        var changed = false;
+        void Place(string label, string? folder, string? file)
+        {
+            var path = (string.IsNullOrEmpty(folder) ? "（資料夾未確認）" : folder.TrimEnd('\\', '/') + "\\")
+                + (string.IsNullOrEmpty(file) ? "（名稱未確認）" : file);
+            var shown = SafeNames.Shown(path);
+            if (!SafeNames.IsWellFormedUtf16(shown)) shown = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(shown));
+            changed |= shown != path;
+            text.Append(label).Append("　「").Append(shown).Append('」');
+            if (!item.Source.IsFolder && file is not null && SafeNames.IsDisguised(file))
+                text.Append("（最後的副檔名屬於程式檔）");
+        }
+        if (request.Kind != OperationKind.CreateFolder) Place("來源", from, item.RelativePath);
+        if (request.Kind != OperationKind.Delete)
+        {
+            if (request.Kind != OperationKind.CreateFolder) text.Append('\n');
+            Place("預定位置", to, name);
+        }
+        if (changed) text.Append("\n部分字元已替換顯示，請核對原始名稱。");
+        return text.ToString();
+    }
+}
+
+/// <summary>Pure review: this dialog cannot start, resume or repeat an operation.</summary>
+internal sealed class OperationResultWindow : OperationWindow
+{
+    public OperationResultWindow(OperationPlan plan, OperationResult result) : base(OperationText.Verb(plan.Request.Kind) + "結果")
+    {
+        var summary = OperationText.Summary(plan, result);
+        var match = plan.Id == result.Id && plan.Items.Count == result.Items.Count;
+        var start = -1;
+        for (var i = 0; match && i < result.Items.Count; i++)
+        {
+            var item = result.Items[i];
+            match = item.Number == i && plan.Items[i].Number == i;
+            if (start < 0 && Attention(item)) start = i;
+        }
+        var warning = !match || start >= 0 || result.ServerChangesNotExcluded || result.TargetRightsChanged || result.TargetRightsUnread;
+        Body.Children.Add(Label("OperationSummary", summary, warning ? Palette.Warning : Palette.Ink, true));
+        if (match) Browse(result.Items.Count, i => OperationText.Item(plan, result, i), i => Attention(result.Items[i]), Math.Max(0, start));
+        Done();
+    }
+
+    public OperationResultWindow(UndoRecord record, OperationResult result) : base("復原結果")
+    {
+        Browse(1, _ => OperationText.Undo(record, result), _ => !result.IsUndoOf(record) || result.Items is not [{ Number: 0 } item] || Attention(item));
+        Done();
+    }
+
+    private static bool Attention(ItemResult item) => item.Outcome != Outcome.Done || item.Reason != Reason.None ||
+        item.NotRecorded || item.TempLeft is not null || item.Retention is not null || item.AlternateName is not null || item.WindowsError != 0;
+
+    private void Done()
+    {
+        var close = Press("OperationClose", "關閉", () => Close());
+        close.IsCancel = true;
+        Actions(close);
+    }
+}

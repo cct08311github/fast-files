@@ -6,7 +6,10 @@ public sealed partial class FileOperations
     /// Takes back one rename, move or new folder. Everything in the record is compared with what is there; what does not
     /// match is refused, never guessed. The record is not trusted for a path: the folders must be the ones it names.
     /// </summary>
-    public OperationResult Undo(UndoRecord record, CancellationToken stop)
+    public OperationResult Undo(UndoRecord record, CancellationToken stop) =>
+        RunUndo(record, stop) with { SubmittedUndo = record };
+
+    private OperationResult RunUndo(UndoRecord record, CancellationToken stop)
     {
         var id = Guid.NewGuid();
         if (stop.IsCancellationRequested)

@@ -88,6 +88,8 @@ public class LaunchingTests
     [InlineData("file.view", false)]
     [InlineData("view.quick", true)]
     [InlineData("view.quick", false)]
+    [InlineData("tools.journal", true)]
+    [InlineData("tools.journal", false)]
     [InlineData("tools.measure", false)]
     public void A_raised_window_starts_no_program(string command, bool onFile) =>
         Assert.Equal(Launching.RaisedReason, Launching.Refusal(true, command, onFile));
@@ -111,6 +113,44 @@ public class LaunchingTests
         Assert.False(Launching.StartsProgram(command, true));
         Assert.Null(Launching.Refusal(false, command, true));
         Assert.Empty(map.Conflicts);
+    }
+
+    [Fact]
+    public void The_journal_is_an_internal_command_independent_of_the_selected_file()
+    {
+        var journal = Assert.Single(Commands.All, command => command.Id == "tools.journal");
+        Assert.Equal("工具", journal.Group);
+        Assert.Equal("操作紀錄", journal.Name);
+        Assert.False(journal.NotYet);
+        Assert.Empty(journal.Keys);
+        Assert.Equal("go.find", new Keymap().Find(KeyChord.Parse("Ctrl+K")!.Value)?.Id);
+        foreach (var onFile in (bool[])[false, true])
+        {
+            Assert.False(Launching.StartsProgram(journal.Id, onFile));
+            Assert.Null(Launching.Refusal(false, journal.Id, onFile));
+        }
+        Assert.Null(Launching.NoSettings(journal.Id, stays: false));
+    }
+
+    [Fact]
+    public void The_journal_must_be_interactive_and_must_belong_to_the_current_windows_profile()
+    {
+        for (var flags = 0; flags < 32; flags++)
+            Assert.Equal(flags == 0, Launching.CanReadJournal(visible: (flags & 1) == 0, measuring: (flags & 2) != 0,
+                currentProfile: (flags & 4) == 0, open: (flags & 8) != 0, windows: (flags & 16) == 0));
+    }
+
+    [Fact]
+    public void The_journal_command_requires_an_interactive_window_and_cannot_redirect_the_reader()
+    {
+        // Like the settings check, cover the window wiring without creating a window or opening a real profile.
+        var commands = File.ReadAllText(Path.Combine(Source.App, "MainWindow.Commands.cs")).ReplaceLineEndings("\n");
+        Assert.Contains("On(\"tools.journal\", () => Run(OpenJournal()), JournalAllowed);", commands, StringComparison.Ordinal);
+        Assert.Contains("JournalAllowed() => Launching.CanReadJournal(!_closed && !_hidden, _measuring || _options.Measuring,\n" +
+            "        _options.DataFolder is null, OwnedWindows.OfType<JournalWindow>().Any(), OperatingSystem.IsWindows());",
+            commands, StringComparison.Ordinal);
+        Assert.Contains("if (!JournalAllowed() || Program.Raised) return;\n        await new JournalWindow().ShowDialog(this);",
+            commands, StringComparison.Ordinal);
     }
 
     [Fact]

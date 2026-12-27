@@ -267,26 +267,34 @@ internal static partial class Bench
             var results = new List<double[]>();
             for (var i = 0; i < runs; i++)
             {
-                var file = Path.Combine(Path.GetTempPath(), $"fastfiles-{Guid.NewGuid():N}.txt");
-                var start = new ProcessStartInfo(Environment.ProcessPath!, ["--drawing", file]) { UseShellExecute = false };
+                var start = new ProcessStartInfo(Environment.ProcessPath!, [Measurement.Sample])
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                };
                 start.Environment["FASTFILES_DRAWING"] = drawing;
                 start.Environment["FASTFILES_STEPS"] = steps;
-                using var process = Process.Start(start)!;
-                using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(60));
                 try
                 {
-                    await process.WaitForExitAsync(patience.Token);
-                    // The start and the drawing on the first line, showing from the background on the second.
-                    if ((await File.ReadAllTextAsync(file)).Split('\n') is [var drawn, var back]
-                        && drawn.Split(' ') is { Length: 9 } first && back.Split(' ') is { Length: 3 } second)
-                        results.Add([.. first.Concat(second).Select(n => double.Parse(n, CultureInfo.InvariantCulture))]);
+                    using var process = Process.Start(start)!;
+                    using var output = process.StandardOutput;
+                    using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                    try
+                    {
+                        var sample = Measurement.ReadFrames(output.BaseStream, patience.Token);
+                        // Another process may still hold the pipe after this child exits. Bound both waits together.
+                        await Task.WhenAll(sample, process.WaitForExitAsync(patience.Token)).WaitAsync(patience.Token);
+                        if (process.ExitCode == 0 && await sample is { } values) results.Add(values);
+                    }
+                    finally
+                    {
+                        if (!process.HasExited) process.Kill();
+                    }
                 }
-                catch (Exception e) when (e is OperationCanceledException or IOException or FormatException)
+                catch (Exception e) when (e is OperationCanceledException or IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 {
-                    if (!process.HasExited) process.Kill();
+                    // No sample for this run. A failing child must not prevent the other measurements.
                 }
-                try { File.Delete(file); }
-                catch (IOException) { }
             }
             if (results.Count == 0)
             {

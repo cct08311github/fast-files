@@ -8,6 +8,11 @@
     <PackageReference Include="xunit.v3" Version="4.0.4" />
     <ProjectReference Include="../../src/FastFiles.Core/FastFiles.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../src/FastFiles.App/OperationText.cs" Link="OperationText.cs" />
+    <Compile Include="../../src/FastFiles.App/JournalText.cs" Link="JournalText.cs" />
+    <Compile Include="../../src/FastFiles.App/MeasurementMode.cs" Link="MeasurementMode.cs" />
+  </ItemGroup>
   <!-- The data and the cases that FastEdit uses too. -->
   <ItemGroup>
     <None Include="../../shared/**" Link="shared/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

@@ -33,20 +33,45 @@ public sealed partial class OperationFacts
     [InlineData(true, ReplaceEnd.WrongMain)]
     [InlineData(false, ReplaceEnd.WrongNamed)]
     [InlineData(true, ReplaceEnd.WrongNamed)]
-    public void F83_CompareTheRenamedObjectAgainBeforeRemovingTheSource(bool fromDisk, ReplaceEnd end)
+    public void F83_CompareTheRenamedObjectAgainBeforeRemovingTheSource(bool fromDisk, ReplaceEnd end) =>
+        ExerciseReplacement(fromDisk, end, copyOnly: false);
+
+    [Theory]
+    [InlineData(ReplaceEnd.Commit)]
+    [InlineData(ReplaceEnd.Rollback)]
+    [InlineData(ReplaceEnd.CancelDuringComparison)]
+    [InlineData(ReplaceEnd.CancelBeforeMark)]
+    [InlineData(ReplaceEnd.CancelAfterMark)]
+    [InlineData(ReplaceEnd.WrongMain)]
+    [InlineData(ReplaceEnd.WrongNamed)]
+    public void F86_ReplacingOnOneVolumeAlsoRequiresAFreshComparison(ReplaceEnd end) =>
+        ExerciseReplacement(null, end, copyOnly: false);
+
+    [Theory]
+    [InlineData(null, ReplaceEnd.Commit)]
+    [InlineData(null, ReplaceEnd.Rollback)]
+    [InlineData(false, ReplaceEnd.Commit)]
+    [InlineData(false, ReplaceEnd.Rollback)]
+    [InlineData(true, ReplaceEnd.Commit)]
+    [InlineData(true, ReplaceEnd.Rollback)]
+    public void F87_CheckTheSourceAfterAReplacingCopy(bool? fromDisk, ReplaceEnd end) =>
+        ExerciseReplacement(fromDisk, end, copyOnly: true);
+
+    // A null direction uses two local folders, otherwise use a disposable VHD and a local folder.
+    private void ExerciseReplacement(bool? fromDisk, ReplaceEnd end, bool copyOnly)
     {
-        // Both ends contain only synthetic files in this test's sandbox: one mounted VHD and one local folder.
-        var disk = Keep(new TestDisk(Box, "ntfs", 512));
-        var mounted = Directory.CreateDirectory(Path.Combine(disk.Root, "files")).FullName;
         var local = Box.Folder("local");
-        var (from, to) = fromDisk ? (mounted, local) : (local, mounted);
+        var second = fromDisk is null ? Box.Folder("second")
+            : Directory.CreateDirectory(Path.Combine(Keep(new TestDisk(Box, "ntfs", 512)).Root, "files")).FullName;
+        var (from, to) = fromDisk == true ? (second, local) : (local, second);
         using var start = (Held)HeldFolder(from);
         using var target = (Held)HeldFolder(to);
         const string name = "elm.bin", temp = "elm.tmp", other = "other.bin";
         var sourcePath = LocalName(start, name);
         var oldPath = LocalName(target, name);
         var prepared = LocalName(target, temp);
-        Assert.NotEqual(Stamp(start, Files).Id.Volume, Stamp(target, Files).Id.Volume);
+        if (fromDisk is null) Assert.Equal(Stamp(start, Files).Id.Volume, Stamp(target, Files).Id.Volume);
+        else Assert.NotEqual(Stamp(start, Files).Id.Volume, Stamp(target, Files).Id.Volume);
 
         var data = new byte[(1 << 20) + 17];
         var bud = new byte[5001];
@@ -75,7 +100,7 @@ public sealed partial class OperationFacts
             WithTransaction(commit, transaction =>
             {
                 ReplaceAndCheck(transaction);
-                var expectedMarks = end is ReplaceEnd.Commit or ReplaceEnd.Rollback or ReplaceEnd.CancelAfterMark ? 1 : 0;
+                var expectedMarks = !copyOnly && end is (ReplaceEnd.Commit or ReplaceEnd.Rollback or ReplaceEnd.CancelAfterMark) ? 1 : 0;
                 Expect("source mark attempts", $"{expectedMarks}", $"{markAttempts}", markAttempts == expectedMarks);
                 Assert.Equal(expectedMarks, markAttempts);
                 Assert.Equal(end is ReplaceEnd.CancelDuringComparison or ReplaceEnd.CancelBeforeMark or ReplaceEnd.CancelAfterMark,
@@ -109,7 +134,7 @@ public sealed partial class OperationFacts
             Assert.True(PermissionPair.CanMatch(original.Stamp, initial));
             Assert.False(before.Stamp.Id.MayBeSameAs(initial.Id));
             var stamp = before.Stamp;
-            Require("set move times", Files.SetBasic(finish, stamp.Attributes, stamp.Modified, stamp.Created));
+            Require("set times", Files.SetBasic(finish, stamp.Attributes, stamp.Modified, copyOnly ? 0 : stamp.Created));
             Require("flush contents", Files.Flush(finish));
             using (var reader = Child(target.Handle, temp, Native.FileReadAttributes | Native.ReadControl))
             {
@@ -122,7 +147,8 @@ public sealed partial class OperationFacts
             Require("verify permissions without writing", Files.MatchPermissions(guard, finish, false));
             var result = Stamp(finish, Files);
             Assert.True(watch.Made.IsSameAs(result.Id) && !result.Id.OnServer);
-            Assert.Equal(stamp with { Id = result.Id, Changed = result.Changed }, result);
+            var created = copyOnly ? initial.Created : stamp.Created;
+            Assert.Equal(stamp with { Id = result.Id, Created = created, Changed = result.Changed }, result);
             Check(source, before);
             Check(guard, original);
             return new(result, original.Permissions, data, bud);
@@ -146,14 +172,25 @@ public sealed partial class OperationFacts
 
             using var retirement = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
             long compared = 0;
-            var initial = RemovalProof.Compare(Files, source, before.Stamp, ready, true, default,
-                new Heard(p => compared = p.Bytes), retirement.Token);
-            using var first = initial.Proof;
-            Expect("before rename", "complete", $"{initial.Why}, {compared} bytes",
-                initial.Why == Reason.None && first is not null && compared == bytes);
-            Assert.Equal(Reason.None, initial.Why);
+            var initial = copyOnly ? default : RemovalProof.Compare(Files, source, before.Stamp, ready, true,
+                default, new Heard(p => compared = p.Bytes), retirement.Token);
+            using var first = copyOnly
+                ? ReplaceProof.WithoutComparing(Files, source, before.Stamp, ready, retirement.Token)
+                : initial.Proof;
+            if (copyOnly)
+            {
+                Expect("copy proof", "no removal authority", first?.GetType().Name ?? "unavailable",
+                    first is not null and not RemovalProof);
+                Assert.IsType<ReplaceProof>(first);
+            }
+            else
+            {
+                Expect("before rename", "complete", $"{initial.Why}, {compared} bytes",
+                    initial.Why == Reason.None && first is not null && compared == bytes);
+                Assert.Equal(Reason.None, initial.Why);
+                Assert.Equal(bytes, compared);
+            }
             Assert.NotNull(first);
-            Assert.Equal(bytes, compared);
             Check(old, original);
             Require("old lock before closing", TransactionLock.Check(transaction, old.Handle));
             old.Dispose();
@@ -173,7 +210,8 @@ public sealed partial class OperationFacts
             // defers the change time. Keep it and its readers alive until the second check has finished.
             retirement.Cancel();
             Assert.False(first.IsFor(source, ready));
-            Assert.False(FileOperations.MayRemoveSourceAfterCopy(writers, first, source, ready));
+            if (!copyOnly)
+                Assert.False(FileOperations.MayRemoveSourceAfterCopy(writers, Assert.IsType<RemovalProof>(first), source, ready));
             Assert.False(first.Released);
             Assert.False(stop.IsCancellationRequested);
             var renamed = Stamp(ready, Files);
@@ -183,6 +221,15 @@ public sealed partial class OperationFacts
             Require("renamed lock", TransactionLock.Check(transaction, ready.Handle));
             Require("original source lock", TransactionLock.Check(transaction, source.Handle));
 
+            if (copyOnly)
+            {
+                Check(source, before);
+                Check(ready, made with { Stamp = renamed });
+                Require("renamed copy path", Files.FinalPath(ready, out var copyPath));
+                Expect("copy placed", "destination", copyPath == oldPath ? "destination" : "other", copyPath == oldPath);
+                Assert.True(copyPath == oldPath);
+                return;
+            }
             long rechecked = 0;
             var cancellationReported = false;
             var progress = new Heard(p =>
@@ -281,9 +328,18 @@ public sealed partial class OperationFacts
             CheckAt(target, other, right);
             if (committed)
             {
-                ExpectNames("source after commit", from, other);
+                if (copyOnly)
+                {
+                    ExpectNames("source after copy", from, name, other);
+                    CheckAt(start, name, before);
+                    Probe(sourcePath, locked: false);
+                }
+                else
+                {
+                    ExpectNames("source after commit", from, other);
+                    Missing(start, name, sourcePath);
+                }
                 ExpectNames("destination after commit", to, name, other);
-                Missing(start, name, sourcePath);
                 Missing(target, temp, prepared);
                 CheckAt(target, name, made, renamed: true);
             }

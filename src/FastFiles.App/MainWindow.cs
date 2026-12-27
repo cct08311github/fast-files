@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -125,7 +126,7 @@ internal sealed partial class MainWindow : Window
         RestoreState(home);
         UseLook();
         Timing.WindowBuilt = Timing.SinceProcessStart;
-        if (options.BenchFile is null)
+        if (!options.Measuring)
         {
             Activated += (_, _) => Timing.UseExactSteps(true);
             Deactivated += (_, _) =>
@@ -150,7 +151,7 @@ internal sealed partial class MainWindow : Window
         Opened += (_, _) => opened.TrySetResult();
         var reading = FirstContent(_left.ShowTab());
         // A left folder on a server must not keep the right side waiting.
-        var apart = _options.BenchFile is null && Program.IsOnServer(_left.Folder);
+        var apart = !_options.Measuring && Program.IsOnServer(_left.Folder);
         await opened.Task;
         Timing.WindowOpened = Timing.SinceProcessStart;
         var first = _restoredActive == 1 ? _right : _left;
@@ -164,25 +165,39 @@ internal sealed partial class MainWindow : Window
         else await reading;
         await Bench.Rendered(this);
         Timing.FirstFolder = Timing.SinceProcessStart;
-        if (_options.Mode is "" or "--bench") await _right.ShowTab();
-        // Said once, after the reading that would clear it.
-        if (_stateNote is not null) first.Note = _stateNote;
-        if (_options.BenchFile is not { } file) return;
-        var failed = false;
-        try { await WriteNew(file, _options.Mode switch
+        if (!_options.Measuring)
         {
-            "--time-start" => $"{Timing.FirstFolder:F0}",
-            "--drawing" => await Bench.Drawing(this),
-            "--compare" => await Bench.CompareDrawing(),
-            _ => await Bench.Run(this, _options.Folders) + await Bench.CompareStarts(),
-        }); }
-        catch (Exception e)
-        {
-            failed = true;
-            Program.Reports?.Report(DiagnosticStage.Interface, e);
-            await WriteNew(file, $"FAILED 0x{e.HResult:X8}");
+            await _right.ShowTab();
+            // Said once, after the reading that would clear it.
+            if (_stateNote is not null) first.Note = _stateNote;
+            return;
         }
-        if (Environment.GetEnvironmentVariable("FASTFILES_KEEP_OPEN") is null || failed) Close();
+        try
+        {
+#if FASTFILES_MEASURE
+            if (_options.Mode == MeasurementMode.Bench) await _right.ShowTab();
+#endif
+            var text = _options.Mode switch
+            {
+                MeasurementMode.Frames => await Bench.Drawing(this),
+#if FASTFILES_MEASURE
+                MeasurementMode.Startup => $"{Timing.FirstFolder:F0}",
+                MeasurementMode.Compare => await Bench.CompareDrawing(),
+                MeasurementMode.Bench => await Bench.Run(this, _options.Folders) + await Bench.CompareStarts(),
+#endif
+                _ => throw new InvalidOperationException(),
+            };
+            await using var output = Console.OpenStandardOutput();
+            await output.WriteAsync(System.Text.Encoding.UTF8.GetBytes(text));
+        }
+        catch (Exception)
+        {
+            // This is a measurement process only. A failed measurement never supplies a result file or a stack trace.
+            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+                desktop.Shutdown(1);
+            return;
+        }
+        Close();
     }
 
     /// <summary>After the first picture, so that the start is not held up.</summary>
@@ -198,16 +213,14 @@ internal sealed partial class MainWindow : Window
         Timing.FirstContent = Timing.SinceProcessStart;
     }
 
-    /// <summary>Never replaces a file that exists, whatever the command line says.</summary>
-    private static async Task WriteNew(string file, string text)
-    {
-        await using var stream = new FileStream(file, FileMode.CreateNew, FileAccess.Write);
-        await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(text));
-    }
-
     private async Task MeasureActive()
     {
-        if (_measuring) return;
+        if (_measuring || _options.Measuring) return;
+        if (Program.Raised)
+        {
+            _active.Note = Launching.RaisedReason;
+            return;
+        }
         // The user may go to the other pane meanwhile.
         var pane = _active;
         var folder = pane.Folder;
@@ -220,21 +233,29 @@ internal sealed partial class MainWindow : Window
         {
             pane.Note = "測量中，約兩三分鐘。視窗會自動開關幾次，請先不要操作。";
             var text = await Bench.Run(this, [folder]) + await Bench.CompareDrawing() + await Bench.CompareStarts();
-            var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FastFiles", "測速結果.txt");
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            await File.WriteAllTextAsync(file, text);
-            new ResultWindow(text, file).Show(this);
+            if (_closed) return;
+            string? file = null;
+            try
+            {
+                if (!Program.Raised) file = await Task.Run(() => MeasurementReport.Save(_dataFolder, text));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException
+                or ArgumentException or System.Security.SecurityException)
+            {
+                Program.Reports?.Report(DiagnosticStage.Interface, e);
+            }
+            if (!_closed) new ResultWindow(text, file).Show(this);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Program.Reports?.Report(DiagnosticStage.Interface, e);
-            pane.Note = "無法儲存測速結果。";
+            pane.Note = "無法完成測量。";
         }
         finally
         {
-            if (pane.Folder != folder) await pane.Go(folder, remember: false);
+            if (!_closed && pane.Folder != folder) await pane.Go(folder, remember: false);
             _measuring = false;
-            pane.Filter.Focus();
+            if (!_closed) pane.Filter.Focus();
         }
     }
 

@@ -20,7 +20,7 @@ internal sealed partial class MainWindow
 
     private void RestoreState(string home)
     {
-        var plain = _options.BenchFile is null && _options.Folders.Length == 0;
+        var plain = !_options.Measuring && _options.Folders.Length == 0;
         var session = new Session();
         // A program with raised rights neither reads nor writes what an ordinary one left.
         if (plain && !Program.Raised && _dataFolder is { } data

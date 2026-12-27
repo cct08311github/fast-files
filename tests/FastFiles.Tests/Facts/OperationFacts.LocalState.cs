@@ -27,6 +27,7 @@ public sealed partial class OperationFacts
         {
             Assert.False(log.TryWrite(DiagnosticStage.Startup, failure, crash: true));
             Assert.Throws<IOException>(() => new FileJournal(data));
+            Assert.Throws<IOException>(() => MeasurementReport.Save(data, "sample"));
             if (firstRun) Assert.False(Directory.Exists(folder));
             else Assert.Empty(Directory.GetFileSystemEntries(folder));
             return;
@@ -47,5 +48,21 @@ public sealed partial class OperationFacts
         Assert.Equal(JournalProblem.None, FileJournal.Read(data, file.Id).Problem);
         Expect("files created, no replacement", firstRun ? "3" : "4", Directory.GetFiles(folder).Length.ToString(),
             Directory.GetFiles(folder).Length == (firstRun ? 3 : 4));
+
+        var original = Path.Combine(folder, "測速結果.txt");
+        var alias = Path.Combine(folder, "note.txt");
+        File.WriteAllText(alias, "unchanged");
+        Other.HardLink(original, alias);
+        for (var i = 2; i <= 16; i++)
+        {
+            var expected = Path.Combine(folder, FormattableString.Invariant($"測速結果 ({i}).txt"));
+            Assert.Equal(expected, MeasurementReport.Save(data, $"sample {i}"));
+            Assert.Equal($"sample {i}", File.ReadAllText(expected));
+        }
+        Assert.Null(MeasurementReport.Save(data, "extra"));
+        Assert.Equal("unchanged", File.ReadAllText(alias));
+        Assert.Equal("unchanged", File.ReadAllText(original));
+        var count = Directory.GetFiles(folder, "測速結果*.txt").Length;
+        Expect("measurement slots full", "16", count.ToString(), count == 16);
     }
 }

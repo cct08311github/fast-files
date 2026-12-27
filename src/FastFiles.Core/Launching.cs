@@ -2,7 +2,7 @@ namespace FastFiles.Core;
 
 /// <summary>
 /// A window that was raised through UAC would start other programs raised as well, so it starts none (docs/programs.md,
-/// "A raised FastFiles"). Folders and everything that stays inside this program work as usual.
+/// "A raised FastFiles"). It also refuses to read file contents and private journals.
 /// </summary>
 public static class Launching
 {
@@ -57,12 +57,14 @@ public static class Launching
     public static bool StartsProgram(string command, bool onFile) => command switch
     {
         "file.open" => onFile,
-        // Both previews are internal and still refuse to read as administrator.
         "file.menu" or "file.edit" or "tools.measure" => true,
         _ => false,
     };
 
+    public static bool CanReadJournal(bool visible, bool measuring, bool currentProfile, bool open, bool windows) =>
+        visible && !measuring && currentProfile && !open && windows;
+
     /// <summary>Why this may not be done, or null when it may.</summary>
     public static string? Refusal(bool raised, string command, bool onFile) =>
-        raised && (command is "file.view" or "view.quick" || StartsProgram(command, onFile)) ? RaisedReason : null;
+        raised && (command is "file.view" or "view.quick" or "tools.journal" || StartsProgram(command, onFile)) ? RaisedReason : null;
 }

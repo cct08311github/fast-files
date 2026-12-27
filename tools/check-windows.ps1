@@ -6,21 +6,30 @@ $Program = (Resolve-Path $Program).Path
 $menuProgram = Join-Path (Split-Path $Program) 'FastFiles.Shell.exe'
 New-Item -ItemType Directory -Force $Results | Out-Null
 $Results = (Resolve-Path $Results).Path
-$work = Join-Path ([IO.Path]::GetTempPath()) "fastfiles-$PID"
+$artifacts = Join-Path (Split-Path $PSScriptRoot) 'artifacts'
+$work = Join-Path $artifacts ('windows-' + [Guid]::NewGuid().ToString('N'))
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 . "$PSScriptRoot/show-picture.ps1"
 
 # A running one, from this folder or another, would answer plain starts and spoil the times.
 if (Get-Process FastFiles -ErrorAction SilentlyContinue) { throw 'End FastFiles completely before this check.' }
 # The CI-only state test can clear temporary sessions. They are not among the three files it can restore.
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:CI -ne 'true') { throw 'Hosted checks require CI mode.' }
 if ($env:CI -eq 'true') {
+    $journalDesktop = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+    if (!$journalDesktop) { throw 'CI requires a fresh GitHub-hosted desktop for the journal check.' }
     $reports = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'FastFiles'
     if ((Join-Path $env:LOCALAPPDATA 'FastFiles') -ne $reports) { throw 'The test data folders differ.' }
+    $resultFile = Join-Path $reports '測速結果.txt'
     if (Test-Path -LiteralPath $reports) {
         if ((Get-Item -LiteralPath $reports -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw 'The test profile is redirected.'
         }
+        if (Get-ChildItem -LiteralPath $reports -Force) {
+            throw 'The journal check requires a fresh CI profile without earlier FastFiles data.'
+        }
         foreach ($prior in (Get-ChildItem -LiteralPath $reports -Force)) {
+            if ($prior.Name -eq '測速結果.txt') { throw 'Use an isolated CI account without a prior measurement result.' }
             if ($prior.Name -match '^state\.txt\.[a-f0-9]{32}\.tmp$' -or
                 ($prior.Name -in 'state.txt', 'state.txt.bak', 'settings.txt' -and
                 ($prior.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
@@ -43,13 +52,56 @@ function Save-Screen([string]$Name) {
     Show-Picture $Name.ToUpper() $picture
 }
 
-function Invoke-Program([string]$Mode, [string]$File, [string[]]$Folders, [int]$Seconds) {
-    Remove-Item $File -ErrorAction SilentlyContinue
-    $run = Start-Process $Program -PassThru -ArgumentList (@($Mode, "`"$File`"") + @($Folders | Where-Object { $_ } | ForEach-Object { "`"$_`"" }))
-    if (-not $run.WaitForExit($Seconds * 1000)) { $run.Kill(); throw "$Mode did not finish." }
-    $text = Get-Content $File -Raw -Encoding utf8
-    if ($text -match '^FAILED') { throw $text }
+# Build only after packaging, outside both the download directory and the uploaded results.
+$measureFolder = Join-Path $artifacts 'measure'
+$measure = Join-Path $measureFolder 'FastFiles.Measure.exe'
+dotnet publish "$PSScriptRoot/../src/FastFiles.App" -c Release -r win-x64 -p:FastFilesMeasure=true -p:RestoreLockedMode=true -o $measureFolder
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $measure -PathType Leaf)) { throw 'The measurement build failed.' }
+Copy-Item -LiteralPath $menuProgram -Destination $measureFolder -Force
+'Timings use FastFiles.Measure.exe. The desktop checks use the download.' | Tee-Object "$Results/startup.txt" -Append
+
+function Invoke-PipedMeasurement([string]$Exe, [string]$Mode, [string[]]$Folders, [int]$Seconds, [int]$Expected = 0) {
+    $start = [System.Diagnostics.ProcessStartInfo]::new($Exe)
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false, $true)
+    $start.ArgumentList.Add($Mode)
+    foreach ($folder in $Folders) { $start.ArgumentList.Add($folder) }
+    $run = [System.Diagnostics.Process]::Start($start)
+    try {
+        $output = $run.StandardOutput
+        $buffer = [char[]]::new(65537)
+        $read = $output.ReadBlockAsync($buffer, 0, $buffer.Length)
+        if (!$run.WaitForExit($Seconds * 1000) -or !$read.Wait(5000)) { throw "$Mode did not finish." }
+        if ($run.ExitCode -ne $Expected -or $read.Result -eq $buffer.Length) { throw "$Mode failed or exceeded the output limit." }
+        if ($Expected -ne 0) {
+            if ($read.Result -ne 0) { throw 'A refused command returned measurement data.' }
+            return
+        }
+        $text = [string]::new($buffer, 0, $read.Result)
+        if (!$text -or $text -match '^FAILED') { throw "$Mode did not return a measurement." }
+        $text
+    }
+    finally {
+        if (!$run.HasExited) { $run.Kill($true); $null = $run.WaitForExit(5000) }
+        $run.StandardOutput.Dispose()
+        $run.Dispose()
+    }
+}
+
+function Invoke-Measurement([string]$Mode, [string]$File, [string[]]$Folders, [int]$Seconds) {
+    $text = Invoke-PipedMeasurement $measure $Mode $Folders $Seconds
+    if ($Mode -eq '--time-start' -and $text -notmatch '\A[0-9]+\z') { throw 'Missing start time.' }
+    [IO.File]::WriteAllText($File, $text)
     $text
+}
+
+function Assert-DrawingComparison([string]$Text) {
+    foreach ($name in '軟體，舊計時', '軟體', '顯示卡', '顯示卡，桌面合成') {
+        if ($Text -notmatch "(?m)^  ${name}：啟動 [0-9]+（.+；從背景叫出 [0-9.]+，多數 [0-9.]+；在背景時專用記憶體 [0-9]+ MB") {
+            throw 'Missing drawing or memory measurements.'
+        }
+    }
 }
 
 $demo = "$work/demo/專案文件"
@@ -63,15 +115,34 @@ $endings = 'pdf', 'xlsx', 'txt'
 foreach ($i in 0..9999) { [IO.File]::Create("$work/ten/會議紀錄_$i.docx").Dispose() }
 foreach ($i in 0..99999) { [IO.File]::Create("$work/hundred/專案計畫$i.$($endings[$i % 3])").Dispose() }
 
+# Use the same pipe and drawing mode as the real child. No old output switch works in the download.
+$env:FASTFILES_DRAWING = 'software'
+$unused = Join-Path $work 'not-a-result.txt'
+foreach ($option in '--time-start', '--bench', '--drawing', '--compare', '--sample-frames') {
+    Invoke-PipedMeasurement $Program $option @($unused) 15 2
+    if (Test-Path -LiteralPath $unused) { throw 'The download wrote a caller-specified result file.' }
+    if ($option -ne '--sample-frames') { Invoke-PipedMeasurement $Program $option @() 15 2 }
+}
+foreach ($drawing in 'invalid', $null) {
+    $env:FASTFILES_DRAWING = $drawing
+    Invoke-PipedMeasurement $Program '--sample-frames' @() 15 2
+}
+$env:FASTFILES_DRAWING = 'software'
+$frames = Invoke-Measurement '--drawing' "$Results/drawing.txt" @() 60
+if ($frames -notmatch '\A([0-9]+\.[0-9] ){8}[0-9]+\.[0-9]\n([0-9]+\.[0-9] ){2}[0-9]+\.[0-9]\z') {
+    throw 'Missing drawing sample.'
+}
+'The download refused the measurement switches and the drawing child refused a file.' | Tee-Object "$Results/startup.txt" -Append
+
 foreach ($drawing in 'software', 'graphics', 'composition') {
     $env:FASTFILES_DRAWING = $drawing
-    $times = foreach ($n in 1..$Starts) { [int](Invoke-Program '--time-start' "$Results/start.txt" @("$work/ten") 30) }
+    $times = foreach ($n in 1..$Starts) { [int](Invoke-Measurement '--time-start' "$Results/start.txt" @("$work/ten") 30) }
     $sorted = @($times | Sort-Object)
     "$drawing drawing, start to first folder over $Starts starts: first $($times[0]) ms, median $($sorted[[int]($Starts / 2) - 1]), 95% $($sorted[[int][Math]::Ceiling($Starts * 0.95) - 1]), highest $($sorted[-1])" |
         Tee-Object "$Results/startup.txt" -Append
 }
 $env:FASTFILES_DRAWING = ''
-($bench = Invoke-Program '--bench' "$Results/bench.txt" @("$work/ten", "$work/hundred") 300)
+($bench = Invoke-Measurement '--bench' "$Results/bench.txt" @("$work/ten", "$work/hundred") 300)
 if ([regex]::Matches($bench, '5 次正常結束').Count -ne 3) { throw 'The start comparison is missing or incomplete.' }
 if ($bench -notmatch '從背景叫出視窗到畫好畫面（20 次）') { throw 'The background measurement is missing.' }
 foreach ($count in 10000, 100000) {
@@ -84,14 +155,15 @@ if ($bench -notmatch '清單可見列數：(\d+)，列高 17，視窗內部高�
 $rows = [int]$Matches[1]; $inside = [int]$Matches[2]
 if ($rows -lt [Math]::Floor(($inside - 170) / 17)) { throw "Only $rows rows in a window $inside high." }
 "Rows visible in a window $inside high: $rows." | Tee-Object "$Results/startup.txt" -Append
-Invoke-Program '--compare' "$Results/compare.txt" @() 500
+($comparison = Invoke-Measurement '--compare' "$Results/compare.txt" @() 500)
+Assert-DrawingComparison $comparison
 
 # Not a real network, but the same way through Windows as one.
 $share = "fastfiles$PID"
 New-SmbShare -Name $share -Path $work -ReadAccess ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) | Out-Null
 try {
     'Server share on this computer:'
-    Invoke-Program '--bench' "$Results/bench-share.txt" @("\\localhost\$share\ten") 200
+    Invoke-Measurement '--bench' "$Results/bench-share.txt" @("\\localhost\$share\ten") 200
 }
 finally { Remove-SmbShare -Name $share -Force }
 
@@ -323,7 +395,13 @@ else {
 
         # Measuring neither reads nor writes the tabs.
         $before = (Get-FileHash $state).Hash
-        $null = Invoke-Program '--time-start' "$Results/start.txt" @("$work/ten") 30
+        $null = Invoke-Measurement '--time-start' "$Results/start.txt" @("$work/ten") 30
+        $env:FASTFILES_DRAWING = 'software'
+        $sample = Invoke-PipedMeasurement $Program '--sample-frames' @() 60
+        $env:FASTFILES_DRAWING = ''
+        if ($sample -notmatch '\A([0-9]+\.[0-9] ){8}[0-9]+\.[0-9]\n([0-9]+\.[0-9] ){2}[0-9]+\.[0-9]\z') {
+            throw 'The download drawing child did not return a complete sample.'
+        }
         if ((Get-FileHash $state).Hash -ne $before) { throw 'A measurement changed the remembered tabs.' }
 
         $dead = '\\192.0.2.1\share'
@@ -364,6 +442,46 @@ else {
         if (-not $marks.WaitForExit(5000)) { throw 'The window with marks did not close.' }
 
         & "$PSScriptRoot/check-command-box.ps1" -Work $work -Results $Results
+
+        # Only the hosted disposable desktop, after the input helpers and the synthetic profile are ready.
+        & "$PSScriptRoot/check-journal.ps1" -Work $work -Results $Results
+
+        # Ctrl+K must use the download alone. Do not replace any earlier result or upload the contents.
+        if (Test-Path -LiteralPath $resultFile) { throw 'The CI measurement needs a fresh result file.' }
+        $ten = Join-Path $work 'ten'
+        $timed = Start-App ('"{0}" "{0}"' -f $ten)
+        $window = Get-Window $timed
+        Wait-Title $timed $ten 'The measurement did not start in the synthetic folder.'
+        Set-Clipboard '測量這個資料夾'
+        foreach ($keys in '^k', '^v') {
+            if (![FastFilesCheck.Input]::InFront($timed.Id)) { throw 'The measurement window lost focus.' }
+            [System.Windows.Forms.SendKeys]::SendWait($keys)
+            Start-Sleep -Milliseconds 400
+        }
+        Wait-Until { [FastFilesCheck.Input]::ShowsResult($window, $timed.Id) } 'The measurement command did not appear.'
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        Wait-Until {
+            if ($timed.HasExited) { throw 'The measurement window exited early.' }
+            $front = [FastFilesCheck.Input]::Front($timed.Id)
+            $front -ne [IntPtr]::Zero -and $front -ne $window -and [IO.File]::Exists($resultFile)
+        } 'The measurement result window did not appear.' 1800
+        $file = Get-Item -LiteralPath $resultFile -Force
+        if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 65536) { throw 'Unexpected measurement result file.' }
+        $summary = [IO.File]::ReadAllText($resultFile)
+        if ($summary -notmatch '版本分組，10000 項' -or [regex]::Matches($summary, '5 次正常結束').Count -ne 3 -or
+            $summary -match [regex]::Escape($work) -or $summary -match [regex]::Escape($work.Replace('\', '/')) -or
+            $summary -match [regex]::Escape($env:USERPROFILE) -or $summary -match '會議紀錄_') {
+            throw 'Unexpected Ctrl+K measurement results.'
+        }
+        Assert-DrawingComparison $summary
+        $front = [FastFilesCheck.Input]::Front($timed.Id)
+        if ($front -eq [IntPtr]::Zero -or $front -eq $window) { throw 'The report lost focus.' }
+        [System.Windows.Forms.SendKeys]::SendWait('%{F4}')
+        Wait-Until { [FastFilesCheck.Input]::Front($timed.Id) -eq $window } 'The report did not close.'
+        Close-Window $timed
+        if (!$timed.WaitForExit(5000)) { throw 'The measurement window did not close.' }
+        Remove-Item -LiteralPath $resultFile
+        'Ctrl+K measured synthetic files, drawing modes and starts with the download.' | Tee-Object "$Results/startup.txt" -Append
 
         # Turned off, a start removes what was kept and writes nothing new.
         Set-Content $settings "background=off`nhotkey=off`ntold=yes`nremember=off"

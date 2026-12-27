@@ -10,7 +10,7 @@ internal sealed partial class MainWindow
     private PreviewPane? _preview;
     private PreviewRequests? _previewRequests;
 
-    private bool PreviewAllowed() => !_closed && !_hidden && !_measuring && _options.BenchFile is null
+    private bool PreviewAllowed() => !_closed && !_hidden && !_measuring && !_options.Measuring
         && _preview is not { Quick: false };
 
     private PreviewPane NewPreview(bool quick, Action close)
