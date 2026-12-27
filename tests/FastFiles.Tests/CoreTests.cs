@@ -5,6 +5,60 @@ namespace FastFiles.Tests;
 
 public sealed class CoreTests : IDisposable
 {
+    [Theory]
+    [InlineData(@"\??\C:\Oak")]
+    [InlineData(@"\??\UNC\grove\leaf")]
+    [InlineData("/??/C:/Oak")]
+    [InlineData(@"/??\C:\Oak")]
+    [InlineData(@"\??/UNC\grove\leaf")]
+    public void ObjectNamesAreNotPaths(string path)
+    {
+        Assert.False(SafeNames.IsOrdinaryPath(path));
+        Assert.Null(SafeNames.NtPath(path));
+        Assert.False(Launching.CanSendFolder(path));
+        Assert.Equal(1, NameIndex.Build(path, null, default).Skipped);
+        Assert.False(Settings.IsLocalFull(path));
+    }
+
+    [Theory]
+    [InlineData(@"\\grove\leaf")]
+    [InlineData("//grove/leaf")]
+    [InlineData(@"\/grove\leaf")]
+    [InlineData(@"/\grove\leaf")]
+    public void NoSpellingOfAServerIsLocal(string path) => Assert.False(Settings.IsLocalFull(path));
+
+    [Fact]
+    public void AnEmptyFolderCountsInTheMemory()
+    {
+        var memory = new FolderMemory(2);
+        var empty = Listing.Create([], ByName, true);
+        memory.Keep("x", empty);
+        memory.Keep("y", empty);
+        memory.Keep("z", empty);
+        Assert.Null(memory.Find("x"));
+        Assert.NotNull(memory.Find("z"));
+    }
+
+    [Fact]
+    public void NoMarksAreAlsoAStateToRestore()
+    {
+        var marks = new MarkSet();
+        Assert.False(marks.CanRestore);
+        marks.Match([Entry("a.txt")], new Pattern("*.txt"), true);
+        Assert.True(marks.CanRestore);
+        marks.Restore();
+        Assert.Equal(0, marks.Count);
+        marks.Restore();
+        Assert.Equal(1, marks.Count);
+    }
+
+    [Theory]
+    [InlineData("甲乙丙丁", 1, 1, "甲…丁")]
+    [InlineData("a\U0001F332bcdef\U0001F332g", 2, 2, "a…\U0001F332g")]
+    [InlineData("a\U0001F332bcdefg", 2, 2, "a…fg")]
+    public void AShortenedNameNeverSplitsASurrogatePair(string name, int head, int tail, string shown) =>
+        Assert.Equal(shown, SafeNames.Shortened(name, head, tail));
+
     private static readonly SortOrder ByName = new(SortColumn.Name, false);
     private readonly string _folder = Directory.CreateTempSubdirectory("fastfiles-test-").FullName;
 
