@@ -179,7 +179,12 @@ internal sealed class FileList : Control
             var limited = Math.Clamp(value, 0, MaxOffset);
             // Whole columns in the brief view.
             if (Brief && ColumnWidth > 0) limited = Math.Round(limited / ColumnWidth) * ColumnWidth;
-            if (limited == _offset) return;
+            if (limited == _offset)
+            {
+                // The scroll bar may stand between two columns.
+                _bar.Value = limited;
+                return;
+            }
             _offset = limited;
             _bar.Value = limited;
             InvalidateVisual();
@@ -300,7 +305,7 @@ internal sealed class FileList : Control
     private void Told()
     {
         Avalonia.Automation.AutomationProperties.SetName(this, OnParent ? "檔案清單，上一層"
-            : CurrentEntry is { } entry ? $"檔案清單，{SafeNames.Shown(entry.Name)}{(entry.IsFolder ? "，資料夾" : "")}{(CurrentStack is { Head: true } s ? $"，版本疊 {s.Files} 個檔案，{(s.Open ? "已展開" : "收合")}{(Doubt is { } doubt ? "，" + doubt : "")}" : "")}{(Marks.Contains(entry) ? "，已選取" : "")}，第 {Current - Parents + 1} 項，共 {Count} 項"
+            : CurrentEntry is { } entry ? $"檔案清單，{SafeNames.Shown(entry.Name)}{(!entry.IsFolder && SafeNames.IsDisguised(entry.Name) ? SafeNames.DisguisedNote : "")}{(entry.IsFolder ? "，資料夾" : "")}{(CurrentStack is { Head: true } s ? $"，版本疊 {s.Files} 個檔案，{(s.Open ? "已展開" : "收合")}{(Doubt is { } doubt ? "，" + doubt : "")}" : "")}{(Marks.Contains(entry) ? "，已選取" : "")}，第 {Current - Parents + 1} 項，共 {Count} 項"
             : Current < 0 ? "檔案清單，尚未選擇項目"
             : "檔案清單，沒有項目");
         CurrentChanged?.Invoke();
@@ -377,6 +382,8 @@ internal sealed class FileList : Control
         _bar.SmallChange = Brief ? ColumnWidth : RowHeight;
         _bar.LargeChange = Brief ? Bounds.Width : ViewHeight;
         _bar.IsVisible = MaxOffset > 0;
+        // Another width moves the columns: again whole ones.
+        if (Brief && ColumnWidth > 0) _offset = Math.Round(_offset / ColumnWidth) * ColumnWidth;
         _offset = Math.Clamp(_offset, 0, MaxOffset);
         _bar.Value = _offset;
     }
@@ -635,8 +642,12 @@ internal sealed class FileList : Control
             if (doubt.Length + count.Length > 0)
             {
                 room = Math.Max(Tokens.Page, room - Tokens.CountColumn);
-                var number = Text(count, Tokens.CountColumn, stack is { Head: true, Open: false } && _rows.HidesMarks(stack.Stack) ? Of(RowPart.HiddenCount, marked) : full ? ink : Quiet);
+                var hides = stack is { Head: true, Open: false } && _rows.HidesMarks(stack.Stack);
+                // In high contrast Highlight is a background: Windows only says that its own text reads on it.
+                var boxed = hides && !marked && Look.HighContrast;
+                var number = Text(count, Tokens.CountColumn, boxed ? (int)Role.Selected : hides ? Of(RowPart.HiddenCount, marked) : full ? ink : Quiet);
                 var at = nameAt + room + Tokens.CountColumn - number.Width;
+                if (boxed) context.FillRectangle(_look.Of(Role.SelectedRow), new Rect(at - Tokens.Tight, top, number.Width + 2 * Tokens.Tight, height));
                 Place(context, number, at, top);
                 if (stack.Head) _counts.Add((row, new Rect(at - Tokens.Narrow, top, number.Width + Tokens.Gap, height)));
                 if (doubt.Length > 0)
