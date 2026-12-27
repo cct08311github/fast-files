@@ -16,8 +16,9 @@ internal struct DirectoryEntries
         {
             if (Native.GetFileInformationByHandleEx(directory, kind, start, (uint)(buffer.Length * sizeof(long)))) return true;
             const int noMoreFiles = 18;
-            if (Marshal.GetLastPInvokeError() == noMoreFiles) return false;
-            throw new IOException();
+            var error = Marshal.GetLastPInvokeError();
+            if (error == noMoreFiles) return false;
+            throw new IOException(null, unchecked((int)0x8007_0000) | error);
         }
     }
 
