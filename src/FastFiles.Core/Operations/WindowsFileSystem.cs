@@ -230,8 +230,9 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     {
         if (WindowsFiles.ReadAccess(Of(item)) is { } list) return list;
         // The handle may not have the right to read it; another one that only reads does no harm.
+        // It also asks to read attributes, which ReadStamp needs for the identity check below.
         if (WindowsFiles.FinalPath(Of(item), out var path) != 0) return null;
-        var status = WindowsFiles.LookAt(path, Native.ReadControl, out var again, Native.OpenReparsePoint);
+        var status = WindowsFiles.LookAt(path, Native.ReadControl | Native.FileReadAttributes, out var again, Native.OpenReparsePoint);
         // Opened by its path, so it must prove to be the same item.
         using (again)
             return NtStatus.Ok(status) && WindowsFiles.ReadStamp(Of(item), out var held) == 0

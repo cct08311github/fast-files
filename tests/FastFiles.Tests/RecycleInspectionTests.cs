@@ -79,7 +79,8 @@ public sealed class RecycleInspectionTests
         Assert.True(listing.Complete);
         if (OperatingSystem.IsWindows())
         {
-            Assert.NotNull(RecycleInspection.Inspect(listing, [0], out var seen, TestContext.Current.CancellationToken));
+            // An elevated runner gets no candidate by design, so only the snapshot is checked.
+            RecycleInspection.Inspect(listing, [0], out var seen, TestContext.Current.CancellationToken);
             Assert.NotNull(seen);
         }
         Assert.Null(RecycleInspection.Inspect(listing, [0], out var evidence, new CancellationToken(canceled: true)));
