@@ -43,8 +43,16 @@ public sealed class UnknownIdentityTests
     public void WorkIsDoneWithoutOfferingUndo(bool volumeZero, OperationKind kind, string name)
     {
         var disk = Disk(volumeZero);
-        var item = Run(disk, Request(disk, kind, name), _ => { });
+        var request = Request(disk, kind, name);
+        var expected = disk.Snapshot();
+        var source = @"U:\from\" + name;
+        var target = kind == OperationKind.Rename ? @"U:\from\b" : @"U:\to\" + name;
+        expected.Add(target, expected[source]);
+        if (kind != OperationKind.Copy) expected.Remove(source);
+        var item = Run(disk, request, _ => { });
         Assert.Equal((Outcome.Done, (UndoRecord?)null), (item.Outcome, item.Undo));
+        // One item under its new name, or a second one for a copy, and nothing else anywhere.
+        Assert.Equal(expected, disk.Snapshot());
     }
 
     [Theory]
@@ -55,8 +63,10 @@ public sealed class UnknownIdentityTests
     public void ALaterTimeAloneShowsThatItIsNotWhatWasSeen(bool volumeZero, string name)
     {
         var disk = Disk(volumeZero);
+        var before = disk.Snapshot();
         var item = Run(disk, Request(disk, OperationKind.Rename, name), d => d.Find(@"U:\from\" + name)!.Changed = d.Now());
         Assert.Equal((Outcome.Refused, Reason.SourceChanged), (item.Outcome, item.Reason));
+        Assert.Equal(before, disk.Snapshot());
     }
 
     [Fact]
@@ -66,8 +76,12 @@ public sealed class UnknownIdentityTests
         var request = Request(disk, OperationKind.Move, "dir");
         FakeFiles.Remove(disk.Find(@"U:\from\dir")!);
         disk.AddFolder(@"U:\from", "dir");
-        var plan = new FileOperations(disk, new MemoryJournal()).Prepare(request, default);
+        var before = disk.Snapshot();
+        var operations = new FileOperations(disk, new MemoryJournal());
+        var plan = operations.Prepare(request, default);
         Assert.Equal(Reason.SourceChanged, plan.Items[0].Refused);
+        Assert.Equal(Outcome.Refused, operations.Execute(plan, Nothing, null, default).Items[0].Outcome);
+        Assert.Equal(before, disk.Snapshot());
     }
 
     [Theory]
@@ -77,13 +91,15 @@ public sealed class UnknownIdentityTests
     {
         var disk = Disk(volumeZero);
         var elsewhere = disk.AddFolder(@"U:\", "elsewhere");
-        var source = disk.Find(@"U:\from\a.txt")!;
-        var content = disk.Text(source);
-        var item = Run(disk, Request(disk, OperationKind.Copy, "a.txt"), d => d.MakeJunction(d.Find(@"U:\to")!, elsewhere));
+        SortedDictionary<string, string>? changed = null;
+        var item = Run(disk, Request(disk, OperationKind.Copy, "a.txt"), d =>
+        {
+            d.MakeJunction(d.Find(@"U:\to")!, elsewhere);
+            changed = d.Snapshot();
+        });
         Assert.Equal((Outcome.Refused, Reason.TargetChanged), (item.Outcome, item.Reason));
-        Assert.Same(source, disk.Find(@"U:\from\a.txt"));
-        Assert.Equal(content, disk.Text(source));
         Assert.Empty(elsewhere.Children);
+        Assert.Equal(changed!, disk.Snapshot());
     }
 
     [Theory]
@@ -94,13 +110,19 @@ public sealed class UnknownIdentityTests
         var disk = Disk(volumeZero);
         var file = disk.Find(@"U:\from\a.txt")!;
         using var writer = new FakeFiles.Handle(file, FakeFiles.Right.Write, FakeFiles.Right.All);
+        SortedDictionary<string, string>? changed = null;
         var item = Run(disk, Request(disk, OperationKind.Copy, "a.txt"), d => d.WhileCopying = () =>
         {
+            // What is there once the other program is done, without the copy that is being made.
             file.Name = "moved away";
             d.AddFile(@"U:\from", "a.txt", "othr").Modified = file.Modified;
+            changed = d.Snapshot();
+            foreach (var path in changed.Keys.Where(p => p.StartsWith(@"U:\to\", StringComparison.Ordinal)).ToList())
+                changed.Remove(path);
         });
         Assert.Equal((Outcome.Failed, Reason.SourceChanged), (item.Outcome, item.Reason));
         Assert.Empty(disk.Find(@"U:\to")!.Children);
+        Assert.Equal(changed!, disk.Snapshot());
     }
 
     [Fact]
@@ -110,7 +132,9 @@ public sealed class UnknownIdentityTests
         disk.AddFolder(@"C:\", "other");
         var request = Request(disk, OperationKind.Move, "a.txt") with { TargetFolder = @"C:\other" };
         // Windows is left to say it, which it does at the rename.
+        var before = disk.Snapshot();
         var item = Run(disk, request, _ => { });
         Assert.Equal((Outcome.Failed, Reason.OtherVolume), (item.Outcome, item.Reason));
+        Assert.Equal(before, disk.Snapshot());
     }
 }

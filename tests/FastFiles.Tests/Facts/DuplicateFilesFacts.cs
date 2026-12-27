@@ -29,7 +29,10 @@ public sealed class DuplicateFilesFacts : WindowsFacts
         Other.HardLink(alias, linked);
         var stop = TestContext.Current.CancellationToken;
         Assert.Equal(5, Directory.GetFileSystemEntries(folder).Length);
-        var result = Find(folder, true, null, stop);
+        // An empty file that is held so that nobody else can open it would be skipped, if it were opened at all.
+        Result result;
+        using (length == 0 ? new FileStream(a, FileMode.Open, FileAccess.ReadWrite, FileShare.None) : null)
+            result = Find(folder, true, null, stop);
         if (length == 0)
         {
             // Empty files are counted, not compared, so none of them is opened or grouped.

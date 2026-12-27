@@ -484,8 +484,15 @@ public sealed class VerifiedUndoTests
 
     private sealed class BreakAt(MemoryJournal journal, JournalStep step, bool after) : IOperationJournal
     {
+        public bool Armed = true;
+
         public void Write(JournalRecord record)
         {
+            if (!Armed)
+            {
+                journal.Write(record);
+                return;
+            }
             if (record.Step != step || after) journal.Write(record);
             if (record.Step == step) throw new IOException();
         }
@@ -503,6 +510,59 @@ public sealed class VerifiedUndoTests
         Assert.Null(result.Undo);
         Assert.Null(_disk.Find(Original));
         Assert.Equal("whole"u8.ToArray(), _disk.Find(Placed)!.Data);
+    }
+
+    [Theory]
+    [InlineData(JournalStep.Intended, false)]
+    [InlineData(JournalStep.Intended, true)]
+    [InlineData(JournalStep.TempComplete, false)]
+    [InlineData(JournalStep.TempComplete, true)]
+    [InlineData(JournalStep.Committed, false)]
+    [InlineData(JournalStep.Committed, true)]
+    [InlineData(JournalStep.SourceRemoved, false)]
+    [InlineData(JournalStep.SourceRemoved, true)]
+    [InlineData(JournalStep.Finished, false)]
+    [InlineData(JournalStep.Finished, true)]
+    public void AFailedJournalDuringAnUndoNeverRemovesTheOnlyWholeFile(JournalStep fail, bool after)
+    {
+        var breaking = new BreakAt(_journal, fail, after) { Armed = false };
+        var operations = new FileOperations(_disk, breaking);
+        var undo = Move(operations).Undo!;
+        var moved = _disk.Find(Placed)!;
+        _disk.TransferCalls.Clear();
+        breaking.Armed = true;
+        var result = Assert.Single(operations.Undo(undo, default).Items);
+        Assert.Null(result.Undo);
+        Assert.True(result.NotRecorded);
+        Assert.Equal(0, _disk.OpenHandles);
+        Assert.Equal(0, _disk.ReservedFiles);
+        var removed = fail is JournalStep.SourceRemoved or JournalStep.Finished;
+        if (removed) Assert.Null(_disk.Find(Placed));
+        else
+        {
+            Assert.Same(moved, _disk.Find(Placed));
+            Assert.Equal("whole"u8.ToArray(), moved.Data);
+            Assert.Equal(new byte[] { 11, 13, 17 }, moved.Streams[Extra]);
+            Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
+        }
+        if (fail is JournalStep.Intended or JournalStep.TempComplete)
+        {
+            Assert.Equal((Outcome.Failed, Reason.JournalFailed), (result.Outcome, result.Reason));
+            Assert.Null(_disk.Find(Original));
+            // What was copied and not given its name is told where it stays.
+            var left = _disk.Find(From)!.Children;
+            if (fail == JournalStep.Intended) Assert.Empty(left);
+            else Assert.Equal(result.TempLeft, Assert.Single(left).Name);
+        }
+        else
+        {
+            Assert.Equal(removed ? (Outcome.Done, Reason.None) : (Outcome.Unknown, Reason.JournalFailed),
+                (result.Outcome, result.Reason));
+            var copy = _disk.Find(Original)!;
+            Assert.Equal("whole"u8.ToArray(), copy.Data);
+            Assert.Equal(new byte[] { 11, 13, 17 }, copy.Streams[Extra]);
+        }
+        Assert.Equal(Reason.SourceChanged, Assert.Single(operations.Undo(undo, default).Items).Reason);
     }
 
     [Fact]

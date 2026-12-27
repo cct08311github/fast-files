@@ -74,6 +74,14 @@ internal sealed class Sandbox : IDisposable
         {
             if (path == keep) continue;
             var attributes = System.IO.File.GetAttributes(path);
+            // A read-only folder or link is not removed by Windows. Elsewhere the attributes of a link are those of
+            // what it leads to, which is not ours to change.
+            if ((attributes & FileAttributes.ReadOnly) != 0
+                && (OperatingSystem.IsWindows() || (attributes & FileAttributes.ReparsePoint) == 0))
+            {
+                var rest = attributes & ~FileAttributes.ReadOnly;
+                System.IO.File.SetAttributes(path, rest == 0 ? FileAttributes.Normal : rest);
+            }
             if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
                 // The link itself goes.
@@ -85,11 +93,7 @@ internal sealed class Sandbox : IDisposable
                 Empty(path, null);
                 Directory.Delete(path, false);
             }
-            else
-            {
-                if ((attributes & FileAttributes.ReadOnly) != 0) System.IO.File.SetAttributes(path, FileAttributes.Normal);
-                System.IO.File.Delete(path);
-            }
+            else System.IO.File.Delete(path);
         }
     }
 }

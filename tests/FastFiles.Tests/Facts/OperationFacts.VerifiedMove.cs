@@ -76,7 +76,7 @@ public sealed partial class OperationFacts
         var bytes = data.LongLength + extra.LongLength;
         Assert.Equal(2 * bytes, plan.Bytes);
         var choices = new Dictionary<int, ConflictChoice>();
-        if (keepBoth) choices.Add(0, ConflictChoice.KeepBoth);
+        if (keepBoth) choices.Add(planned.Number, ConflictChoice.KeepBoth);
         var answers = Answers.ForPlan(plan, choices);
 
         var comparing = new List<long>();

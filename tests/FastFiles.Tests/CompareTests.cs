@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Fakes;
 using Xunit;
@@ -6,8 +7,17 @@ using RemovalProof = FastFiles.Core.Operations.ReplaceProof.RemovalProof;
 namespace FastFiles.Tests;
 
 /// <summary>Reading a source a second time and comparing it with its copy, before anything is removed or replaced.</summary>
-public sealed class CompareTests
+public sealed class CompareTests : IDisposable
 {
+    // A failed assertion while a pair is disposed would replace the failure of the test itself. So what is still open
+    // then is counted, and judged after the test.
+    private static readonly ConcurrentDictionary<string, int> Left = new();
+
+    public void Dispose()
+    {
+        if (Left.TryRemove(TestContext.Current.Test!.UniqueID, out var open)) Assert.Equal(0, open);
+    }
+
     private const string From = @"C:\from", To = @"C:\to", Mark = ":Zone.Identifier:$DATA";
 
     private sealed class Pair : IDisposable
@@ -68,7 +78,8 @@ public sealed class CompareTests
             foreach (var proof in _proofs) proof.Dispose();
             Source.Dispose();
             Copy.Dispose();
-            Assert.Equal(0, Disk.OpenHandles);
+            var open = Disk.OpenHandles;
+            if (open != 0) Left.AddOrUpdate(TestContext.Current.Test!.UniqueID, open, (_, before) => before + open);
         }
     }
 
@@ -243,7 +254,8 @@ public sealed class CompareTests
             if (h.Bytes == 100 + (3 << 20) + 3) pair.From.Streams[stream] = [1, 2, 3, 4];
         }));
         Assert.Null(proof);
-        Assert.Equal(Reason.SourceChanged, why);
+        // A stream that grew says so through its held handle, before the list is read; a new one is only listed.
+        Assert.Equal(stream == Mark ? Reason.ContentsDiffer : Reason.SourceChanged, why);
     }
 
     [Theory]
@@ -321,6 +333,31 @@ public sealed class CompareTests
             files.Meanwhile = null;
             files.HandleSizeDifference = 0;
             AssertRefused(pair, proof);
+        }
+    }
+
+    // Each guard gets a proof that nothing has asked about since the file changed, so that it has to ask itself.
+    [Fact]
+    public void EachGuardAsksTheProofWhetherItStillHolds()
+    {
+        var alone = FileOperations.Writers.From(default);
+        using (var pair = new Pair(8))
+        {
+            using var proof = Prove(pair, false);
+            Assert.NotNull(proof);
+            Assert.Equal(ConflictChoice.Overwrite,
+                FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, pair.Source, pair.Copy));
+            pair.To.Changed++;
+            Assert.Equal(ConflictChoice.KeepBoth,
+                FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, pair.Source, pair.Copy));
+        }
+        using (var pair = new Pair(8))
+        {
+            var (proof, _) = pair.Compare();
+            Assert.NotNull(proof);
+            Assert.True(FileOperations.MayRemoveSourceAfterCopy(alone, proof, pair.Source, pair.Copy));
+            pair.To.Changed++;
+            Assert.False(FileOperations.MayRemoveSourceAfterCopy(alone, proof, pair.Source, pair.Copy));
         }
     }
 
@@ -562,16 +599,16 @@ public sealed class CompareTests
             var original = node.Streams[Mark];
             var files = new Faulty(pair.Disk, new MemoryJournal());
             // The extra byte is visible only in the read, not in either list of streams.
-            var opens = 0;
+            byte[] longer = [.. original, 0];
+            var (opens, armed) = (0, false);
             files.Meanwhile = _ =>
             {
-                node.Streams[Mark] = original;
-                if (files.Names[^1] == "OpenContent past cache" && ++opens == (source ? 3 : 4))
-                    node.Streams[Mark] = [.. original, 0];
+                if (files.Names[^1] == "OpenContent past cache" && ++opens == (source ? 3 : 4)) armed = true;
+                node.Streams[Mark] = armed && files.Names[^1] != "Streams" ? longer : original;
             };
             if (length is 3 or 5000) pair.Disk.ReadsAtMost = length;
             Assert.Equal((null, Reason.ContentsDiffer), pair.Compare(files));
-            Assert.Same(original, node.Streams[Mark]);
+            Assert.True(armed);
         }
     }
 

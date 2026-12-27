@@ -160,8 +160,12 @@ public sealed class ContentSearchFacts : WindowsFacts
         Expect("Big5 hit", "line 2", second.Line.ToString(), second is { Line: 2, Column: 1, Code: TextCode.Big5 });
 
         found.Clear();
+        // One name that matches, so that a search of names that finds nothing at all does not pass.
+        Box.File(nested, "seed inside.txt", "ash");
         var byName = FileFinder.Find(folder, new("seed", null, true), default, sink, null, stop);
-        Expect("name outside the junction", "not found", found.Count.ToString(), byName.Status == FileFinder.State.Complete && found.Count == 0);
+        var matched = string.Join(",", found.Select(f => f.Entry.Name));
+        Expect("names, none through the junction", "seed inside.txt", matched,
+            byName.Status == FileFinder.State.Complete && matched == "seed inside.txt");
         foreach (var path in new[] { big5, locked, Path.Combine(nested, "fir.txt") })
             ExpectError("released", 0, Other.TryOpen(path, Native.FileWriteData | Native.Delete, Native.ShareNone));
     }

@@ -96,8 +96,15 @@ public sealed partial class OperationFacts : WindowsFacts
         var file = Box.File(Path.Combine(local, "新資料夾"), "late.txt");
         ExpectItem("undo of a folder that got a file", Outcome.Refused, Reason.SourceChanged, Operations.Undo(made.Undo!, default));
         File.Delete(file);
+        Directory.Delete(Path.Combine(local, "新資料夾"));
+        // A record that nothing has tried yet, so that only what happened to the folder can refuse it.
+        var touched = ExpectItem("a folder to be touched", Outcome.Done, Reason.None, Do(request));
+        Assert.NotNull(touched.Undo);
+        // Long enough for the times of the folder to differ from those in the record.
+        Thread.Sleep(100);
+        File.Delete(Box.File(Path.Combine(local, "新資料夾"), "late.txt"));
         ExpectItem("undo of a folder that something happened to", Outcome.Refused, Reason.SourceChanged,
-            Operations.Undo(made.Undo!, default));
+            Operations.Undo(touched.Undo, default));
         Directory.Delete(Path.Combine(local, "新資料夾"));
         var fresh = ExpectItem("another new folder", Outcome.Done, Reason.None, Do(request));
         var taken = ExpectUndo("new folder", fresh);

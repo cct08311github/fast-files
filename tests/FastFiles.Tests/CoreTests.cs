@@ -169,8 +169,21 @@ public sealed class CoreTests : IDisposable
     {
         var below = Directory.CreateDirectory(Path.Combine(_folder, "甲", "乙")).FullName;
         File.WriteAllText(Path.Combine(below, "報告.docx"), "");
+        var index = NameIndex.Build(_folder, null, default);
+        var found = Assert.Single(index.Search(new NameFilter("報告")));
+        Assert.Equal(Path.Combine(below, "報告.docx"), index.PathOf(found));
+    }
+
+    [Fact]
+    public void IndexDoesNotFollowALinkBackUp()
+    {
+        var below = Directory.CreateDirectory(Path.Combine(_folder, "甲", "乙")).FullName;
+        File.WriteAllText(Path.Combine(below, "報告.docx"), "");
         try { Directory.CreateSymbolicLink(Path.Combine(below, "circle"), _folder); }
-        catch (IOException) { /* Windows only allows this for some accounts. */ }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Assert.Skip("This account may not make links, as Windows allows only for some.");
+        }
         var index = NameIndex.Build(_folder, null, default);
         var found = Assert.Single(index.Search(new NameFilter("報告")));
         Assert.Equal(Path.Combine(below, "報告.docx"), index.PathOf(found));

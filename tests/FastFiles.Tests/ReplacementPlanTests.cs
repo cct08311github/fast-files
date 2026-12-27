@@ -47,6 +47,37 @@ public sealed class ReplacementPlanTests
         Assert.Equal(0, _disk.OpenHandles);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OverwriteForTheRestLeavesTheOneThatMayNotBeOverwrittenUnanswered(bool locked)
+    {
+        _disk.AddFile(From, "oak.bin", "green");
+        _disk.AddFile(From, "bay.bin", "leaf");
+        var second = _disk.AddFile(To, "oak.bin", "tan");
+        _disk.AddFile(To, "bay.bin", "red");
+        if (locked) second.Attributes |= FileAttributes.ReadOnly;
+        var engine = Engine();
+        var plan = engine.PrepareInteractive(
+            new(OperationKind.Copy, _disk.Choose(From, Name, "oak.bin", "bay.bin"), To, null), default);
+        var mayNot = plan.Items.Where(i => !i.Conflict!.MayOverwrite).Select(i => i.Number).ToArray();
+        Assert.Equal(locked ? 1 : 0, mayNot.Length);
+        var choices = engine.DecideConflicts(plan);
+        Assert.DoesNotContain(choices.Current!.Number, mayNot);
+        Assert.Equal(Reason.None, choices.Choose(ConflictChoice.Overwrite, true));
+        if (locked)
+        {
+            // It is still asked about, on its own, and takes only an answer that keeps the file.
+            Assert.Equal(mayNot[0], choices.Current!.Number);
+            Assert.Equal(Reason.ReadOnlyTarget, choices.Choose(ConflictChoice.Overwrite, false));
+            Assert.Equal(Reason.None, choices.Choose(ConflictChoice.Skip, false));
+        }
+        Assert.Null(choices.Current);
+        var answer = choices.Confirm();
+        Assert.All(plan.Items, i => Assert.Equal(mayNot.Contains(i.Number) ? ConflictChoice.Skip : ConflictChoice.Overwrite,
+            answer.For(i.Number)));
+    }
+
     [Fact]
     public void AcrossVolumesAGroupCountsTheSecondComparisonOnlyForEligibleReplacements()
     {

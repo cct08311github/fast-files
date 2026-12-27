@@ -324,7 +324,6 @@ public sealed class VerifiedCopyTests
                         "Journal Intended" or "Journal TempComplete" => (Outcome.Failed, Reason.JournalFailed),
                         "KeepsStreams" => (Outcome.Refused, Reason.CannotKeepStreams),
                         "CreateAnchor" => (Outcome.Refused, Reason.TargetTakesNoFiles),
-                        "Copy started" or "Copy stream" or "Copy progress" => (Outcome.Failed, Reason.Cancelled),
                         _ when !published => (Outcome.Failed, Reason.SystemError),
                         _ when at >= recheck => (Outcome.Unknown, Reason.ContentsDiffer),
                         _ => (Outcome.Unknown, Reason.SystemError),

@@ -37,7 +37,7 @@ public sealed partial class OperationFacts
         {
             WriteRandom(source, (long)size << 20, size);
             // Never; after the first bytes are reported; shortly after the start, from a thread of its own.
-            foreach (var when in new[] { "never", "after the first bytes", "from another thread" })
+            foreach (var when in new[] { "never", "after the first bytes", "from another thread", "from another thread at the first bytes" })
             {
                 var plan = Plan(request());
                 using var stop = new CancellationTokenSource();
@@ -56,6 +56,14 @@ public sealed partial class OperationFacts
                         asked = time.Elapsed;
                         stop.Cancel();
                     }
+                    // The copy waits here until the other thread has asked, so that it cannot end before that.
+                    if (when == "from another thread at the first bytes" && p.Bytes > 0 && asked is null)
+                    {
+                        asked = time.Elapsed;
+                        var asking = new Thread(stop.Cancel);
+                        asking.Start();
+                        asking.Join();
+                    }
                     if (when == "from another thread" && other is null)
                     {
                         other = new Thread(() =>
@@ -67,9 +75,15 @@ public sealed partial class OperationFacts
                         other.Start();
                     }
                 });
-                var item = Operations.Execute(plan, Nothing, heard, stop.Token).Items[0];
-                var returned = time.Elapsed;
-                other?.Join();
+                ItemResult item;
+                TimeSpan returned;
+                // Also when the operation throws: the thread must not cancel a source that is already disposed.
+                try
+                {
+                    item = Operations.Execute(plan, Nothing, heard, stop.Token).Items[0];
+                    returned = time.Elapsed;
+                }
+                finally { other?.Join(); }
 
                 var what = $"{size} MB, cancel {when}";
                 var sizes = reports.Select(r => r.Bytes).Distinct().ToList();
@@ -89,7 +103,7 @@ public sealed partial class OperationFacts
                 var observed = $"{item.Outcome}, {item.Reason}";
                 if (when == "never")
                     Expect($"{what}: outcome", "Done, None", observed, done);
-                else if (when == "after the first bytes")
+                else if (when is "after the first bytes" or "from another thread at the first bytes")
                     Expect($"{what}: outcome", "Cancelled", observed, asked.HasValue && cancelled);
                 else
                     Expect($"{what}: outcome", "Done or Cancelled", observed, asked.HasValue && (done || cancelled));

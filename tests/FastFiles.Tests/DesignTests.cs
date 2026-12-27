@@ -77,8 +77,13 @@ public partial class DesignTests
         while (folder is not null && !Directory.Exists(Path.Combine(folder.FullName, "src", "FastFiles.App"))) folder = folder.Parent;
         Assert.NotNull(folder);
         // The measurements draw their own test picture and are not the program's look.
-        var found = Directory.EnumerateFiles(Path.Combine(folder.FullName, "src", "FastFiles.App"), "*.cs")
-            .Where(file => Path.GetFileName(file) != "Bench.cs")
+        var app = Path.Combine(folder.FullName, "src", "FastFiles.App");
+        var files = Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories)
+            // What the build writes there is not the program's source.
+            .Where(file => Path.GetRelativePath(app, file).Split(Path.DirectorySeparatorChar)[0] is not ("bin" or "obj"))
+            .Where(file => Path.GetFileName(file) != "Bench.cs").ToList();
+        Assert.Contains(files, file => Path.GetFileName(file) == "MainWindow.cs");
+        var found = files
             .SelectMany(file => File.ReadLines(file).Select((line, i) => (line, at: $"{Path.GetFileName(file)}:{i + 1}")))
             .Where(l => LiteralLook().IsMatch(l.line))
             .Select(l => $"{l.at} {l.line.Trim()}");
