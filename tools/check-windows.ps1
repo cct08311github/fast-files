@@ -467,6 +467,23 @@ else {
             if ($driver.ExitCode -ne 0) { throw 'The isolated drop check failed.' }
         }
         finally { $driver.Dispose() }
+        # The same for a drop onto the packaged program itself.
+        $probe = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        $probe.UseShellExecute = $false
+        foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-File', "$PSScriptRoot/check-drop-copy.ps1",
+            '-Program', $Program, '-Work', $work, '-Results', $Results) {
+            $probe.ArgumentList.Add($argument)
+        }
+        $driver = [Diagnostics.Process]::Start($probe)
+        try {
+            if (!$driver.WaitForExit(90000)) {
+                $driver.Kill($true)
+                $null = $driver.WaitForExit(5000)
+                throw 'The isolated drop copy check timed out.'
+            }
+            if ($driver.ExitCode -ne 0) { throw 'The isolated drop copy check failed.' }
+        }
+        finally { $driver.Dispose() }
 
         # Ctrl+K must use the download alone. Do not replace any earlier result or upload the contents.
         if (Test-Path -LiteralPath $resultFile) { throw 'The CI measurement needs a fresh result file.' }

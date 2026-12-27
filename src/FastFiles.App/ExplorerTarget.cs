@@ -18,7 +18,8 @@ internal unsafe partial interface IExplorerTarget
 }
 
 /// <summary>The pane and listing seen on entry. Never retain an interface pointer or a path from the source.</summary>
-internal sealed record DropVisit(Func<DropPoint, bool> Current, Action<byte[]?> Review);
+/// <remarks>Ended is told once, after any review and outside the native callback.</remarks>
+internal sealed record DropVisit(Func<DropPoint, bool> Current, Action<byte[]?> Review, Action? Ended = null);
 
 [GeneratedComClass]
 internal sealed unsafe partial class ExplorerTarget : IExplorerTarget
@@ -32,13 +33,15 @@ internal sealed unsafe partial class ExplorerTarget : IExplorerTarget
     private Func<DropVisit?>? _begin;
     private Action<Exception>? _report;
     private DropVisit? _visit;
+    private readonly Action<Exception> _failedEnd;
+    private Action? _ended;
     private int _wrongThread;
     private bool _inside, _interrupted, _offered;
 
     internal ExplorerTarget(Func<DropVisit?> begin, Action<Exception> report, Func<nint, byte[]?> read, TimeProvider? clock = null)
     {
         _begin = begin;
-        _report = report;
+        _report = _failedEnd = report;
         _read = read;
         _clock = clock ?? TimeProvider.System;
     }
@@ -51,12 +54,31 @@ internal sealed unsafe partial class ExplorerTarget : IExplorerTarget
         _read = null;
         Clear();
         _interrupted = true;
+        if (!_inside) TellEnded();
     }
 
     private void Clear()
     {
+        _ended += _visit?.Ended;
         _visit = null;
         _offered = false;
+    }
+
+    // Only while no call is inside: whoever is told may call back in.
+    private void TellEnded()
+    {
+        var ended = _ended;
+        _ended = null;
+        if (ended is null) return;
+        foreach (var one in Delegate.EnumerateInvocationList(ended))
+        {
+            try { one(); }
+            catch (Exception error)
+            {
+                try { _failedEnd(error); }
+                catch (Exception) { }
+            }
+        }
     }
 
     private bool Current(DropVisit visit, DropPoint point) =>
@@ -85,6 +107,12 @@ internal sealed unsafe partial class ExplorerTarget : IExplorerTarget
             _interrupted = true;
             Clear();
             return Fail;
+        }
+        // A new entry ends the earlier visit before the next one begins.
+        if (stage == Stage.Enter)
+        {
+            Clear();
+            TellEnded();
         }
         _inside = true;
         _interrupted = false;
@@ -134,6 +162,10 @@ internal sealed unsafe partial class ExplorerTarget : IExplorerTarget
             catch (Exception) { }
             return Fail;
         }
-        finally { _inside = false; }
+        finally
+        {
+            _inside = false;
+            TellEnded();
+        }
     }
 }

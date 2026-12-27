@@ -19,14 +19,20 @@ internal sealed partial class DropPad : NativeControlHost
     private nint _window;
     private int _id;
     private bool _stopped;
+    private readonly bool _overlay;
 
-    internal DropPad(Func<DropVisit?> begin, Action<Exception> report)
+    /// <summary>An overlay is a blank child that lies unseen over other content and only receives the drag.</summary>
+    internal DropPad(Func<DropVisit?> begin, Action<Exception> report, bool overlay = false)
     {
         _begin = begin;
         _report = report;
+        _overlay = overlay;
         Focusable = false;
         Avalonia.Automation.AutomationProperties.SetName(this, "拖入檔案以複製");
     }
+
+    /// <summary>Whether a drag that reaches this child is received.</summary>
+    internal bool Ready => _registration is not null;
 
     private void Report(Exception error)
     {
@@ -37,8 +43,22 @@ internal sealed partial class DropPad : NativeControlHost
     private void Register()
     {
         if (_window == 0 || _stopped || _registration is not null) return;
-        try { _registration = DropRegistration.Attach(_window, _id, Begin, Report); }
+        try
+        {
+            // Avalonia's holder lies between the child and the window. Neither may paint over what is drawn below.
+            if (_overlay && !(Veil(GetParent(_window)) && Veil(_window))) throw new Win32Exception(Marshal.GetLastPInvokeError());
+            _registration = DropRegistration.Attach(_window, _id, Begin, Report);
+        }
         catch (Exception error) { Report(error); }
+    }
+
+    // Alpha 1 of 255: not to be seen, and still found by a hit test, which alpha 0 is not.
+    private static bool Veil(nint window)
+    {
+        const int extendedStyle = -20, layered = 0x80000;
+        const uint byAlpha = 2;
+        _ = SetWindowLongW(window, extendedStyle, GetWindowLongW(window, extendedStyle) | layered);
+        return SetLayeredWindowAttributes(window, 0, 1, byAlpha) != 0;
     }
 
     private DropVisit? Begin()
@@ -54,7 +74,7 @@ internal sealed partial class DropPad : NativeControlHost
             && IsWindowVisible(_window) != 0 && IsWindowEnabled(_window) != 0;
         if (!Available() || _begin() is not { } visit) return null;
         return new DropVisit(point => Available() && WindowFromPoint(point) == _window && visit.Current(point),
-            bytes => { if (Available()) visit.Review(bytes); });
+            bytes => { if (Available()) visit.Review(bytes); }, visit.Ended);
     }
 
     internal void Stop()
@@ -85,9 +105,9 @@ internal sealed partial class DropPad : NativeControlHost
 
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
     {
-        const uint child = 0x40000000, centre = 1, notify = 0x100, verticalCentre = 0x200;
+        const uint child = 0x40000000, centre = 1, notify = 0x100, verticalCentre = 0x200, layered = 0x80000;
         _id = Interlocked.Increment(ref _next);
-        _window = CreateWindowExW(0, "STATIC", "拖入複製", child | centre | notify | verticalCentre,
+        _window = CreateWindowExW(_overlay ? layered : 0, "STATIC", _overlay ? "" : "拖入複製", child | centre | notify | verticalCentre,
             0, 0, 1, 1, parent.Handle, _id, 0, 0);
         if (_window == 0)
         {
@@ -116,6 +136,15 @@ internal sealed partial class DropPad : NativeControlHost
     [LibraryImport("user32", SetLastError = true)] private static partial int DestroyWindow(nint window);
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("user32")] private static partial int GetDlgCtrlID(nint window);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("user32")] private static partial nint GetParent(nint window);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("user32")] private static partial int GetWindowLongW(nint window, int index);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("user32")] private static partial int SetWindowLongW(nint window, int index, int value);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("user32", SetLastError = true)]
+    private static partial int SetLayeredWindowAttributes(nint window, uint key, byte alpha, uint flags);
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("user32")] private static partial nint WindowFromPoint(DropPoint point);
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

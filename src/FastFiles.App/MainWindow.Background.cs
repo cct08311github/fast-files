@@ -114,6 +114,7 @@ internal sealed partial class MainWindow
         if (Program.Reports is { } reports) reports.Stage = DiagnosticStage.Shutdown;
         SaveState(closing: true);
         _closed = true;
+        StopDropTargets();
         _fileStop?.Cancel();
         _paneClipboard.Forget();
         EndPreview();

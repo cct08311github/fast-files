@@ -35,6 +35,7 @@ internal sealed partial class MainWindow : Window
     private int _placeClicks;
     private readonly PressTracker<(PointerPressedEventArgs Args, PaneView Pane, int Visit)> _press = new();
     private PointerPressedEventArgs? _dragging;
+    private bool _draggingOut;
 
     /// <summary>
     /// Every window, box and menu sees this first: a held Enter is one press wherever it goes, also into what opens or
@@ -162,6 +163,7 @@ internal sealed partial class MainWindow : Window
                 SaveState();
             };
         }
+        PrepareDropTargets();
         _ = ShowFirst();
     }
 
@@ -471,7 +473,11 @@ internal sealed partial class MainWindow : Window
         if (choice.Items.Length - data.Items.Count is var lost and > 0)
             pane.Note = $"{choice.SaysLeftOut}有 {lost:N0} 個項目的名稱不能交給其他程式，沒有放進拖曳。";
         // Only copying is offered, so that no other program can move files away.
-        if (data.Items.Count > 0) await DragDrop.DoDragDropAsync(drag.Source.Args, data, DragDropEffects.Copy);
+        if (data.Items.Count == 0) return;
+        // Also seen by the other pane, which takes drops from other programs only.
+        _draggingOut = true;
+        try { await DragDrop.DoDragDropAsync(drag.Source.Args, data, DragDropEffects.Copy); }
+        finally { _draggingOut = false; }
     }
 
     private static void SayHidden(PaneView pane, Choice choice)
