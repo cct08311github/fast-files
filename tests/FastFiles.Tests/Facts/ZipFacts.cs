@@ -187,17 +187,31 @@ public sealed class ZipFacts : WindowsFacts
         const int files = 3;
         var bytes = Directory.GetFiles(source, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length);
         var content = Tree(source);
+        // The same with names that every code page has, to tell what a program cannot do from what it cannot do with these.
+        var ascii = Box.Folder("parent2", "source");
+        Box.File(ascii, "notes.txt", "notes");
+        Box.File(Box.Folder("parent2", "source", "sub"), "report (1).txt", "report");
+        File.WriteAllBytes(Path.Combine(ascii, "data.bin"), Random(1400, 65_536));
+        var asciiContent = Tree(ascii);
         var zips = Box.Folder("zips");
 
         // Theirs, unpacked here. A single folder at the top becomes the new folder itself.
         Try("Compress-Archive", () =>
         {
             ZipShell.Compress(source, Path.Combine(zips, "compress.zip"), 60_000);
-            Back("compress.zip");
+            Back("compress.zip", content);
         });
         var shell = ZipShell.ExplorerCreate(source, Path.Combine(zips, "shell.zip"), files, wait);
-        if (!shell.StartsWith("done", StringComparison.Ordinal)) Note("ZIP made by the Explorer", "not usable here: " + shell);
-        else Try("ZIP made by the Explorer", () => Back("shell.zip"));
+        if (shell.StartsWith("done", StringComparison.Ordinal))
+            Try("ZIP made by the Explorer", () => Back("shell.zip", content));
+        else
+        {
+            Note("ZIP made by the Explorer", "not with these names: " + shell);
+            shell = ZipShell.ExplorerCreate(ascii, Path.Combine(zips, "shell-ascii.zip"), files, wait);
+            if (!shell.StartsWith("done", StringComparison.Ordinal))
+                Note("ZIP made by the Explorer of English names", "not usable here: " + shell);
+            else Try("ZIP made by the Explorer of English names", () => Back("shell-ascii.zip", asciiContent));
+        }
 
         // Ours, unpacked by them. An empty folder is kept too.
         Box.Folder("parent", "來源", "空資料夾");
@@ -211,22 +225,58 @@ public sealed class ZipFacts : WindowsFacts
             ZipShell.Expand(ours, expanded, 60_000);
             ExpectTree("ours unpacked by Expand-Archive", content, Path.Combine(expanded, "來源"));
         });
+        Box.Folder("parent2", "source", "empty");
+        asciiContent = Tree(ascii);
+        Pack(Choose(Path.GetDirectoryName(ascii)!, "source"), zips, "ours-ascii.zip");
+        var tarredAscii = Box.Folder("tar-ascii");
+        Try("tar.exe of English names", () =>
+        {
+            Run.Within(60_000, "tar.exe", ["-xf", Path.Combine(zips, "ours-ascii.zip"), "-C", tarredAscii]);
+            ExpectTree("ours of English names unpacked by tar.exe", asciiContent, Path.Combine(tarredAscii, "source"));
+        });
         var tarred = Box.Folder("tar");
         Try("tar.exe", () =>
         {
-            Run.Within(60_000, "tar.exe", ["-xf", ours, "-C", tarred]);
-            ExpectTree("ours unpacked by tar.exe", content, Path.Combine(tarred, "來源"));
+            const string what = "ours unpacked by tar.exe";
+            var failure = Tar(ours, tarred);
+            if (failure is null)
+            {
+                ExpectTree(what, content, Path.Combine(tarred, "來源"));
+                return;
+            }
+            // It is ours to mend only if the same tar.exe reads what Windows itself made of these names.
+            var theirs = Path.Combine(zips, "compress.zip");
+            if (!File.Exists(theirs))
+            {
+                Expect(what, "done", $"{failure}; no compress.zip to compare with", false);
+                return;
+            }
+            var control = Tar(theirs, Box.Folder("tar-control"));
+            if (control is null) Expect(what, "done", $"{failure}; it unpacks compress.zip", false);
+            else Note(what, "tar.exe on this computer reads the Chinese names of neither; " +
+                $"ours: {failure}; of Compress-Archive: {control}");
         });
         var copied = Box.Folder("copied");
         shell = ZipShell.ExplorerExtract(ours, copied, files, bytes, wait);
         if (shell.StartsWith("nothing", StringComparison.Ordinal)) Note("ours unpacked by the Explorer", "not usable here: " + shell);
         else ExpectTree("ours unpacked by the Explorer", content, Path.Combine(copied, "來源"));
 
-        void Back(string name)
+        void Back(string name, string expected)
         {
             var made = Whole(name, Unpack(Engine(), zips, name, Box.Folder("back " + name)).Result);
-            ExpectTree($"{name} unpacked here", content, made);
+            ExpectTree($"{name} unpacked here", expected, made);
         }
+    }
+
+    /// <summary>Null when tar.exe unpacked it, else the first line of what it said.</summary>
+    private static string? Tar(string zip, string to)
+    {
+        try
+        {
+            Run.Within(60_000, "tar.exe", ["-xf", zip, "-C", to]);
+            return null;
+        }
+        catch (InvalidOperationException e) { return e.Message.ReplaceLineEndings("\n").Split('\n')[0]; }
     }
 
     // One program that fails does not hide what the others do.
