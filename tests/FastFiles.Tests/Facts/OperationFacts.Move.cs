@@ -136,5 +136,17 @@ public sealed partial class OperationFacts
         }
         ExpectNames("source", from, "a.txt", "dir");
         ExpectNames("target", to);
+
+        // The controls: with everything closed and the warning confirmed, both move, and the file keeps its rights.
+        ExpectItem("the folder with its file closed", Outcome.Done, Reason.None, Do(request, confirmed));
+        ExpectItem("the file with nothing in the way", Outcome.Done, Reason.None, Do(Moving(fromSeen, toSeen, "a.txt"), confirmed));
+        ExpectNames("source afterwards", from);
+        ExpectNames("target afterwards", to, "a.txt", "dir");
+        var kept = new FileInfo(Path.Combine(to, "a.txt")).GetAccessControl()
+            .GetAccessRules(true, false, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Any(r => r.IdentityReference.Value == new SecurityIdentifier(WellKnownSidType.WorldSid, null).Value
+                && r.AccessControlType == AccessControlType.Allow
+                && (r.FileSystemRights & FileSystemRights.Modify) == FileSystemRights.Modify);
+        Expect("the rule of the moved file", "everyone may still write", kept ? "everyone may still write" : "lost", kept);
     }
 }

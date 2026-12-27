@@ -105,6 +105,9 @@ public sealed partial class OperationFacts
         var time = Stopwatch.StartNew();
         var (back, not) = PastCache(held);
         Note("reading 64 MB back past the cache", back is null ? $"error {not}" : $"{time.ElapsedMilliseconds} ms");
+        Expect("64 MB read past the cache", "equal",
+            back is null ? $"error {not}" : back.AsSpan().SequenceEqual(large) ? "equal" : $"{back.Length} other bytes",
+            back is not null && back.AsSpan().SequenceEqual(large));
         // The control: when it gives the same as above, equal content is no proof that the flag reads past the cache.
         time.Restart();
         var through = File.ReadAllBytes(Path.Combine(seen, "large.bin"));
@@ -193,17 +196,21 @@ public sealed partial class OperationFacts
             byte no = 0;
             seenHandle = SetDisposition(made, ref no) ? "duplicated, may delete" : $"duplicated, no right to delete: error {Marshal.GetLastPInvokeError()}";
         };
+        // The duplicate is let go of whatever fails, so that the first failure is not hidden by a file still open.
         FsError copied;
-        try { copied = Files.Copy(source, "a.txt", target, "b.txt", new Silent()); }
-        finally { WindowsFiles.CopyHandle = null; }
-        Note("the destination handle shown by the copy", seenHandle);
-        if (duplicate is not null)
+        try
         {
-            var finished = Files.Open(target, "b.txt", Use.Finish, out var finishing);
-            finishing?.Dispose();
-            Note("opening the copy to finish it while the duplicate is open", finished.Ok ? "done" : $"error {finished.Code}");
-            duplicate.Dispose();
+            try { copied = Files.Copy(source, "a.txt", target, "b.txt", new Silent()); }
+            finally { WindowsFiles.CopyHandle = null; }
+            Note("the destination handle shown by the copy", seenHandle);
+            if (duplicate is not null)
+            {
+                var finished = Files.Open(target, "b.txt", Use.Finish, out var finishing);
+                finishing?.Dispose();
+                Note("opening the copy to finish it while the duplicate is open", finished.Ok ? "done" : $"error {finished.Code}");
+            }
         }
+        finally { duplicate?.Dispose(); }
         Expect("copy while the source is held", "done", copied.Ok ? "done" : $"error {copied.Code}", copied.Ok);
         var (back, error) = PastCache(held);
         Expect("reading the held source once more", "the content",

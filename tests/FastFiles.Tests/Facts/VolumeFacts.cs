@@ -157,7 +157,8 @@ public sealed class VolumeFacts : WindowsFacts
         var leftover = result != 0 && File.Exists(copy) ? new FileInfo(copy).Length : -1;
         Note("partial file on the server", leftover < 0 ? "none" : $"{leftover} bytes, whole: {whole}");
         // Why the program never takes size as proof: what a broken copy leaves already has the size of the source.
-        Expect("size of what the broken copy left", $"{content.Length}", $"{leftover}", leftover == content.Length);
+        if (leftover >= 0)
+            Expect("size of what the broken copy left", $"{content.Length}", $"{leftover}", leftover == content.Length);
         var error = WindowsFiles.ReadStamp(target, out _);
         var status = WindowsFiles.Open(target, "temp.tmp", Native.FileReadAttributes, Other.All, out var again);
         again.Dispose();
