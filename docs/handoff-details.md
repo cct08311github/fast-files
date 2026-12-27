@@ -1,8 +1,8 @@
 # 接手須知（細節）
 
-由 [HANDOFF.md](HANDOFF.md) 連到這裡。更新於 2026-12-28。分段提交及 Windows 驗證結果見交接表。
+由 [HANDOFF.md](HANDOFF.md) 連到這裡。更新於 2026-12-28。分段提交及 Windows 驗證結果見 [history.md](history.md)。
 
-分支 `claude/project-thread-sxvr5v`（草稿 PR 1）。主要進度都在這個分支；進行中的分支以交接表的接力棒為準。各項獨立審查的結論見[本輪審查](history.md#本輪審查)，不可拿來做下載版。
+分支 `claude/project-thread-sxvr5v`（草稿 PR 1）。主要進度都在這個分支；進行中的分支以 HANDOFF.md 的接力棒為準。各項獨立審查的結論見[本輪審查](history.md#本輪審查)，不可拿來做下載版。
 
 接手基準 `9667a51` 的 1,249 項測試中，macOS 與 Windows 執行 51727676410 均有 3 項顯示測試失敗。`64bac67` 修正後通過。旗幟案例拆開驗證顯示與新名稱限制，保留相同字串及副檔名檢查。
 
