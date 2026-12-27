@@ -81,8 +81,15 @@ namespace FastFilesCheck {
             var marker = RegisterClipboardFormatW("FastFiles.PaneSelection.1");
             var effect = RegisterClipboardFormatW("Preferred DropEffect");
             uint sequence = GetClipboardSequenceNumber();
-            if (marker == 0 || effect == 0 || sequence <= before || GetClipboardOwner() != window ||
-                !OpenClipboard(IntPtr.Zero)) throw new InvalidOperationException("Clipboard publication was unavailable.");
+            if (marker == 0 || effect == 0 || sequence <= before || GetClipboardOwner() != window)
+                throw new InvalidOperationException("Clipboard publication was unavailable.");
+            // Another program may hold the clipboard for a moment.
+            bool opened = OpenClipboard(IntPtr.Zero);
+            for (int attempt = 1; attempt < 20 && !opened; attempt++) {
+                System.Threading.Thread.Sleep(50);
+                opened = OpenClipboard(IntPtr.Zero);
+            }
+            if (!opened) throw new InvalidOperationException("Could not open the clipboard.");
             Guid id;
             try {
                 if (GetClipboardOwner() != window || GetClipboardSequenceNumber() != sequence ||

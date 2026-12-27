@@ -30,6 +30,10 @@ function Assert-Page([IntPtr]$Handle, [string]$File, [string]$Status, [byte[]]$B
         $hex = Read-Control $Handle PreviewHex
         $hex -and ($hex.Current.Name -replace '\s', '') -ceq $expected
     } 'The hex column did not show exactly the expected bytes.'
+    # Assert-Clear takes an absent column for a hidden one; here the names it looks for must be found.
+    Wait-Until {
+        (Read-Control $Handle PreviewAscii) -and (Read-Control $Handle PreviewPositions)
+    } 'A preview column was not found.'
 }
 
 function Assert-Clear([IntPtr]$Handle, [string]$Status) {
