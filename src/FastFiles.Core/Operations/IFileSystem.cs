@@ -167,7 +167,7 @@ internal interface ITransferTransaction : IDisposable
 /// Everything the operations do to files, by held folders and single names. A link is always opened itself. Nothing
 /// throws for what Windows refuses; the error is returned.
 /// </summary>
-internal interface IFileSystem
+internal partial interface IFileSystem
 {
     FsError BeginTransfer(out ITransferTransaction? transaction)
     {

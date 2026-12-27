@@ -131,6 +131,29 @@ internal static unsafe partial class Native
         public uint FileAttributes, ReparseTag;
     }
 
+    /// <summary>FS_INFORMATION_CLASS of NtQueryVolumeInformationFile.</summary>
+    public const int FileFsFullSizeInformation = 7;
+
+    /// <summary>FILE_FS_FULL_SIZE_INFORMATION.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FullSizeInformation
+    {
+        public long TotalAllocationUnits, CallerAvailableAllocationUnits, ActualAvailableAllocationUnits;
+        public uint SectorsPerAllocationUnit, BytesPerSector;
+
+        /// <summary>What the caller may still use, kept from 0 to the largest number.</summary>
+        public readonly long CallerAvailableBytes => CallerAvailableAllocationUnits <= 0 ? 0 : (long)UInt128.Min(
+            (UInt128)(ulong)CallerAvailableAllocationUnits * SectorsPerAllocationUnit * BytesPerSector, long.MaxValue);
+    }
+
+    [LibraryImport("ntdll")]
+    public static partial uint NtQueryVolumeInformationFile(SafeFileHandle handle, IoStatusBlock* status, void* information,
+        uint length, int kind);
+
+    [LibraryImport("kernel32", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool WriteFile(SafeFileHandle handle, byte* buffer, uint length, uint* written, void* overlapped);
+
     [LibraryImport("ntdll")]
     public static partial sbyte RtlSetThreadPlaceholderCompatibilityMode(sbyte mode);
 
