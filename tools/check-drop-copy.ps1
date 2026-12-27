@@ -41,9 +41,29 @@ function Find-Id($Root, [string]$Id) {
     $Root.FindFirst([TreeScope]::Descendants, [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $Id))
 }
 
+# What the program showed instead, for a failed wait. Only its own windows are named.
+function Get-Seen {
+    try {
+        $front = Get-Front
+        $title = if ($front -eq [IntPtr]::Zero) { '(not the program)' } else { [AutomationElement]::FromHandle($front).Current.Name }
+        $notes = @([AutomationElement]::FromHandle($window).FindAll([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneNotice')) |
+            Sort-Object { $_.Current.BoundingRectangle.Left } | ForEach-Object { $_.Current.Name })
+        "In front: '$title'. Pane notices, left to right: '$($notes -join "' '")'."
+    }
+    catch { 'The windows could not be read.' }
+}
+
+# The title names the folder of the pane at work.
+function Assert-RightActive {
+    Wait-Until {
+        [AutomationElement]::FromHandle($window).Current.Name.EndsWith('\右', [StringComparison]::Ordinal)
+    } "The pane that took the drop was not the active one. $(Get-Seen)"
+}
+
 function Wait-Dialog([string]$Title, [string]$Id) {
     $found = @{}
-    Wait-Until {
+    try { Wait-Until {
         $handle = Get-Front
         if ($handle -eq [IntPtr]::Zero -or $handle -eq $window) { return $false }
         try {
@@ -51,7 +71,8 @@ function Wait-Dialog([string]$Title, [string]$Id) {
             $found.Root.Current.Name -ceq $Title -and $null -ne (Find-Id $found.Root $Id)
         }
         catch [ElementNotAvailableException] { return $false }
-    } "Expected the dialog containing $Id."
+    } "Expected the dialog containing $Id." }
+    catch { throw "$($_.Exception.Message) $(Get-Seen)" }
     return $found.Root
 }
 
@@ -136,6 +157,7 @@ try {
     $dialog = Wait-Dialog '複製結果' OperationSummary
     if ((Read-Label $dialog OperationSummary) -cne '複製 2 項　完成 2') { throw 'Expected two completed items.' }
     Invoke-Choice $dialog OperationClose '關閉'
+    Assert-RightActive
     Assert-Folder $right $files
     Assert-Folder $source $files
 
@@ -151,6 +173,7 @@ try {
         throw 'Expected one completed item.'
     }
     Invoke-Choice $dialog OperationClose '關閉'
+    Assert-RightActive
     $both = [ordered]@{ 'leaf.txt' = 'moss'; 'leaf (2).txt' = 'moss'; '青梅.bin' = 'trees' }
     Assert-Folder $right $both
     Assert-Folder $source $files

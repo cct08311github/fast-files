@@ -141,6 +141,9 @@ internal sealed partial class MainWindow
             }
             Activate(pane);
             Activate();
+            // The keyboard comes along, before any dialog: focus handed back to the other filter would make that pane
+            // the active one again.
+            pane.Filter.Focus();
             if (bytes is null)
             {
                 pane.Note = "無法讀取拖入的項目。只支援檔案總管裡同一個本機資料夾的檔案。";
