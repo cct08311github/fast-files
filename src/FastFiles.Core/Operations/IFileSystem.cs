@@ -126,6 +126,9 @@ internal interface IHeld : IDisposable
 {
     /// <summary>Still open for data, sharing only reads. An attributes-only handle cannot exclude writers.</summary>
     bool KeepsWritersOut { get; }
+
+    /// <summary>A replacing rename invalidates every proof for the old name even if NTFS defers the change time.</summary>
+    int ComparisonVersion => 0;
 }
 
 /// <summary>The content of a file or of one of its streams.</summary>
@@ -139,14 +142,19 @@ internal interface IContent : IDisposable
 }
 
 /// <summary>
-/// A single scope protecting two different files on local volumes. A name is never enough to mark a
-/// source for removal. Close the two original handles and the proof before committing or rolling back.
+/// A single scope protecting a source, a copy and an optional existing target on local volumes.
+/// A name is never enough to mark a source for removal. Close all handles and proofs before ending.
 /// A failed commit is indeterminate. It must not be tried again.
 /// </summary>
 internal interface ITransferTransaction : IDisposable
 {
     FsError OpenSource(IHeld folder, string name, out IHeld? item);
     FsError OpenCopy(IHeld folder, string name, out IHeld? item);
+    /// <summary>Reserve the original in the folder holding the prepared copy. This selects the replacement path.</summary>
+    FsError OpenOriginal(IHeld folder, string name, out IHeld? item);
+    FsError Replace(IHeld source, IHeld copy, IHeld original, ReplaceProof proof, bool moving);
+    /// <summary>After commit, verify the prepared object and the exact ordered access entries and protection bit.</summary>
+    FsError VerifyReplacement(IHeld placed);
     FsError MarkRemoval(IHeld source, IHeld copy, ReplaceProof.RemovalProof proof);
     FsError Commit();
     FsError Rollback();

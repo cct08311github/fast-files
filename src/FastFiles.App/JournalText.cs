@@ -30,6 +30,8 @@ internal static class JournalText
     {
         JournalStep.SourceKept when !row.ContentsVerified => "待查。來源已保留，無法確認副本是否已完整核對。",
         JournalStep.Intended or JournalStep.Retaining when pending => "待查。目前僅讀到準備步驟，無法確認是否執行。",
+        JournalStep.TempComplete when pending && row.ReplacementPlanned =>
+            "待查。目的檔可能已被覆寫。請先核對來源、目的檔和暫存位置，勿直接重做。",
         JournalStep.TempComplete when pending => "待查。暫存檔寫入完成，無法確認是否已放到目的地。",
         JournalStep.Committed or JournalStep.SourceRemoved when pending => "待查。尚未讀到這次操作的結束紀錄。",
         _ when pending => "待查。無法確認這次操作的結果。",

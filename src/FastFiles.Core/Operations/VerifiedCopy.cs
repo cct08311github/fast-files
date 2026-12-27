@@ -8,6 +8,13 @@ public sealed partial class FileOperations
     {
         if (!source.Ref.Id.IsKnown || !target.Ref.Id.IsKnown) throw Refuse(Reason.UnknownIdentity);
         if (!SurelyApart(source, target)) throw Refuse(Reason.NotSupported);
+        RequireLocalNtfs(source, target);
+    }
+
+    private void RequireLocalNtfs(Folder source, Folder target)
+    {
+        if (source.OnServer || target.OnServer || source.Ref.Id.OnServer || target.Ref.Id.OnServer)
+            throw Refuse(Reason.NotSupported);
         foreach (var folder in new[] { source, target })
         {
             var error = _files.FileSystem(folder.Held, out var name);
@@ -36,7 +43,7 @@ public sealed partial class FileOperations
         if (listed.Created != stamp.Created || listed.Attributes != stamp.Attributes) throw Refuse(Reason.SourceChanged);
     }
 
-    private ItemStamp RequireTransferCopy(Folder target, IHeld copy, FileIdentity id, ItemStamp source, string name)
+    private ItemStamp RequireTransferCopy(Folder target, IHeld copy, FileIdentity id, ItemStamp source, string name, bool moving = true)
     {
         var stamp = Read(copy, name, target.OnServer, Reason.TargetChanged);
         // Rename may set Archive. Normal is only the absence of other attributes.
@@ -45,7 +52,7 @@ public sealed partial class FileOperations
         if (((stamp.Attributes ^ source.Attributes) & required) != 0
             || !copy.KeepsWritersOut || !TransferFile(target, stamp) || !stamp.Id.IsSameAs(id)
             || id.OnServer || source.Id.MayBeSameAs(stamp.Id) || stamp.Size != source.Size
-            || stamp.Modified != source.Modified || stamp.Created != source.Created || stamp.Changed <= ItemStamp.Ticks(0))
+            || stamp.Modified != source.Modified || moving && stamp.Created != source.Created || stamp.Changed <= ItemStamp.Ticks(0))
             throw Refuse(Reason.TargetChanged);
         return stamp;
     }

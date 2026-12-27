@@ -84,6 +84,8 @@ internal sealed partial class FakeFiles : IFileSystem
         /// <summary>A handle whose session a server has lost: it answers nothing any more, though names still do.</summary>
         public bool Dead;
         public bool Alive => !Dead && Node.Open.Contains(this);
+        public int ComparisonVersion { get; set; }
+        public string? TransactionPath { get; set; }
         public bool KeepsWritersOut => Alive && Stream.Length == 0 && Share == Right.Read
             && (Access & (Right.Read | Right.Write)) != 0;
         /// <summary>The named stream it reads; sharing counts for each stream on its own.</summary>
@@ -357,7 +359,7 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         path = "";
         if (Lost(item)) return Error(FsKind.Other);
-        path = Of(item).Path;
+        path = ((Handle)item).TransactionPath ?? Of(item).Path;
         return default;
     }
 

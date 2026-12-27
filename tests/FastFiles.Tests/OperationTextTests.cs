@@ -25,6 +25,31 @@ public sealed class OperationTextTests
     private static Answers Confirm(OperationPlan plan) => Answers.ForPlan(plan, new Dictionary<int, ConflictChoice>());
 
     [Fact]
+    public void AnOverwriteWithALaterSourceChangeDoesNotPromiseTheSourceIsStillThere()
+    {
+        _disk.AddFile(To, Name, "oak");
+        var engine = new FileOperations(_disk, _journal);
+        var plan = engine.PrepareInteractive(Request(), default);
+        var dialog = engine.DecideConflicts(plan);
+        Assert.Equal(Reason.None, dialog.Choose(ConflictChoice.Overwrite, false));
+        _disk.AtTransfer = point =>
+        {
+            if (point == TransferPoint.Committed) _disk.Find(From + @"\" + Name)!.Name = "新芽.txt";
+            return default;
+        };
+        var result = engine.Execute(plan, dialog.Confirm(Confirmed.KeepsOldPermissions), null, default);
+        Assert.True(Assert.Single(result.Items).SourceChangedAfterCopy);
+        var text = OperationText.Item(plan, result, 0);
+        Assert.Contains("已覆寫目的檔", text);
+        Assert.Contains("來源已變更", text);
+        Assert.DoesNotContain("來源保留", text);
+        var summary = OperationText.Summary(plan, result);
+        Assert.Contains("1 項覆寫已完成", summary);
+        Assert.Contains("勿直接重做", summary);
+        Assert.DoesNotContain("結果不明", summary);
+    }
+
+    [Fact]
     public void ADeclinedConflictShowsTheSpellingActuallySeenAtTheDestination()
     {
         _disk.AddFile(To, "樹種.TXT", "oak");

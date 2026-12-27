@@ -16,6 +16,7 @@ public sealed record JournalRow(Guid Operation, int Number, Guid Attempt, Journa
     string SourceFolder, string SourceName, string TargetFolder, string TargetName, string? TempName,
     bool DidReplace, bool SameVolume, bool RetainsFolder, bool ContentsVerified)
 {
+    public bool ReplacementPlanned { get; init; }
     public override string ToString() => $"{Step} ({Number})";
 }
 
@@ -66,7 +67,8 @@ public static class JournalBrowser
             rows.Add(new(r.Operation, r.Number, r.Attempt, r.Step, r.Utc,
                 Shown(r.SourceFolder.FinalPath), Shown(r.SourceName), Shown(r.TargetFolder.FinalPath),
                 Shown(r.TargetName), r.TempName is null ? null : Shown(r.TempName),
-                r.DidReplace, r.SameVolume, r.RetainsFolder, r.ContentsVerified));
+                r.DidReplace, r.SameVolume, r.RetainsFolder, r.ContentsVerified)
+                { ReplacementPlanned = r.Replaced is not null });
         }
         return rows.AsReadOnly();
     }

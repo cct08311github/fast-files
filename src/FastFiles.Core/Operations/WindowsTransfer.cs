@@ -34,7 +34,13 @@ internal sealed partial class WindowsFileSystem
     internal sealed class Transfer(SafeFileHandle transaction) : ITransferTransaction
     {
         private const uint Pending = 1, Committed = 2, Aborted = 3;
-        private Held? _source, _copy;
+        private Held? _source, _copy, _original;
+        private IHeld? _destination;
+        private string? _originalName;
+        private FileDacl? _wanted;
+        private FileIdentity _placedId;
+        private ReplaceProof? _replacement;
+        private bool _requested, _replaceAttempted, _moving, _placed;
         private IHeld? _folder;
         private string? _name;
         private ReplaceProof.RemovalProof? _marked;
@@ -69,8 +75,30 @@ internal sealed partial class WindowsFileSystem
             if (_source is null || !_source.KeepsWritersOut || _copy is not null || _ended || _attempted)
                 return new(FsKind.Other);
             var status = OpenProtected(folder, name, out _copy);
+            if (status.Ok) _destination = folder;
             item = _copy;
             return status;
+        }
+
+        public FsError OpenOriginal(IHeld folder, string name, out IHeld? item)
+        {
+            item = null;
+            if (_ended || _attempted || _requested || _marked is not null) return new(FsKind.Other);
+            _requested = true;
+            if (_source?.KeepsWritersOut != true || _copy?.KeepsWritersOut != true
+                || !ReferenceEquals(folder, _destination) || !name.Equals(_name, StringComparison.OrdinalIgnoreCase))
+                return new(FsKind.ProofLost);
+            var status = OpenProtected(folder, name, out _original);
+            if (!status.Ok) return status;
+            status = ReadDacl(_original!.Handle, out _wanted);
+            if (!status.Ok || _wanted is null)
+            {
+                _original.Dispose();
+                return new(FsKind.ProofLost, status.Code);
+            }
+            _originalName = name;
+            item = _original;
+            return default;
         }
 
         private FsError OpenProtected(IHeld folder, string name, out Held? item)
@@ -99,11 +127,16 @@ internal sealed partial class WindowsFileSystem
             }
             try
             {
-                if (Native.GetFileType(file) != 1
-                    || WindowsFiles.FinalPath(file, Native.VolumeNameGuid, out var actual) != 0 || actual != path
-                    || WindowsFiles.FinalPath(parent, Native.VolumeNameGuid, out var current) != 0 || current != directory
-                    || WindowsFiles.ReadStamp(file, out var stamp) != 0 || !PermissionPair.PlainFile(stamp)
-                    || stamp!.Id.OnServer) return new(FsKind.Other);
+                if (Native.GetFileType(file) != 1) return new(FsKind.Other);
+                code = WindowsFiles.FinalPath(file, Native.VolumeNameGuid, out var actual);
+                if (code != 0) return FsError.OfWin32(code);
+                if (actual != path) return new(FsKind.Other);
+                code = WindowsFiles.FinalPath(parent, Native.VolumeNameGuid, out var current);
+                if (code != 0) return FsError.OfWin32(code);
+                if (current != directory) return new(FsKind.Other);
+                code = WindowsFiles.ReadStamp(file, out var stamp);
+                if (code != 0) return FsError.OfWin32(code);
+                if (!PermissionPair.PlainFile(stamp) || stamp!.Id.OnServer) return new(FsKind.Other);
                 var locked = TransactionLock.Check(transaction, file);
                 if (!locked.Ok) return locked;
                 item = new Held(file, access, Native.ShareRead, transferring: true);
@@ -113,6 +146,62 @@ internal sealed partial class WindowsFileSystem
             {
                 if (item is null) file.Dispose();
             }
+        }
+
+        private bool Locked(Held file) =>
+            file.KeepsWritersOut && file.Transferring && TransactionLock.Check(transaction, file.Handle).Ok;
+
+        private bool SameDacl(Held file) =>
+            _wanted is not null && ReadDacl(file.Handle, out var actual).Ok && _wanted.Matches(actual);
+
+        // All three entries are now reserved in this transaction. Use the exact name that was opened.
+        // Close the previous destination under its reservation. Any uncertainty leaves only rollback.
+        public FsError Replace(IHeld source, IHeld copy, IHeld original, ReplaceProof proof, bool moving)
+        {
+            if (!_requested || _ended || _attempted || _replaceAttempted || _marked is not null)
+                return new(FsKind.ProofLost);
+            _replaceAttempted = true;
+            if (_source is null || _copy is null || _original is null || _originalName is null
+                || !ReferenceEquals(source, _source) || !ReferenceEquals(copy, _copy)
+                || !ReferenceEquals(original, _original) || moving && proof is not ReplaceProof.RemovalProof
+                || !CheckOutcome(Pending).Ok || !Locked(_source) || !Locked(_copy) || !Locked(_original)
+                || WindowsFiles.ReadStamp(_source.Handle, out var start) != 0 || !PermissionPair.PlainFile(start)
+                || WindowsFiles.ReadStamp(_copy.Handle, out var ready) != 0
+                || WindowsFiles.ReadStamp(_original.Handle, out var old) != 0 || !PermissionPair.CanMatch(old, ready)
+                || start!.Id.OnServer || old!.Id.OnServer || start.Id.MayBeSameAs(old.Id)
+                || start.Id.MayBeSameAs(ready!.Id) || !SameDacl(_original) || !SameDacl(_copy)
+                || !proof.IsFor(source, copy)) return new(FsKind.ProofLost);
+            _placedId = ready.Id;
+            _original.Dispose();
+            if (!_original.Handle.IsClosed || !CheckOutcome(Pending).Ok || !Locked(_source) || !Locked(_copy)
+                || !SameDacl(_copy) || !proof.IsFor(source, copy)) return new(FsKind.ProofLost);
+            var status = WindowsFiles.Rename(_copy.Handle, null, _originalName, RenameMode.Replace);
+            if (status != NtStatus.Success) return NtStatus.Ok(status) ? new(FsKind.Other) : FsError.OfStatus(status);
+            _copy.Replaced();
+            _replacement = proof;
+            _moving = moving;
+            if (!Locked(_source) || !Locked(_copy) || !SameDacl(_copy) || !CheckOutcome(Pending).Ok
+                || WindowsFiles.ReadStamp(_copy.Handle, out var placed) != 0
+                || !PermissionPair.PlainFile(placed) || !_placedId.IsSameAs(placed!.Id) || placed.Id.OnServer)
+                return new(FsKind.ProofLost);
+            _placed = true;
+            return default;
+        }
+
+        public FsError VerifyReplacement(IHeld placed)
+        {
+            if (!_committed || !_placed || transaction.IsClosed || placed is not Held { Transferring: false } file
+                || !file.KeepsWritersOut || _destination is null || _originalName is null) return new(FsKind.ProofLost);
+            var code = WindowsFiles.ReadStamp(file.Handle, out var stamp);
+            if (code != 0) return new(FsKind.ProofLost, code);
+            code = WindowsFiles.FinalPath(Of(_destination), Native.VolumeNameGuid, out var folder);
+            if (code != 0) return new(FsKind.ProofLost, code);
+            code = WindowsFiles.FinalPath(file.Handle, Native.VolumeNameGuid, out var path);
+            if (code != 0) return new(FsKind.ProofLost, code);
+            if (path != WindowsFiles.Join(folder, _originalName)
+                || !PermissionPair.PlainFile(stamp) || !_placedId.IsSameAs(stamp!.Id)
+                || stamp.Id.OnServer || !SameDacl(file)) return new(FsKind.ProofLost);
+            return default;
         }
 
         public FsError MarkRemoval(IHeld source, IHeld copy, ReplaceProof.RemovalProof proof)
@@ -126,20 +215,26 @@ internal sealed partial class WindowsFileSystem
             if (WindowsFiles.ReadStamp(_source.Handle, out var start) != 0
                 || WindowsFiles.ReadStamp(_copy.Handle, out var placed) != 0
                 || !PermissionPair.PlainFile(start) || !PermissionPair.PlainFile(placed)
-                || start!.Id.OnServer || placed!.Id.OnServer || start.Id.Volume == placed.Id.Volume
+                || start!.Id.OnServer || placed!.Id.OnServer || start.Id.MayBeSameAs(placed.Id)
+                || (_requested ? !_placed || !_moving || _replacement is null || ReferenceEquals(proof, _replacement)
+                    || !_placedId.IsSameAs(placed.Id) || !SameDacl(_copy) : start.Id.Volume == placed.Id.Volume)
                 || !proof.IsFor(source, copy)) return new(FsKind.ProofLost);
             status = FsError.OfStatus(WindowsFiles.Delete(_source.Handle));
             if (status.Ok) _marked = proof;
             return status;
         }
 
-        private bool FilesClosed => (_source is null || _source.Handle.IsClosed) && (_copy is null || _copy.Handle.IsClosed);
+        private bool FilesClosed => (_source is null || _source.Handle.IsClosed)
+            && (_copy is null || _copy.Handle.IsClosed) && (_original is null || _original.Handle.IsClosed)
+            && _replacement is not { Released: false } && _marked is not { Released: false };
 
         public FsError Commit()
         {
             if (_attempted || _ended) return new(FsKind.Other);
             _attempted = true;
-            if (_marked?.Released != true || !FilesClosed) return new(FsKind.Other);
+            if (!FilesClosed || (_requested
+                ? !_placed || _replacement is null || _moving != (_marked is not null)
+                : _marked is null)) return new(FsKind.Other);
             _ended = true;
             if (!CommitTransaction(transaction)) return LastError();
             var status = CheckOutcome(Committed);
@@ -149,7 +244,7 @@ internal sealed partial class WindowsFileSystem
 
         public FsError Rollback()
         {
-            if (_ended || _marked is { Released: false } || !FilesClosed) return new(FsKind.Other);
+            if (_ended || !FilesClosed) return new(FsKind.Other);
             _ended = true;
             // Windows may have ended the transaction first. Require an explicit aborted outcome either way.
             var rollback = RollbackTransaction(transaction) ? default : LastError();
@@ -165,7 +260,7 @@ internal sealed partial class WindowsFileSystem
 
         public FsError VerifyAbsent()
         {
-            if (!_committed || _folder is null || _name is null) return new(FsKind.Other);
+            if (!_committed || _marked is null || _folder is null || _name is null) return new(FsKind.Other);
             var status = WindowsFiles.Open(Of(_folder), _name, Native.FileReadAttributes,
                 Native.ShareRead | Native.ShareWrite | Native.ShareDelete, out var file);
             using (file)
@@ -178,6 +273,7 @@ internal sealed partial class WindowsFileSystem
         public void Dispose()
         {
             if (transaction.IsClosed) return;
+            _original?.Dispose();
             _source?.Dispose();
             _copy?.Dispose();
             // A commit with a lost answer is never retried or contradicted by another request.

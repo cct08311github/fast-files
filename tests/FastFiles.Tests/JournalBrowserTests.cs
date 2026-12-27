@@ -23,6 +23,35 @@ public sealed class JournalBrowserTests : IDisposable
     }
 
     [Fact]
+    public void APreparedReplacementMayAlreadyHaveTakenEffectWhenConfirmationIsMissing()
+    {
+        using var journal = new FileJournal(_box.Root);
+        var first = Intent();
+        var record = first with { Replaced = first.Source with { Id = new(4, 8) }, TempName = "sprout.tmp" };
+        journal.Write(record);
+        journal.Write(record with { Step = JournalStep.TempComplete, Result = first.Source with { Id = new(4, 9) } });
+        var page = Assert.Single(JournalBrowser.ReadPages(_box.Root, journal.Id));
+        var pending = Assert.Single(page.Unfinished);
+        Assert.True(pending.ReplacementPlanned);
+        Assert.False(pending.DidReplace);
+        Assert.Equal(JournalStep.TempComplete, pending.Step);
+        Assert.Equal("sprout.tmp", pending.TempName);
+    }
+
+    [Fact]
+    public void APreparedNewCopyDoesNotWarnAboutReplacement()
+    {
+        using var journal = new FileJournal(_box.Root);
+        var record = Intent() with { TempName = "sprout.tmp" };
+        journal.Write(record);
+        journal.Write(record with { Step = JournalStep.TempComplete, Result = record.Source with { Id = new(4, 9) } });
+        var pending = Assert.Single(Assert.Single(JournalBrowser.ReadPages(_box.Root, journal.Id)).Unfinished);
+        Assert.False(pending.ReplacementPlanned);
+        Assert.False(pending.DidReplace);
+        Assert.Equal(JournalStep.TempComplete, pending.Step);
+    }
+
+    [Fact]
     public void ThePublicReaderTakesNoPathsAndReturnsNoOperationObjects()
     {
         var readers = typeof(JournalBrowser).GetMethods(System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);

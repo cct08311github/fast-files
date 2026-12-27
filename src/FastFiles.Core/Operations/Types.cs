@@ -114,6 +114,8 @@ public enum Reason
     SourceRemovalUnavailable,
     /// <summary>The two objects or the protection used for the comparison could no longer be verified.</summary>
     VerificationLost,
+    /// <summary>Another item in this batch changed. This item was never started.</summary>
+    PriorSourceChanged,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -244,6 +246,9 @@ public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Sour
 {
     internal ImmutableArray<NamedStream> TransferStreams { get; init; } = [];
     internal long TransferBytes { get; init; }
+    internal ImmutableArray<NamedStream> ReplacedStreams { get; init; }
+    internal AccessList? SourceAccess { get; init; }
+    internal AccessList? ReplacedAccess { get; init; }
 }
 
 /// <summary>
@@ -336,6 +341,9 @@ public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int 
 
     /// <summary>A journal write failed. <see cref="Reason"/> may describe a separate problem with the item.</summary>
     public bool NotRecorded { get; init; }
+
+    /// <summary>Overwrite completed, but the source no longer matched when checked after commit.</summary>
+    public bool SourceChangedAfterCopy { get; init; }
 }
 
 public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)

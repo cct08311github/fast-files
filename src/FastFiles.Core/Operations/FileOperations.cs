@@ -197,6 +197,7 @@ public sealed partial class FileOperations
                     {
                         OperationKind.Rename => Rename(run, item),
                         OperationKind.CreateFolder => Create(run, item),
+                        OperationKind.Move or OperationKind.Copy when Replacing(run, item) => Replace(run, item),
                         OperationKind.Move when plan.AcrossVolumes => Copy(run, item),
                         OperationKind.Move => Move(run, item),
                         OperationKind.Copy => Copy(run, item),
@@ -221,7 +222,9 @@ public sealed partial class FileOperations
             }
             if (result.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = result.Reason;
             else if (result.NotRecorded) run.Broken = Reason.JournalFailed;
-            else if (plan.RemoveVerifiedSource && result.Outcome == Outcome.Unknown) run.Broken = Reason.SystemError;
+            else if (result.SourceChangedAfterCopy) run.Broken = Reason.PriorSourceChanged;
+            else if (result.Outcome == Outcome.Unknown && (plan.RemoveVerifiedSource || Replacing(run, item)))
+                run.Broken = Reason.SystemError;
             results.Add(result);
             run.Report(run.Bytes, item.Number);
         }
@@ -431,7 +434,7 @@ public sealed partial class FileOperations
     /// <summary>What has the name in a folder, or null when it is free.</summary>
     private ItemStamp? Taken(Folder folder, string name) => Taken(folder, name, false, out _);
 
-    private ItemStamp? Taken(Folder folder, string name, bool askName, out string? actual)
+    private ItemStamp? Taken(Folder folder, string name, bool askName, out string? actual, Reason? requireName = null)
     {
         actual = null;
         var error = _files.Open(folder.Held, name, Use.Look, out var item);
@@ -442,7 +445,10 @@ public sealed partial class FileOperations
         using (item)
         {
             var stamp = Read(item!, name, folder.OnServer, Reason.TargetChanged);
-            if (askName && _files.FinalPath(item!, out var path).Ok && path.LastIndexOf('\\') is var split and >= 0)
+            if (!askName) return stamp;
+            var found = _files.FinalPath(item!, out var path);
+            if (!found.Ok && requireName is { } missing) throw Fail(found, name, folder.OnServer, missing);
+            if (found.Ok && path.LastIndexOf('\\') is var split and >= 0)
             {
                 var leaf = path[(split + 1)..];
                 if (SafeNames.IsOneName(leaf) && OnlyCase(ChildPath(folder, leaf), path)) actual = leaf;

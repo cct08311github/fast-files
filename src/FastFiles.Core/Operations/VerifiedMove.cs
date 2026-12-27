@@ -6,6 +6,11 @@ public sealed partial class FileOperations
     {
         if (!moving || run.Plan.Request.Kind != OperationKind.Move || !run.Answers.Bound)
             throw Refuse(Reason.NotConfirmed);
+        return StartTransfer();
+    }
+
+    private ITransferTransaction StartTransfer()
+    {
         var status = _files.BeginTransfer(out var transfer);
         if (!status.Ok || transfer is null)
         {

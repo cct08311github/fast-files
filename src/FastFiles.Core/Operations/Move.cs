@@ -1,6 +1,6 @@
 namespace FastFiles.Core.Operations;
 
-// Moving within one volume, which is a rename into another folder. Across volumes is not built.
+// An ordinary move within one volume is a rename. Replacing and crossing volumes have separate checks.
 public sealed partial class FileOperations
 {
     private static SelectedItem Listed(OperationRequest request, PlannedItem item) => request.Items!.Items[item.Number];
@@ -8,17 +8,18 @@ public sealed partial class FileOperations
     private Conflict? InTheWay(Folder folder, string name, ItemStamp source)
     {
         if (Taken(folder, name, true, out var actual) is not { } other) return null;
-        // Overwriting is not built. Without identities it is refused for good, and keeping both is what to offer.
+        // Only an interactive plan can add replacement after checking both identities and the held objects.
         return new Conflict(other, false, source.Id.IsKnown && other.Id.IsKnown ? Reason.NotSupported : Reason.UnknownIdentity)
         { ExistingName = actual, DetailsUnavailable = ReferenceEquals(other, NoStamp) };
     }
 
-    /// <summary>What a planned conflict comes to. Nothing is replaced, whatever was answered.</summary>
+    /// <summary>Remaining conflicts cannot reach the guarded replacement path.</summary>
     private static ItemResult Answered(Run run, PlannedItem item) => run.Answers.For(item.Number) switch
     {
         ConflictChoice.Unanswered => new(item.Number, Outcome.Skipped, Reason.NoAnswer, 0, null),
         ConflictChoice.Skip => new(item.Number, Outcome.Skipped, Reason.None, 0, null),
-        ConflictChoice.Overwrite => new(item.Number, Outcome.Refused, item.Conflict!.WhyNot, 0, null),
+        ConflictChoice.Overwrite => new(item.Number, Outcome.Refused,
+            item.Conflict!.WhyNot is { } why and not Reason.None ? why : Reason.NotSupported, 0, null),
         _ => new(item.Number, Outcome.Refused, Reason.NotSupported, 0, null),
     };
 
@@ -54,7 +55,7 @@ public sealed partial class FileOperations
         if (source.Ref.Id.IsSameAs(target.Ref.Id)
             || source.Ref.FinalPath.Equals(target.Ref.FinalPath, StringComparison.OrdinalIgnoreCase))
             throw Refuse(Reason.SameFile);
-        // A move across volumes, when it is built, copies and then removes: see MayRemoveSourceAfterCopy before it opens a source.
+        // The verified transfer path handles a move across local volumes.
         if (SurelyApart(source, target)) throw Refuse(Reason.OtherVolume);
     }
 

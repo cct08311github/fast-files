@@ -29,6 +29,16 @@ public sealed class JournalTextTests
     }
 
     [Fact]
+    public void AReplacementIntentAloneDoesNotProveEitherResult()
+    {
+        var pending = Row(JournalStep.TempComplete) with { ReplacementPlanned = true };
+        Assert.Contains("可能已被覆寫", JournalText.Result(pending, true));
+        Assert.Contains("勿直接重做", JournalText.Result(pending, true));
+        Assert.DoesNotContain("可能已被覆寫", JournalText.Result(pending, false));
+        Assert.DoesNotContain("覆寫", JournalText.Result(pending with { ReplacementPlanned = false }, true));
+    }
+
+    [Fact]
     public void AnUnverifiedCopyOrUnknownStepIsNotPresentedAsSuccess()
     {
         var row = Row(JournalStep.SourceKept);

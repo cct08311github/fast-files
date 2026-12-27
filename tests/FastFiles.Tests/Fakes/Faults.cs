@@ -37,6 +37,8 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public long HandleSizeDifference;
     /// <summary>Inject one wrong bit in the read buffer without altering either file.</summary>
     public Func<IHeld, string, bool>? WrongFirstBit;
+    /// <summary>Alter only the last byte of the selected read buffer, without writing to the file.</summary>
+    public Func<IHeld, string, long, int, bool>? WrongAtEnd;
 
     /// <summary>Exercise the separate recovery path after the creation itself succeeded.</summary>
     public bool RefuseCreatedCheck;
@@ -206,6 +208,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
             var answer = owner.Do("Read", () => error);
             read = answer.Ok ? got : 0;
             if (at == 0 && read > 0 && owner.WrongFirstBit?.Invoke(file, stream) == true) into[0] ^= 1;
+            if (read > 0 && owner.WrongAtEnd?.Invoke(file, stream, at, read) == true) into[read - 1] ^= 1;
             return answer;
         }
 

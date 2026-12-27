@@ -42,6 +42,17 @@ public sealed partial class FileOperations
         a.Count == b.Count && (a.Count == 0 ||
             a.OrderBy(s => s.Name, StringComparer.Ordinal).SequenceEqual(b.OrderBy(s => s.Name, StringComparer.Ordinal)));
 
+    private static long TransferSize(long bytes, IReadOnlyList<NamedStream> streams)
+    {
+        if (bytes < 0) throw Refuse(Reason.NotSupported);
+        foreach (var stream in streams)
+        {
+            if (stream.Size < 0 || stream.Size > long.MaxValue - bytes) throw Refuse(Reason.NotSupported);
+            bytes += stream.Size;
+        }
+        return bytes;
+    }
+
     // Null when the volume cannot say. Then the user is asked, as for one without streams.
     private bool? KeepsStreams(Folder folder) => _files.KeepsStreams(folder.Held, out var keeps).Ok ? keeps : null;
 
@@ -93,12 +104,7 @@ public sealed partial class FileOperations
                     if (moving)
                     {
                         var streams = StreamsOf(item, listed.Name, source.OnServer);
-                        var bytes = stamp.Size;
-                        foreach (var stream in streams)
-                        {
-                            if (stream.Size < 0 || stream.Size > long.MaxValue - bytes) throw Refuse(Reason.NotSupported);
-                            bytes += stream.Size;
-                        }
+                        var bytes = TransferSize(stamp.Size, streams);
                         if (bytes > (long.MaxValue - total) / 2) throw Refuse(Reason.NotSupported);
                         total += 2 * bytes;
                         planned = planned with { TransferStreams = [.. streams], TransferBytes = bytes };
@@ -366,7 +372,7 @@ public sealed partial class FileOperations
     }
 
     private void Fill(Run run, Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name,
-        int number)
+        int number, bool protectedCopy = false)
     {
         StillThatFolder(target);
         Cancelled(run);
@@ -387,7 +393,7 @@ public sealed partial class FileOperations
         if (!error.Ok) throw Fail(error, name, target.OnServer);
         // Without the callback it was never seen which file was made and where, so nothing is taken for the copy.
         if (temp.Made is null) throw new Halt(Outcome.Failed, Reason.SystemError);
-        Open(target, stamp, temp, run.Plan.AcrossVolumes);
+        Open(target, stamp, temp, run.Plan.AcrossVolumes || protectedCopy);
     }
 
     // An unknown ID is never matched by name. The path can veto work on an object that moved, never authorise it.

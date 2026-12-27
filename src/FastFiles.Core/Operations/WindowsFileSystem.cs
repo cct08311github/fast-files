@@ -13,6 +13,8 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     {
         public SafeFileHandle Handle { get; } = handle;
         public bool Transferring { get; } = transferring;
+        public int ComparisonVersion { get; private set; }
+        internal void Replaced() => ComparisonVersion++;
         public bool KeepsWritersOut => !Handle.IsClosed && !Handle.IsInvalid && share == Native.ShareRead
             && (access & (Native.FileReadData | Native.FileWriteData)) != 0;
         public bool HeldFor(Use use) => KeepsWritersOut && access == Rights(use).Access;

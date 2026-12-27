@@ -63,7 +63,7 @@ internal static class OperationText
         if (!Matches(plan, result)) return Mismatch;
         if (result.Items.Count == 0) return "沒有可處理的項目。";
         int done = 0, doubtful = 0, skipped = 0, refused = 0, failed = 0, cancelled = 0, kept = 0, unknown = 0;
-        int temps = 0, folders = 0, renamed = 0;
+        int temps = 0, folders = 0, renamed = 0, changedSources = 0;
         var journal = false;
         for (var i = 0; i < result.Items.Count; i++)
         {
@@ -75,6 +75,7 @@ internal static class OperationText
                     if (item.Reason == Reason.CopiedWhileOpen) doubtful++;
                     else done++;
                     if (item.AlternateName is not null) renamed++;
+                    if (item.SourceChangedAfterCopy) changedSources++;
                     break;
                 case Outcome.Skipped: skipped++; break;
                 case Outcome.Refused: refused++; break;
@@ -105,6 +106,7 @@ internal static class OperationText
         if (temps > 0) text.Append($"\n{temps:N0} 項可能留下暫存檔，請查看個別位置，勿直接刪除。");
         if (folders > 0) text.Append($"\n請查看 {folders:N0} 個資料夾的保留狀態和位置。");
         if (renamed > 0) text.Append($"\n其中 {renamed:N0} 項使用新名稱，未覆寫同名項目。");
+        if (changedSources > 0) text.Append($"\n{changedSources:N0} 項覆寫已完成，事後核對時來源已變更。請確認兩邊的檔案，勿直接重做。");
         if (result.ServerChangesNotExcluded) text.Append("\n從伺服器複製時，其他人可能同時修改了來源。");
         if (result.TargetRightsChanged) text.Append("\n目的資料夾的權限已變更，請核對移動後的存取權限。");
         if (result.TargetRightsUnread) text.Append("\n無法讀取目的資料夾的權限，請核對移動後的存取權限。");
@@ -163,7 +165,9 @@ internal static class OperationText
         if (status == Outcome.Unknown) text.Append('\n').Append(CheckFirst);
         if (status == Outcome.Done && item.AlternateName is not null) text.Append("\n已使用新名稱，未覆寫同名項目。");
         if (!undo && status == Outcome.Done && kind == OperationKind.Copy)
-            text.Append("\n來源保留。為避免刪除已變更的複本，複製無法復原。");
+            text.Append(item.SourceChangedAfterCopy
+                ? "\n已覆寫目的檔，事後核對時來源已變更。請確認兩邊的檔案，勿直接重做。這次操作無法復原。"
+                : "\n來源保留。為避免刪除已變更的複本，複製無法復原。");
         else if (!undo && status == Outcome.Done && item.Undo is null && item.Retention is null)
             text.Append("\n這次操作無法復原。");
 
@@ -238,6 +242,7 @@ internal static class OperationText
         Reason.NotConfirmed => "這項操作缺少有效的確認。",
         Reason.TargetChanged => "目的地已變更或無法確認。",
         Reason.SourceChanged => "來源已變更或無法確認。",
+        Reason.PriorSourceChanged => "前一個項目的來源已變更，這一項尚未執行。",
         Reason.NameTaken => "名稱已被占用。",
         Reason.InUse => "項目正在使用。",
         Reason.SameFile => "來源與目的地是同一個項目。",

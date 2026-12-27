@@ -55,7 +55,9 @@ public sealed class RecycleFacts : WindowsFacts
                     && FinalPath(child).Equals(prefix + path[3..], StringComparison.OrdinalIgnoreCase));
             }
 
-            Expect("policy and elevation queries", "conclusive", "checked",
+            static string Flag(bool? value) => value switch { true => "yes", false => "no", null => "unknown" };
+            Expect("policy and elevation queries", "conclusive",
+                $"policy veto: {Flag(seen.NoRecycleFiles)}, elevated: {Flag(seen.Elevated)}",
                 seen.NoRecycleFiles.HasValue && seen.Elevated.HasValue);
             Expect("candidate follows both observations", "neither veto", candidate is null ? "refused" : "candidate",
                 (candidate is not null) == (seen.NoRecycleFiles is false && seen.Elevated is false));
