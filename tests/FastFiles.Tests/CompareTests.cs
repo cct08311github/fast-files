@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Fakes;
 using Xunit;
@@ -6,8 +7,17 @@ using RemovalProof = FastFiles.Core.Operations.ReplaceProof.RemovalProof;
 namespace FastFiles.Tests;
 
 /// <summary>Reading a source a second time and comparing it with its copy, before anything is removed or replaced.</summary>
-public sealed class CompareTests
+public sealed class CompareTests : IDisposable
 {
+    // A failed assertion while a pair is disposed would replace the failure of the test itself. So what is still open
+    // then is counted, and judged after the test.
+    private static readonly ConcurrentDictionary<string, int> Left = new();
+
+    public void Dispose()
+    {
+        if (Left.TryRemove(TestContext.Current.Test!.UniqueID, out var open)) Assert.Equal(0, open);
+    }
+
     private const string From = @"C:\from", To = @"C:\to", Mark = ":Zone.Identifier:$DATA";
 
     private sealed class Pair : IDisposable
@@ -68,7 +78,8 @@ public sealed class CompareTests
             foreach (var proof in _proofs) proof.Dispose();
             Source.Dispose();
             Copy.Dispose();
-            Assert.Equal(0, Disk.OpenHandles);
+            var open = Disk.OpenHandles;
+            if (open != 0) Left.AddOrUpdate(TestContext.Current.Test!.UniqueID, open, (_, before) => before + open);
         }
     }
 
@@ -322,6 +333,31 @@ public sealed class CompareTests
             files.Meanwhile = null;
             files.HandleSizeDifference = 0;
             AssertRefused(pair, proof);
+        }
+    }
+
+    // Each guard gets a proof that nothing has asked about since the file changed, so that it has to ask itself.
+    [Fact]
+    public void EachGuardAsksTheProofWhetherItStillHolds()
+    {
+        var alone = FileOperations.Writers.From(default);
+        using (var pair = new Pair(8))
+        {
+            using var proof = Prove(pair, false);
+            Assert.NotNull(proof);
+            Assert.Equal(ConflictChoice.Overwrite,
+                FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, pair.Source, pair.Copy));
+            pair.To.Changed++;
+            Assert.Equal(ConflictChoice.KeepBoth,
+                FileOperations.BeforeReplacing(ConflictChoice.Overwrite, alone, proof, pair.Source, pair.Copy));
+        }
+        using (var pair = new Pair(8))
+        {
+            var (proof, _) = pair.Compare();
+            Assert.NotNull(proof);
+            Assert.True(FileOperations.MayRemoveSourceAfterCopy(alone, proof, pair.Source, pair.Copy));
+            pair.To.Changed++;
+            Assert.False(FileOperations.MayRemoveSourceAfterCopy(alone, proof, pair.Source, pair.Copy));
         }
     }
 

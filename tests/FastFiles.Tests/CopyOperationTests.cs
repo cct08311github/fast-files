@@ -288,11 +288,13 @@ public sealed class CopyOperationTests
         var before = counting.Calls;
         operations.Execute(plan, Nothing, null, default);
         var asked = counting.Names.FindIndex(before, n => n == "KeepsStreams") + 1;
+        Assert.True(asked > before);
         var disk = Disk();
         var faulty = new Faulty(disk, new MemoryJournal(), asked, Fault.Refused);
         var confirmed = Nothing with { Confirmed = Confirmed.LosesStreams };
         var item = Do(new FileOperations(faulty, faulty), Copying(disk, "a.txt"), confirmed).Items[0];
         Assert.Equal((Outcome.Done, Reason.None), (item.Outcome, item.Reason));
+        Assert.True(disk.Find(To + @"\a.txt")!.Streams.ContainsKey(Mark));
     }
 
     [Theory]
@@ -614,8 +616,17 @@ public sealed class CopyOperationTests
             var plan = operations.Prepare(Copying(disk, "a.txt"), default);
             var item = operations.Execute(plan, Nothing, null, stop.Token).Items[0];
             var done = item.Outcome == Outcome.Done;
+            Assert.Equal(done ? (Outcome.Done, Reason.None) : (Outcome.Cancelled, Reason.Cancelled), (item.Outcome, item.Reason));
+            Assert.Null(item.TempLeft);
             Assert.Equal(done ? ["a.txt", "other.txt"] : ["other.txt"], In(disk, To));
-            if (done) Assert.Equal("the whole content", disk.Text(disk.Find(To + @"\a.txt")!));
+            Assert.Equal("the whole content", disk.Text(disk.Find(From + @"\a.txt")!));
+            if (done)
+            {
+                var copy = disk.Find(To + @"\a.txt")!;
+                Assert.Equal("the whole content", disk.Text(copy));
+                Assert.Equal(new byte[] { 1, 2, 3 }, copy.Streams[Mark]);
+            }
+            Assert.Equal(0, disk.OpenHandles);
         }
     }
 
@@ -695,7 +706,8 @@ public sealed class CopyOperationTests
         Assert.Equal(JournalStep.Failed, journal.Records[^1].Step);
     }
 
-    private static void SourceWholeAndNoPartUnderTheName(Matrix.Run run, SortedDictionary<string, string> before)
+    private static void SourceWholeAndNoPartUnderTheName(Matrix.Run run, SortedDictionary<string, string> before,
+        bool openElsewhere)
     {
         var after = run.Disk.Snapshot();
         foreach (var (path, content) in before) Assert.Equal(content, after[path]);
@@ -720,6 +732,12 @@ public sealed class CopyOperationTests
             case Outcome.Done: Assert.True(whole); break;
             case Outcome.Refused or Outcome.Failed or Outcome.Cancelled: Assert.False(whole); break;
         }
+        // A file that another program writes to is never plainly done. One that was only found "in use" is taken so too.
+        if (item.Outcome == Outcome.Done)
+        {
+            if (openElsewhere) Assert.Equal(Reason.CopiedWhileOpen, item.Reason);
+            else if (run.Fault != Fault.InUse) Assert.NotEqual(Reason.CopiedWhileOpen, item.Reason);
+        }
         // A temporary file that stays is always told.
         if (made.Count > 0) Assert.EndsWith(item.TempLeft!, made[0]);
     }
@@ -729,7 +747,7 @@ public sealed class CopyOperationTests
     {
         var before = Disk().Snapshot();
         Matrix.Every("copy", Disk, (disk, operations) => Do(operations, Copying(disk, "a.txt")),
-            run => SourceWholeAndNoPartUnderTheName(run, before));
+            run => SourceWholeAndNoPartUnderTheName(run, before, openElsewhere: false));
     }
 
     [Fact]
@@ -747,7 +765,7 @@ public sealed class CopyOperationTests
         {
             try { return Do(operations, Copying(disk, "a.txt")); }
             finally { writer!.Dispose(); }
-        }, run => SourceWholeAndNoPartUnderTheName(run, before));
+        }, run => SourceWholeAndNoPartUnderTheName(run, before, openElsewhere: true));
     }
 
     [Fact]
