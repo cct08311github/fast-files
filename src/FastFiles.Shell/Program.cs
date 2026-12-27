@@ -68,7 +68,9 @@ internal static unsafe partial class Program
         SetForegroundWindow(window);
         var chosen = TrackPopupMenuEx(menu, returnCommand | rightButton, x, y, window, 0);
         if (!_shown) return 10;
-        _output.WriteLine(chosen == 0 ? "" : TextOf(menu, (uint)chosen));
+        // The program that asked may have ended meanwhile; then nobody is left to tell.
+        try { _output.WriteLine(chosen == 0 ? "" : TextOf(menu, (uint)chosen)); }
+        catch (IOException) { }
         return 0;
     }
 
@@ -91,7 +93,7 @@ internal static unsafe partial class Program
         var text = stackalloc char[size];
         var length = GetMenuStringW(menu, command, text, size, 0);
         // The part behind a tab is the key, and & marks the letter that is underlined.
-        var name = new string(text, 0, length).Split('\t')[0].Replace("&", "").ReplaceLineEndings(" ").Trim();
+        var name = ShellInput.MenuText(new string(text, 0, length).Split('\t')[0]).ReplaceLineEndings(" ").Trim();
         return name.Length > 0 ? name : "沒有文字的項目";
     }
 
@@ -124,7 +126,9 @@ internal static unsafe partial class Program
         if (message == EnterIdle && !_shown)
         {
             _shown = true;
-            _output.WriteLine("shown");
+            // An exception must not leave a call from Windows. Without the program that asked, the menu just ends.
+            try { _output.WriteLine("shown"); }
+            catch (IOException) { TerminateProcess(-1, 0); }
         }
         if (message is InitPopup or MeasureItem or DrawItem or MenuChar)
         {
