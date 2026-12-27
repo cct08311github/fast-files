@@ -410,6 +410,34 @@ public sealed class TextScanTests
             Assert.Equal(TextState.NotText, Scan([.. codec.GetPreamble(), .. codec.GetBytes("ab")], "ab").State);
     }
 
+    [Fact]
+    public void AGuessOfUtf16WithoutAMatchIsNotSaidToBeSearched()
+    {
+        // Names that end with a zero, on either side of a unit: byte text that passes for UTF-16.
+        foreach (var (bytes, kind, codec) in new[]
+        {
+            ("one.txt\0two.txt\0"u8.ToArray(), TextCode.Utf16Le, Encoding.Unicode),
+            ("\0one.txt\0two.txt"u8.ToArray(), TextCode.Utf16Be, Encoding.BigEndianUnicode),
+        })
+        {
+            // What only the UTF-16 reading has shows that the guess was made.
+            Assert.Equal(kind, Hit(bytes, codec.GetString(bytes, 0, 4), exact: true).Code);
+            NotText(bytes, "two");
+        }
+        foreach (var (kind, codec) in Marked[1..])
+        {
+            const string text = "plain words\r\n中文內容\r\n";
+            foreach (var block in Blocks)
+            {
+                Assert.Equal(kind, Hit(codec.GetBytes(text), "words", block: block).Code);
+                Assert.Equal(kind, Hit(codec.GetBytes(text), "內容", block: block).Code);
+                // With a mark there is no guess, and the file was searched.
+                Assert.Equal(default, Scan(WithMark(codec, text), "two", block: block));
+            }
+            NotText(codec.GetBytes(text), "two");
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(37)]

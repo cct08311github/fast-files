@@ -42,7 +42,8 @@ internal readonly record struct TextScanResult(TextState State, TextHit? Hit = n
 /// where its zero bytes are, then strict UTF-8, and only what is not UTF-8 is read as Big5. A UTF-8 match whose
 /// excerpt a wrong byte cuts short is looked for again as Big5, and is kept only if Big5 has none. When Big5 has no
 /// match and does not read cleanly either, the file is read once more as UTF-8 with its wrong bytes replaced; without
-/// a match that can be trusted there, the file is reported as NotText and never as searched.
+/// a match that can be trusted there, the file is reported as NotText and never as searched. So is a file that was only
+/// guessed to be UTF-16, without a mark, and has no match.
 /// </summary>
 internal static class TextScan
 {
@@ -138,7 +139,9 @@ internal static class TextScan
             }
             found ??= asUtf8;
 
-            var readable = isText && !(lenient && found is null);
+            // Without a mark UTF-16 is a guess, and only a match bears it out.
+            var guessed = skip == 0 && code is TextCode.Utf16Le or TextCode.Utf16Be;
+            var readable = isText && !(found is null && (lenient || guessed));
 
             // An answer can leave a long tail unread. Confirm both sides of the claimed end.
             if (found is not null || !readable) Check(length - 1, 1);
@@ -282,7 +285,7 @@ internal static class TextScan
         // A few characters have it in the low byte ("一" is U+4E00), so four in five on one side are enough; small
         // 32 bit numbers in binary files put only two in three there. Chinese text has few zeros: one unit in 32 is
         // enough, but two at least, so that one zero at the end of a short text does not count. A file of another kind
-        // that passes is searched as UTF-16 and finds nothing.
+        // can pass: it is searched as UTF-16, and without a match there it is NotText.
         int most = Math.Max(even, odd), few = Math.Min(even, odd), units = head.Length / 2;
         if ((length & 1) != 0 || few * 4 > most || !(most == units || most >= 2 && most * 32 >= units)) return null;
         return (odd > even ? TextCode.Utf16Le : TextCode.Utf16Be, 0, false);
