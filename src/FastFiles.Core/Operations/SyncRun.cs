@@ -330,7 +330,7 @@ public sealed partial class FileOperations
                     {
                         for (var i = 0; i < batch.Count; i++)
                             Settle(batch[i], SyncOutcome.NotDone,
-                                plan.Items[i] != Reason.None ? plan.Items[i] : Reason.PriorSourceChanged);
+                                plan.Items[i] != Reason.None ? plan.Items[i] : Reason.PriorItemChanged);
                         return;
                     }
                 }

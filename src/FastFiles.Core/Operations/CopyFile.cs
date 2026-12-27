@@ -537,6 +537,12 @@ public sealed partial class FileOperations
         foreach (var use in (ReadOnlySpan<Use>)[Use.TempAttributes, Use.ChangeFile])
         {
             var error = OpenTemp(target, temp, use, out var item);
+            // As when it was finished, a scanner can hold it. A cancel is not looked at: it is why this is removed.
+            for (var tries = 1; error.Kind == FsKind.InUse && tries < 5; tries++)
+            {
+                Thread.Sleep(100);
+                error = OpenTemp(target, temp, use, out item);
+            }
             if (error.Kind == FsKind.NotFound) return temp.Made.Id.IsKnown ? null : LeftByName(target, temp);
             if (!error.Ok) return temp.Name;
             using (item)

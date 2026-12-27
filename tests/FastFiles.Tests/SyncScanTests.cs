@@ -419,7 +419,7 @@ public sealed class SyncScanTests
 
     [Theory]
     [InlineData("folders", new[] { "a=CreateFolder", @"a\b=Unverified" })]
-    [InlineData("visited", new[] { "a=CreateFolder", @"a\b=Unverified", "z=Unverified" })]
+    [InlineData("visited", new[] { "a=Unverified", @"a\b=Unverified", "z=Unverified" })]
     [InlineData("runnable", new[] { "a=Unverified" })]
     [InlineData("depth", new[] { "a=CreateFolder", @"a\b=TooDeep", "z=CreateFolder" })]
     public void AFolderThatALimitLeftUnreadIsNotOfferedToBeMade(string which, string[] expected)
@@ -439,6 +439,32 @@ public sealed class SyncScanTests
         Assert.Equal(SyncState.Limited, scan.State);
         Assert.Equal(expected, SyncRig.Described(scan));
         Assert.Equal(expected.Count(line => line.EndsWith("=CreateFolder", StringComparison.Ordinal)),
+            SyncRig.Runnable(scan).Length);
+    }
+
+    // A folder that a limit cut short is made only when something that can be run in it was listed.
+    [Theory]
+    [InlineData("visited, nothing listed", SyncState.Limited, new[] { "a=Unverified" })]
+    [InlineData("runnable, nothing listed", SyncState.Limited, new[] { "a=Unverified" })]
+    [InlineData("visited, one file listed", SyncState.Limited, new[] { "a=CreateFolder", @"a\one=Add" })]
+    [InlineData("empty, the limit just used up", SyncState.Complete, new[] { "a=CreateFolder" })]
+    public void AFolderThatALimitCutShortNeedsSomethingInIt(string which, SyncState state, string[] expected)
+    {
+        Disk.AddFolder(A, "a");
+        if (!which.StartsWith("empty", StringComparison.Ordinal))
+        {
+            Disk.AddFile(A + @"\a", "one");
+            Disk.AddFile(A + @"\a", "two");
+        }
+        var scan = _rig.Scan(limits: which switch
+        {
+            "visited, one file listed" => new(Visited: 2),
+            "runnable, nothing listed" => new(Runnable: 1),
+            _ => new(Visited: 1),
+        });
+        Assert.Equal(state, scan.State);
+        Assert.Equal(expected, SyncRig.Described(scan));
+        Assert.Equal(expected.Count(line => !line.EndsWith("=Unverified", StringComparison.Ordinal)),
             SyncRig.Runnable(scan).Length);
     }
 

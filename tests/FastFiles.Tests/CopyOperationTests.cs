@@ -599,6 +599,31 @@ public sealed class CopyOperationTests
             In(disk, To).OrderByDescending(n => n == item.TempLeft));
     }
 
+    [Theory]
+    [InlineData(2, 3, false)]
+    [InlineData(int.MaxValue, 5, true)]
+    public void APartThatIsHeldForAMomentIsStillRemoved(int held, int opens, bool stays)
+    {
+        var first = Disk();
+        var counting = new Faulty(first, new MemoryJournal());
+        Do(new FileOperations(counting, counting), Copying(first, "a.txt"));
+        // After the whole part was written, so that it is there to be removed.
+        var at = counting.Names.IndexOf("Flush") + 1;
+        Assert.True(at > 0);
+        var disk = Disk();
+        var tried = 0;
+        var files = new Faulty(disk, new MemoryJournal(), at, Fault.DiskFull)
+        {
+            Busy = name => name == $"Open {Use.TempAttributes}" && ++tried <= held,
+        };
+        var item = Do(new FileOperations(files, files), Copying(disk, "a.txt")).Items[0];
+        Assert.Equal((Outcome.Failed, Reason.DiskFull), (item.Outcome, item.Reason));
+        Assert.Equal(opens, tried);
+        Assert.Equal(stays, item.TempLeft is not null);
+        Assert.Equal(stays ? [item.TempLeft!, "other.txt"] : ["other.txt"],
+            In(disk, To).OrderByDescending(n => n == item.TempLeft));
+    }
+
     [Fact]
     public void CancelAtAnyMomentLeavesAWholeFileOrNone()
     {

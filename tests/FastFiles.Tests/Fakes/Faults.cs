@@ -37,6 +37,8 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public List<string> Names { get; } = [];
     /// <summary>Runs before the call of that number, as another program would at that moment.</summary>
     public Action<int>? Meanwhile;
+    /// <summary>Calls, by name, that are answered as in use and not made, for a fault that lasts more than one call.</summary>
+    public Func<string, bool>? Busy;
     /// <summary>Change only the length reported by the stream handle. The stamp and stream listing stay as they were.</summary>
     public long HandleSizeDifference;
     /// <summary>Inject one wrong bit in the read buffer without altering either file.</summary>
@@ -64,6 +66,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         Names.Add(name);
         Calls++; // Not inside the call below: without a listener that argument is not even counted.
         Meanwhile?.Invoke(Calls);
+        if (Busy?.Invoke(name) == true) return (false, new(FsKind.InUse, 32), false);
         if (RefuseCreatedCheck && name == "Stamp" && Calls > 1 && Names[^2] == "CreateFolder")
         {
             RefusedCreatedCheck = true;

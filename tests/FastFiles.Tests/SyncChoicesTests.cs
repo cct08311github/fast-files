@@ -162,9 +162,14 @@ public sealed class SyncChoicesTests
         var view = View(scan);
         var add = Row(scan, "new.txt");
         Assert.StartsWith("已勾選　新增　new.txt　3 位元組 ", view.Line(add));
+        Assert.Equal("已勾選", view.Mark(add));
+        Assert.Equal(view.Line(add), view.Mark(add) + "　" + view.Words(add));
+        Assert.StartsWith("新增　new.txt\n", view.Detail(add));
         var newer = Row(scan, "newer-there.txt");
         Assert.StartsWith("覆寫（目的地較新）　newer-there.txt　左窗格 3 位元組 ", view.Line(newer));
         Assert.Contains("／右窗格 9 位元組 ", view.Line(newer));
+        Assert.Equal(("", view.Line(newer)), (view.Mark(newer), view.Words(newer)));
+        Assert.StartsWith("覆寫（目的地較新）　newer-there.txt\n", view.Detail(newer));
         Assert.Contains("目的地較新", view.Detail(newer));
         Assert.DoesNotContain("目的地較新", view.Line(Row(scan, "newer-here.txt")));
         var extra = Row(scan, "extra.txt");
@@ -261,7 +266,7 @@ public sealed class SyncChoicesTests
         var all = clock.Elapsed.TotalMilliseconds;
         Assert.Equal(200_001, view.Counts.Total);
         TestContext.Current.TestOutputHelper?.WriteLine($"200,001 rows: uncheck all {off:F1} ms, one {one:F3} ms, check all {all:F1} ms");
-        // A wide limit for slow runners; the figures are in the output.
-        Assert.True(off < 1000 && one < 50 && all < 1000, $"{off} {one} {all}");
+        // Only a growth with the square of the rows is to be caught, and a busy runner must not; the figures are in the output.
+        Assert.True(off < 2000 && one < 2000 && all < 2000, $"{off} {one} {all}");
     }
 }

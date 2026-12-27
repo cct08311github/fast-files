@@ -142,8 +142,8 @@ internal sealed partial class MainWindow
             if (_stateFile is null) return null;
             if (_store is null)
             {
-                // What the start is still clearing away must not take what is kept from now on with it.
-                _clearing.Wait();
+                // What the start is still clearing away must not take what is kept from now on with it, so Choose does
+                // not come here before that has ended. It is not waited for: the disk can be slow.
                 _store = new StateStore(_stateFile) { Reports = Program.Reports };
                 // Never persist views made when this window said it would not save them.
                 _workspaces = SavedWorkspaces.Empty;

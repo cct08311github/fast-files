@@ -73,17 +73,32 @@ function Save-Screen([string]$Name) {
     # Anywhere but on a disposable desktop the rest of the screen is private: only a window of the program.
     if ($env:CI -ne 'true') {
         $area = [FastFilesCheck.Window+Area]::new()
-        if ((Get-FrontProcess).ProcessName -notlike 'FastFiles*' -or
-            -not [FastFilesCheck.Window]::GetWindowRect([FastFilesCheck.Window]::GetForegroundWindow(), [ref]$area)) {
+        # Asked for once: the window that is checked is the window that is pictured.
+        $front = [FastFilesCheck.Window]::GetForegroundWindow()
+        [uint32]$owner = 0
+        $null = [FastFilesCheck.Window]::GetWindowThreadProcessId($front, [ref]$owner)
+        $own = $Program, $menuProgram, $measure, (Join-Path $measureFolder 'FastFiles.Shell.exe')
+        if ((Get-Process -Id $owner -ErrorAction SilentlyContinue).Path -notin $own -or
+            -not [FastFilesCheck.Window]::GetWindowRect($front, [ref]$area)) {
             Write-Warning "No picture ${Name}: the program is not in front."
+            return
+        }
+        # The window that owns the menu of Windows has no size.
+        if ($area.Right -le $area.Left -or $area.Bottom -le $area.Top) {
+            Write-Warning "No picture ${Name}: the window in front has no size."
             return
         }
         $screen = [System.Drawing.Rectangle]::FromLTRB($area.Left, $area.Top, $area.Right, $area.Bottom)
     }
     $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
-    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-    $picture.Save("$Results/$Name.png")
-    Show-Picture $Name.ToUpper() $picture
+    try {
+        $graphics = [System.Drawing.Graphics]::FromImage($picture)
+        try { $graphics.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size) }
+        finally { $graphics.Dispose() }
+        $picture.Save("$Results/$Name.png")
+        Show-Picture $Name.ToUpper() $picture
+    }
+    finally { $picture.Dispose() }
 }
 
 # Build only after packaging, outside both the download directory and the uploaded results.
@@ -368,6 +383,8 @@ try {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
     Wait-Until {
         $app.Refresh()
+        # For a moment the program may have no main window.
+        if ($app.MainWindowHandle -eq 0) { return $false }
         $view = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
         $match = [System.Windows.Automation.PropertyCondition]::new(
             [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'PaneNotice')
@@ -595,6 +612,7 @@ else {
         Close-Window $forget
         if (-not $forget.WaitForExit(5000)) { throw 'The window did not close.' }
         if (Test-Path $state) { throw 'With remembering off, the state file was written.' }
+        if (Test-Path "$state.bak") { throw 'With remembering off, the backup of the state file was written.' }
         Remove-Item $settings
 
         $first = Start-App

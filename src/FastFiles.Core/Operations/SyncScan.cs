@@ -113,12 +113,14 @@ public sealed partial class FileOperations
             (_leftRef, _rightRef) = (left, right);
             _folders.Add(new(-1, "", 0));
             _pending.Push(0);
+            var last = 0;
             while (!_full && _pending.Count > 0)
             {
                 stop.ThrowIfCancellationRequested();
                 if (_read == limits.Folders) { _limited = true; break; }
                 var number = _pending.Pop();
                 _read++;
+                last = number;
                 if (!Pair(number) && number == 0) return Unavailable(SyncRefusal.Unreadable);
                 // A listener that fails decides nothing about the scan.
                 try { progress?.Report(new(_read, _visited)); }
@@ -128,6 +130,9 @@ public sealed partial class FileOperations
             // What a limit left unread is not offered to be made: the folder would look complete and be empty.
             foreach (var number in _pending)
                 if (_folders[number].CreateRow is not null) Withdraw(number, SyncKind.Unverified);
+            // The same for the folder that a limit cut short, when nothing that can be run in it was listed.
+            if (_full && _folders[last].CreateRow is not null && !_rows.Any(row => row.Folder == last && row.CanRun))
+                Withdraw(last, SyncKind.Unverified);
             return new(_limited ? SyncState.Limited : SyncState.Complete, SyncRefusal.None, leftRoot, rightRoot,
                 [.. _rows], _folders, options.Direction)
             {

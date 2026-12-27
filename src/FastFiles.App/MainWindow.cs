@@ -477,6 +477,8 @@ internal sealed partial class MainWindow : Window
             pane.Note = "無法原樣傳送資料夾路徑，已取消拖曳。";
             return;
         }
+        // Only the drag that said so takes it back.
+        var mine = false;
         try
         {
             _dragging = drag.Source.Args;
@@ -498,7 +500,7 @@ internal sealed partial class MainWindow : Window
             // Only copying is offered, so that no other program can move files away.
             if (data.Items.Count == 0) return;
             // Also seen by the other pane, which takes drops from other programs only.
-            _draggingOut = true;
+            _draggingOut = mine = true;
             await DragDrop.DoDragDropAsync(drag.Source.Args, data, DragDropEffects.Copy);
         }
         // Nothing may end the program from here: the storage of other companies takes part.
@@ -510,7 +512,7 @@ internal sealed partial class MainWindow : Window
         finally
         {
             if (_dragging == drag.Source.Args) _dragging = null;
-            _draggingOut = false;
+            if (mine) _draggingOut = false;
         }
     }
 

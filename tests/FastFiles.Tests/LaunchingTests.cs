@@ -221,7 +221,9 @@ public class LaunchingTests
         Assert.Contains("if (!JournalAllowed() || Program.Raised) return;\n        await new JournalWindow().ShowDialog(this);",
             commands, StringComparison.Ordinal);
         // There is no second way to that window, and the one way names no folder.
-        var made = Directory.EnumerateFiles(Source.App, "*.cs")
+        var made = Directory.EnumerateFiles(Source.App, "*.cs", SearchOption.AllDirectories)
+            // What the build writes there is not the program's source.
+            .Where(file => Path.GetRelativePath(Source.App, file).Split(Path.DirectorySeparatorChar)[0] is not ("bin" or "obj"))
             .SelectMany(file => System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(file), @"new\s+JournalWindow\b[^;]*"))
             .Select(match => match.Value);
         Assert.Equal("new JournalWindow().ShowDialog(this)", Assert.Single(made));

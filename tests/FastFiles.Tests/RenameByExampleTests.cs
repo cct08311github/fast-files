@@ -334,9 +334,10 @@ public sealed class RenameByExampleTests
     // The runner ends a run that hangs; a tight time of its own would fail on a busy machine.
     [Fact(Timeout = 180_000)]
     public async Task HostileNamesDoNotFailOrLeadElsewhere()
-        => await Task.Run(HostileNamesDoNotFailOrLeadElsewhereBody, TestContext.Current.CancellationToken);
+        => await Task.Run(() => HostileNamesDoNotFailOrLeadElsewhereBody(TestContext.Current.CancellationToken),
+            TestContext.Current.CancellationToken);
 
-    private static void HostileNamesDoNotFailOrLeadElsewhereBody()
+    private static void HostileNamesDoNotFailOrLeadElsewhereBody(CancellationToken stop)
     {
         var many = string.Concat(Enumerable.Repeat("1_", 120));
         var pairs = new (string From, string To)[]
@@ -354,10 +355,12 @@ public sealed class RenameByExampleTests
         var given = 0;
         foreach (var (from, to) in pairs)
         {
+            // Rules takes no token, so it is asked before each pair.
+            stop.ThrowIfCancellationRequested();
             var rules = RenameByExample.Rules(from, to);
             Assert.InRange(rules.Count, SafeNames.IsNewName(to) ? 1 : 0, 8);
             if (rules.Count == 0) continue;
-            var proposals = RenameByExample.Propose(rules[0], [.. rules.Skip(1)], files, names);
+            var proposals = RenameByExample.Propose(rules[0], [.. rules.Skip(1)], files, names, stop);
             Assert.Equal(files.Length, proposals.Count);
             foreach (var p in proposals)
             {

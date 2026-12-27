@@ -118,6 +118,8 @@ public enum Reason
     PriorSourceChanged,
     /// <summary>The full drop or its destination could not be confirmed again before the batch.</summary>
     DropChanged,
+    /// <summary>Another item changed again before the batch was started. This item was never started.</summary>
+    PriorItemChanged,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>

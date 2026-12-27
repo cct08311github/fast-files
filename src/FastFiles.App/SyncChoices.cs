@@ -240,10 +240,17 @@ internal sealed class SyncChoices
 
     private static bool Disguised(SyncRow row) => row.Kind != SyncKind.CreateFolder && SafeNames.IsDisguised(row.Name);
 
-    internal string Line(int number)
+    /// <summary>The whole row as it is read out.</summary>
+    internal string Line(int number) => (_checked[number] ? Mark(number) + "　" : "") + Words(number);
+
+    /// <summary>What the first column of a row shows.</summary>
+    internal string Mark(int number) => _checked[number] ? "已勾選" : "";
+
+    /// <summary>What the rest of a row shows.</summary>
+    internal string Words(int number)
     {
         var row = _scan.Rows[number];
-        var line = new StringBuilder(_checked[number] ? "已勾選　" : "").Append(Label(row)).Append('　')
+        var line = new StringBuilder(Label(row)).Append('　')
             .Append(FolderDifferences.Shown(_scan.PathOf(number)));
         if (Disguised(row)) line.Append(SafeNames.DisguisedNote);
         if (_direction == SyncDirection.Both && row.CanRun) line.Append("　→ ").Append(Side(!row.ToRight));
@@ -261,9 +268,10 @@ internal sealed class SyncChoices
     {
         var row = _scan.Rows[number];
         var path = _scan.PathOf(number);
-        var text = new StringBuilder(Label(row));
+        // The kind and the path first, in one line: they are what has to be seen.
+        var text = new StringBuilder(Label(row)).Append('　').Append(FolderDifferences.Shown(path));
+        if (Disguised(row)) text.Append(SafeNames.DisguisedNote);
         void Add(string line) => text.Append('\n').Append(line);
-        Add("路徑　" + FolderDifferences.Shown(path) + (Disguised(row) ? SafeNames.DisguisedNote : ""));
         if (row.CanRun && _direction == SyncDirection.Both) Add($"方向　{Side(row.ToRight)} → {Side(!row.ToRight)}");
         if (row.Kind == SyncKind.OnlyInTarget) Add("位於" + Side(!row.ToRight));
         if (row.Source is { } source && row.Target is { } target)

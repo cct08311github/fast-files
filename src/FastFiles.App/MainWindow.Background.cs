@@ -267,6 +267,9 @@ internal sealed partial class MainWindow
     /// <summary>Takes over a choice from the dialog. Returns what the user has to know, or null.</summary>
     private string? Choose(bool background, HotKey key, bool remember)
     {
+        // Nothing is kept of this choice either; see Remember.
+        if (remember && _stateFile is not null && _store is null && !_clearing.IsCompleted)
+            return "先前的畫面紀錄還在清除，請稍後再按一次。";
         var before = _settings;
         _settings = _settings with { Background = background, HotKey = key, Remember = remember };
         ApplyBackground();

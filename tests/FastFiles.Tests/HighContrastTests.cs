@@ -43,7 +43,10 @@ public class HighContrastTests
         Assert.Contains("RowColors.Of(", File.ReadAllText(Path.Combine(app, "KindMarks.cs")), StringComparison.Ordinal);
         // Only Look.cs may make a color; elsewhere the one fixed brush is the one that shows nothing.
         var makes = new Regex(@"\bColor\.|\bColors\.|\bnew\s+(\w+\.)*(Color\(|\w*ColorBrush\b|\w*GradientBrush\b)|\bBrushes\.(?!Transparent\b)|\bBrush\.Parse\b|""#[0-9A-Fa-f]{6}");
-        var own = Directory.EnumerateFiles(app, "*.cs").Where(file => Path.GetFileName(file) != "Look.cs")
+        var own = Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories)
+            // What the build writes there is not the program's source.
+            .Where(file => Path.GetRelativePath(app, file).Split(Path.DirectorySeparatorChar)[0] is not ("bin" or "obj"))
+            .Where(file => Path.GetFileName(file) != "Look.cs")
             .SelectMany(file => File.ReadLines(file).Where(line => makes.IsMatch(line)).Select(line => $"{Path.GetFileName(file)}: {line.Trim()}"));
         Assert.Empty(own);
     }

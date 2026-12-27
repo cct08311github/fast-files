@@ -1,9 +1,11 @@
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Styling;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
 
@@ -16,7 +18,7 @@ namespace FastFiles.App;
 internal sealed class SyncPreviewWindow : OperationWindow
 {
     internal SyncPreviewWindow(SyncChoices view, SyncScan scan, SyncDirection direction, bool stacked)
-        : base("同步差異清單", Tokens.ResultWidth, Tokens.ListHeight)
+        : base("同步差異清單", Tokens.ResultWidth, Tokens.WindowHigh)
     {
         AutomationProperties.SetAutomationId(this, "SyncPreviewWindow");
         var one = ComparisonText.Side(true, stacked);
@@ -34,11 +36,24 @@ internal sealed class SyncPreviewWindow : OperationWindow
         var detail = Label("SyncDetail", "", Palette.Ink);
         // Only rows in sight get a control and words.
         var rows = SevenRows();
+        // The mark has a column of its own, so that the words of a row do not move when it is checked.
         rows.ItemTemplate = new FuncDataTemplate<int>((row, _) =>
         {
-            var line = view.Line(row);
-            return new TextBlock { Text = line, FontFamily = Look.FaceOf(line).FontFamily, TextTrimming = TextTrimming.CharacterEllipsis };
+            var words = view.Words(row);
+            var mark = new TextBlock { Text = view.Mark(row) };
+            var text = new TextBlock { Text = words, FontFamily = Look.FaceOf(words).FontFamily, TextTrimming = TextTrimming.CharacterEllipsis };
+            Grid.SetColumn(text, 1);
+            return new Grid
+            {
+                ColumnDefinitions = { new ColumnDefinition(Tokens.CheckedColumn, GridUnitType.Pixel), new ColumnDefinition(GridLength.Star) },
+                Children = { mark, text },
+            };
         }, supportsRecycling: false);
+        // Room for the scroll bar, which lies over the right edge of the rows.
+        rows.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
+        {
+            Setters = { new Setter(ListBoxItem.PaddingProperty, new Thickness(Tokens.Gap, 0, Tokens.Wide, 0)) },
+        });
         AutomationProperties.SetAutomationId(rows, "SyncRows");
         AutomationProperties.SetName(rows, "同步差異");
         var filters = Enum.GetValues<SyncFilter>();
@@ -54,7 +69,7 @@ internal sealed class SyncPreviewWindow : OperationWindow
         var clear = Press("SyncClear", "清除勾選");
         allAdd.IsVisible = view.HasAdd;
         allReplace.IsVisible = view.HasReplace;
-        var choosing = new WrapPanel { LineSpacing = Tokens.Gap, Children = { toggle, allAdd, allReplace, clear } };
+        var choosing = new WrapPanel { LineSpacing = Tokens.Gap, Children = { filter, toggle, allAdd, allReplace, clear } };
         var run = Press("SyncRun", "");
         var close = Press("SyncClose", "關閉", () => Close(null));
         close.IsCancel = true;
@@ -62,7 +77,7 @@ internal sealed class SyncPreviewWindow : OperationWindow
             Label("SyncRoots", paths, Palette.Ink),
             Label("SyncSummary", view.Summary, Palette.Ink, true),
             Label("SyncHelp", "不會刪除任何項目。覆寫不能復原。用方向鍵查看，按空白鍵勾選。", Palette.Quiet),
-            filter, rows, choosing, count, space, detail]);
+            rows, detail, choosing, count, space]);
         int? Current() => rows.SelectedItem as int?;
         void Choices()
         {
@@ -84,18 +99,19 @@ internal sealed class SyncPreviewWindow : OperationWindow
             detail.FontFamily = Look.FaceOf(detail.Text).FontFamily;
         }
         // Words and accessible name are changed in place, so that selection, keyboard and scrolling stay.
-        void Mark(Control? container, int index)
+        void Redraw(Control? container, int index)
         {
             if (container is not ListBoxItem item || rows.ItemsSource is not int[] shown || (uint)index >= (uint)shown.Length) return;
-            var line = view.Line(shown[index]);
-            if (item.Presenter?.Child is TextBlock text) text.Text = line;
-            AutomationProperties.SetName(item, line);
+            var row = shown[index];
+            if (item.Presenter?.Child is Grid { Children: [TextBlock mark, TextBlock text] })
+                (mark.Text, text.Text) = (view.Mark(row), view.Words(row));
+            AutomationProperties.SetName(item, view.Line(row));
         }
         void Refresh()
         {
-            foreach (var container in rows.GetRealizedContainers()) Mark(container, rows.IndexFromContainer(container));
+            foreach (var container in rows.GetRealizedContainers()) Redraw(container, rows.IndexFromContainer(container));
             // The selected row can be kept while out of sight.
-            Mark(rows.ContainerFromIndex(rows.SelectedIndex), rows.SelectedIndex);
+            Redraw(rows.ContainerFromIndex(rows.SelectedIndex), rows.SelectedIndex);
             Choices();
             Display();
         }
@@ -103,7 +119,7 @@ internal sealed class SyncPreviewWindow : OperationWindow
         {
             if (Current() is { } row && view.Toggle(row)) Refresh();
         }
-        rows.ContainerPrepared += (_, e) => Mark(e.Container, e.Index);
+        rows.ContainerPrepared += (_, e) => Redraw(e.Container, e.Index);
         allAdd.Click += (_, _) => { view.CheckAll(SyncKind.Add); Refresh(); };
         allReplace.Click += (_, _) => { view.CheckAll(SyncKind.Replace); Refresh(); };
         clear.Click += (_, _) => { view.Clear(); Refresh(); };

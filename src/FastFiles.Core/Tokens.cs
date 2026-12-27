@@ -34,6 +34,8 @@ public static class Tokens
 
     // The list.
     public const double MarkColumn = 26, Mark = 12, Indent = 16, SheetEdge = 2, LeastName = 110, BriefColumn = 240, CountColumn = 48;
+    /// <summary>Says that a row is checked.</summary>
+    public const double CheckedColumn = 52;
     /// <summary>Ending, size, date, attributes.</summary>
     public const double EndingColumn = 64, SizeColumn = 64, DateColumn = 92, AttributeColumn = 36;
     public const double LeastColumn = 24, MostColumn = 400, GripReach = 3;

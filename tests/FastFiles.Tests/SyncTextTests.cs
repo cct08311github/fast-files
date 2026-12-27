@@ -60,12 +60,12 @@ public sealed class SyncTextTests
         Assert.DoesNotContain("再掃描一次", summary);
         Assert.Contains("再掃描一次", SyncText.Summary(scan, Result(Item(SyncOutcome.Done))));
 
-        var left = SyncText.Item(scan, Item(SyncOutcome.NotDone, Reason.InUse, @"C:\brook\kept‮name"), false);
+        var left = SyncText.Item(scan, Item(SyncOutcome.NotDone, Reason.InUse, "C:\\brook\\kept\u202Ename"), false);
         Assert.StartsWith("未處理。" + OperationText.ReasonText(Reason.InUse), left);
         Assert.Contains("新增　「new.txt」", left);
         Assert.Contains("目的地　右窗格", left);
         Assert.Contains(@"留下的位置　「C:\brook\kept", left);
-        Assert.DoesNotContain('‮', left);
+        Assert.DoesNotContain('\u202E', left);
         Assert.Contains("部分字元已替換顯示", left);
         var changed = Item(SyncOutcome.Done, changed: true);
         Assert.True(SyncText.Listed(changed));
