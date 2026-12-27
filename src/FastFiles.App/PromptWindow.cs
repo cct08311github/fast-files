@@ -1,3 +1,4 @@
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -19,6 +20,10 @@ internal sealed class PromptWindow : Window
         var text = new TextBox { Text = value };
         var ok = new Button { Content = "確定", IsDefault = true };
         var cancel = new Button { Content = "取消", IsCancel = true };
+        AutomationProperties.SetAutomationId(text, "PromptValue");
+        AutomationProperties.SetName(text, hint);
+        AutomationProperties.SetAutomationId(ok, "PromptOk");
+        AutomationProperties.SetAutomationId(cancel, "PromptCancel");
         ok.Click += (_, _) => Close(text.Text ?? "");
         cancel.Click += (_, _) => Close(null);
         Opened += (_, _) =>

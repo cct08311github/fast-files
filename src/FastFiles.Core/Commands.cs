@@ -31,7 +31,7 @@ public readonly record struct KeyChord(KeyMods Mods, string Key)
         && (Key.Length == 1 || Key.StartsWith("Oem", StringComparison.Ordinal) || Key.Length == 2 && Key[0] == 'D' && char.IsAsciiDigit(Key[1]));
 
     /// <summary>A key that edits the text of the filter box: while the box has text, it stays with the box.</summary>
-    public bool GivesWayToText => Mods == KeyMods.None && Key is "Back" or "Delete" or "Space" || Mods == KeyMods.Ctrl && Key == "A";
+    public bool GivesWayToText => Mods == KeyMods.None && Key is "Back" or "Delete" or "Space" || Mods == KeyMods.Ctrl && Key is "A" or "C" or "V" or "X" or "Z";
 
     /// <summary>As the user reads it.</summary>
     public string Shown
@@ -61,11 +61,16 @@ public static class Commands
         C("file.open", "開啟", "檔案", "Enter"),
         C("file.view", "檢視", "檔案", "F3"),
         Later("file.edit", "編輯", "F4"),
-        Later("file.copy", "複製", "F5"),
-        Later("file.move", "移動", "F6"),
-        Later("file.newfolder", "新資料夾", "F7"),
+        C("file.copy", "複製", "檔案", "F5"),
+        C("file.move", "移動", "檔案", "F6"),
+        C("file.newfolder", "新資料夾", "檔案", "F7"),
         Later("file.delete", "刪除", "F8", "Delete"),
-        Later("file.rename", "改名", "F2", "Shift+F6"),
+        C("file.rename", "改名", "檔案", "F2", "Shift+F6"),
+        C("file.clipcopy", "複製檔案到剪貼簿", "檔案", "Ctrl+C"),
+        C("file.cut", "剪下檔案", "檔案", "Ctrl+X"),
+        C("file.paste", "貼上檔案", "檔案", "Ctrl+V"),
+        C("file.undo", "復原檔案操作", "檔案", "Ctrl+Z"),
+        C("file.restore", "還原保留的資料夾", "檔案"),
         C("file.menu", "Windows 右鍵選單", "檔案", "Apps", "Shift+F10"),
         C("app.quit", "完全結束", "檔案"),
 

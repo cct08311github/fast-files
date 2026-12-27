@@ -23,6 +23,8 @@ public sealed partial class FileOperations
         }
 
         public PlannedItem? Current => _at == _conflicts.Length ? null : _conflicts[_at];
+        /// <summary>For immediate feedback while typing. Choose performs the binding check.</summary>
+        public bool Reserved(string name) => _reserved.Contains(name);
         public int Remaining => Math.Max(0, _conflicts.Length - _choices.Count - 1);
 
         /// <summary>Query on the worker thread. A suggestion reserves nothing on disk.</summary>

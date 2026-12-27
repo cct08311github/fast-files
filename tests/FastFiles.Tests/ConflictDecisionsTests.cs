@@ -118,9 +118,12 @@ public sealed class ConflictDecisionsTests
         Assert.Equal(Reason.NoAnswer, dialog.Choose((ConflictChoice)200, true));
         Assert.Equal(Reason.NoAnswer, dialog.Choose(ConflictChoice.Unanswered, true));
         Assert.Equal(Reason.NotSupported, dialog.Choose(ConflictChoice.Overwrite, true));
+        Assert.True(dialog.Reserved("BiRch.txt"));
+        Assert.False(dialog.Reserved("elm (2).txt"));
         Assert.Equal(Reason.NameTaken, dialog.Choose(ConflictChoice.KeepBoth, false, "BiRch.txt"));
         Assert.Equal(Reason.None, dialog.Choose(ConflictChoice.KeepBoth, false, "elm (2).txt"));
         Assert.Equal("elm (3).txt", dialog.SuggestName(default));
+        Assert.True(dialog.Reserved("Elm (2).TXT"));
         Assert.Equal(Reason.NameTaken, dialog.Choose(ConflictChoice.KeepBoth, false, "Elm (2).TXT"));
         Assert.Equal(1, dialog.Current!.Number);
         Assert.Empty(_journal.Records);

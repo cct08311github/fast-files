@@ -49,7 +49,7 @@ public sealed partial class FileOperations
         if (!stamp.Id.IsKnown || !parent.Ref.Id.IsKnown) throw Refuse(Reason.UnknownIdentity);
         if (!HasFolderTimes(stamp) || !stamp.IsFolder || stamp.ReparseTag != 0
             || stamp.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw Refuse(Reason.SourceChanged);
-        var keep = $"FastFiles-保留-{id:N}";
+        var keep = FolderRetention.NameFor(id);
         if (OnlyCase(name, keep)) throw Refuse(Reason.SameFile);
         MustBeFree(parent, keep, stamp);
         var record = Record(id, 0, parent, parent, name, keep, stamp) with { RetainsFolder = true };

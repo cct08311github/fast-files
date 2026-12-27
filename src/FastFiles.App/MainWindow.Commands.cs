@@ -24,8 +24,11 @@ internal sealed partial class MainWindow
         foreach (var command in Commands.All)
             foreach (var chord in _keymap.KeysOf(command.Id))
                 if (Enum.TryParse<Key>(chord.Key, out var key))
+                {
+                    if (Launching.IsFileAction(command.Id)) FileKeys.TryAdd(key, new HeldKey());
                     _keys[((chord.Mods.HasFlag(KeyMods.Ctrl) ? KeyModifiers.Control : 0) | (chord.Mods.HasFlag(KeyMods.Alt) ? KeyModifiers.Alt : 0)
                         | (chord.Mods.HasFlag(KeyMods.Shift) ? KeyModifiers.Shift : 0), key)] = command;
+                }
 
         void On(string id, Action run, Func<bool>? can = null) => _actions.Add(id, (run, can));
         FileList List() => _active.List;
@@ -55,6 +58,8 @@ internal sealed partial class MainWindow
         On("file.view", () => Run(ViewFile()), PreviewAllowed);
         On("view.quick", ToggleQuick, PreviewAllowed);
         On("file.menu", () => _ = ShowMenu(_active, List().ChooseAt(List().Current), List().CurrentPoint), OnEntry);
+        foreach (var action in Commands.All.Where(command => Launching.IsFileAction(command.Id)))
+            On(action.Id, () => Run(FileAction(action.Id)), () => CanUseFiles(action.Id));
         On("app.quit", Quit);
         On("select.toggle", () =>
         {
@@ -164,7 +169,9 @@ internal sealed partial class MainWindow
     /// <summary>The one way a command is run, from a key, a menu, a bar or Ctrl K.</summary>
     private void Do(CommandInfo command)
     {
-        if (command.NotYet) _active.Note = $"「{command.Name}」還在開發，這一版不會改動任何檔案。";
+        if (_fileStop is not null && command.Id != "app.quit") return;
+        if (command.Id is "file.clipcopy" or "file.cut") _paneClipboard.Forget();
+        if (command.NotYet) _active.Note = $"「{command.Name}」還在開發，未執行。";
         else if (UsesCursor(command.Id) && !_active.List.MayAct(out var gone))
         {
             if (gone) _active.Note = _active.List.Current < 0 ? "原來的項目已經不在了，請重新選擇。"
@@ -172,6 +179,7 @@ internal sealed partial class MainWindow
         }
         else if ((Refusal(command.Id) ?? Launching.NoSettings(command.Id, _instance is not null)) is { } reason) _active.Note = reason;
         else if (Can(command)) _actions[command.Id].Run();
+        else if (Launching.IsFileAction(command.Id)) _active.Note = "目前無法執行這項操作，請等候資料夾讀取完成。";
     }
 
     private string? Refusal(string id) => Launching.Refusal(Program.Raised, id, _active.List.CurrentEntry is { IsFolder: false });
@@ -370,6 +378,7 @@ internal sealed partial class MainWindow
     {
         var pane = _active;
         var (folder, visit) = (pane.Folder, pane.Visit);
+        _paneClipboard.Forget();
         var choice = pane.List.Choose();
         SayHidden(pane, choice);
         if (choice.Items.Length == 0) return;

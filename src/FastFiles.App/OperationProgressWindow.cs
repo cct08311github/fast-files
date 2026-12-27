@@ -34,7 +34,7 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
 
     public OperationProgressWindow(OperationPlan plan, Action cancel) : this(plan.Request.Kind, plan, cancel) { }
 
-    public OperationProgressWindow(UndoRecord record, Action cancel) : this(record.Kind, null, cancel, undo: true) { }
+    public OperationProgressWindow(UndoHistory.Row row, Action cancel) : this(row.Kind, null, cancel, undo: true) { }
 
     private OperationProgressWindow(OperationKind kind, OperationPlan? plan, Action cancel, bool undo = false)
         : base(undo ? "復原進度" : OperationText.Verb(kind) + "進度", Tokens.SettingsWidth, Tokens.PreviewShort)

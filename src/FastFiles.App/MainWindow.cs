@@ -31,6 +31,7 @@ internal sealed partial class MainWindow : Window
     private Func<List<Drives.Drive>> _driveList = Drives.List;
     private bool _measuring, _stacked;
     private static readonly HeldKey Enter = new();
+    private static readonly Dictionary<Key, HeldKey> FileKeys = [];
     private readonly string? _dataFolder;
     private PaneView _active;
     private int _placeClicks;
@@ -43,14 +44,38 @@ internal sealed partial class MainWindow : Window
     /// </summary>
     static MainWindow()
     {
-        InputElement.KeyDownEvent.AddClassHandler<TopLevel>((_, e) => { if (e.Key == Key.Enter && Enter.Down(e)) e.Handled = true; }, RoutingStrategies.Tunnel);
-        InputElement.KeyUpEvent.AddClassHandler<TopLevel>((_, e) => { if (e.Key == Key.Enter) Enter.Up(); }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        InputElement.KeyDownEvent.AddClassHandler<TopLevel>((_, e) =>
+        {
+            if (e.Key == Key.Enter && Enter.Down(e)) e.Handled = true;
+            // Count even text edits. A held Ctrl+X must never become a cut of files after emptying the filter.
+            if (FileKeys.TryGetValue(e.Key, out var held)) held.Down(e);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        InputElement.KeyUpEvent.AddClassHandler<TopLevel>((_, e) =>
+        {
+            if (e.Key == Key.Enter) Enter.Up();
+            if (FileKeys.TryGetValue(e.Key, out var held)) held.Up();
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("user32")] private static partial short GetKeyState(int key);
+
+    // A key can be released in another window. Keep suppressing a key that is still down on return.
+    private static void CheckFileKeys()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        foreach (var (key, held) in FileKeys)
+        {
+            var code = Avalonia.Win32.Input.KeyInterop.VirtualKeyFromKey(key);
+            if (code > 0) held.OnActivation(GetKeyState(code) < 0);
+        }
     }
 
     public MainWindow(StartOptions options, SingleInstance? instance)
     {
         (_options, _instance) = (options, instance);
         _clipboard = options.Clipboard ?? new WindowClipboard(this);
+        _paneClipboard = new PaneClipboard(this);
         _left = new PaneView(_style);
         _right = new PaneView(_style);
         _active = _left;
@@ -110,6 +135,7 @@ internal sealed partial class MainWindow : Window
             pane.TabsChanged += TabsChanged;
         }
         AddHandler(KeyDownEvent, Keys, RoutingStrategies.Tunnel);
+        Activated += (_, _) => CheckFileKeys();
         // The key may be let go in another program. A box or dialog of our own taking over is not that.
         Deactivated += (_, _) => Dispatcher.UIThread.Post(() => { if (!IsActive && !OwnedWindows.Any(w => w.IsActive)) Enter.Up(); });
         _style.SetDeviceScale(RenderScaling);
@@ -346,6 +372,13 @@ internal sealed partial class MainWindow : Window
     {
         // The input method uses these keys itself while it composes a word.
         if (e.Key == Key.ImeProcessed) return;
+        if (_fileStop is { } stop)
+        {
+            if (e.Key == Key.Escape || e.Key == Key.F4 && e.KeyModifiers == KeyModifiers.Alt
+                || CommandFor(e)?.Id == "app.quit") stop.Cancel();
+            e.Handled = true;
+            return;
+        }
         if (!_active.Filter.IsFocused)
         {
             // Elsewhere only the box for paths and commands can be asked for.
@@ -380,12 +413,14 @@ internal sealed partial class MainWindow : Window
         }
         // With text in the box, a key that edits text stays with it.
         if (CommandFor(e) is not { } command || !empty && ChordOf(e).GivesWayToText) e.Handled = false;
-        else Do(command);
+        else if (!Launching.IsFileAction(command.Id) || !FileKeys.TryGetValue(e.Key, out var held) || !held.Down(e))
+            Do(command);
     }
 
     private bool UsesCursor(string id) =>
         id is "file.open" or "file.menu" or "select.toggle" or "select.space" or "select.ext" or "select.stack" or "go.into"
-        || (id == "file.view" || id.StartsWith("copy.", StringComparison.Ordinal)) && _active.List.Marks.Count == 0;
+        || (id is "file.view" or "file.copy" or "file.move" or "file.rename" or "file.clipcopy" or "file.cut"
+            || id.StartsWith("copy.", StringComparison.Ordinal)) && _active.List.Marks.Count == 0;
 
     /// <summary>What the press is about is taken down now: the list can be sorted or left before the pointer moves.</summary>
     private void Pressed(PaneView pane, PointerPressedEventArgs e)

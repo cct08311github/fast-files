@@ -18,7 +18,7 @@ internal sealed record ConflictResponse(ConflictChoice Choice, bool ApplyToRemai
 /// <summary>Asks about one planned conflict without opening either file. Closing the window cancels the batch.</summary>
 internal sealed class ConflictWindow : Window
 {
-    public ConflictWindow(PlannedItem item, string? suggestedName, int remaining)
+    public ConflictWindow(PlannedItem item, string? suggestedName, int remaining, Func<string, bool> reserved)
     {
         var conflict = item.Conflict ?? throw new ArgumentException("A planned conflict is required.", nameof(item));
         var look = Look.For(Application.Current?.ActualThemeVariant);
@@ -57,7 +57,7 @@ internal sealed class ConflictWindow : Window
         };
         AutomationProperties.SetName(apply, applyText);
         AutomationProperties.SetAutomationId(apply, "ConflictApply");
-        var scope = Label("只套用到這一批符合條件的項目。更名時，其他項目會各自取名，不會沿用這個名稱。", look.Quiet);
+        var scope = Label("選覆寫會連續取代這一批符合條件的檔案，無法復原。無法覆寫的項目會另外詢問或拒絕處理。選更名時，其他項目會各自取名。", look.Quiet);
         scope.IsVisible = false;
         apply.IsCheckedChanged += (_, _) => scope.IsVisible = apply.IsChecked == true;
 
@@ -75,9 +75,11 @@ internal sealed class ConflictWindow : Window
         string? CheckedName()
         {
             var value = name.Text ?? "";
-            var valid = FileOperations.CanRename(item, value);
+            var possible = FileOperations.CanRename(item, value);
+            var valid = possible && !reserved(value);
             keep.IsEnabled = valid;
-            hint.Text = valid ? "目的地的原有項目會保留。" : InvalidName(item, value);
+            hint.Text = !possible ? InvalidName(item, value) : valid ? "目的地的原有項目會保留。"
+                : "這一批已有其他項目使用這個名稱，請換一個名稱。";
             hint.Foreground = valid ? look.Quiet : look.Warning;
             return valid ? value : null;
         }

@@ -445,6 +445,8 @@ else {
 
         # Only the hosted disposable desktop, after the input helpers and the synthetic profile are ready.
         & "$PSScriptRoot/check-journal.ps1" -Work $work -Results $Results
+        & "$PSScriptRoot/check-file-clipboard.ps1" -Work $work -Results $Results
+        & "$PSScriptRoot/check-file-operations.ps1" -Work $work -Results $Results
 
         # Ctrl+K must use the download alone. Do not replace any earlier result or upload the contents.
         if (Test-Path -LiteralPath $resultFile) { throw 'The CI measurement needs a fresh result file.' }

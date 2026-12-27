@@ -135,6 +135,8 @@ public sealed class Selection
 
     public string Folder { get; }
     public IReadOnlyList<SelectedItem> Items { get; }
+    /// <summary>Keep the visible-selection warning even when the other pane initiates a paste.</summary>
+    public string? SaysLeftOut { get; private init; }
 
     // A move with Keep Both has two different names. A caller's NewName cannot choose a restore name.
     internal string? RestoreName { get; private init; }
@@ -148,8 +150,34 @@ public sealed class Selection
             RestoreName = undo.SourceName, RestoreDigest = undo.Issued!.Digest,
         };
 
+    /// <summary>Map just the visible selection back into the very listing that supplied it.</summary>
+    public static Selection? FromChoice(Listing listing, Choice choice, out Reason why)
+    {
+        if (!listing.Complete) { why = Reason.IncompleteListing; return null; }
+        if (choice.Items is not { Length: > 0 } items) { why = Reason.NothingSelected; return null; }
+        why = Reason.SourceChanged;
+        if (items.Length > listing.Count || choice.Hidden < 0 || choice.Hidden > listing.Count - items.Length) return null;
+        var positions = new Dictionary<string, int>(items.Length, StringComparer.Ordinal);
+        for (var i = 0; i < items.Length; i++)
+            if (string.IsNullOrEmpty(items[i].Name) || !positions.TryAdd(items[i].Name, i)) return null;
+        var indexes = new int[items.Length];
+        Array.Fill(indexes, -1);
+        for (var i = 0; i < listing.Count; i++)
+        {
+            ref readonly var row = ref listing[i];
+            if (!positions.TryGetValue(row.Name, out var place)) continue;
+            if (indexes[place] >= 0 || row != items[place]) return null;
+            indexes[place] = i;
+        }
+        if (Array.IndexOf(indexes, -1) >= 0) return null;
+        return Capture(listing, indexes, choice.SaysLeftOut, out why);
+    }
+
     /// <summary>The folder is the one the listing was read from, so that names of one folder never act in another.</summary>
-    public static Selection? From(Listing listing, IEnumerable<int> indexes, out Reason why)
+    public static Selection? From(Listing listing, IEnumerable<int> indexes, out Reason why) =>
+        Capture(listing, indexes, null, out why);
+
+    private static Selection? Capture(Listing listing, IEnumerable<int> indexes, string? leftOut, out Reason why)
     {
         why = Reason.None;
         var folder = listing.Folder;
@@ -177,7 +205,7 @@ public sealed class Selection
             }
             items.Add(new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1) { Created = entry.Created });
         }
-        return new Selection(folder!, items.MoveToImmutable());
+        return new Selection(folder!, items.MoveToImmutable()) { SaysLeftOut = leftOut };
     }
 }
 
@@ -322,6 +350,7 @@ public enum Outcome { Unknown = 0, Done, Skipped, Refused, Failed, Cancelled, Co
 /// With an uncertain outcome show both possible names, without offering either as a verified target.</summary>
 public sealed record FolderRetention(string OriginalPath, string? ProposedPath, UndoRecord? Restore)
 {
+    internal static string NameFor(Guid operation) => $"FastFiles-保留-{operation:N}";
     public string? Location => Restore is null ? null : ProposedPath;
 }
 
@@ -408,11 +437,17 @@ public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, Fold
         internal bool RestoresTransfer => !VerifiedStreams.IsDefault;
 
         // FileIdentity equality ignores how the file was reached. That too must match the issued record.
-        internal bool TryTake(UndoRecord undo) =>
+        private bool Matches(UndoRecord undo) =>
             undo.Kind == kind && undo.SourceName == record.SourceName && undo.TargetName == record.TargetName
             && undo.SourceFolder == record.SourceFolder && undo.SourceFolder.Id.OnServer == record.SourceFolder.Id.OnServer
             && undo.TargetFolder == record.TargetFolder && undo.TargetFolder.Id.OnServer == record.TargetFolder.Id.OnServer
-            && undo.Result == left && undo.Result.Id.OnServer == left.Id.OnServer
+            && undo.Result == left && undo.Result.Id.OnServer == left.Id.OnServer;
+
+        internal bool AvailableFor(UndoRecord undo, Guid operation, int number) =>
+            ReferenceEquals(undo.Issued, this) && record.Operation == operation && record.Number == number
+            && Matches(undo) && Volatile.Read(ref _taken) == 0;
+
+        internal bool TryTake(UndoRecord undo) => Matches(undo)
             && Interlocked.Exchange(ref _taken, 1) == 0;
 
         internal void AllowRetry() => Volatile.Write(ref _taken, 0);

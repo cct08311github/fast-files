@@ -61,10 +61,14 @@ public static class Launching
         _ => false,
     };
 
+    public static bool IsFileAction(string command) => command is
+        "file.copy" or "file.move" or "file.newfolder" or "file.rename" or "file.clipcopy"
+        or "file.cut" or "file.paste" or "file.undo" or "file.restore";
+
     public static bool CanReadJournal(bool visible, bool measuring, bool currentProfile, bool open, bool windows) =>
         visible && !measuring && currentProfile && !open && windows;
 
     /// <summary>Why this may not be done, or null when it may.</summary>
     public static string? Refusal(bool raised, string command, bool onFile) =>
-        raised && (command is "file.view" or "view.quick" or "tools.journal" || StartsProgram(command, onFile)) ? RaisedReason : null;
+        raised && (command is "file.view" or "view.quick" or "tools.journal" || IsFileAction(command) || StartsProgram(command, onFile)) ? RaisedReason : null;
 }

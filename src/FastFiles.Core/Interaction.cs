@@ -86,7 +86,9 @@ public sealed class HeldKey
         return _repeat;
     }
 
-    public void Up() => (_held, _counted) = (false, null);
+    // A key may have been pressed or released while another application had the keyboard.
+    public void OnActivation(bool down) => (_held, _counted) = (down, null);
+    public void Up() => OnActivation(false);
 }
 
 /// <summary>

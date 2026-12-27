@@ -83,6 +83,16 @@ internal sealed partial class MainWindow
     {
         // Only a close that somebody asked of this window is turned into hiding. Shutting down, logging off (which
         // Avalonia reports as the application shutting down) and quitting are never held up.
+        if (_fileStop is { } stop)
+        {
+            stop.Cancel();
+            if (e.CloseReason == WindowCloseReason.WindowClosing)
+            {
+                e.Cancel = true;
+                if (OwnedWindows.Count > 0) OwnedWindows[^1].Activate();
+                return;
+            }
+        }
         if (e.CloseReason == WindowCloseReason.WindowClosing) LoadSettings();
         if (e.CloseReason != WindowCloseReason.WindowClosing || !Stays)
         {
@@ -104,6 +114,8 @@ internal sealed partial class MainWindow
         if (Program.Reports is { } reports) reports.Stage = DiagnosticStage.Shutdown;
         SaveState(closing: true);
         _closed = true;
+        _fileStop?.Cancel();
+        _paneClipboard.Forget();
         EndPreview();
         _instance?.Dispose();
         UnregisterKey();
@@ -114,8 +126,10 @@ internal sealed partial class MainWindow
     /// <summary>Hides the window and stops everything that would use the computer while nobody looks.</summary>
     public void ToBackground()
     {
+        if (_fileStop is not null) return;
         SaveState();
         _hidden = true;
+        _paneClipboard.Forget();
         EndPreview();
         foreach (var window in OwnedWindows.ToArray()) window.Close();
         _command.Reset();
@@ -160,6 +174,12 @@ internal sealed partial class MainWindow
 
     private void Quit()
     {
+        if (_fileStop is { } stop)
+        {
+            stop.Cancel();
+            if (OwnedWindows.Count > 0) OwnedWindows[^1].Activate();
+            return;
+        }
         Release();
         (Application.Current?.ApplicationLifetime as IClassicDesktopStyleApplicationLifetime)?.Shutdown();
     }
@@ -233,7 +253,7 @@ internal sealed partial class MainWindow
     {
         // Not awaited here: the window is shown at once, and the rest of it, such as the drives, can take long.
         Run(Summon());
-        if (_hidden || _closed || OwnedWindows.OfType<SettingsWindow>().Any()) return;
+        if (_hidden || _closed || _fileStop is not null || OwnedWindows.OfType<SettingsWindow>().Any()) return;
         LoadSettings();
         var dialog = new SettingsWindow(_settings, Choose, Quit) { Background = Background, Foreground = Foreground };
         await dialog.ShowDialog(this);

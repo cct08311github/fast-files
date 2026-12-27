@@ -96,6 +96,8 @@ internal sealed partial class PaneView : Border
     public TabSet Tabs { get; private set; }
     public string Folder { get; private set; } = "";
     public int Visit => _visit;
+    public bool ReadyForFiles => !_reading && !_paused && _stale is null && List.Listing.Complete
+        && List.Listing.Folder == Folder && Folder.Length > 0 && !List.Marks.HasAmbiguousNames;
     public SortOrder Order => _order;
     public Control DriveButton => _drive;
 
@@ -557,6 +559,7 @@ internal sealed partial class PaneView : Border
         if (List.Suggested is var (other, count)) text += $"　「{SafeNames.Shown(other)}」{(count > 1 ? $"等 {count:N0} 個" : "")}可能是同一份文件";
         if (List.StackingFailed) text += "　版本分組失敗，清單照原樣顯示";
         _state.Text = text.Trim('　');
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_totals, ReadyForFiles ? "PaneTotals" : "PendingPaneTotals");
         _totals.Text = $"{(allFolders > 0 ? $"{allFolders:N0} 個資料夾、" : "")}{allFiles:N0} 個檔案，{FileList.ShowSize(allSize)}"
             + ((List.ShowsFiltered) ? $"（共 {_listing.Count:N0} 項）" : "");
     }

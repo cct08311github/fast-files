@@ -185,34 +185,41 @@ internal sealed class OperationConfirmWindow : OperationWindow
         var action = permanent.Count > 0 && permanent.Count == available ? "永久刪除" : OperationText.Verb(kind);
         var heading = !valid ? "無法核對這次操作，請取消。" : OperationText.Question(kind, available, permanent.Count);
         Body.Children.Add(Label("OperationQuestion", heading, Palette.Ink, true));
+        if (plan.Request.Items?.SaysLeftOut is { } leftOut) Body.Children.Add(Label("OperationLeftOut", leftOut, Palette.Warning));
         if (refused > 0) Body.Children.Add(Label("OperationRefused", $"有 {refused:N0} 項無法處理，請查看個別原因。", Palette.Warning));
         if (conflicts > 0) Body.Children.Add(Label("OperationConflicts", $"{conflicts:N0} 項同名，稍後請另選處理方式。", Palette.Quiet));
         if (disguised > 0) Body.Children.Add(Label("OperationPrograms", $"{disguised:N0} 項看似文件，最後的副檔名卻屬於程式檔。", Palette.Warning, true));
         var warnings = OperationText.Warnings(plan);
         if (warnings.Length != 0) Body.Children.Add(Label("OperationWarnings", warnings, Palette.Warning, true));
 
+        var changesProgram = kind == OperationKind.Rename && plan.Request.NewName is { } renamed
+            && plan.Items is [{ } entry] && OperationText.ChangesProgramEnding(entry.RelativePath, renamed, entry.Source.IsFolder);
+        var endingAccepted = !changesProgram;
         var accepted = Confirmed.None;
         var allow = valid && available > 0;
+        bool Ready() => allow && accepted == needed && endingAccepted;
         var proceed = Press("OperationProceed", action, () =>
         {
-            if (allow && accepted == needed) Close(accepted);
+            if (Ready()) Close(accepted);
         });
-        proceed.IsEnabled = allow && needed == Confirmed.None;
+        proceed.IsEnabled = Ready();
         proceed.IsVisible = allow;
-        void Ask(Confirmed flag, string id, string caption)
+        void Ask(Confirmed flag, string id, string caption, bool ending = false)
         {
-            if (!allow || !needed.HasFlag(flag)) return;
+            if (!allow || !(ending ? changesProgram : needed.HasFlag(flag))) return;
             var check = new CheckBox { Content = Label(id + "Text", caption, Palette.Ink), HorizontalContentAlignment = HorizontalAlignment.Stretch };
             AutomationProperties.SetAutomationId(check, id);
             AutomationProperties.SetName(check, caption);
             check.IsCheckedChanged += (_, _) =>
             {
-                if (check.IsChecked == true) accepted |= flag;
+                if (ending) endingAccepted = check.IsChecked == true;
+                else if (check.IsChecked == true) accepted |= flag;
                 else accepted &= ~flag;
-                proceed.IsEnabled = accepted == needed;
+                proceed.IsEnabled = Ready();
             };
             Body.Children.Add(check);
         }
+        Ask(Confirmed.None, "OperationProgramEnding", "我了解副檔名改變後，開啟這個檔案時可能執行程式或改變開啟方式。", ending: true);
         Ask(Confirmed.PermanentDelete, "OperationPermanentDelete", "我了解永久刪除無法復原");
         Ask(Confirmed.KeepsOldPermissions, "OperationPermissions", "同意保留原有權限，可能讓更多人存取");
         Ask(Confirmed.LosesStreams, "OperationStreams", "同意複本可能遺失來源標記或其他附加資料");
@@ -224,7 +231,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
         AddHandler(KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Escape) { e.Handled = true; Close(null); }
-            else if (e.Key == Key.Enter && proceed.IsKeyboardFocusWithin && (kind == OperationKind.Delete || needed != Confirmed.None))
+            else if (e.Key == Key.Enter && proceed.IsKeyboardFocusWithin && (kind == OperationKind.Delete || needed != Confirmed.None || changesProgram))
                 e.Handled = true;
         }, RoutingStrategies.Tunnel);
     }
@@ -289,7 +296,7 @@ internal sealed class OperationResultWindow : OperationWindow
     }
 
     private static bool Attention(ItemResult item) => item.Outcome != Outcome.Done || item.Reason != Reason.None ||
-        item.NotRecorded || item.TempLeft is not null || item.Retention is not null || item.AlternateName is not null || item.WindowsError != 0;
+        item.NotRecorded || item.SourceChangedAfterCopy || item.TempLeft is not null || item.Retention is not null || item.AlternateName is not null || item.WindowsError != 0;
 
     private void Done()
     {

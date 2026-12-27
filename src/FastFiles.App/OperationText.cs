@@ -11,6 +11,11 @@ internal static class OperationText
     private const string CheckFirst = "請先核對實際位置和內容，勿重試或刪除。";
     private const string Journal = "操作紀錄寫入失敗，紀錄可能不完整。";
 
+    // A plain-looking name can gain the ability to run code, or lose its visible program suffix.
+    public static bool ChangesProgramEnding(string oldName, string newName, bool folder) =>
+        !folder && (SafeNames.IsProgram(oldName) || SafeNames.IsProgram(newName))
+        && !SafeNames.EndingOf(oldName).Equals(SafeNames.EndingOf(newName), StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Show each kind once, before confirmation. Only the plan determines which warnings require consent.</summary>
     public static string Warnings(OperationPlan plan)
     {

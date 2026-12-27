@@ -10,6 +10,8 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../src/FastFiles.App/OperationText.cs" Link="OperationText.cs" />
+    <Compile Include="../../src/FastFiles.App/UndoText.cs" Link="UndoText.cs" />
+    <Compile Include="../../src/FastFiles.App/OperationJournal.cs" Link="OperationJournal.cs" />
     <Compile Include="../../src/FastFiles.App/JournalText.cs" Link="JournalText.cs" />
     <Compile Include="../../src/FastFiles.App/MeasurementMode.cs" Link="MeasurementMode.cs" />
   </ItemGroup>

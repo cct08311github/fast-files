@@ -6,7 +6,8 @@ public sealed partial class FileOperations
 {
     // Eligibility for a question only. This reads existing objects and releases every handle.
     // The operation still needs its own guards, transaction and exact permission match on a finished copy.
-    internal OperationPlan PrepareInteractive(OperationRequest request, CancellationToken stop)
+    /// <summary>For a visible confirmation and a fresh, explicit decision for each conflict in this batch.</summary>
+    public OperationPlan PrepareInteractive(OperationRequest request, CancellationToken stop)
     {
         var basic = Prepare(request, stop, acrossVolumes: false, interactive: true);
         stop.ThrowIfCancellationRequested();
