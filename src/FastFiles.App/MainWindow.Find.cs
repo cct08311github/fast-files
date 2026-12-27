@@ -10,6 +10,8 @@ internal sealed partial class MainWindow
 
     // Made at the first use, and only one at a time.
     private FindWindow? _find;
+    // Workers of side windows that were closed may still be held by a disk.
+    private Task _searchesEnding = Task.CompletedTask;
 
     // The side windows only read and stay open beside this window, so they alone do not hold anything up. Every other
     // window of this one still does.
@@ -42,6 +44,7 @@ internal sealed partial class MainWindow
     {
         window.Closed += (_, _) =>
         {
+            _searchesEnding = _searchesEnding.IsCompleted ? window.Idle : Task.WhenAll(_searchesEnding, window.Idle);
             forget();
             if (!_hidden && !_closed) _active.Filter.Focus();
         };
@@ -70,8 +73,18 @@ internal sealed partial class MainWindow
         await going;
         await pane.Settled;
         // Only the file asked for, in the folder asked for, and only if nothing else was done meanwhile.
-        if (_closed || _hidden || BusyForSide() || pane != _active || pane.Visit != visit || pane.Folder != found.Folder
-            || pane.List.CurrentEntry?.Name != found.Entry.Name) return;
+        if (_closed || _hidden || pane != _active || pane.Visit != visit) return;
+        // The user stayed for the file, so why it is not viewed is said.
+        if (pane.Folder != found.Folder || pane.List.CurrentEntry?.Name != found.Entry.Name)
+        {
+            pane.Note ??= "找不到這個檔案，可能已變更。未開啟檢視。";
+            return;
+        }
+        if (BusyForSide())
+        {
+            pane.Note ??= SideBusy;
+            return;
+        }
         await ViewFile();
     }
 

@@ -12,9 +12,19 @@ internal sealed class Bytes(byte[] content) : FileComparison.IInput
     public FileEntry Entry(string name) => new(name, content.Length, 638_800_000_000_000_000, FileAttributes.Archive)
         { Created = 638_700_000_000_000_000 };
     public string? Device => @"\Device\HarddiskVolume2";
-    public ItemStamp? Inspect() => new ItemStamp(new FileIdentity(7, 1), content.Length, 638_800_000_000_000_000,
-        638_800_000_000_000_001, FileAttributes.Archive, 0, 1) { Created = 638_700_000_000_000_000 };
-    public bool PathMatches() => true;
+    // What the second and later looks see: a changed stamp, or a path that now leads elsewhere.
+    public Func<ItemStamp, ItemStamp>? Later { get; init; }
+    public bool Replaced { get; init; }
+    private int _inspections, _matches;
+
+    public ItemStamp? Inspect()
+    {
+        var stamp = new ItemStamp(new FileIdentity(7, 1), content.Length, 638_800_000_000_000_000,
+            638_800_000_000_000_001, FileAttributes.Archive, 0, 1) { Created = 638_700_000_000_000_000 };
+        return ++_inspections > 1 && Later is { } later ? later(stamp) : stamp;
+    }
+
+    public bool PathMatches() => ++_matches == 1 || !Replaced;
     public void Dispose() => Closed = true;
 
     public bool Read(long offset, Span<byte> into, out int read)
@@ -40,6 +50,12 @@ public sealed class FileFinderTests
         private readonly Dictionary<string, byte[]> _files = [];
         public readonly HashSet<string> Partial = [], Broken = [], Throwing = [];
         public readonly List<string> Read = [], Opened = [];
+        // By name: files that open as nothing or are denied, and files that behave in their own way.
+        public readonly HashSet<string> Missing = [], Denied = [];
+        public readonly Dictionary<string, Func<byte[], Bytes>> As = [];
+        private readonly List<Bytes> _streams = [];
+
+        public void AssertClosed() => Assert.All(_streams, stream => Assert.True(stream.Closed));
 
         public string Folder(string parent, string name, FileAttributes attributes = FileAttributes.Directory)
         {
@@ -67,7 +83,12 @@ public sealed class FileFinderTests
         }, (folder, name) =>
         {
             Opened.Add(name);
-            return new Bytes(_files[Path.Join(folder, name)]);
+            if (Missing.Contains(name)) return null;
+            if (Denied.Contains(name)) throw new UnauthorizedAccessException();
+            var content = _files[Path.Join(folder, name)];
+            var stream = As.TryGetValue(name, out var make) ? make(content) : new Bytes(content);
+            _streams.Add(stream);
+            return stream;
         }) { Interval = TimeSpan.Zero, Slice = Timeout.InfiniteTimeSpan };
     }
 
@@ -77,6 +98,7 @@ public sealed class FileFinderTests
         var found = new List<Found>();
         var result = Find(root, new(names, text is null ? null : TextQuery.Create(text, false), subfolders), default,
             new Sink<Found[]>(found.AddRange), null, TestContext.Current.CancellationToken, source ?? tree.Source);
+        tree.AssertClosed();
         return (result, found);
     }
 
@@ -166,10 +188,28 @@ public sealed class FileFinderTests
         Assert.Equal((State.Complete, 3, 2), (result.Status, result.Counts.Unreadable, result.Counts.Folders));
         Assert.Equal(Path.Join(Root, "fine"), Assert.Single(found).Folder);
 
-        // Content that cannot be read safely at all.
-        var (none, nothing) = Run(tree, null, "seed", source: tree.Source with { Open = null });
-        if (!OperatingSystem.IsWindows()) Assert.Equal((State.Complete, 5, 0), (none.Status, none.Counts.Unreadable, none.Counts.Folders));
+        // Content that cannot be read safely at all: every part is lost, and nothing is opened.
+        var (none, nothing) = Run(tree, null, "seed", source: tree.Source with { Around = _ => default });
+        Assert.Equal((State.Unavailable, 5, 0), (none.Status, none.Counts.Unreadable, none.Counts.Folders));
         Assert.Empty(nothing);
+
+        // Where there is no safe way to open at all. On Windows this would read the disk.
+        if (!OperatingSystem.IsWindows())
+        {
+            var (unsafely, unseen) = Run(tree, null, "seed", source: tree.Source with { Open = null });
+            Assert.Equal((State.Unavailable, 5, 0), (unsafely.Status, unsafely.Counts.Unreadable, unsafely.Counts.Folders));
+            Assert.Empty(unseen);
+        }
+    }
+
+    [Fact]
+    public void A_start_folder_that_cannot_be_read_is_unavailable()
+    {
+        var tree = new Tree();
+        tree.Throwing.Add(Root);
+        var (result, found) = Run(tree, "seed");
+        Assert.Equal(new(State.Unavailable, Limits.None, new(0, 0, 0, 0, 1, 0)), result);
+        Assert.Empty(found);
     }
 
     [Fact]
@@ -178,9 +218,29 @@ public sealed class FileFinderTests
         var tree = new Tree();
         tree.File(Root, "a.bin", [1, 0, 0, 0, 2, 0, 0, 0]);
         tree.File(Root, "b.txt");
+        tree.File(Root, "c.txt");
+        tree.File(Root, "d.txt");
+        tree.Missing.Add("b.txt");
+        tree.Denied.Add("c.txt");
         var (result, found) = Run(tree, null, "seed");
-        Assert.Equal(new(1, 1, 1, 1, 0, 0), result.Counts);
-        Assert.Single(found);
+        // One file looked at, three whose content was not, and only one of those for not being text.
+        Assert.Equal(new(State.Complete, Limits.None, new(1, 1, 3, 1, 0, 0)), result);
+        Assert.Equal("d.txt", Assert.Single(found).Entry.Name);
+        Assert.Equal(["a.bin", "b.txt", "c.txt", "d.txt"], tree.Opened);
+    }
+
+    [Fact]
+    public void A_file_changed_or_replaced_during_the_search_gives_no_hit()
+    {
+        var tree = new Tree();
+        foreach (var name in new[] { "grown", "touched", "moved", "still" }) tree.File(Root, name);
+        tree.As["grown"] = content => new Bytes(content) { Later = stamp => stamp with { Size = stamp.Size + 1 } };
+        tree.As["touched"] = content => new Bytes(content) { Later = stamp => stamp with { Modified = stamp.Modified + 1 } };
+        tree.As["moved"] = content => new Bytes(content) { Replaced = true };
+        var (result, found) = Run(tree, null, "seed");
+        Assert.Equal(new(State.Complete, Limits.None, new(1, 1, 3, 0, 0, 0)), result);
+        Assert.Equal("still", Assert.Single(found).Entry.Name);
+        Assert.Equal(4, tree.Opened.Count);
     }
 
     // Hits in the second, third and fifth of six files.
@@ -207,6 +267,7 @@ public sealed class FileFinderTests
         var counts = new List<Counts>();
         var parts = Find(Root, new(null, TextQuery.Create("seed", false), true), default, new Sink<Found[]>(batches.Add),
             new Sink<Counts>(counts.Add), default, tree.Source with { Slice = TimeSpan.Zero });
+        tree.AssertClosed();
         Assert.Equal(whole, parts);
         Assert.Equal(new(2, 6, 1, 1, 0, 0), parts.Counts);
         Assert.Equal(all, batches.SelectMany(b => b));
@@ -224,6 +285,7 @@ public sealed class FileFinderTests
         var tree = Flat();
         var result = Find(Root, new(null, TextQuery.Create("seed", false), true), default,
             new Sink<Found[]>(_ => stop.Cancel()), null, stop.Token, tree.Source with { Slice = TimeSpan.Zero });
+        tree.AssertClosed();
         Assert.Equal(State.Cancelled, result.Status);
         Assert.Equal(["a", "b"], tree.Opened);
     }
@@ -328,7 +390,10 @@ public sealed class FileFinderTests
     [Fact]
     public void Batches_come_once_a_folder_at_most_and_close_ones_are_joined()
     {
-        foreach (var (interval, batches, reports) in new[] { (TimeSpan.Zero, 4, 5), (TimeSpan.FromHours(1), 2, 2) })
+        // Apart: one for each folder with a match, and a count for each of the four folders and the last one.
+        // Close: the first folder at once, and all the rest at the end.
+        foreach (var (interval, sizes, reports) in new[]
+            { (TimeSpan.Zero, new[] { 1, 1, 1 }, 5), (TimeSpan.FromHours(1), new[] { 1, 2 }, 2) })
         {
             var tree = Sample();
             var found = new List<Found[]>();
@@ -336,20 +401,20 @@ public sealed class FileFinderTests
             var result = Find(Root, new("t", null, true), default, new Sink<Found[]>(found.Add), new Sink<Counts>(counts.Add),
                 default, tree.Source with { Interval = interval });
             Assert.Equal(State.Complete, result.Status);
-            Assert.InRange(found.Count, 1, batches);
+            Assert.Equal(sizes, found.Select(b => b.Length));
             Assert.Equal(reports, counts.Count);
             Assert.Equal(result.Counts, counts[^1]);
-            Assert.Equal(3, found.Sum(b => b.Length));
         }
     }
 
     [Theory]
-    [InlineData("start")]
-    [InlineData("read")]
-    [InlineData("open")]
-    [InlineData("found")]
-    [InlineData("end")]
-    public void Cancellation_stops_without_reading_on(string when)
+    [InlineData("start", 0)]
+    [InlineData("read", 1)]
+    [InlineData("open", 1)]
+    // The first match is in the second folder.
+    [InlineData("found", 2)]
+    [InlineData("end", 4)]
+    public void Cancellation_stops_without_reading_on(string when, int folders)
     {
         using var stop = new CancellationTokenSource();
         var tree = Sample();
@@ -367,6 +432,7 @@ public sealed class FileFinderTests
             new Sink<Found[]>(_ => { if (when == "found") stop.Cancel(); }),
             new Sink<Counts>(_ => { if (when == "end" && ++reports == 5) stop.Cancel(); }), stop.Token, source);
         Assert.Equal(State.Cancelled, result.Status);
-        Assert.InRange(tree.Read.Count, when == "start" ? 0 : 1, when == "end" ? 4 : 2);
+        Assert.Equal(folders, tree.Read.Count);
+        tree.AssertClosed();
     }
 }

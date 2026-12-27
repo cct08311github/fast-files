@@ -10,7 +10,7 @@ public static class FileFinder
 {
     public const int FolderLimit = 200_000, DepthLimit = 128;
 
-    public enum State { InvalidQuery, LocalOnly, Cancelled, Complete, Limited }
+    public enum State { InvalidQuery, LocalOnly, Cancelled, Complete, Limited, Unavailable }
 
     /// <summary>Why the results are not everything.</summary>
     [Flags]
@@ -75,6 +75,9 @@ public static class FileFinder
             stop.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return new(State.Cancelled, reached, counts); }
+        // Nothing is known when not even the start folder could be read.
+        if (hits == 0 && counts is { Folders: 0, Unreadable: > 0, Files: 0, Skipped: 0 })
+            return new(State.Unavailable, reached, counts);
         return new(reached == Limits.None ? State.Complete : State.Limited, reached, counts);
 
         void Unreadable() => counts = counts with { Unreadable = counts.Unreadable + 1 };

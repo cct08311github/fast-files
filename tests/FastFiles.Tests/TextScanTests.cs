@@ -260,8 +260,11 @@ public sealed class TextScanTests
         Assert.Equal((0, 0, 2), (a.Outstanding, b.Outstanding, b.Rented));
         Assert.InRange(a.Largest, 1, TextScan.BlockSize + 4);
         Assert.InRange(b.Largest, 1, TextScan.BlockSize + 1024);
-        // At most one block after the one with the match.
-        Assert.InRange(input.Requests.Count(r => r.Requested == TextScan.BlockSize), 1, bytes.Length / TextScan.BlockSize + 1);
+        // Blocks up to the one with the match, and no further: the excerpt ends within it.
+        Assert.Equal(500_000 / TextScan.BlockSize + 1, input.Requests.Count(r => r.Requested == TextScan.BlockSize));
+        // Apart from the confirmation of the end, a byte at a time, the tail is never read.
+        Assert.InRange(input.Requests.Where(r => r.Requested > 1).Max(r => r.At + r.Requested), 1, bytes.Length * 2 / 3);
+        Assert.Equal([(bytes.Length - 1L, 1), (bytes.Length, 1)], input.Requests.Where(r => r.Requested == 1));
 
         // Near the end of a line, more of what is before is shown.
         var tail = Hit(Encoding.UTF8.GetBytes(new string('a', 300) + "end\nnext"), "end");

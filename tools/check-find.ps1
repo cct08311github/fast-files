@@ -34,6 +34,7 @@ function Assert-FindFiles {
     foreach ($path in $contents.Keys) {
         Assert-PlainPath $path
         if ([Convert]::ToHexString([IO.File]::ReadAllBytes($path)) -cne $contents[$path]) { throw 'A searched file changed.' }
+        if ((Get-FileFacts $path) -cne $facts[$path]) { throw 'The times, attributes or streams of a searched file changed.' }
     }
 }
 
@@ -73,8 +74,10 @@ New-Bytes (Join-Path $sub 'utf8.txt') ([Text.Encoding]::UTF8.GetBytes("風箏 ki
 # The same word on the second line in Big5.
 New-Bytes (Join-Path $sub 'big5.txt') ([byte[]](178, 196, 164, 64, 166, 230, 13, 10, 175, 200, 173, 183, 186, 229, 32, 107, 105, 116, 101, 13, 10))
 $contents = @{}
+$facts = @{}
 foreach ($file in Get-ChildItem -LiteralPath $folder -Force -Recurse -File) {
     $contents[$file.FullName] = [Convert]::ToHexString([IO.File]::ReadAllBytes($file.FullName))
+    $facts[$file.FullName] = Get-FileFacts $file.FullName
 }
 Assert-FindFiles
 $app = Start-App ('"{0}" "{1}"' -f $folder, $sub)

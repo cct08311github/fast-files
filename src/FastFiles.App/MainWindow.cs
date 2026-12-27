@@ -262,11 +262,23 @@ internal sealed partial class MainWindow : Window
         // Closing during a measurement ends the program, as without the background.
         CloseQuick();
         // Their searches would be measured too.
+        var searches = Task.WhenAll(_searchesEnding, _find?.Idle ?? Task.CompletedTask, _duplicates?.Idle ?? Task.CompletedTask);
         _find?.Close();
         _duplicates?.Close();
         _measuring = true;
         try
         {
+            // Closing only asks a search to stop, and a disk can hold its worker for long.
+            if (!searches.IsCompleted)
+            {
+                await Task.WhenAny(searches, Task.Delay(TimeSpan.FromSeconds(5)));
+                if (_closed) return;
+                if (!searches.IsCompleted)
+                {
+                    pane.Note = "搜尋還沒停下，請稍後再測量。";
+                    return;
+                }
+            }
             pane.Note = "測量中，約兩三分鐘。視窗會自動開關幾次，請先不要操作。";
             var text = await Bench.Run(this, [folder]) + await Bench.CompareDrawing() + await Bench.CompareStarts();
             if (_closed) return;

@@ -102,6 +102,9 @@ internal sealed class FolderComparisonWindow : OperationWindow
         // A press on the button stands for the row shown then.
         int? pressed = null;
         toggle.AddHandler(PointerPressedEvent, (_, _) => pressed = Current(), RoutingStrategies.Tunnel);
+        // Released outside the button there is no click, and the press must not hold back the next one by key.
+        // A click comes before the capture is lost.
+        toggle.PointerCaptureLost += (_, _) => pressed = null;
         toggle.Click += (_, _) =>
         {
             if (pressed is null || pressed == Current()) Toggle();

@@ -36,6 +36,8 @@ public sealed class FindTextTests
     [Fact]
     public void A_search_that_cannot_start_says_why()
     {
+        Assert.Equal("無法讀取起點資料夾，沒有結果。",
+            FindText.Done(Result(FileFinder.State.Unavailable, new(0, 0, 0, 0, 1, 0)), 0, true));
         Assert.Null(FindText.Refusal("kite", "", false));
         Assert.Null(FindText.Refusal("", " ", true));
         Assert.Null(FindText.Refusal("", new string('a', 256), true));

@@ -115,6 +115,9 @@ internal abstract class SideWindow : OperationWindow
 
     protected bool Running => Latest is { Ended: false };
 
+    /// <summary>Ends when the worker of the latest run has returned, also after the window has closed. Never faults.</summary>
+    internal Task Idle { get; private set; } = Task.CompletedTask;
+
     /// <summary>Another start folder for the next run. A run keeps its own.</summary>
     internal void Retarget(string root)
     {
@@ -158,7 +161,7 @@ internal abstract class SideWindow : OperationWindow
         StartButton.Content = "停止";
         Display();
         Timer.Start();
-        _ = Run(job, work);
+        Idle = Run(job, work);
     }
 
     /// <summary>After Begin, when the worker has returned.</summary>
@@ -183,7 +186,11 @@ internal abstract class SideWindow : OperationWindow
             job.Ended = true;
             job.Stop.Dispose();
         }
-        if (!IsGone && Latest == job) Present();
+        try
+        {
+            if (!IsGone && Latest == job) Present();
+        }
+        catch (Exception error) { Program.Reports?.Report(DiagnosticStage.Search, error); }
     }
 
     protected void Display()
@@ -205,7 +212,15 @@ internal abstract class SideWindow : OperationWindow
     private async Task Copy()
     {
         if (Current is not { } found) return;
-        var said = await _copy(found);
-        if (!IsGone) Say(said, false);
+        try
+        {
+            var said = await _copy(found);
+            if (!IsGone) Say(said, false);
+        }
+        catch (Exception error)
+        {
+            Program.Reports?.Report(DiagnosticStage.Clipboard, error);
+            if (!IsGone) Say("無法複製路徑，請再試一次。", true);
+        }
     }
 }

@@ -26,6 +26,7 @@ internal static class FindText
     {
         if (result.Status == FileFinder.State.InvalidQuery) return NothingAsked;
         if (result.Status == FileFinder.State.LocalOnly) return LocalOnly;
+        if (result.Status == FileFinder.State.Unavailable) return "無法讀取起點資料夾，沒有結果。";
         var counts = result.Counts;
         var text = $"找到 {found:N0} 項，看過 {counts.Files:N0} 個檔案、{counts.Folders:N0} 個資料夾。";
         if (counts.Skipped > 0)

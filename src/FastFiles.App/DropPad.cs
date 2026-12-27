@@ -46,7 +46,13 @@ internal sealed partial class DropPad : NativeControlHost
         try
         {
             // Avalonia's holder lies between the child and the window. Neither may paint over what is drawn below.
-            if (_overlay && !(Veil(GetParent(_window)) && Veil(_window))) throw new Win32Exception(Marshal.GetLastPInvokeError());
+            if (_overlay)
+            {
+                var holder = GetParent(_window);
+                // Without a holder of its own the veil would fall on the main window.
+                if (holder == 0 || holder == GetAncestor(_window, 2)) throw new InvalidOperationException();
+                if (!(Veil(holder) && Veil(_window))) throw new Win32Exception(Marshal.GetLastPInvokeError());
+            }
             _registration = DropRegistration.Attach(_window, _id, Begin, Report);
         }
         catch (Exception error) { Report(error); }

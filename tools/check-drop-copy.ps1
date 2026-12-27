@@ -95,14 +95,16 @@ function Wait-Ready {
     } 'The two folders were not ready.'
 }
 
-# Each file with exactly its bytes, and nothing else, so that no temporary item is left over.
+# Each file with exactly its name and bytes, and nothing else, so that no temporary item is left over.
 function Assert-Folder([string]$Folder, $Files) {
     $items = @(Get-ChildItem -LiteralPath $Folder -Force)
     if ($items.Count -ne $Files.Count) { throw 'Unexpected number of files after a drop.' }
     foreach ($name in $Files.Keys) {
-        $path = Join-Path $Folder $name
-        if (!(Test-Path -LiteralPath $path -PathType Leaf) -or [IO.File]::ReadAllText($path) -cne $Files[$name]) {
-            throw 'A synthetic file has unexpected bytes.'
+        $entry = @($items | Where-Object { $_.Name.Equals($name, [StringComparison]::Ordinal) })
+        $bytes = [Text.UTF8Encoding]::new($false).GetBytes($Files[$name])
+        if ($entry.Count -ne 1 -or $entry[0].PSIsContainer -or
+            [Convert]::ToHexString([IO.File]::ReadAllBytes($entry[0].FullName)) -cne [Convert]::ToHexString($bytes)) {
+            throw 'A synthetic file has an unexpected name or bytes.'
         }
     }
 }
@@ -161,6 +163,9 @@ try {
     Assert-Folder $right $files
     Assert-Folder $source $files
 
+    # Other content, so that the two files kept can be told apart.
+    $files['leaf.txt'] = 'fern'
+    [IO.File]::WriteAllText($paths[0], $files['leaf.txt'])
     $null = Send-Drag ([string[]]@($paths[0]))
     $dialog = Wait-Dialog '確認複製' OperationQuestion
     if ((Read-Label $dialog OperationQuestion) -cne '要複製這 1 項嗎？') { throw 'Unexpected scope of the drop.' }
@@ -174,7 +179,7 @@ try {
     }
     Invoke-Choice $dialog OperationClose '關閉'
     Assert-RightActive
-    $both = [ordered]@{ 'leaf.txt' = 'moss'; 'leaf (2).txt' = 'moss'; '青梅.bin' = 'trees' }
+    $both = [ordered]@{ 'leaf.txt' = 'moss'; 'leaf (2).txt' = 'fern'; '青梅.bin' = 'trees' }
     Assert-Folder $right $both
     Assert-Folder $source $files
 

@@ -33,6 +33,10 @@ function Assert-FolderFiles {
                 [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($entry[0].FullName)) -cne $expected[$name]) {
                 throw 'The synthetic file names or bytes changed.'
             }
+            $path = $entry[0].FullName
+            if ($untouched.ContainsKey($path) -and (Get-FileFacts $path) -cne $untouched[$path]) {
+                throw 'The times, attributes or streams of a file that was not copied changed.'
+            }
         }
     }
 }
@@ -85,6 +89,12 @@ foreach ($side in $source, $destination) {
         [IO.File]::SetLastWriteTimeUtc((Join-Path $side $name), $time)
         $time = $time.AddMinutes(1)
     }
+}
+# The sources and the unchecked files on the right. The other two on the right are written by the copy.
+$untouched = @{}
+foreach ($path in @($leftFiles.Keys | ForEach-Object { Join-Path $source $_ }) +
+    @('Only right.txt', 'Same.txt' | ForEach-Object { Join-Path $destination $_ })) {
+    $untouched[$path] = Get-FileFacts $path
 }
 $leftTotal = $rightTotal = '3 個檔案，12 B'
 $lf = [string][char]10

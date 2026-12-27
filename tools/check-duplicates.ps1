@@ -41,6 +41,7 @@ function Assert-DuplicateFiles {
     foreach ($path in $contents.Keys) {
         Assert-PlainPath $path
         if ([Convert]::ToHexString([IO.File]::ReadAllBytes($path)) -cne $contents[$path]) { throw 'A compared file changed.' }
+        if ((Get-FileFacts $path) -cne $facts[$path]) { throw 'The times, attributes or streams of a compared file changed.' }
     }
 }
 
@@ -92,8 +93,10 @@ New-Bytes (Join-Path $folder 'empty.txt') ([byte[]]::new(0))
 New-Bytes (Join-Path $folder 'linked.txt') ([Text.Encoding]::ASCII.GetBytes('one object under two names'))
 $null = New-Item -ItemType HardLink -Path (Join-Path $folder 'alias.txt') -Target (Join-Path $folder 'linked.txt')
 $contents = @{}
+$facts = @{}
 foreach ($file in Get-ChildItem -LiteralPath $folder -Force -Recurse -File) {
     $contents[$file.FullName] = [Convert]::ToHexString([IO.File]::ReadAllBytes($file.FullName))
+    $facts[$file.FullName] = Get-FileFacts $file.FullName
 }
 Assert-DuplicateFiles
 $app = Start-App ('"{0}" "{1}"' -f $folder, $sub)
@@ -111,9 +114,16 @@ Wait-Until { @(Get-DuplicateRows $dialog).Count -eq 6 } 'Unexpected number of ro
 Assert-DuplicateFiles
 
 $heading = '2 個相同的檔案，每個 70,000 位元組，多出 70,000 位元組'
+# A file first, so that the disabled buttons of the heading are a change that is seen.
+Select-DuplicateRow $dialog 'big copy.bin　Sub'
+Wait-Until {
+    (Find-Control $dialog DuplicatesGo).Current.IsEnabled -and (Find-Control $dialog DuplicatesView).Current.IsEnabled
+} 'A file could not be gone to or viewed.'
 Select-DuplicateRow $dialog $heading
 Wait-Until {
-    !(Find-Control $dialog DuplicatesGo).Current.IsEnabled -and !(Find-Control $dialog DuplicatesView).Current.IsEnabled
+    $row = @(Get-DuplicateRows $dialog | Where-Object { $_.Current.Name -ceq $heading })
+    $row.Count -eq 1 -and $row[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -and
+        !(Find-Control $dialog DuplicatesGo).Current.IsEnabled -and !(Find-Control $dialog DuplicatesView).Current.IsEnabled
 } 'A heading could be gone to or viewed.'
 Select-DuplicateRow $dialog 'big copy.bin　Sub'
 Wait-Until { (Read-Label $dialog DuplicatesDetail).Contains('大小　70,000 位元組') } 'Unexpected detail.'

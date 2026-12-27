@@ -129,6 +129,8 @@ public sealed class BatchNamesTests
     [InlineData("accepted", 1, "批次改名請先選取兩個以上的檔案。")]
     [InlineData("accepted", FileOperations.BatchRenameLimit + 1, "批次改名一次最多 1,024 個檔案，請減少選取。")]
     [InlineData("hidden", 2, "另有 1 個已選取但沒有顯示，這次沒有包含。請先清除篩選。")]
+    // Two selected, one of them hidden by the filter.
+    [InlineData("hidden", 1, "另有 1 個已選取但沒有顯示，這次沒有包含。請先清除篩選。")]
     [InlineData("folder", 2, "批次改名只處理檔案，請取消選取資料夾或連結。")]
     [InlineData("link", 2, "批次改名只處理檔案，請取消選取資料夾或連結。")]
     [InlineData("unseen", 2, "選取的名稱含有無法使用或看不見的字元，請改用單項改名。")]

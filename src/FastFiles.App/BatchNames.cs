@@ -48,10 +48,11 @@ internal sealed class BatchNames
     internal static string? Refusal(Listing listing, Choice choice)
     {
         if (listing.Problem is not null || !listing.Complete) return "資料夾還沒有讀取完整，請重新整理後再試。";
+        // First, so that a selection hidden by the filter is not said to be too small.
+        if (choice.Hidden != 0) return choice.SaysLeftOut + "請先清除篩選。";
         if (choice.Items is not { Length: >= 2 }) return "批次改名請先選取兩個以上的檔案。";
         if (choice.Items.Length > FileOperations.BatchRenameLimit)
             return $"批次改名一次最多 {FileOperations.BatchRenameLimit:N0} 個檔案，請減少選取。";
-        if (choice.Hidden != 0) return choice.SaysLeftOut + "請先清除篩選。";
         if (choice.Items.Any(f => f.IsFolder || f.IsLink)) return "批次改名只處理檔案，請取消選取資料夾或連結。";
         return choice.Items.Any(f => !Usable(f.Name))
             ? "選取的名稱含有無法使用或看不見的字元，請改用單項改名。" : null;

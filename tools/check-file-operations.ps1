@@ -324,6 +324,13 @@ function Start-Paste([int]$Generation, [switch]$Cut) {
     Send-PaneKey $destination $Generation '^v' $sequence
 }
 
+# What a read must leave as it was besides the bytes. The time of the last access is not among them.
+function Get-FileFacts([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    $streams = @(Get-Item -LiteralPath $Path -Force -Stream * | ForEach-Object Stream | Sort-Object) -join ','
+    '{0} {1} {2} {3}' -f $item.LastWriteTimeUtc.Ticks, $item.CreationTimeUtc.Ticks, [int]$item.Attributes, $streams
+}
+
 function New-Sample([string]$Path, [string]$Text) {
     $output = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try { $output.Write([Text.Encoding]::ASCII.GetBytes($Text), 0, $Text.Length) }

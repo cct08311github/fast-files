@@ -18,7 +18,8 @@ internal unsafe partial interface IExplorerTarget
 }
 
 /// <summary>The pane and listing seen on entry. Never retain an interface pointer or a path from the source.</summary>
-/// <remarks>Ended is told once, after any review and outside the native callback.</remarks>
+/// <remarks>Ended is told once, after any review and once the target's own work of that call is over, but still before the
+/// call returns to the source, so it must only do a little and never wait.</remarks>
 internal sealed record DropVisit(Func<DropPoint, bool> Current, Action<byte[]?> Review, Action? Ended = null);
 
 [GeneratedComClass]

@@ -84,6 +84,9 @@ internal sealed class BatchNamesWindow : OperationWindow
         Display();
         var pressed = -1;
         toggle.AddHandler(PointerPressedEvent, (_, _) => pressed = rows.SelectedIndex, RoutingStrategies.Tunnel);
+        // Released outside the button there is no click, and the press must not hold back the next one by key.
+        // A click comes before the capture is lost.
+        toggle.PointerCaptureLost += (_, _) => pressed = -1;
         toggle.Click += (_, _) =>
         {
             if (pressed < 0 || pressed == rows.SelectedIndex) Toggle();
