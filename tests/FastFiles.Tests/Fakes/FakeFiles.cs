@@ -192,8 +192,12 @@ internal sealed partial class FakeFiles : IFileSystem
         parent.Children.Add(node);
         _bodies.Add(node.Body);
         (parent.Modified, parent.Changed) = (_time, _time);
+        Added?.Invoke(node);
         return node;
     }
+
+    /// <summary>Told of every item that comes to be, by whoever makes it.</summary>
+    public Action<Node>? Added;
 
     public Node AddFolder(string folder, string name) => Add(folder, name, true);
     public Node AddFile(string folder, string name, string content = "content") => Add(folder, name, false, content);

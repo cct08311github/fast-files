@@ -1,0 +1,688 @@
+using System.Text;
+using FastFiles.Core.Archives;
+
+namespace FastFiles.Core.Operations;
+
+/// <summary>A folder to be made and what goes into it.</summary>
+internal sealed class ExtractFolder(string name, ZipEntry? own)
+{
+    public string Name => name;
+    /// <summary>Its own entry, where there is one that is to be checked.</summary>
+    public ZipEntry? Own => own;
+    public List<(string Name, ZipEntry Entry)> Files { get; } = [];
+    public List<ExtractFolder> Folders { get; } = [];
+}
+
+internal sealed record ExtractPlan
+{
+    public required HeldArchive Archive { get; init; }
+    public required ZipContents Contents { get; init; }
+    public required string TargetPath { get; init; }
+    public FolderRef? Target { get; init; }
+    /// <summary>The name of the new folder that was free when the plan was made.</summary>
+    public string Name { get; init; } = "";
+    public bool Whole { get; init; }
+    public long Files { get; init; }
+    public long Folders { get; init; }
+    public long Bytes { get; init; }
+    public long Compressed { get; init; }
+    public long Free { get; init; }
+    public IReadOnlyList<ZipLeftOut> LeftOut { get; init; } = [];
+    public int LongPaths { get; init; }
+    public bool ExpandsALot { get; init; }
+    public Reason Refused { get; init; }
+    public int WindowsError { get; init; }
+
+    internal required ExtractFolder Root { get; init; }
+    internal string BaseName { get; init; } = "";
+    internal int Number { get; init; } = 1;
+    // Shared by copies of the record.
+    internal Ticket Once { get; } = new();
+
+    internal sealed class Ticket
+    {
+        private int _taken;
+        public bool Take() => Interlocked.Exchange(ref _taken, 1) == 0;
+    }
+}
+
+internal enum ExtractOutcome { Unknown = 0, Complete, Partial, NotRenamed, Refused, Failed, Cancelled }
+
+internal sealed record ExtractFailure(string Path, bool IsFolder, ZipFault Fault, Reason Reason, int WindowsError);
+
+internal sealed record ExtractResult(ExtractOutcome Outcome, Reason Reason, int WindowsError)
+{
+    /// <summary>The path of the finished folder, only when it is known to be there.</summary>
+    public string? Location { get; init; }
+    /// <summary>The path of a temporary folder that stayed.</summary>
+    public string? Left { get; init; }
+    public IReadOnlyList<ExtractFailure> Failures { get; init; } = [];
+    public IReadOnlyList<ZipLeftOut> LeftOut { get; init; } = [];
+    public long Files { get; init; }
+    public long Bytes { get; init; }
+    public bool NotRecorded { get; init; }
+}
+
+// Unpacking. Everything is made new, by a held folder and one name; nothing that was there is used or changed.
+public sealed partial class FileOperations
+{
+    private const string Unfinished = "（解壓縮未完成）", SpareExtractName = "解壓縮";
+
+    internal ExtractPlan PrepareExtract(HeldArchive archive, ZipContents contents, IReadOnlyList<ZipNode>? selected,
+        string targetFolder, CancellationToken stop)
+    {
+        ArgumentNullException.ThrowIfNull(archive);
+        ArgumentNullException.ThrowIfNull(contents);
+        ArgumentNullException.ThrowIfNull(targetFolder);
+        ObjectDisposedException.ThrowIf(archive.Disposed, archive);
+        stop.ThrowIfCancellationRequested();
+
+        var root = contents.Root;
+        var whole = selected is null || selected.Contains(root);
+        var chosen = new HashSet<ZipNode>(whole ? root.Children : selected!);
+        foreach (var node in chosen)
+        {
+            var at = node;
+            while (at.Parent is { } parent) at = parent;
+            if (at != root) throw new ArgumentException("Not of these contents.", nameof(selected));
+        }
+        chosen.RemoveWhere(node =>
+        {
+            for (var at = node.Parent; at is not null; at = at.Parent)
+                if (chosen.Contains(at)) return true;
+            return false;
+        });
+
+        // One folder alone at the top becomes the new folder itself.
+        var stripped = whole && root.Children is [{ IsFolder: true, CanExtract: true } only] ? only : null;
+        ZipNode[] taken = stripped is not null
+            ? [.. stripped.Children.Where(n => n.CanExtract)]
+            : [.. chosen.Where(n => n.CanExtract)];
+
+        var top = stripped ?? CommonParent(root, taken);
+        var seen = new HashSet<int>();
+        var made = new Dictionary<ZipNode, ExtractFolder>();
+        var layout = Layout(top, stripped is not null);
+        made.Add(top, layout);
+        foreach (var node in taken)
+        {
+            stop.ThrowIfCancellationRequested();
+            var into = Into(node.Parent!);
+            if (node.IsFolder) Fill(node, Into(node));
+            else into.Files.Add((Checked(node), Own(node.Entry!)));
+        }
+
+        long files = 0, folders = 0, bytes = 0, compressed = 0;
+        var tooMuch = false;
+        Sum(layout);
+
+        IReadOnlyList<ZipLeftOut> leftOut = contents.LeftOut;
+        if (!whole)
+        {
+            foreach (var node in chosen) Range(node);
+            leftOut = [.. contents.LeftOut.Where(left => seen.Contains(left.Entry.Index))];
+        }
+
+        var name = stripped?.Name ?? archive.Name[..^SafeNames.EndingOf(archive.Name).Length];
+        if (!SafeNames.IsNewName(name) || SafeNames.Shown(name) != name) name = SpareExtractName;
+
+        var plan = new ExtractPlan
+        {
+            Archive = archive, Contents = contents, TargetPath = targetFolder, Root = layout, Whole = whole,
+            Name = name, BaseName = name, Files = files, Folders = folders, Bytes = bytes, Compressed = compressed,
+            LeftOut = leftOut,
+            ExpandsALot = bytes > 1L << 30 && compressed <= (bytes - 1) / 100,
+        };
+
+        try
+        {
+            using var target = Hold(targetFolder);
+            RequireLocalNtfs(target);
+            var number = 1;
+            var free = name;
+            while (Taken(target, free) is not null)
+            {
+                stop.ThrowIfCancellationRequested();
+                if (number == int.MaxValue) throw Refuse(Reason.NameTaken);
+                free = Candidate(name, "", ++number) ?? throw Refuse(Reason.InvalidName);
+            }
+            var error = _files.FreeSpace(target.Held, out var room);
+            if (!error.Ok) throw Fail(error, "", target.OnServer, Reason.TargetChanged);
+            var path = target.Ref.FinalPath.TrimEnd('\\') + '\\' + free;
+            return plan with
+            {
+                TargetPath = target.Ref.FinalPath, Target = target.Ref, Name = free, Number = number, Free = room,
+                LongPaths = LongPaths(layout, path.Length),
+                Refused = taken.Length == 0 && stripped is null ? Reason.NothingSelected
+                    : tooMuch || room < bytes ? Reason.DiskFull : Reason.None,
+            };
+        }
+        catch (Halt halt) { return plan with { Refused = halt.Reason, WindowsError = halt.Code }; }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+        catch (Exception e)
+        {
+            _reports?.Report(DiagnosticStage.Planning, e);
+            return plan with { Refused = Reason.SystemError, WindowsError = e.HResult };
+        }
+
+        ZipEntry Own(ZipEntry entry)
+        {
+            // An entry of another reading would be unpacked from the wrong places.
+            if ((uint)entry.Index >= (uint)archive.Reader.Entries.Count || archive.Reader.Entries[entry.Index] != entry)
+                throw new ArgumentException("Not of this archive.", nameof(contents));
+            seen.Add(entry.Index);
+            return entry;
+        }
+
+        ExtractFolder Layout(ZipNode node, bool isMade)
+        {
+            var own = node is { Entry: { } entry, Refusal: ZipRefusal.None } ? Own(entry) : null;
+            if (node.Entry is { } any) seen.Add(any.Index);
+            // The common parent is not made, unless it stands for the new folder, so its own entry is not checked.
+            return new ExtractFolder(node == root ? "" : Checked(node), isMade ? own : null);
+        }
+
+        ExtractFolder Into(ZipNode node)
+        {
+            if (made.TryGetValue(node, out var folder)) return folder;
+            var parent = Into(node.Parent!);
+            folder = Layout(node, true);
+            parent.Folders.Add(folder);
+            made.Add(node, folder);
+            return folder;
+        }
+
+        // At most ZipContents.MostDepth deep.
+        void Fill(ZipNode node, ExtractFolder folder)
+        {
+            stop.ThrowIfCancellationRequested();
+            foreach (var child in node.Children)
+            {
+                if (!child.CanExtract) continue;
+                if (child.IsFolder) Fill(child, Into(child));
+                else folder.Files.Add((Checked(child), Own(child.Entry!)));
+            }
+        }
+
+        void Sum(ExtractFolder folder)
+        {
+            folder.Files.Sort(static (a, b) => a.Entry.Offset.CompareTo(b.Entry.Offset));
+            folder.Folders.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+            foreach (var (_, entry) in folder.Files)
+            {
+                files++;
+                tooMuch |= entry.Size > long.MaxValue - bytes;
+                bytes += Math.Min(entry.Size, long.MaxValue - bytes);
+                compressed += Math.Min(entry.CompressedSize, long.MaxValue - compressed);
+            }
+            foreach (var child in folder.Folders)
+            {
+                folders++;
+                Sum(child);
+            }
+        }
+
+        void Range(ZipNode node)
+        {
+            if (node.Entry is { } entry) seen.Add(entry.Index);
+            foreach (var child in node.Children) Range(child);
+        }
+    }
+
+    // Names come from the contents, which take only names that may be given; nothing else is ever made.
+    private static string Checked(ZipNode node) =>
+        SafeNames.IsNewName(node.Name) ? node.Name : throw new InvalidOperationException("A name that must not be made.");
+
+    private static ZipNode CommonParent(ZipNode root, ZipNode[] nodes)
+    {
+        List<ZipNode>? common = null;
+        foreach (var node in nodes)
+        {
+            var chain = new List<ZipNode>();
+            for (var at = node.Parent; at is not null; at = at.Parent) chain.Add(at);
+            chain.Reverse();
+            if (common is null)
+            {
+                common = chain;
+                continue;
+            }
+            var same = 0;
+            while (same < common.Count && same < chain.Count && common[same] == chain[same]) same++;
+            common.RemoveRange(same, common.Count - same);
+        }
+        return common is null ? root : common[^1];
+    }
+
+    private static int LongPaths(ExtractFolder folder, int length)
+    {
+        var found = 0;
+        foreach (var (name, _) in folder.Files)
+            if (length + 1 + name.Length > 259) found++;
+        foreach (var child in folder.Folders)
+        {
+            var longer = length + 1 + child.Name.Length;
+            if (longer > 259) found++;
+            found += LongPaths(child, longer);
+        }
+        return found;
+    }
+
+    // The mark of an unfinished folder is kept whole; the name before it gives way.
+    private static string? Candidate(string name, string mark, int number) =>
+        number > 1 ? SpareNames.Numbered(name + mark, mark, number)
+        : mark.Length == 0 ? name
+        : name[..SafeNames.TextBoundary(name, Math.Min(name.Length, 255 - mark.Length))] + mark;
+
+    internal ExtractResult RunExtract(ExtractPlan plan, IProgress<OperationProgress>? progress, CancellationToken stop)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ObjectDisposedException.ThrowIf(plan.Archive.Disposed, plan.Archive);
+        plan.Archive.Enter();
+        try
+        {
+            if (!plan.Once.Take()) throw new InvalidOperationException("The plan was run.");
+            if (plan.Refused != Reason.None)
+                return new(ExtractOutcome.Refused, plan.Refused, plan.WindowsError) { LeftOut = plan.LeftOut };
+            using var extraction = new Extraction(this, plan, progress, stop);
+            return extraction.Run();
+        }
+        finally { plan.Archive.Leave(); }
+    }
+
+    /// <summary>What was made, with what a file was like when it was closed; null for one that must stay.</summary>
+    private sealed class Made(string name, ItemStamp stamp)
+    {
+        public string Name => name;
+        public ItemStamp Stamp => stamp;
+        public List<(string Name, ItemStamp? Stamp)> Files { get; } = [];
+        public List<Made> Folders { get; } = [];
+    }
+
+    private sealed class WriteFailed(FsError error) : Exception
+    {
+        public FsError Error => error;
+    }
+
+    private sealed class Extraction(FileOperations engine, ExtractPlan plan, IProgress<OperationProgress>? progress,
+        CancellationToken stop) : IDisposable
+    {
+        private static readonly TimeSpan[] Waits =
+            [.. new[] { 100, 200, 400, 800, 1500 }.Select(n => TimeSpan.FromMilliseconds(n))];
+
+        private readonly IFileSystem _files = engine._files;
+        private readonly OperationReports _reports = new(progress, engine._clock, stop);
+        private readonly Step _step = new();
+        private readonly List<ExtractFailure> _failures = [];
+        private readonly byte[] _mark = Encoding.ASCII.GetBytes($"[ZoneTransfer]\r\nZoneId={plan.Archive.ZoneId}\r\n");
+        private long _written, _reported, _bytes, _count;
+        private string _finalName = plan.Name;
+        private ItemStamp? _finalStamp;
+
+        public void Dispose() => _reports.Dispose();
+
+        public ExtractResult Run()
+        {
+            ExtractResult result;
+            try
+            {
+                Cancelled();
+                using var target = engine.Hold(plan.TargetPath, plan.Target);
+                engine.RequireLocalNtfs(target);
+                var error = _files.FreeSpace(target.Held, out var free);
+                if (!error.Ok) throw Fail(error, "", target.OnServer, Reason.TargetChanged);
+                if (free < plan.Bytes) throw new Halt(Outcome.Refused, Reason.DiskFull);
+                Cancelled();
+
+                var temp = $"~ff-{Guid.NewGuid():N}.tmp";
+                var archive = plan.Archive;
+                var record = new JournalRecord(Guid.NewGuid(), 0, JournalStep.Intended, default, archive.Folder, target.Ref,
+                    archive.Name, plan.Name, temp, archive.Stamp, null, null, false,
+                    archive.Folder.Id.Volume != 0 && archive.Folder.Id.Volume == target.Ref.Id.Volume);
+                if (!engine.TryLog(_step, record, JournalStep.Intended))
+                    result = new(ExtractOutcome.Failed, Reason.JournalFailed, 0);
+                else
+                {
+                    result = Unpack(target, temp);
+                    if (result.Outcome != ExtractOutcome.Unknown)
+                        engine.TryLog(_step, record with { TargetName = _finalName, Result = _finalStamp },
+                            result.Outcome == ExtractOutcome.Complete ? JournalStep.Finished : JournalStep.Failed);
+                }
+            }
+            catch (Halt halt)
+            {
+                result = new(halt.Outcome switch
+                {
+                    Outcome.Cancelled => ExtractOutcome.Cancelled,
+                    Outcome.Refused => ExtractOutcome.Refused,
+                    _ => ExtractOutcome.Failed,
+                }, halt.Reason, halt.Code);
+            }
+            catch (Exception e)
+            {
+                _step.Fault = e;
+                result = new(ExtractOutcome.Failed, Reason.SystemError, e.HResult);
+            }
+            if (_step.Unfinished is { } open && result.Outcome != ExtractOutcome.Unknown)
+                engine.TryLog(_step, open, JournalStep.Failed);
+            if (result.Outcome is ExtractOutcome.Failed or ExtractOutcome.Unknown or ExtractOutcome.NotRenamed
+                && result.Reason is not (Reason.JournalFailed or Reason.Cancelled))
+                engine._reports?.Report(DiagnosticStage.Copying, _step.Fault,
+                    result.WindowsError != 0 ? result.WindowsError : null);
+            return result with
+            {
+                Failures = _failures, LeftOut = plan.LeftOut, Files = _count, Bytes = _bytes, NotRecorded = _step.NotRecorded,
+            };
+        }
+
+        private void Cancelled()
+        {
+            if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
+        }
+
+        // Only these say something about one item and nothing about the rest.
+        private static bool OnlyThisItem(FsKind kind) =>
+            kind is FsKind.NameTaken or FsKind.AccessDenied or FsKind.NameInvalid or FsKind.InUse or FsKind.Other;
+
+        private static Halt Ends(FsError error) => error.Kind == FsKind.Cancelled
+            ? new(Outcome.Cancelled, Reason.Cancelled, error.Code)
+            : new(Outcome.Failed, Why(error, "", false, Reason.TargetChanged), error.Code);
+
+        private ExtractResult Unpack(Folder target, string temp)
+        {
+            var path = ChildPath(target, temp);
+            var error = _files.CreateFolder(target.Held, temp, out var made);
+            if (!error.Ok)
+            {
+                // Lost on the way: it may have been made, and it is told unless it is surely not there.
+                var there = false;
+                if (MayHaveHappened(error, target.OnServer))
+                    try { there = engine.Taken(target, temp) is not null; }
+                    catch (Halt) { there = true; }
+                return new(ExtractOutcome.Failed, Why(error, temp, false, Reason.TargetChanged), error.Code)
+                {
+                    Left = there ? path : null,
+                };
+            }
+            using (made)
+            {
+                ExtractResult stopped;
+                Made? tree = null;
+                try
+                {
+                    var stamp = NewFolder(made!, target.Ref.Id.Volume);
+                    tree = new Made(temp, stamp);
+                    Verify(plan.Root, plan.Root.Name);
+                    Fill(made!, plan.Root, tree, "");
+                    return Place(target, made!, stamp, path);
+                }
+                catch (Halt halt)
+                {
+                    stopped = new(halt.Outcome == Outcome.Cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed,
+                        halt.Reason, halt.Code);
+                }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                {
+                    stopped = new(ExtractOutcome.Cancelled, Reason.Cancelled, 0);
+                }
+                catch (ArchiveIoException e)
+                {
+                    stopped = new(ExtractOutcome.Failed, Why(e.Error, "", plan.Archive.Folder.Id.OnServer), e.Error.Code);
+                }
+                catch (Exception e)
+                {
+                    _step.Fault = e;
+                    stopped = new(ExtractOutcome.Failed, Reason.SystemError, e.HResult);
+                }
+                if (tree is not null) Clean(made!, tree);
+                return stopped with { Left = Removed(made!) ? null : path };
+            }
+        }
+
+        private ItemStamp NewFolder(IHeld made, ulong volume)
+        {
+            var error = _files.Stamp(made, out var stamp);
+            if (error.Ok && stamp!.IsFolder && stamp.ReparseTag == 0 && !stamp.Id.OnServer && stamp.Id.IsKnown
+                && stamp.Id.Volume == volume) return stamp;
+            // The caller removes it by its handle, as it came from its own call.
+            throw error.Ok ? new Halt(Outcome.Failed, Reason.TargetChanged) : Ends(error);
+        }
+
+        private bool Removed(IHeld item)
+        {
+            try { return _files.Delete(item).Ok; }
+            catch (Exception) { return false; }
+        }
+
+        private void Verify(ExtractFolder folder, string path)
+        {
+            if (folder.Own is not { Refusal: ZipRefusal.None } own) return;
+            var content = false;
+            var fault = plan.Archive.Reader.Extract(own, _ => content = true, stop);
+            if (content) fault = ZipFault.Size;
+            if (fault != ZipFault.None) _failures.Add(new(path, true, fault, Reason.None, 0));
+        }
+
+        private void Fill(IHeld folder, ExtractFolder what, Made made, string path)
+        {
+            foreach (var (name, entry) in what.Files)
+            {
+                Cancelled();
+                File(folder, name, entry, made, path + name);
+                Report();
+            }
+            foreach (var child in what.Folders)
+            {
+                Cancelled();
+                var error = _files.CreateFolder(folder, child.Name, out var held);
+                if (!error.Ok)
+                {
+                    if (!OnlyThisItem(error.Kind)) throw Ends(error);
+                    Skip(child, path + child.Name, error);
+                    continue;
+                }
+                using (held)
+                {
+                    ItemStamp stamp;
+                    try { stamp = NewFolder(held!, made.Stamp.Id.Volume); }
+                    catch
+                    {
+                        Removed(held!);
+                        throw;
+                    }
+                    var below = new Made(child.Name, stamp);
+                    made.Folders.Add(below);
+                    Verify(child, path + child.Name);
+                    Fill(held!, child, below, path + child.Name + '\\');
+                }
+            }
+        }
+
+        // A folder that could not be made takes everything below it.
+        private void Skip(ExtractFolder folder, string path, FsError error)
+        {
+            var why = Why(error, folder.Name, false, Reason.TargetChanged);
+            _failures.Add(new(path, true, ZipFault.None, why, error.Code));
+            foreach (var (name, _) in folder.Files) _failures.Add(new(path + '\\' + name, false, ZipFault.None, why, error.Code));
+            foreach (var child in folder.Folders) Skip(child, path + '\\' + child.Name, error);
+        }
+
+        private void File(IHeld folder, string name, ZipEntry entry, Made made, string path)
+        {
+            var error = _files.CreateFile(folder, name, out var held);
+            if (!error.Ok)
+            {
+                if (!OnlyThisItem(error.Kind)) throw Ends(error);
+                _failures.Add(new(path, false, ZipFault.None, Why(error, name, false, Reason.TargetChanged), error.Code));
+                return;
+            }
+            FileIdentity id = default;
+            long time = 0;
+            using (held)
+            {
+                // Until it is whole and marked, every way out of here removes it.
+                var settled = false;
+                try
+                {
+                    long at = 0;
+                    ZipFault fault;
+                    try
+                    {
+                        fault = plan.Archive.Reader.Extract(entry, bytes =>
+                        {
+                            var written = _files.Write(held!, at, bytes);
+                            if (!written.Ok) throw new WriteFailed(written);
+                            at += bytes.Length;
+                            _written += bytes.Length;
+                            if (_written - _reported >= 65536) Report();
+                        }, stop);
+                    }
+                    catch (WriteFailed e) { throw Ends(e.Error); }
+                    if (fault != ZipFault.None)
+                    {
+                        _failures.Add(new(path, false, fault, Reason.None, 0));
+                        settled = true;
+                        Discard(held!);
+                        return;
+                    }
+                    if (plan.Archive.Zone == ZoneState.Marked)
+                    {
+                        var marked = _files.WriteStream(held!, ZoneStream, _mark);
+                        if (!marked.Ok)
+                        {
+                            _failures.Add(new(path, false, ZipFault.None, Reason.CannotKeepStreams, marked.Code));
+                            settled = true;
+                            Discard(held!);
+                            if (marked.Kind is FsKind.DiskFull or FsKind.ConnectionLost or FsKind.Cancelled) throw Ends(marked);
+                            return;
+                        }
+                    }
+                    // Last of the changes, as writing a stream moves the time. A time that cannot be set is left.
+                    if (entry.ModifiedUtc != 0 && _files.SetBasic(held!, FileAttributes.Archive, entry.ModifiedUtc).Ok)
+                        time = entry.ModifiedUtc;
+                    if (_files.Stamp(held!, out var open).Ok) id = open!.Id;
+                    settled = true;
+                }
+                finally
+                {
+                    if (!settled) Removed(held!);
+                }
+            }
+            _count++;
+            _bytes += entry.Size;
+            var index = made.Files.Count;
+            made.Files.Add((name, null));
+            // The times are final only once it is closed. Another time than the one set means somebody else wrote.
+            if (!id.IsKnown || !_files.Open(folder, name, Use.Look, out var seen).Ok) return;
+            using (seen)
+                if (_files.Stamp(seen!, out var stamp).Ok && stamp!.Id.IsSameAs(id) && stamp.Size == entry.Size
+                    && !stamp.IsFolder && stamp.ReparseTag == 0 && (time == 0 || stamp.Modified == time))
+                    made.Files[index] = (name, stamp);
+        }
+
+        private void Discard(IHeld file)
+        {
+            var error = _files.Delete(file);
+            if (!error.Ok) throw Ends(error);
+        }
+
+        private void Report()
+        {
+            _reported = _written;
+            _reports.Report(new OperationProgress(_written, _count, 0) { Phase = OperationPhase.Copying });
+        }
+
+        // Inside out, and only what is exactly as it was left. Cancelling does not stop it, and no failure of it
+        // replaces what stopped the run.
+        private void Clean(IHeld folder, Made made)
+        {
+            foreach (var (name, was) in made.Files)
+            {
+                if (was is null) continue;
+                try
+                {
+                    if (!_files.Open(folder, name, Use.ChangeFile, out var held).Ok) continue;
+                    using (held)
+                        if (_files.Stamp(held!, out var now).Ok && now!.Id.IsSameAs(was.Id) && !now.IsFolder
+                            && now.ReparseTag == 0 && now.Size == was.Size && now.Modified == was.Modified
+                            && now.Changed == was.Changed)
+                            _files.Delete(held!);
+                }
+                catch (Exception) { }
+            }
+            foreach (var child in made.Folders)
+            {
+                try
+                {
+                    if (!_files.Open(folder, child.Name, Use.ChangeFolder, out var held).Ok) continue;
+                    using (held)
+                        if (_files.Stamp(held!, out var now).Ok && now!.Id.IsSameAs(child.Stamp.Id) && now.IsFolder
+                            && now.ReparseTag == 0)
+                        {
+                            Clean(held!, child);
+                            _files.Delete(held!);
+                        }
+                }
+                catch (Exception) { }
+            }
+        }
+
+        // The content is complete here: nothing is removed any more, and cancelling no longer counts.
+        private ExtractResult Place(Folder target, IHeld made, ItemStamp ours, string temp)
+        {
+            var mark = _failures.Count > 0 ? Unfinished : "";
+            var waited = 0;
+            var error = new FsError(FsKind.NameTaken);
+            try
+            {
+                for (int number = plan.Number, tried = 0; tried < 10_000; number++, tried++)
+                {
+                    if (Candidate(plan.BaseName, mark, number) is not { } name)
+                        return new(ExtractOutcome.NotRenamed, Reason.InvalidName, 0) { Left = temp };
+                    while (true)
+                    {
+                        // A look that fails decides nothing: the rename never replaces.
+                        if (engine.LookedAt(target, name) is not null)
+                        {
+                            error = new(FsKind.NameTaken);
+                            break;
+                        }
+                        error = _files.Rename(made, null, name);
+                        if (error.Ok) return Placed(target, made, ours, name);
+                        if (error.Kind == FsKind.NameTaken) break;
+                        if (error.Kind is FsKind.InUse or FsKind.AccessDenied)
+                        {
+                            if (waited == Waits.Length) return NotRenamed();
+                            engine.Pause(Waits[waited++]);
+                            continue;
+                        }
+                        var there = engine.LookedAt(target, name);
+                        if (there is not null && there.Id.IsSameAs(ours.Id)) return Placed(target, made, ours, name);
+                        if (there is null && error.Kind == FsKind.ConnectionLost)
+                            return new(ExtractOutcome.Unknown, Reason.ConnectionLost, error.Code) { Left = temp };
+                        return NotRenamed();
+                    }
+                }
+                return NotRenamed();
+            }
+            catch (Exception e)
+            {
+                _step.Fault = e;
+                return new(ExtractOutcome.Unknown, Reason.SystemError, e.HResult) { Left = temp };
+            }
+
+            ExtractResult NotRenamed() =>
+                new(ExtractOutcome.NotRenamed, Why(error, "", false, Reason.TargetChanged), error.Code) { Left = temp };
+        }
+
+        private ExtractResult Placed(Folder target, IHeld made, ItemStamp ours, string name)
+        {
+            (_finalName, _finalStamp) = (name, ours);
+            try { if (_files.Stamp(made, out var now).Ok) _finalStamp = now; }
+            catch (Exception) { }
+            return new(_failures.Count > 0 ? ExtractOutcome.Partial : ExtractOutcome.Complete, Reason.None, 0)
+            {
+                Location = ChildPath(target, name),
+            };
+        }
+    }
+}
