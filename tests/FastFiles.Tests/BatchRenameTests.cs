@@ -308,6 +308,75 @@ public sealed class BatchRenameTests
         Assert.Equal(0, _disk.OpenHandles);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Worker_setup_failure_keeps_all_sources_and_reports_a_local_error(bool duringPlanning)
+    {
+        var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reports = new DiagnosticEvents(() => { attempted.TrySetResult(); throw new IOException(); });
+        var engine = new FileOperations(_disk, _log, reports: reports);
+        var before = _disk.Snapshot();
+        _disk.FailRenameSetup = duringPlanning;
+        var plan = Plan(engine);
+        Assert.All(plan.Items, i => Assert.Equal(duringPlanning ? Reason.SystemError : Reason.None, i.Refused));
+        _disk.FailRenameSetup = true;
+        var result = engine.Execute(plan, Confirm(plan), null, default);
+        await attempted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(result.WorkerRestoreFailed);
+        Assert.Equal(3, result.Items.Count);
+        Assert.All(result.Items, item => Assert.Equal((Outcome.Refused, Reason.SystemError), (item.Outcome, item.Reason)));
+        Assert.Equal(before, _disk.Snapshot());
+        Assert.Empty(_log.Records);
+        Assert.Equal(0, _disk.OpenHandles);
+    }
+
+    [Fact]
+    public void A_progress_listener_that_throws_after_the_first_rename_cannot_lose_an_undo()
+    {
+        var plan = Plan();
+        var numbers = new List<int>();
+        var result = _ops.Execute(plan, Confirm(plan), new Progress(p =>
+        {
+            numbers.Add(p.Number);
+            throw new IOException();
+        }), default);
+        Assert.Equal([0, 1, 2], numbers);
+        Assert.Equal(3, result.Items.Count);
+        foreach (var item in result.Items.Reverse())
+        {
+            Assert.Equal(Outcome.Done, item.Outcome);
+            Assert.NotNull(item.Undo);
+            Assert.Equal(Outcome.Done, Assert.Single(_ops.Undo(item.Undo, default).Items).Outcome);
+        }
+        Assert.Equal(("oak", "ash", "fir"), (_a.Name, _b.Name, _c.Name));
+        Assert.Equal(18, _log.Records.Count);
+        Assert.Equal(0, _disk.OpenHandles);
+    }
+
+    [Fact]
+    public void Exactly_the_batch_limit_can_be_planned_executed_and_released()
+    {
+        Assert.Equal(1024, FileOperations.BatchRenameLimit);
+        var names = Enumerable.Range(0, 1024).Select(i => $"twig-{i}").ToArray();
+        var nodes = names.Select(n => _disk.AddFile(Root, n)).ToArray();
+        var pairs = names.Select(n => new RenamePair(n, n + "-new")).ToArray();
+        var plan = _ops.PrepareBatchRename(_disk.Choose(Root, names), pairs, default);
+        Assert.Equal(1024, plan.Items.Count);
+        Assert.All(plan.Items, item => Assert.Equal(Reason.None, item.Refused));
+        Assert.Equal(0, _disk.OpenHandles);
+        var result = Execute(plan);
+        Assert.Equal(1024, result.Items.Count);
+        Assert.All(result.Items, (item, i) =>
+        {
+            Assert.Equal((i, Outcome.Done, Reason.None), (item.Number, item.Outcome, item.Reason));
+            Assert.NotNull(item.Undo);
+            Assert.Equal(pairs[i].TargetName, nodes[i].Name);
+        });
+        Assert.Equal(3072, _log.Records.Count);
+        Assert.Equal(0, _disk.OpenHandles);
+    }
+
     private sealed class Progress(Action<OperationProgress> report) : IProgress<OperationProgress>
     {
         public void Report(OperationProgress value) => report(value);

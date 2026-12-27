@@ -32,7 +32,7 @@ namespace FastFilesCheck
         readonly Stopwatch timer = new Stopwatch();
         // Both messages must be queued. Only the callbacks OLE actually requests are visible here.
         // pressed is diagnostic. The acceptance checks verify the drop, cancellation and payload instead.
-        bool feedback, offered, refused, sent, pulse, pressed;
+        bool started, feedback, offered, refused, sent, pulse, pressed;
         int queries;
         int reads, writes, premature;
         long firstOffer;
@@ -95,21 +95,32 @@ namespace FastFilesCheck
         public int QueryContinueDrag(int escape, uint keys)
         {
             queries++;
+            if (queries == 1) stage?.Invoke(test + " first drag query");
             if (escape != 0 || refused || timer.ElapsedMilliseconds > 4000 ||
                 !Idle() || !GetCursorPos(out var at) || !Here(at))
             {
                 refused = true;
                 return Cancel;
             }
-            // Accept a simulated down only while waiting for our own queued up. Never drop with a key down.
-            if (keys == 1 && pulse && !sent)
+            return Continue(keys);
+        }
+
+        // The host has checked that no physical keys or buttons are down. The held state on a private
+        // motion message may arrive before the first offer. Only a later release can finish the drag.
+        int Continue(uint keys)
+        {
+            if (keys == 1 && started && !sent)
             {
                 pressed = true;
-                stage?.Invoke(test + " waiting for release");
+                stage?.Invoke(test + (feedback ? " waiting for release" : " waiting for offer"));
                 return 0;
             }
-            if (keys != 0) { refused = true; return Cancel; }
-            if (!feedback) return 0;
+            if (keys != 0 || sent) { refused = true; return Cancel; }
+            if (!feedback || !pulse)
+            {
+                stage?.Invoke(test + " awaiting feedback");
+                return 0;
+            }
             stage?.Invoke(test + " released");
             if (test == "cancel" || test == "refuse") return Cancel;
             sent = true;
@@ -120,6 +131,7 @@ namespace FastFilesCheck
 
         public int GiveFeedback(uint effect)
         {
+            if (!feedback) stage?.Invoke(test + " first feedback");
             // The target deliberately never queries a provider on hover, even for the missing format.
             // Never send desktop input. Wake only this private OLE loop, including on refusal.
             if (!GetCursorPos(out var at) || !Here(at) || effect != (test == "refuse" ? 0u : 1u)) refused = true;
@@ -213,12 +225,18 @@ namespace FastFilesCheck
         {
             if (!Idle() || !GetCursorPos(out var now) || !Here(now))
                 throw new InvalidOperationException("Desktop changed before OLE.");
-            stage?.Invoke(test + " entering OLE");
+            // Aim ran on the coordinator before this STA existed. Wake the new queue at the very
+            // first offer, not just after GiveFeedback. A null HWND posts to this thread only.
+            const uint move = 0x0200;
+            started = PostMessageW(IntPtr.Zero, move, (IntPtr)1, Position(now.X, now.Y));
+            if (!started) throw new InvalidOperationException("Cannot queue private drag motion.");
+            stage?.Invoke(test + " entering OLE with private motion");
             timer.Start();
             // A move-only offer is a negative control. It can never release data.
             bool deny = test == "refuse", cancel = deny || test == "cancel";
             var hr = DoDragDrop(this, this, deny ? 2u : 1u, out uint result);
             timer.Stop();
+            stage?.Invoke(test + " returned from OLE");
             var report = $"{test} hr {hr:X8} effect {result} pulse {pulse} pressed {pressed} queries {queries} copy {offered} refused {refused} early {premature} reads {reads} writes {writes} hover {firstOffer} ms total {timer.ElapsedMilliseconds} ms";
             if (!feedback || !pulse || offered == deny || refused || result != 0 || firstOffer >= 2000
                 || premature != 0 || writes != 0 || hr != (cancel ? Cancel : Drop) || sent == cancel
@@ -238,6 +256,25 @@ namespace FastFilesCheck
                 if (unchecked((short)packed) != x || unchecked((short)(packed >> 16)) != y
                     || IntPtr.Size == 8 && packed >> 32 != 0)
                     throw new InvalidOperationException("Incorrect drop coordinate packing.");
+            }
+            foreach (var scenario in new[] { "refuse", "cancel", "one" })
+            {
+                var source = new DropDriver(IntPtr.Zero, IntPtr.Zero, 0, scenario) { started = true };
+                if (source.Continue(0) != 0 || source.Continue(1) != 0 || !source.pressed || source.sent)
+                    throw new InvalidOperationException("Unexpected drop before feedback.");
+                source.feedback = true;
+                if (source.Continue(0) != 0 || source.sent)
+                    throw new InvalidOperationException("Unexpected drop before queuing release.");
+                source.pulse = true;
+                if (source.Continue(1) != 0 || source.sent || source.Continue(0) != (scenario == "one" ? Drop : Cancel)
+                    || source.sent != (scenario == "one") || source.refused)
+                    throw new InvalidOperationException("Incorrect private release.");
+            }
+            foreach (uint keys in new uint[] { 1, 2, 3, 4, 8, 16 })
+            {
+                var source = new DropDriver(IntPtr.Zero, IntPtr.Zero, 0, "one") { started = keys != 1 };
+                if (source.Continue(keys) != Cancel || !source.refused || source.sent)
+                    throw new InvalidOperationException("Unexpected input accepted.");
             }
             var format = new FORMATETC { cfFormat = 15, dwAspect = DVASPECT.DVASPECT_CONTENT, lindex = -1,
                 tymed = TYMED.TYMED_HGLOBAL | TYMED.TYMED_ISTREAM };
@@ -342,11 +379,12 @@ namespace FastFilesCheck
             {
                 foreach (var test in new[] { "refuse", "cancel", "pair", "one", "missing", "slow", "again" })
                 {
+                    Trace(test + " queued");
                     if (budget.ElapsedMilliseconds >= 28000) { finished = false; break; }
                     var right = test == "pair" || test == "missing" || test == "again";
                     Trace(test + " hit test");
-                    var source = new DropDriver(root, pads[right ? 1 : 0], process, test, Trace);
-                    source.Aim();
+                    var pad = pads[right ? 1 : 0];
+                    new DropDriver(root, pad, process, test).Aim();
                     Trace(test + " starting OLE");
                     var sta = new Thread(() =>
                     {
@@ -356,6 +394,7 @@ namespace FastFilesCheck
                             try
                             {
                                 if (budget.ElapsedMilliseconds >= 28000) throw TimedOut(Volatile.Read(ref last));
+                                var source = new DropDriver(root, pad, process, test, Trace);
                                 logs.Add(source.Run());
                                 Trace(test + " finished");
                             }

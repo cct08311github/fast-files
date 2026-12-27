@@ -136,6 +136,7 @@ public static class Commands
         C("pane.switch", "換到另一個窗格", "工具", "Tab"),
         C("pane.swap", "左右窗格互換", "工具", "Ctrl+U"),
         C("pane.same", "另一窗格顯示相同資料夾", "工具", "Ctrl+Shift+U"),
+        C("workspace.manage", "儲存與切換工作區", "工具"),
         C("tools.settings", "設定", "工具"),
         C("tools.journal", "操作紀錄", "工具"),
         C("tools.measure", "測量這個資料夾", "工具"),

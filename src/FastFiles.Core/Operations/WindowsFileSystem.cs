@@ -51,7 +51,8 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         if (_folders is not null || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) return null;
         const sbyte expose = 2;
         var previous = Native.RtlSetThreadPlaceholderCompatibilityMode(expose);
-        if (previous < 0) return null;
+        // This is a local worker failure, not evidence that the selected folder changed.
+        if (previous < 0) throw new InvalidOperationException();
         restored = false;
         try
         {

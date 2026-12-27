@@ -17,6 +17,7 @@ internal sealed partial class FakeFiles
 
     internal IFileSystem? RenameScope { get; set; }
     internal int RenameFolderCalls { get; private set; }
+    internal bool FailRenameSetup { get; set; }
     internal bool FailRenameRestore { get; set; }
     internal bool FailRenameCleanup { get; set; }
 
@@ -25,6 +26,7 @@ internal sealed partial class FakeFiles
     {
         RenameFolderCalls++;
         restored = true;
+        if (FailRenameSetup) throw new InvalidOperationException();
         if (stop.IsCancellationRequested || Find(path) is not { IsFolder: true, Tag: 0, Volume.OnServer: false } parent
             || parent.Path != path) return null;
         try

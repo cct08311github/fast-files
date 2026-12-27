@@ -55,9 +55,20 @@ public sealed class StateStore(string file)
     public Task Save(string text)
     {
         if (text == _askedText && !_failed) return Task.CompletedTask;
+        return SaveAndCheck(text);
+    }
+
+    /// <summary>Report an explicit save only after this exact view was written. Superseded requests cannot claim it.</summary>
+    public Task<bool> SaveAndCheck(string text)
+    {
         _askedText = text;
         var number = Interlocked.Increment(ref _asked);
-        return Task.Run(() => Write(text, number));
+        return Task.Run(() =>
+        {
+            Write(text, number);
+            lock (_writing)
+                return !_forgotten && !_failed && number == Interlocked.Read(ref _asked) && text == _written;
+        });
     }
 
     /// <summary>For the end of the program: the text is on the disk when this returns.</summary>

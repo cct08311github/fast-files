@@ -54,6 +54,7 @@ public sealed record Session
     public int ActivePane { get; init; }
     public SavedPane Left { get; init; } = SavedPane.None;
     public SavedPane Right { get; init; } = SavedPane.None;
+    public SavedWorkspaces Workspaces { get; init; } = SavedWorkspaces.Empty;
 
     public static readonly IReadOnlyList<double> DefaultWidths = [Tokens.EndingColumn, Tokens.SizeColumn, Tokens.DateColumn, Tokens.AttributeColumn];
 
@@ -76,7 +77,9 @@ public sealed record Session
     public static Session Parse(string text) => Parse(text, out _);
 
     /// <summary>understood is false when anything had to be left out: then the file is kept before it is replaced.</summary>
-    public static Session Parse(string text, out bool understood)
+    public static Session Parse(string text, out bool understood) => Parse(text, out understood, true);
+
+    internal static Session Parse(string text, out bool understood, bool allowWorkspaces)
     {
         var session = new Session();
         understood = false;
@@ -96,7 +99,12 @@ public sealed record Session
             var (name, value) = (line[..at], line[(at + 1)..]);
             var side = name.StartsWith("left.", StringComparison.Ordinal) ? 0 : name.StartsWith("right.", StringComparison.Ordinal) ? 1 : -1;
             if (side >= 0) name = name[(name.IndexOf('.') + 1)..];
-            if (side >= 0 && name == "tab")
+            if (allowWorkspaces && side < 0 && name == "workspace")
+            {
+                if (session.Workspaces.Read(value) is { } list) session = session with { Workspaces = list };
+                else understood = false;
+            }
+            else if (side >= 0 && name == "tab")
             {
                 // The path comes last, because it may contain commas.
                 var fields = value.Split(',', 4);
@@ -158,7 +166,7 @@ public sealed record Session
             }
             Line($"{side}.active={active}");
         }
-        return text.ToString();
+        return text.Append(Workspaces.Lines).ToString();
     }
 
     public static string? FileIn(string folder) => Settings.FileIn(folder) is { } file ? Path.Combine(Path.GetDirectoryName(file)!, "state.txt") : null;

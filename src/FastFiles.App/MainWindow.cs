@@ -21,9 +21,7 @@ internal sealed partial class MainWindow : Window
     private readonly PaneView _left, _right;
     private readonly Grid _panes = new() { Margin = new Thickness(Tokens.Gap, 0) };
     private readonly CommandBox _command;
-    private readonly ButtonBar _keyBar, _settingsWord;
-    // Only the name for now: there is one workspace, so there is nothing to press.
-    private readonly TextBlock _workspace = new() { Text = "預設工作區", FontSize = Tokens.Text, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(Tokens.Wide, 0) };
+    private readonly ButtonBar _keyBar, _settingsWord, _workspace;
     private readonly TextBlock _warning = new() { FontSize = Tokens.Small, Margin = new Thickness(Tokens.Wide, Tokens.Tight), TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TaskCompletionSource<(int Count, double Milliseconds)> _drivesListed = new();
     private List<Drives.Drive> _drives = [];
@@ -92,6 +90,9 @@ internal sealed partial class MainWindow : Window
         _command = new CommandBox(this);
         BuildCommands();
         _keyBar = BuildKeyBar();
+        _workspace = new ButtonBar(("", "工作區", () => Do("workspace.manage")))
+        { HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Thickness(Tokens.Gap, 0) };
+        _workspace.Call(0, "儲存與切換工作區");
         // In sight without knowing Ctrl K: settings is what somebody new looks for.
         _settingsWord = new ButtonBar(("", "設定", () => Do("tools.settings")))
         { HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right, VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center, Margin = new Thickness(Tokens.Gap, 0) };
@@ -298,7 +299,7 @@ internal sealed partial class MainWindow : Window
         _preview?.UseLook(look);
         _keyBar.UseLook(look);
         _settingsWord.UseLook(look);
-        _workspace.Foreground = look.Quiet;
+        _workspace.UseLook(look);
     }
 
     /// <summary>Side by side, or one above the other.</summary>

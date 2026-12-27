@@ -64,12 +64,23 @@ public sealed class RecycleFacts : WindowsFacts
             var again = RecycleInspection.Inspect(listing, [0], out var second, stop);
             Expect("fresh independent inspection", "same observations including volume", "checked",
                 second == seen && (again is null) == (candidate is null));
+            var question = RecycleConfirmation.Prepare(listing, [0], seen, stop);
+            Assert.Equal(candidate is not null, question is not null);
             if (candidate is not null)
             {
+                Assert.NotNull(question);
                 var packet = RecycleInput.Read(new MemoryStream(candidate.Encode()));
                 Expect("eligible round trip", "same candidate and volume", "checked",
                     again is not null && second is not null && second.VolumeId == seen.VolumeId
                     && candidate.Matches(packet, listing, [0], second));
+                question.Answer(question.Candidate, listing, [0]);
+                var matched = question.MatchesOnce(packet, listing, [0], () =>
+                {
+                    var observation = RecycleInspection.Inspect(listing, [0], out var fresh, stop);
+                    return observation is null ? null : fresh;
+                });
+                Expect("confirmed fresh read", "only once", "checked",
+                    matched && !question.MatchesOnce(packet, listing, [0], () => throw new InvalidOperationException()));
             }
             else Note("eligible round trip", "not observed on this host, policy or elevation vetoed the candidate");
 

@@ -131,18 +131,24 @@ function Assert-ComparisonRefusal($Edit, [string]$ExpectedRefusal) {
     $note = [PropertyCondition]::new([AutomationElement]::NameProperty, $ExpectedRefusal)
     Wait-Until {
         Assert-ComparisonTarget $window
-        $previous = $main.FindFirst([TreeScope]::Descendants, $note)
-        !$previous -or $previous.Current.IsOffscreen
+        try {
+            $previous = $main.FindFirst([TreeScope]::Descendants, $note)
+            !$previous -or $previous.Current.IsOffscreen
+        }
+        catch [ElementNotAvailableException] { return $false }
     } 'A previous comparison refusal is still visible.'
     Invoke-ComparisonText $Edit $title
     Wait-Until {
         Assert-ComparisonTarget $window
-        $item = $main.FindFirst([TreeScope]::Descendants, $note)
-        $bounds = $main.Current.BoundingRectangle
-        $mid = $bounds.Left + $bounds.Width / 2
-        (Test-ComparisonFocus $Edit) -and $item -and $item.Current.ProcessId -eq $app.Id -and !$item.Current.IsOffscreen -and
-            $item.Current.Name.Equals($ExpectedRefusal, [StringComparison]::Ordinal) -and
-            ($item.Current.BoundingRectangle.Left -ge $mid) -eq ($Edit.Current.BoundingRectangle.Left -ge $mid)
+        try {
+            $item = $main.FindFirst([TreeScope]::Descendants, $note)
+            $bounds = $main.Current.BoundingRectangle
+            $mid = $bounds.Left + $bounds.Width / 2
+            (Test-ComparisonFocus $Edit) -and $item -and $item.Current.ProcessId -eq $app.Id -and !$item.Current.IsOffscreen -and
+                $item.Current.Name.Equals($ExpectedRefusal, [StringComparison]::Ordinal) -and
+                ($item.Current.BoundingRectangle.Left -ge $mid) -eq ($Edit.Current.BoundingRectangle.Left -ge $mid)
+        }
+        catch [ElementNotAvailableException] { return $false }
     } 'The comparison command did not explain why it was unavailable.'
 }
 
@@ -167,12 +173,15 @@ function Assert-Comparison($Edit, [string]$Active, [string]$Other, [string]$Stat
     }
     $expected = @{ CompareLeft = $birch; CompareRight = $Other; CompareStatus = $Status }
     Wait-Until {
-        foreach ($id in $expected.Keys) {
-            $label = Read-Control $modal $id
-            if (!$label -or $label.Current.ProcessId -ne $app.Id -or $label.Current.IsOffscreen -or
-                !$label.Current.Name.Equals($expected[$id], [StringComparison]::Ordinal)) { return $false }
+        try {
+            foreach ($id in $expected.Keys) {
+                $label = Read-Control $modal $id
+                if (!$label -or $label.Current.ProcessId -ne $app.Id -or $label.Current.IsOffscreen -or
+                    !$label.Current.Name.Equals($expected[$id], [StringComparison]::Ordinal)) { return $false }
+            }
+            $true
         }
-        $true
+        catch [ElementNotAvailableException] { return $false }
     } 'The comparison did not show the exact two names and expected result together.'
     $close = Read-Control $modal CompareClose
     if (!$close -or $close.Current.ProcessId -ne $app.Id -or !$close.Current.IsEnabled -or $close.Current.IsOffscreen -or

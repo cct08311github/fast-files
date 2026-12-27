@@ -254,6 +254,10 @@ public sealed partial class OperationFacts
     [InlineData("fir.bin:x", Reason.InvalidName)]
     [InlineData("..", Reason.InvalidName)]
     [InlineData("CON", Reason.InvalidName)]
+    [InlineData("CON.txt", Reason.InvalidName)]
+    [InlineData("grove/fir.bin", Reason.InvalidName)]
+    [InlineData("", Reason.InvalidName)]
+    [InlineData(" ", Reason.InvalidName)]
     [InlineData("fir.", Reason.InvalidName)]
     [InlineData("fir ", Reason.InvalidName)]
     [InlineData(@"grove\fir.bin", Reason.InvalidName)]
@@ -276,6 +280,9 @@ public sealed partial class OperationFacts
     [Theory]
     [InlineData("writer", Reason.InUse)]
     [InlineData("replacement", Reason.SourceChanged)]
+    [InlineData("missing", Reason.SourceChanged)]
+    [InlineData("folder", Reason.SystemError)]
+    [InlineData("junction", Reason.SystemError)]
     [InlineData("collision", Reason.NameTaken)]
     [InlineData("hard link", Reason.NotSupported)]
     [InlineData("other link", Reason.NotSupported)]
@@ -288,6 +295,23 @@ public sealed partial class OperationFacts
         string? extra = null, moved = null;
         switch (change)
         {
+            case "missing":
+            case "folder":
+            case "junction":
+                moved = "kept.bin";
+                File.Move(last, Path.Combine(folder, moved));
+                if (change != "missing")
+                {
+                    extra = "fir.bin";
+                    if (change == "folder") Directory.CreateDirectory(last);
+                    else
+                    {
+                        var otherFolder = Box.Folder("other");
+                        Box.File(otherFolder, "seed.bin", "outside");
+                        Other.Junction(last, otherFolder);
+                    }
+                }
+                break;
             case "replacement":
                 moved = "kept.bin";
                 File.Move(last, Path.Combine(folder, moved));
@@ -316,10 +340,44 @@ public sealed partial class OperationFacts
             FileShare.ReadWrite | FileShare.Delete) : null)
             RejectBatch(plan, why);
         CheckBatch(folder, plan, 0, extra, moved);
+        if (change == "missing") Assert.False(Path.Exists(last));
+        if (change == "folder") Assert.Empty(Directory.GetFileSystemEntries(last));
+        if (change == "junction")
+        {
+            Assert.True(File.GetAttributes(last).HasFlag(FileAttributes.ReparsePoint));
+            Assert.Equal("outside", File.ReadAllText(Path.Combine(Box.Root, "other", "seed.bin")));
+        }
         if (change == "writer") CompleteBatch(folder, BatchPlan(Operations, folder));
         if (change == "replacement") Assert.Equal(new byte[] { 0, 9, 255 }, File.ReadAllBytes(last));
         if (change == "collision") Assert.Equal("other", File.ReadAllText(Path.Combine(folder, "PINE.bin")));
         if (change is "hard link" or "other link") Assert.Equal(2u, BatchStamp(last).Links);
+    }
+
+    [Fact]
+    public void F118_Exactly1024RenamesKeepTheirContentsAndReleaseEveryObject()
+    {
+        const int count = 1024;
+        var folder = Box.Folder("crown");
+        var pairs = Enumerable.Range(0, count).Select(i => new RenamePair($"leaf-{i:D4}.bin", $"elm-{i:D4}.bin")).ToArray();
+        foreach (var pair in pairs) Box.File(folder, pair.SourceName, pair.SourceName);
+        var cancel = TestContext.Current.CancellationToken;
+        var plan = Operations.PrepareBatchRename(Choose(folder, pairs.Select(p => p.SourceName).ToArray()), pairs, cancel);
+        Assert.Equal(count, plan.Items.Count);
+        Assert.All(plan.Items, i => Assert.Equal(Reason.None, i.Refused));
+        var result = BatchResult(plan, Operations.Execute(plan, BatchAnswer(plan), null, cancel));
+        ExpectItem("first of 1024", Outcome.Done, Reason.None, result);
+        Assert.False(result.WorkerRestoreFailed);
+        Assert.Equal(count * 3, _journal.Records.Count);
+        Assert.Equal(count, Directory.GetFiles(folder).Length);
+        Assert.All(result.Items, (item, i) =>
+        {
+            Assert.Equal((Outcome.Done, Reason.None), (item.Outcome, item.Reason));
+            Assert.NotNull(item.Undo);
+            var path = Path.Combine(folder, pairs[i].TargetName);
+            Assert.Equal(pairs[i].SourceName, File.ReadAllText(path));
+            Assert.Equal(0, Other.TryOpen(path, Native.FileWriteData | Native.Delete, Native.ShareNone));
+        });
+        ExpectError("parent released after 1024 changes", 0, Other.TryOpen(folder, Native.Delete, Native.ShareNone));
     }
 
     [Theory]

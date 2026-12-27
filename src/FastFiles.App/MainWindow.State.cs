@@ -13,6 +13,7 @@ internal sealed partial class MainWindow
 {
     private string? _stateFile, _stateNote;
     private StateStore? _store;
+    private SavedWorkspaces _workspaces = SavedWorkspaces.Empty;
     private string _theme = "system";
     private int _restoredActive;
     private WindowPlace? _normal;
@@ -49,6 +50,7 @@ internal sealed partial class MainWindow
                 }
             }
         }
+        _workspaces = session.Workspaces;
         var folders = _options.Folders;
         Restore(_left, session.Left, folders.Length > 0 ? folders[0] : home);
         Restore(_right, session.Right, folders.Length > 1 ? folders[1] : home);
@@ -102,6 +104,7 @@ internal sealed partial class MainWindow
         {
             Window = _normal is { } n ? n with { Maximized = maximized } : null,
             Widths = [.. _style.Widths], Comfortable = _style.Comfortable, Attributes = _style.Attributes, Stacked = _stacked, Bar = _keyBar.IsVisible, Theme = _theme,
+            Workspaces = _store is null ? SavedWorkspaces.Empty : _workspaces,
             ActivePane = _active == _right ? 1 : 0, Left = Pane(_left), Right = Pane(_right),
         };
     }
@@ -139,11 +142,14 @@ internal sealed partial class MainWindow
             if (_store is null)
             {
                 _store = new StateStore(_stateFile) { Reports = Program.Reports };
+                // Never persist views made when this window said it would not save them.
+                _workspaces = SavedWorkspaces.Empty;
                 _ = _store.Load(out _);
             }
             SaveState();
             return null;
         }
+        if (_store is not null) _workspaces = SavedWorkspaces.Empty;
         // Also when this run never read it, because the settings could not be read.
         var file = _stateFile ?? (_dataFolder is { } data && !Program.Raised && Session.FileIn(data) is { } found && !Program.IsOnServer(found) ? found : null);
         var gone = file is null || (_store ?? new StateStore(file) { Reports = Program.Reports }).Forget();

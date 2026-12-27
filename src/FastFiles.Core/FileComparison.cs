@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.Versioning;
 using FastFiles.Core.Operations;
 using Microsoft.Win32.SafeHandles;
@@ -35,32 +36,14 @@ public static class FileComparison
             stop.ThrowIfCancellationRequested();
             if (!Valid(left) || !Valid(right)) result = default;
             else if (open is not null) result = Held(open);
-            else if (!OperatingSystem.IsWindows()) result = default;
-            else
-            {
-                // Both opens, the reads and the checks run synchronously on this thread.
-                const sbyte expose = 2;
-                var previous = Native.RtlSetThreadPlaceholderCompatibilityMode(expose);
-                if (previous < 0) result = default;
-                else
-                {
-                    bool restored;
-                    try { result = Held(WindowsInput.Open); }
-                    finally { restored = Native.RtlSetThreadPlaceholderCompatibilityMode(previous) == expose; }
-                    if (!restored) result = default;
-                }
-            }
+            else result = WithLocalInputs(Held);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { result = default; }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException
-            or EntryPointNotFoundException or NotSupportedException) { result = default; }
+        catch (Exception error) when (Unreadable(error)) { result = default; }
         return stop.IsCancellationRequested ? new(ComparisonKind.Cancelled) : result;
 
         bool Valid(PreviewTarget target) => target.Problem is null && target.File is { } file
             && target.Listing is not null && PreviewFile.Check(target.Listing, file, stop, comparing: true) is null;
-
-        static ItemStamp? AtPath(IInput input) =>
-            input.Inspect() is { } stamp && input.PathMatches() ? stamp : null;
 
         ComparisonResult Held(Func<string, string, IInput?> acquire)
         {
@@ -93,24 +76,63 @@ public static class FileComparison
         }
     }
 
-    private static ComparisonResult MainStreams(PreviewFile.ReadBytes first, long a, PreviewFile.ReadBytes second, long b,
-        CancellationToken stop, IProgress<long>? progress)
+    internal static ItemStamp? AtPath(IInput input) =>
+        input.Inspect() is { } stamp && input.PathMatches() ? stamp : null;
+
+    // All opens, reads, checks and disposal must stay on this thread. A mode failure yields no observations.
+    internal static T WithLocalInputs<T>(Func<Func<string, string, IInput?>, T> inspect) where T : struct
+    {
+        if (!OperatingSystem.IsWindows()) return default;
+        const sbyte expose = 2;
+        var previous = Native.RtlSetThreadPlaceholderCompatibilityMode(expose);
+        if (previous < 0) return default;
+        bool restored;
+        T result;
+        try { result = inspect(WindowsInput.Open); }
+        finally { restored = Native.RtlSetThreadPlaceholderCompatibilityMode(previous) == expose; }
+        return restored ? result : default;
+    }
+
+    internal static bool Unreadable(Exception error) =>
+        error is IOException or UnauthorizedAccessException or System.Security.SecurityException
+            or EntryPointNotFoundException or NotSupportedException;
+
+    // Include directories when ruling out ambiguous spelling, without rescanning the listing for each file.
+    internal static HashSet<string>? Ambiguous(Listing listing, CancellationToken stop)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var avoid = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ref readonly var row in listing.Entries)
+        {
+            stop.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(row.Name)) return null;
+            if (!names.Add(row.Name)) avoid.Add(row.Name);
+        }
+        return avoid;
+    }
+
+    internal static ComparisonResult MainStreams(PreviewFile.ReadBytes first, long a, PreviewFile.ReadBytes second, long b,
+        CancellationToken stop, IProgress<long>? progress, ArrayPool<byte>? pool = null)
     {
         var common = Math.Min(a, b);
         var length = (int)Math.Clamp(common, 1, 65536);
-        var one = new byte[length];
-        var two = new byte[length];
+        // A duplicate scan can verify thousands of pairs. Rent once per comparison, never expose the
+        // pool's extra capacity to the reader, and wipe both slices even on cancellation or an I/O fault.
+        pool ??= ArrayPool<byte>.Shared;
+        var buffer = pool.Rent(2 * length);
         try
         {
+            var one = buffer.AsSpan(0, length);
+            var two = buffer.AsSpan(length, length);
             long at = 0, reported = 0;
             var step = common / 100 + 1; // Bound queued progress messages independently of file size.
             progress?.Report(0);
             while (at < common)
             {
                 var count = (int)Math.Min(length, common - at);
-                if (!PreviewFile.Fill(at, one.AsSpan(0, count), first, stop)
-                    || !PreviewFile.Fill(at, two.AsSpan(0, count), second, stop)) return default;
-                var same = one.AsSpan(0, count).CommonPrefixLength(two.AsSpan(0, count));
+                if (!PreviewFile.Fill(at, one[..count], first, stop)
+                    || !PreviewFile.Fill(at, two[..count], second, stop)) return default;
+                var same = one[..count].CommonPrefixLength(two[..count]);
                 at += same;
                 if (at > reported && (at - reported >= step || at == common || same < count))
                 {
@@ -123,15 +145,14 @@ public static class FileComparison
             // At the boundary prove EOF on the shorter side and a real extra byte on a longer side.
             // This also checks both ends for empty files and exact multiples of the buffer size.
             stop.ThrowIfCancellationRequested();
-            if (!first(at, one.AsSpan(0, 1), out var x) || x != (a == at ? 0 : 1)) return default;
+            if (!first(at, one[..1], out var x) || x != (a == at ? 0 : 1)) return default;
             stop.ThrowIfCancellationRequested();
-            if (!second(at, two.AsSpan(0, 1), out var y) || y != (b == at ? 0 : 1)) return default;
+            if (!second(at, two[..1], out var y) || y != (b == at ? 0 : 1)) return default;
             return a == b ? new(ComparisonKind.Equal) : new(ComparisonKind.Different, at);
         }
         finally
         {
-            Array.Clear(one);
-            Array.Clear(two);
+            pool.Return(buffer, clearArray: true);
         }
     }
 

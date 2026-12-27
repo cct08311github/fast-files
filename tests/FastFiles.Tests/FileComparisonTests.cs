@@ -1,3 +1,4 @@
+using System.Buffers;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
 using Xunit;
@@ -6,8 +7,71 @@ namespace FastFiles.Tests;
 
 public sealed class FileComparisonTests
 {
+    private sealed class Pool : ArrayPool<byte>
+    {
+        public readonly byte[] Buffer = new byte[257];
+        public int Returns { get; private set; }
+
+        public override byte[] Rent(int minimumLength)
+        {
+            Assert.Equal(14, minimumLength);
+            Array.Fill(Buffer, (byte)0x71);
+            return Buffer;
+        }
+
+        public override void Return(byte[] array, bool clearArray = false)
+        {
+            Assert.Same(Buffer, array);
+            Assert.True(clearArray);
+            Array.Clear(array);
+            Returns++;
+        }
+    }
+
+    [Theory]
+    [InlineData("equal")]
+    [InlineData("different")]
+    [InlineData("cancel")]
+    [InlineData("exception")]
+    [InlineData("short")]
+    public void Comparisons_bound_both_reads_and_request_a_clean_return_on_every_exit(string mode)
+    {
+        using var stop = new CancellationTokenSource();
+        var pool = new Pool();
+        int calls = 0;
+        bool Read(long offset, Span<byte> into, out int count)
+        {
+            Assert.Equal(offset == 0 ? 7 : 1, into.Length);
+            count = offset == 0 ? 7 : 0;
+            into[..count].Fill(0x51);
+            if (++calls == 2)
+            {
+                switch (mode)
+                {
+                    case "cancel": stop.Cancel(); break;
+                    case "exception": throw new IOException();
+                    case "short": count = 0; break;
+                    case "different": into[6]++; break;
+                }
+            }
+            return true;
+        }
+
+        ComparisonResult Check() => FileComparison.MainStreams(Read, 7, Read, 7, stop.Token, null, pool);
+        if (mode == "exception") Assert.Throws<IOException>(() => Check());
+        else if (mode == "cancel") Assert.Throws<OperationCanceledException>(() => Check());
+        else Assert.Equal(mode switch
+        {
+            "equal" => new ComparisonResult(ComparisonKind.Equal),
+            "different" => new ComparisonResult(ComparisonKind.Different, 6),
+            _ => default,
+        }, Check());
+        Assert.Equal(1, pool.Returns);
+        Assert.True(pool.Buffer.AsSpan().IndexOfAnyExcept((byte)0) < 0);
+    }
+
     // Generate just the requested slice, even for a file larger than the preview limit.
-    private sealed class Input(string name, long size, uint number) : FileComparison.IInput
+    internal sealed class Input(string name, long size, uint number) : FileComparison.IInput
     {
         public FileEntry Entry { get; } = new(name, size, 638_800_000_000_000_000, FileAttributes.Archive)
             { Created = 638_700_000_000_000_000 };
@@ -48,7 +112,12 @@ public sealed class FileComparisonTests
             return at != FailAt;
         }
 
-        public void Dispose() => Closed = true;
+        public bool FailClose { get; init; }
+        public void Dispose()
+        {
+            Closed = true;
+            if (FailClose) throw new IOException();
+        }
     }
 
     private sealed class ProgressSink(Action<long> action) : IProgress<long>

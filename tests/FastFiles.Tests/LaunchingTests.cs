@@ -90,6 +90,8 @@ public class LaunchingTests
     [InlineData("view.quick", false)]
     [InlineData("file.compare", true)]
     [InlineData("file.compare", false)]
+    [InlineData("workspace.manage", true)]
+    [InlineData("workspace.manage", false)]
     [InlineData("tools.journal", true)]
     [InlineData("tools.journal", false)]
     [InlineData("tools.measure", false)]
@@ -115,6 +117,19 @@ public class LaunchingTests
         Assert.False(Launching.StartsProgram(command, true));
         Assert.Null(Launching.Refusal(false, command, true));
         Assert.Empty(map.Conflicts);
+    }
+
+    [Fact]
+    public void A_named_workspace_is_a_tool_and_does_not_launch_another_program()
+    {
+        var command = Assert.Single(Commands.All, c => c.Id == "workspace.manage");
+        Assert.False(command.NotYet);
+        Assert.Equal("儲存與切換工作區", command.Name);
+        Assert.Equal("工具", command.Group);
+        Assert.Empty(command.Keys);
+        Assert.False(Launching.IsFileAction(command.Id));
+        Assert.False(Launching.StartsProgram(command.Id, true));
+        Assert.Null(Launching.Refusal(false, command.Id, true));
     }
 
     [Fact]

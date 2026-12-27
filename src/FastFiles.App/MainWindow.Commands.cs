@@ -143,6 +143,7 @@ internal sealed partial class MainWindow
             _ = _right.Go(left);
         });
         On("pane.same", () => _ = Other.Go(_active.Folder, List().CurrentEntry?.Name, expectedFolder: List().CurrentEntry?.IsFolder));
+        On("workspace.manage", () => Run(ManageWorkspaces()), CanManageWorkspaces);
         On("tools.settings", () => Run(OpenSettings()), () => _instance is not null);
         On("tools.journal", () => Run(OpenJournal()), JournalAllowed);
         On("tools.measure", () => _ = MeasureActive(), () => !_measuring && !_options.Measuring);

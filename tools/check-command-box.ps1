@@ -308,3 +308,4 @@ Assert-Names $cedar 'The full list did not return after leaving marked-only view
 & "$PSScriptRoot/check-preview.ps1" -Folder (Join-Path $root "BytePreview")
 Close-Window $app
 if (!$app.WaitForExit(5000)) { throw 'The command box test window did not close.' }
+& "$PSScriptRoot/check-workspaces.ps1" -Work $Work -Results $Results
