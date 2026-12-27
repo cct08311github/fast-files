@@ -41,6 +41,12 @@ public sealed class HandleTests
     [InlineData(@"\??\C:\x")]
     [InlineData(@"a\b")]
     [InlineData("..")]
-    public void ARenameTakesOneNameAndNoPath(string name) =>
-        Assert.Throws<ArgumentException>(() => WindowsFiles.Rename(new SafeFileHandle(1, false), null, name, RenameMode.Replace));
+    public void EveryCallBelowAFolderTakesOneNameAndNoPath(string name)
+    {
+        var handle = new SafeFileHandle(1, false);
+        Assert.Throws<ArgumentException>(() => WindowsFiles.HoldChild(handle, name, out _));
+        Assert.Throws<ArgumentException>(() => WindowsFiles.Open(handle, name, 0, 0, out _));
+        Assert.Throws<ArgumentException>(() => WindowsFiles.Rename(handle, null, name, RenameMode.Replace));
+        Assert.Throws<ArgumentException>(() => WindowsFiles.RenameByFullName(handle, handle, name, RenameMode.Replace));
+    }
 }

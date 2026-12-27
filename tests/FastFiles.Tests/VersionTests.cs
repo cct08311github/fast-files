@@ -399,6 +399,15 @@ public sealed class VersionTests
     }
 
     [Fact]
+    public void ACancelledSearchStopsBetweenTheGroupsToo()
+    {
+        // Nothing can cancel from inside the loop, and a clock would make the test a matter of luck: read the source.
+        var folder = new DirectoryInfo(Source.App).Parent!.FullName;
+        var source = File.ReadAllText(Path.Combine(folder, "FastFiles.Core", "Versions.cs"));
+        Assert.Matches(@"foreach \(var head in first\.Values\)\s*\{[^{}]{0,120}stop\.ThrowIfCancellationRequested\(\);[^{}]*?JoinFiles\(", source);
+    }
+
+    [Fact]
     public void ACancelledSearchStops() =>
         Assert.ThrowsAny<OperationCanceledException>(() => Versions.Find(Files("甲乙_v1", "甲乙_v2"), new CancellationToken(true)));
 
@@ -440,8 +449,8 @@ public sealed class VersionTests
     public void RemovingCopyMarksCannotTurnANonProgramIntoAProgram(string name)
     {
         Assert.False(SafeNames.IsProgram(name));
-        var next = Versions.NextVersion(name, []);
-        Assert.True(next is null || !SafeNames.IsProgram(next));
+        // Not just any other name: none is proposed at all.
+        Assert.Null(Versions.NextVersion(name, []));
     }
 
     [Fact]

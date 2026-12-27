@@ -39,12 +39,16 @@ public class GroupingTests
             throw new InvalidOperationException();
         }, () => shown, _ => { }, () => said++);
         var old = grouping.Done;
-        started.Wait(TestContext.Current.CancellationToken);
-        shown = second;
-        grouping.Start(second, (_, _) => None, () => shown, _ => { }, () => said++);
-        await grouping.Done;
-        gate.Set();
-        await old;
+        var limit = TimeSpan.FromSeconds(15);
+        try
+        {
+            Assert.True(started.Wait(limit, TestContext.Current.CancellationToken));
+            shown = second;
+            grouping.Start(second, (_, _) => None, () => shown, _ => { }, () => said++);
+            await grouping.Done.WaitAsync(limit, TestContext.Current.CancellationToken);
+        }
+        finally { gate.Set(); }
+        await old.WaitAsync(limit, TestContext.Current.CancellationToken);
         Assert.False(grouping.Failed);
         Assert.Equal(0, said);
     }

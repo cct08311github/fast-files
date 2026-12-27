@@ -71,9 +71,17 @@ public sealed class RecycleInspectionTests
     [Fact]
     public void A_cancelled_inspection_returns_no_candidate_or_snapshot()
     {
-        var entry = new FileEntry("leaf.bin", 0, 638_800_000_000_000_000, FileAttributes.Archive)
-            { Created = 638_700_000_000_000_000 };
-        var listing = Listing.Create([entry], default, true, folder: @"D:\grove");
+        // A file that is there, so that nothing but the cancellation can be the reason.
+        using var box = Facts.Sandbox.Create();
+        var folder = box.Folder("grove");
+        box.File(folder, "leaf.bin");
+        var listing = FolderReader.Read(folder, default, null, TestContext.Current.CancellationToken);
+        Assert.True(listing.Complete);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.NotNull(RecycleInspection.Inspect(listing, [0], out var seen, TestContext.Current.CancellationToken));
+            Assert.NotNull(seen);
+        }
         Assert.Null(RecycleInspection.Inspect(listing, [0], out var evidence, new CancellationToken(canceled: true)));
         Assert.Null(evidence);
     }

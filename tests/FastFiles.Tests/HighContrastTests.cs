@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using FastFiles.Core;
 using Xunit;
 using W = FastFiles.Core.WindowsColors;
@@ -40,6 +41,11 @@ public class HighContrastTests
         Assert.Contains("RowColors.Of(RowPart.BoxFrame", look, StringComparison.Ordinal);
         Assert.Contains("RowColors.Of(", File.ReadAllText(Path.Combine(app, "FileList.cs")), StringComparison.Ordinal);
         Assert.Contains("RowColors.Of(", File.ReadAllText(Path.Combine(app, "KindMarks.cs")), StringComparison.Ordinal);
+        // Only Look.cs may make a color; elsewhere the one fixed brush is the one that shows nothing.
+        var makes = new Regex(@"\bColor\.|\bColors\.|\bnew\s+(\w+\.)*(Color\(|\w*ColorBrush\b|\w*GradientBrush\b)|\bBrushes\.(?!Transparent\b)|\bBrush\.Parse\b|""#[0-9A-Fa-f]{6}");
+        var own = Directory.EnumerateFiles(app, "*.cs").Where(file => Path.GetFileName(file) != "Look.cs")
+            .SelectMany(file => File.ReadLines(file).Where(line => makes.IsMatch(line)).Select(line => $"{Path.GetFileName(file)}: {line.Trim()}"));
+        Assert.Empty(own);
     }
 }
 

@@ -152,7 +152,7 @@ public class PreviewRequestTests
             var firstToken = await begun.Task.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
             if (timeout) Assert.Single(clock.Timers).Fire();
             else requests.Stop();
-            await old;
+            await old.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
             Assert.True(firstToken.IsCancellationRequested);
             if (timeout) Assert.Contains("逾時", Assert.Single(shown).Problem);
             else Assert.Empty(shown);
@@ -160,7 +160,7 @@ public class PreviewRequestTests
             Assert.False(waiting.IsCompleted);
             Assert.Equal(Deadline, clock.Timers[1].Due);
             clock.Timers[1].Fire();
-            await waiting;
+            await waiting.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
             Assert.Contains("逾時", shown.Last().Problem);
             next = requests.Start(Target("fresh"), 0, null, false, () => true, shown.Add);
             Assert.False(next.IsCompleted);
@@ -198,7 +198,7 @@ public class PreviewRequestTests
         {
             await begun.Task.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
             queued = requests.Start(chosen, 0, null, false, () => chosen == shown, results.Add);
-            await old;
+            await old.WaitAsync(TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken);
             Assert.False(queued.IsCompleted);
             shown = chosen with { Listing = Listing.Create([chosen.File!.Value], default, true, folder: folder) };
         }

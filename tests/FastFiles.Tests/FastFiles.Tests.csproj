@@ -25,6 +25,13 @@
     <Compile Include="../../src/FastFiles.App/Timing.cs" Link="Timing.cs" />
     <Compile Include="../../src/FastFiles.App/MeasurementMode.cs" Link="MeasurementMode.cs" />
   </ItemGroup>
+  <!-- Where the packages are, for the test that reads the names of the keys. -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>NuGetPackageRoot</_Parameter1>
+      <_Parameter2>$(NuGetPackageRoot)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
   <!-- The data and the cases that FastEdit uses too. -->
   <ItemGroup>
     <None Include="../../shared/**" Link="shared/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
