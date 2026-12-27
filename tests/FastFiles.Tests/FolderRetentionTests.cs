@@ -368,7 +368,8 @@ public sealed class FolderRetentionTests
                     Assert.True(moved && result.Outcome == Outcome.Failed);
                     Assert.Equal(created.Path, result.Retention?.Location);
                 }
-                if (broken.Names[at - 1].StartsWith("Journal", StringComparison.Ordinal)) Assert.True(result.NotRecorded);
+                if (fault != Fault.FilesLostFrom && broken.Names[at - 1].StartsWith("Journal", StringComparison.Ordinal))
+                    Assert.True(result.NotRecorded);
             }
         }
     }

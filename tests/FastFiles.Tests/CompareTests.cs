@@ -243,7 +243,8 @@ public sealed class CompareTests
             if (h.Bytes == 100 + (3 << 20) + 3) pair.From.Streams[stream] = [1, 2, 3, 4];
         }));
         Assert.Null(proof);
-        Assert.Equal(Reason.SourceChanged, why);
+        // A stream that grew says so through its held handle, before the list is read; a new one is only listed.
+        Assert.Equal(stream == Mark ? Reason.ContentsDiffer : Reason.SourceChanged, why);
     }
 
     [Theory]
@@ -562,16 +563,16 @@ public sealed class CompareTests
             var original = node.Streams[Mark];
             var files = new Faulty(pair.Disk, new MemoryJournal());
             // The extra byte is visible only in the read, not in either list of streams.
-            var opens = 0;
+            byte[] longer = [.. original, 0];
+            var (opens, armed) = (0, false);
             files.Meanwhile = _ =>
             {
-                node.Streams[Mark] = original;
-                if (files.Names[^1] == "OpenContent past cache" && ++opens == (source ? 3 : 4))
-                    node.Streams[Mark] = [.. original, 0];
+                if (files.Names[^1] == "OpenContent past cache" && ++opens == (source ? 3 : 4)) armed = true;
+                node.Streams[Mark] = armed && files.Names[^1] != "Streams" ? longer : original;
             };
             if (length is 3 or 5000) pair.Disk.ReadsAtMost = length;
             Assert.Equal((null, Reason.ContentsDiffer), pair.Compare(files));
-            Assert.Same(original, node.Streams[Mark]);
+            Assert.True(armed);
         }
     }
 

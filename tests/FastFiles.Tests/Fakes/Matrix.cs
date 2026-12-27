@@ -37,31 +37,45 @@ internal static class Matrix
         var disk = make();
         var counting = new Faulty(disk, new MemoryJournal());
         // Without a fault it has to work, or the runs below would prove nothing.
-        Assert.All(operate(disk, new FileOperations(counting, counting)).Items, i => Assert.Equal(Outcome.Done, i.Outcome));
+        var clean = operate(disk, new FileOperations(counting, counting)).Items;
+        Assert.NotEmpty(clean);
+        Assert.All(clean, i => Assert.Equal(Outcome.Done, i.Outcome));
+        Assert.True(counting.Calls > 0, $"{what}: nothing was counted, so there is nothing to break.");
         var lines = new List<string>();
-        foreach (var fault in faults)
-            for (var at = 1; at <= counting.Calls; at++)
-            {
-                disk = make();
-                var journal = new MemoryJournal();
-                var faulty = new Faulty(disk, journal, at, fault);
-                OperationResult? result = null;
-                try { result = operate(disk, new FileOperations(faulty, faulty)); }
-                catch (Crash) { }
-                // A program that ended tells nothing, whatever the code did with the exception meanwhile.
-                if (faulty.Crashed) result = null;
-                var run = new Run(disk, result, journal, fault, at, faulty.Names[at - 1]);
-                var outcome = result is null ? "crash" : string.Join(",", result.Items.Select(i => $"{i.Outcome}/{i.Reason}"));
-                lines.Add($"MATRIX {what} | {fault} | {at} {run.Call} | {outcome}");
-                try
+        // The lines up to a failure are what tells how it came there, so they are written either way.
+        try
+        {
+            foreach (var fault in faults)
+                for (var at = 1; at <= counting.Calls; at++)
                 {
-                    Assert.Equal(0, disk.OpenHandles);
-                    check(run);
+                    disk = make();
+                    var journal = new MemoryJournal();
+                    var faulty = new Faulty(disk, journal, at, fault);
+                    OperationResult? result = null;
+                    try { result = operate(disk, new FileOperations(faulty, faulty)); }
+                    catch (Crash) { }
+                    // A program that ended tells nothing, whatever the code did with the exception meanwhile.
+                    if (faulty.Crashed) result = null;
+                    var run = new Run(disk, result, journal, fault, at, faulty.Names[at - 1]);
+                    var outcome = result is null ? "crash" : string.Join(",", result.Items.Select(i => $"{i.Outcome}/{i.Reason}"));
+                    lines.Add($"MATRIX {what} | {fault} | {at} {run.Call} | {outcome}");
+                    try
+                    {
+                        Assert.Equal(0, disk.OpenHandles);
+                        check(run);
+                    }
+                    catch (Exception e)
+                    {
+                        var message = $"{what}: {fault} at call {at} ({run.Call}), {outcome}: {e.Message}";
+                        throw new Xunit.Sdk.XunitException(message, e);
+                    }
                 }
-                catch (Exception e) { Assert.Fail($"{what}: {fault} at call {at} ({run.Call}), {outcome}: {e.Message}"); }
-            }
-        if (Environment.GetEnvironmentVariable("FASTFILES_MATRIX") is { Length: > 0 } file)
-            lock (Writing) File.AppendAllLines(file, lines);
+        }
+        finally
+        {
+            if (Environment.GetEnvironmentVariable("FASTFILES_MATRIX") is { Length: > 0 } file)
+                lock (Writing) File.AppendAllLines(file, lines);
+        }
     }
 
     private static readonly Lock Writing = new();

@@ -573,6 +573,30 @@ public sealed class CopyOperationTests
         Assert.Equal(["other.txt"], In(disk, To));
     }
 
+    [Theory]
+    [InlineData(nameof(Fault.Lost), Outcome.Failed, Reason.ConnectionLost, false)]
+    [InlineData(nameof(Fault.FilesLostFrom), Outcome.Failed, Reason.ConnectionLost, true)]
+    [InlineData(nameof(Fault.DiskFull), Outcome.Failed, Reason.DiskFull, false)]
+    [InlineData(nameof(Fault.InUse), Outcome.Refused, Reason.InUse, false)]
+    public void AFaultWhileCopyingIsNotTakenForACancel(string fault, Outcome outcome, Reason reason, bool partStays)
+    {
+        var first = Disk();
+        var counting = new Faulty(first, new MemoryJournal());
+        Do(new FileOperations(counting, counting), Copying(first, "a.txt"));
+        var at = counting.Names.IndexOf("Copy progress") + 1;
+        Assert.True(at > 0);
+        var disk = Disk();
+        var files = new Faulty(disk, new MemoryJournal(), at, Enum.Parse<Fault>(fault));
+        var item = Do(new FileOperations(files, files), Copying(disk, "a.txt")).Items[0];
+        Assert.Equal((outcome, reason), (item.Outcome, item.Reason));
+        Assert.Equal("the whole content", disk.Text(disk.Find(From + @"\a.txt")!));
+        Assert.Null(disk.Find(To + @"\a.txt"));
+        // A part that nobody could remove any more is told by its name.
+        Assert.Equal(partStays, item.TempLeft is not null);
+        Assert.Equal(partStays ? [item.TempLeft!, "other.txt"] : ["other.txt"],
+            In(disk, To).OrderByDescending(n => n == item.TempLeft));
+    }
+
     [Fact]
     public void CancelAtAnyMomentLeavesAWholeFileOrNone()
     {

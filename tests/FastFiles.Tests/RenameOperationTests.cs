@@ -660,10 +660,13 @@ public sealed class RenameOperationTests
                 disk.AddFile(Work, "a.txt", "newer content");
                 replaced = true;
             };
-            Do(new FileOperations(faulty, faulty), request);
-            // The newcomer keeps its name, whenever it came.
+            var item = Do(new FileOperations(faulty, faulty), request).Items[0];
+            // The newcomer keeps its name, whenever it came, and nothing is said to be done or offered to be undone.
             if (!replaced) continue;
+            Assert.NotEqual(Outcome.Done, item.Outcome);
+            Assert.Null(item.Undo);
             Assert.Equal("newer content", disk.Text(disk.Find(Work + @"\a.txt")!));
+            Assert.Null(disk.Find(Work + @"\b.txt"));
             happened++;
         }
         Assert.True(happened > 0);

@@ -410,7 +410,9 @@ public sealed class MoveOperationTests
             if (!arrived) continue;
             happened++;
             Assert.Equal("newer", disk.Text(disk.Find(To + @"\a.txt")!));
-            if (item.Outcome != Outcome.Done) Assert.Equal("mine", disk.Text(disk.Find(From + @"\a.txt")!));
+            // With the name taken by another file nothing can be done, and what was to move is still where it was.
+            Assert.NotEqual(Outcome.Done, item.Outcome);
+            Assert.Equal("mine", disk.Text(disk.Find(From + @"\a.txt")!));
         }
         Assert.True(happened > 0);
     }
