@@ -96,7 +96,7 @@ public sealed class FolderDifferencesTests
         Assert.Equal([], view.Freeze(Direction.LeftToRight)!);
         view.Toggle(changed);
         view.Toggle(alpha);
-        Assert.Equal(new[] { changed, alpha }.Order(), view.Freeze(Direction.LeftToRight)!);
+        Assert.Equal([alpha, changed], view.Freeze(Direction.LeftToRight)!);
         Assert.Null(view.Freeze(Direction.RightToLeft)!);
         Assert.Equal(2, view.SelectedFor(Direction.LeftToRight));
         Assert.Equal(1, view.SelectedFor(Direction.RightToLeft));
@@ -105,8 +105,21 @@ public sealed class FolderDifferencesTests
         Assert.Null(view.Freeze(Direction.LeftToRight)!);
         Assert.Null(view.Freeze(Direction.RightToLeft)!);
         view.Toggle(alpha);
-        Assert.Equal(new[] { changed, beta }.Order(), view.Freeze(Direction.RightToLeft)!);
+        Assert.Equal([beta, changed], view.Freeze(Direction.RightToLeft)!);
         Assert.Equal(0, view.Hidden(false));
+    }
+
+    // A pane lists the newest first, so the order of its listing says nothing about the order on screen.
+    [Fact]
+    public void Checked_rows_are_frozen_in_the_order_shown_not_the_order_listed()
+    {
+        var view = View([RowOf("zeta"), RowOf("new"), RowOf("alpha")], [RowOf("new")]);
+        var (alpha, changed, zeta) = (Find(view, "alpha"), Find(view, "new"), Find(view, "zeta"));
+        Assert.True(zeta < changed && changed < alpha);
+        view.Toggle(zeta);
+        view.Toggle(changed);
+        view.Toggle(alpha);
+        Assert.Equal([alpha, changed, zeta], view.Freeze(Direction.LeftToRight)!);
     }
 
     [Fact]
@@ -119,7 +132,7 @@ public sealed class FolderDifferencesTests
         view.Toggle(alpha);
         view.Check(Kind.LeftOnly);
         view.Check(Kind.LeftOnly);
-        Assert.Equal(new[] { alpha, changed, zeta }.Order(), view.Freeze(Direction.LeftToRight)!);
+        Assert.Equal([alpha, changed, zeta], view.Freeze(Direction.LeftToRight)!);
         view.Check(Kind.RightOnly);
         Assert.Equal(4, view.Selected);
         Assert.True(view.IsSelected(beta));

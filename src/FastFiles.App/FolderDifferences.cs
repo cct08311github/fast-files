@@ -15,7 +15,7 @@ internal sealed class FolderDifferences
     private readonly ImmutableArray<FolderComparison.Row> _rows;
     private readonly bool _stacked;
     private readonly int[] _all, _notSame;
-    private readonly SortedSet<int> _checked = [];
+    private readonly HashSet<int> _checked = [];
 
     internal FolderDifferences(Listing left, Listing right, FolderComparison.Result result, bool stacked)
     {
@@ -82,9 +82,10 @@ internal sealed class FolderDifferences
 
     internal int SelectedFor(FolderComparison.Direction direction) => _checked.Count(row => CanCopy(row, direction));
 
-    /// <summary>Null rather than leaving out a checked row which cannot go this way.</summary>
+    /// <summary>The checked rows in the order shown, so that the confirmation lists them as they were seen. Null
+    /// rather than leaving out a checked row which cannot go this way.</summary>
     internal int[]? Freeze(FolderComparison.Direction direction) =>
-        SelectedFor(direction) == _checked.Count ? [.. _checked] : null;
+        SelectedFor(direction) == _checked.Count ? [.. _all.Where(_checked.Contains)] : null;
 
     internal string Line(int row)
     {

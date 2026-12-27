@@ -90,6 +90,12 @@ $rightTotal = '1 個檔案，4 B'
 $selectedTotal = '3 個已選，16 B'
 $lf = [string][char]10
 foreach ($name in $files.Keys) { New-Sample (Join-Path $source $name) $files[$name] }
+# A pane lists the newest first. Files made in a row may or may not share a time, so give each its own: 01 newest.
+$time = [datetime]::new(2025, 1, 1, 12, 0, 0, [DateTimeKind]::Utc)
+foreach ($name in $files.Keys) {
+    [IO.File]::SetLastWriteTimeUtc((Join-Path $source $name), $time)
+    $time = $time.AddMinutes(-1)
+}
 foreach ($name in $unrelated.Keys) { New-Sample (Join-Path $destination $name) $unrelated[$name] }
 Assert-BatchFiles
 $app = Start-App ('"{0}" "{1}"' -f $source, $destination)

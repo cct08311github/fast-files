@@ -77,6 +77,15 @@ $leftFiles = [ordered]@{ 'Changed.txt' = 'blue'; 'Only left.txt' = 'seed'; 'Same
 $rightFiles = [ordered]@{ 'Changed.txt' = 'pink'; 'Only right.txt' = 'corn'; 'Same.txt' = 'mint' }
 foreach ($name in $leftFiles.Keys) { New-Sample (Join-Path $source $name) $leftFiles[$name] }
 foreach ($name in $rightFiles.Keys) { New-Sample (Join-Path $destination $name) $rightFiles[$name] }
+# Each file gets its own time, newer for later names: the panes list them opposite to the comparison window, and the
+# confirmation has to follow the window.
+foreach ($side in $source, $destination) {
+    $time = [datetime]::new(2025, 1, 1, 12, 0, 0, [DateTimeKind]::Utc)
+    foreach ($name in $(if ($side -eq $source) { $leftFiles.Keys } else { $rightFiles.Keys })) {
+        [IO.File]::SetLastWriteTimeUtc((Join-Path $side $name), $time)
+        $time = $time.AddMinutes(1)
+    }
+}
 $leftTotal = $rightTotal = '3 個檔案，12 B'
 $lf = [string][char]10
 Assert-FolderFiles
