@@ -59,7 +59,8 @@ internal sealed class FindWindow : SideWindow
     private readonly CheckBox _subfolders = Check("FindSubfolders", "包含子資料夾"), _exact = Check("FindExact", "完全相同（分大小寫與繁簡）");
 
     /// <param name="again">The key that opened the window was pressed in it.</param>
-    internal FindWindow(string root, Func<FileFinder.Found, bool, string?> go, Func<FileFinder.Found, Task<string>> copy, Action again)
+    internal FindWindow(string root, Func<FileFinder.Found, bool, string?> go, Func<FileFinder.Found, Task<(string Said, bool Failed)>> copy,
+        Action again)
         : base("Find", "搜尋檔案名稱與內容", "開始搜尋", root, go, copy)
     {
         _again = again;
@@ -134,7 +135,12 @@ internal sealed class FindWindow : SideWindow
             return;
         }
         Finished();
-        if (more) return;
+        if (more)
+        {
+            // The worker has ended, so the words of the search must not stay.
+            Say(FindText.Listing, false);
+            return;
+        }
         Timer.Stop();
         if (search.Result is { } result)
             Say(FindText.Done(result, _found.Count, search.Subfolders), result.Status != FileFinder.State.Complete);

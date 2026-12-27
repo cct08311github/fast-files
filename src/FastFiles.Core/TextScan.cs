@@ -32,6 +32,7 @@ public sealed class TextQuery
         && text.AsSpan().IndexOfAny('\r', '\n', '\0') < 0 && SafeNames.IsWellFormedUtf16(text);
 }
 
+// NotText: the content is not text, or its encoding cannot be told, so it may not have been read right.
 internal enum TextState { None, Found, NotText }
 
 internal readonly record struct TextScanResult(TextState State, TextHit? Hit = null);
@@ -39,7 +40,9 @@ internal readonly record struct TextScanResult(TextState State, TextHit? Hit = n
 /// <summary>
 /// Finds the first match in one untrusted file, decoding it in blocks. BOM first; without one UTF-16 is recognised by
 /// where its zero bytes are, then strict UTF-8, and only what is not UTF-8 is read as Big5. A UTF-8 match whose
-/// excerpt a wrong byte cuts short is looked for again as Big5, and is kept only if Big5 has none.
+/// excerpt a wrong byte cuts short is looked for again as Big5, and is kept only if Big5 has none. When Big5 has no
+/// match and does not read cleanly either, the file is read once more as UTF-8 with its wrong bytes replaced; without
+/// a match that can be trusted there, the file is reported as NotText and never as searched.
 /// </summary>
 internal static class TextScan
 {
@@ -49,6 +52,13 @@ internal static class TextScan
     // Only this instance, so that no other code in the process gets more encodings.
     private static readonly Encoding Big5 = CodePagesEncodingProvider.Instance.GetEncoding(
         950, EncoderFallback.ReplacementFallback, new DecoderReplacementFallback("\uFFFD"))!;
+
+    // What Big5 text does not decode to: the replacement, what cp950 makes of 0xFF, and control characters other than
+    // those of plain text. Other private use characters are user defined characters.
+    private static readonly SearchValues<char> Doubtful = SearchValues.Create([
+        .. Enumerable.Range(0, 0xA0).Select(i => (char)i)
+            .Where(c => char.IsControl(c) && c is not ('\t' or '\n' or '\v' or '\f' or '\r' or '\u001A' or '\u001B')),
+        '\uFFFD', '\uF8F8']);
 
     /// <summary>The caller owns and verifies the input. Throws IOException, without details, when it cannot be read.</summary>
     internal static TextScanResult Find(FileComparison.IInput input, long length, TextQuery query, CancellationToken stop,
@@ -86,7 +96,7 @@ internal static class TextScan
             TextHit? found = null, asUtf8 = null;
             long at = 0, line = 1, column = 0;
             int count = 0, carry = 0;
-            bool afterReturn = false, invalid = false, cut = false;
+            bool afterReturn = false, invalid = false, cut = false, doubtful = false, lenient = false;
             Decoder? decoder = null;
             while (isText)
             {
@@ -103,11 +113,23 @@ internal static class TextScan
                 {
                     var kept = count;
                     Next();
+                    if (code == TextCode.Big5 && !doubtful) doubtful = text.AsSpan(kept, count - kept).ContainsAny(Doubtful);
                     if (!query.Exact) FindFolding.Fold(text.AsSpan(kept, count - kept), folded.AsSpan(kept));
                     var from = Math.Max(0, kept - (query.Needle.Length - 1));
                     var match = folded.AsSpan(from, count - from).IndexOf(query.Needle.AsSpan(), StringComparison.Ordinal);
-                    if (match >= 0) found = Hit(from + match);
+                    if (match >= 0)
+                    {
+                        found = Hit(from + match);
+                        // The first match of the lenient reading cannot be trusted, so no later one is looked for.
+                        if (found is null) break;
+                    }
                     else if (count > keep) Drop(count - keep);
+                }
+                // Neither reading is sure: the bytes may be UTF-8 with a few wrong ones.
+                if (code == TextCode.Big5 && found is null && asUtf8 is null && doubtful)
+                {
+                    (code, lenient) = (TextCode.Utf8, true);
+                    continue;
                 }
                 // Not UTF-8 after all: nothing before the first wrong byte, or an ASCII word of a Big5 file with an excerpt
                 // that stops there. A wrong byte further on changes nothing, so the size of the blocks does not matter.
@@ -116,10 +138,12 @@ internal static class TextScan
             }
             found ??= asUtf8;
 
+            var readable = isText && !(lenient && found is null);
+
             // An answer can leave a long tail unread. Confirm both sides of the claimed end.
-            if (found is not null || !isText) Check(length - 1, 1);
+            if (found is not null || !readable) Check(length - 1, 1);
             Check(length, 0);
-            return !isText ? new(TextState.NotText) : found is null ? default : new(TextState.Found, found);
+            return !readable ? new(TextState.NotText) : found is null ? default : new(TextState.Found, found);
 
             void Next()
             {
@@ -151,7 +175,8 @@ internal static class TextScan
                 count -= gone;
             }
 
-            TextHit Hit(int match)
+            // Null when the lenient reading has a wrong byte in the match or right beside it.
+            TextHit? Hit(int match)
             {
                 if (match > ExcerptLimit)
                 {
@@ -162,6 +187,15 @@ internal static class TextScan
                 // At most one block more in real use, also when the line goes on for ever.
                 while (at < length && !invalid && count - match < ExcerptLimit
                     && text.AsSpan(match, count - match).IndexOfAny('\r', '\n') < 0) Next();
+                if (lenient)
+                {
+                    // The unit after the match can be in the next block. The second byte of a Big5 character can be
+                    // ASCII, and then follows a replacement.
+                    var past = match + query.Needle.Length;
+                    while (at < length && count <= past) Next();
+                    var first = Math.Max(0, match - 1);
+                    if (text.AsSpan(first, Math.Min(past + 1, count) - first).Contains('\uFFFD')) return null;
+                }
 
                 var (row, before, after) = (line, column, afterReturn);
                 Count(text.AsSpan(0, match), ref row, ref before, ref after);

@@ -408,6 +408,31 @@ public sealed class FileFinderTests
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("seed")]
+    public void What_was_found_before_a_cancellation_is_still_reported(string? text)
+    {
+        using var stop = new CancellationTokenSource();
+        var tree = Sample();
+        var read = tree.Source.Read;
+        // No report on the way: the first match waits in its batch while the second folder is read.
+        var source = tree.Source with
+        {
+            Interval = TimeSpan.FromHours(1),
+            Read = (folder, order, token) => { if (folder != Root) stop.Cancel(); return read(folder, order, token); },
+        };
+        tree.File(Root, "seed first.txt", "seed");
+        var found = new List<Found>();
+        var counts = new List<Counts>();
+        var result = Find(Root, new(text is null ? "seed" : null, text is null ? null : TextQuery.Create(text, false), true),
+            default, new Sink<Found[]>(found.AddRange), new Sink<Counts>(counts.Add), stop.Token, source);
+        Assert.Equal(State.Cancelled, result.Status);
+        Assert.Contains(found, f => f.Entry.Name == "seed first.txt" && f.Folder == Root);
+        Assert.Equal(result.Counts, counts[^1]);
+        tree.AssertClosed();
+    }
+
+    [Theory]
     [InlineData("start", 0)]
     [InlineData("read", 1)]
     [InlineData("open", 1)]

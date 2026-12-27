@@ -33,7 +33,8 @@ internal sealed class DuplicatesWindow : SideWindow
     private readonly AvaloniaList<DuplicatesText.Row> _rows = [];
     private readonly CheckBox _subfolders = Check("DuplicatesSubfolders", "包含子資料夾");
 
-    internal DuplicatesWindow(string root, Func<FileFinder.Found, bool, string?> go, Func<FileFinder.Found, Task<string>> copy)
+    internal DuplicatesWindow(string root, Func<FileFinder.Found, bool, string?> go,
+        Func<FileFinder.Found, Task<(string Said, bool Failed)>> copy)
         : base("Duplicates", "找重複檔案", "開始尋找", root, go, copy)
     {
         _subfolders.IsChecked = true;

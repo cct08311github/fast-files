@@ -27,7 +27,8 @@ function New-Bytes([string]$Path, [byte[]]$Bytes) {
 }
 
 function Assert-FindFiles {
-    foreach ($path in $Work, $folder, $sub) { Assert-PlainPath $path }
+    foreach ($path in $Work, $folder, $sub, $side) { Assert-PlainPath $path }
+    if (@(Get-ChildItem -LiteralPath $side -Force).Count) { throw 'The other folder is not empty.' }
     if (@(Get-ChildItem -LiteralPath $folder -Force -Recurse).Count -ne $contents.Count + 1) {
         throw 'Unexpected number of files or leftover temporary item.'
     }
@@ -67,12 +68,19 @@ function Open-Find([string]$Root) {
 
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Find-' + [guid]::NewGuid().ToString('N')))).FullName
 $sub = (New-Item -ItemType Directory -Path (Join-Path $folder 'Sub')).FullName
-foreach ($path in $folder, $sub) { Assert-PlainPath $path }
+# The second pane starts away from the results, so that only going there can show them.
+$side = (New-Item -ItemType Directory -Path (Join-Path $Work ('Find-side-' + [guid]::NewGuid().ToString('N')))).FullName
+foreach ($path in $folder, $sub, $side) { Assert-PlainPath $path }
 New-Bytes (Join-Path $folder 'readme.txt') ([Text.Encoding]::UTF8.GetBytes('nothing here'))
 New-Bytes (Join-Path $sub 'other.txt') ([Text.Encoding]::UTF8.GetBytes('plain words'))
 New-Bytes (Join-Path $sub 'utf8.txt') ([Text.Encoding]::UTF8.GetBytes("風箏 kite`r`n"))
 # The same word on the second line in Big5.
 New-Bytes (Join-Path $sub 'big5.txt') ([byte[]](178, 196, 164, 64, 166, 230, 13, 10, 175, 200, 173, 183, 186, 229, 32, 107, 105, 116, 101, 13, 10))
+# The newest file is listed first, so that the file gone to is not under the cursor anyway.
+foreach ($file in Get-ChildItem -LiteralPath $folder -Force -Recurse -File) {
+    $year = if ($file.FullName -ceq (Join-Path $sub 'other.txt')) { 2021 } else { 2020 }
+    $file.LastWriteTimeUtc = [datetime]::new($year, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+}
 $contents = @{}
 $facts = @{}
 foreach ($file in Get-ChildItem -LiteralPath $folder -Force -Recurse -File) {
@@ -80,7 +88,7 @@ foreach ($file in Get-ChildItem -LiteralPath $folder -Force -Recurse -File) {
     $facts[$file.FullName] = Get-FileFacts $file.FullName
 }
 Assert-FindFiles
-$app = Start-App ('"{0}" "{1}"' -f $folder, $sub)
+$app = Start-App ('"{0}" "{1}"' -f $folder, $side)
 $window = Get-Window $app
 $rowType = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
 $ready = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneTotals')
@@ -101,8 +109,8 @@ Invoke-Choice $dialog FindGo '前往所在位置'
 Wait-Until {
     $app.Refresh()
     [FastFilesCheck.Input]::Front($app.Id) -eq $window -and
-        $app.MainWindowTitle.EndsWith('　' + $sub, [StringComparison]::Ordinal)
-} 'The main window did not go to the folder of the result.'
+        $app.MainWindowTitle.EndsWith('　' + $sub, [StringComparison]::Ordinal) -and (Test-CurrentFile 'big5.txt')
+} 'The main window did not go to the file of the result.'
 Assert-FindFiles
 
 # The same key brings the open window back, now starting at the folder gone to. Names only this time.

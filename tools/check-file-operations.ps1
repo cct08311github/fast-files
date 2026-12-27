@@ -88,6 +88,26 @@ function Test-Label($Root, [string]$Text, [bool]$Right) {
     return $false
 }
 
+# The row under the cursor of the left list. The list draws itself and may not be in the control view, so look in the
+# raw view.
+function Test-CurrentFile([string]$Name) {
+    $request = [CacheRequest]::new()
+    $request.TreeFilter = [Automation]::RawViewCondition
+    $active = $request.Activate()
+    try {
+        $root = [AutomationElement]::FromHandle($window)
+        $bounds = $root.Current.BoundingRectangle
+        foreach ($item in $root.FindAll([TreeScope]::Descendants, [Condition]::TrueCondition)) {
+            $info = $item.Current
+            if ($info.ProcessId -eq $app.Id -and !$info.IsOffscreen -and
+                $info.Name.StartsWith("檔案清單，$Name，", [StringComparison]::Ordinal) -and
+                $info.BoundingRectangle.Left -lt $bounds.Left + $bounds.Width / 2) { return $true }
+        }
+        return $false
+    }
+    finally { $active.Dispose() }
+}
+
 function Wait-Panes([string]$Active, [int]$Generation, [bool]$Selected = $false, [string]$Note = '') {
     $left = if ($Generation -eq 3) { '0 個檔案，0 B' } else { '2 個檔案，9 B' }
     $right = '{0} 個檔案，{1} B' -f (2 * $Generation), (9 * $Generation)

@@ -19,7 +19,7 @@
   - `c2ffc43` 相對於 `4ae67a7`：第 12、13 段有待修事項未確認，第 14 段沒有完整回應，其餘段未送。不重送相同內容。
   - `c2ffc43` 到 `6aa272f`（包含 `24aeb97` 本身）：未送審。
   - 整個版本的完整審查：未做。
-- `6aa272f` 之後的五項新功能（批次改名、資料夾比對、拖入複製、搜尋、找重複）以 `d0fe22f` 完成第一輪 `ai-review`（Claude Opus 5.6，API，6 段）。屬實事項已修正；第二輪的結果與收據以 PR 說明為準。
+- `6aa272f` 之後的五項新功能（批次改名、資料夾比對、拖入複製、搜尋、找重複）以 `d0fe22f`、`c4561f2` 完成兩輪 `ai-review`（Claude API，各 6 段）與一次獨立安全審查（靜態閱讀，沒有證實的漏洞）。屬實事項已修正；之後各輪的結果與收據以 PR 說明為準。
 - 審查提出、確認後不改的事項：空檔案另外計數，不算漏看；代表檔中途變更時整組重複丟棄；UTF-8 命中後不再驗證檔案後段的編碼。理由見 [find.md](find.md)。
 - 合併到 main 與發佈要先得到使用者同意。只交付完整的正式版，不安排中途試用。
 
@@ -52,7 +52,7 @@
 
 ## 未解決與待確認
 
-- 請 Claude 協調共用資料的維護方同步 `shared/runnable-endings.txt` 與 [共用說明](../shared/README.md)。建議下輪共用案例加入雙向判定，未修改 `version-names.json`。
+- 要協調共用資料的維護方同步 `shared/runnable-endings.txt` 與 [共用說明](../shared/README.md)。建議下輪共用案例加入雙向判定，未修改 `version-names.json`。
   - `same` 包括 `Copy of notes (2).txt` 與 `notes.txt`、`甲乙(v1_8).sql` 與 `甲乙(v2_8).sql`。
   - `possible` 包括 `notes (2).txt` 與 `notes.txt`、`甲乙(v1_8).jpg` 與 `甲乙(v2_8).jpg`、`甲乙_v2025.docx` 與 `甲乙_v2026.docx`。
   - `different` 包括 `leaf.copy.docx` 與 `leaf.docx`、`甲乙(a【b】).txt` 與 `甲乙.txt`、`甲乙_v 1.txt` 與 `甲乙.txt`、`Copy of notes.searchconnector-ms` 與 `notes.searchconnector-ms`。

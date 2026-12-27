@@ -88,21 +88,21 @@ internal sealed partial class MainWindow
         await ViewFile();
     }
 
-    /// <summary>The full path of a result, under the rules of copying paths from a list. Returns what to say.</summary>
-    private async Task<string> CopyFound(FileFinder.Found found)
+    /// <summary>The full path of a result, under the rules of copying paths from a list. Returns what to say, and whether it failed.</summary>
+    private async Task<(string Said, bool Failed)> CopyFound(FileFinder.Found found)
     {
         var path = Path.Combine(found.Folder, found.Entry.Name);
         _paneClipboard.Forget();
-        if (!CopyText.IsSafe(path)) return "路徑含有無法原樣傳送的字元、換行、控制字元或方向符號，為避免貼錯內容，沒有複製。";
+        if (!CopyText.IsSafe(path)) return ("路徑含有無法原樣傳送的字元、換行、控制字元或方向符號，為避免貼錯內容，沒有複製。", true);
         try
         {
             await _clipboard.Set(path);
-            return "已複製完整路徑到剪貼簿。";
+            return ("已複製完整路徑到剪貼簿。", false);
         }
         catch (Exception e) when (e is COMException or TimeoutException)
         {
             Program.Reports?.Report(DiagnosticStage.Clipboard, e);
-            return "剪貼簿正被其他程式使用，請再試一次。";
+            return ("剪貼簿正被其他程式使用，請再試一次。", true);
         }
     }
 }

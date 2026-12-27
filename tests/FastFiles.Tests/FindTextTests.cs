@@ -26,7 +26,7 @@ public sealed class FindTextTests
     public void Everything_left_out_is_said()
     {
         var counts = new FileFinder.Counts(1_000, 2_000, 5, 3, 2, 4);
-        Assert.Equal("找到 10,000 項，看過 2,000 個檔案、1,000 個資料夾。另有 5 個檔案沒有核對內容（其中 3 個不是文字檔）。"
+        Assert.Equal("找到 10,000 項，看過 2,000 個檔案、1,000 個資料夾。另有 5 個檔案沒有核對內容（其中 3 個不是文字檔或編碼無法確定）。"
             + "2 個資料夾讀不到。4 個連結或特殊資料夾沒有進入。已達上限，結果不完整。",
             FindText.Done(Result(FileFinder.State.Limited, counts), 10_000, true));
         Assert.Equal("找到 1 項，看過 2,000 個檔案、1,000 個資料夾。另有 5 個檔案沒有核對內容。已停止，結果不完整。",
@@ -62,12 +62,12 @@ public sealed class FindTextTests
 
     [Theory]
     [InlineData("red KITE flies", "kite", false, "KITE")]
-    [InlineData("紙鳶與風筝", "風箏", false, "风筝")]
+    [InlineData("紙鳶與风筝", "風箏", false, "风筝")]
+    [InlineData("紙鳶與风箏", "風箏", false, "风箏")]
     [InlineData("Kite kite", "kite", true, "kite")]
     [InlineData("\tindented kite", "kite", false, "kite")]
     public void The_match_is_marked_where_it_was_folded_to(string excerpt, string wanted, bool exact, string marked)
     {
-        if (marked == "风筝") excerpt = "紙鳶與风筝";
         var (text, start, length) = FindText.Detail(Row("a.txt", new TextHit(2, 1, excerpt, TextCode.Big5)), wanted, exact);
         Assert.Equal(marked, text.Substring(start, length));
         Assert.Contains("行號　第 2 行\n編碼　Big5\n前後文字　" + excerpt.Replace('\t', ' '), text);

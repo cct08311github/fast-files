@@ -23,7 +23,7 @@ internal abstract class SideWindow : OperationWindow
     }
 
     private readonly Func<FileFinder.Found, bool, string?> _go;
-    private readonly Func<FileFinder.Found, Task<string>> _copy;
+    private readonly Func<FileFinder.Found, Task<(string Said, bool Failed)>> _copy;
     private readonly string _startText;
     private readonly TextBlock _rootLine;
     private readonly Button _goTo, _view;
@@ -38,9 +38,9 @@ internal abstract class SideWindow : OperationWindow
 
     /// <param name="id">The start of the automation names of the window and its parts.</param>
     /// <param name="go">Goes to a result, and views it if asked; returns why not, or null.</param>
-    /// <param name="copy">Copies the full path of a result; returns what to say.</param>
+    /// <param name="copy">Copies the full path of a result; returns what to say, and whether it failed.</param>
     protected SideWindow(string id, string title, string startText, string root,
-        Func<FileFinder.Found, bool, string?> go, Func<FileFinder.Found, Task<string>> copy)
+        Func<FileFinder.Found, bool, string?> go, Func<FileFinder.Found, Task<(string Said, bool Failed)>> copy)
         : base(title, Tokens.ResultWidth, Tokens.WindowHigh)
     {
         (Root, _go, _copy, _startText) = (root, go, copy, startText);
@@ -214,8 +214,8 @@ internal abstract class SideWindow : OperationWindow
         if (Current is not { } found) return;
         try
         {
-            var said = await _copy(found);
-            if (!IsGone) Say(said, false);
+            var (said, failed) = await _copy(found);
+            if (!IsGone) Say(said, failed);
         }
         catch (Exception error)
         {

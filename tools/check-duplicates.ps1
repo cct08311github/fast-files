@@ -34,7 +34,8 @@ function Get-Filled([int]$Length, [byte]$Value, [byte]$Last) {
 }
 
 function Assert-DuplicateFiles {
-    foreach ($path in $Work, $folder, $sub) { Assert-PlainPath $path }
+    foreach ($path in $Work, $folder, $sub, $side) { Assert-PlainPath $path }
+    if (@(Get-ChildItem -LiteralPath $side -Force).Count) { throw 'The other folder is not empty.' }
     if (@(Get-ChildItem -LiteralPath $folder -Force -Recurse).Count -ne $contents.Count + 1) {
         throw 'Unexpected number of files or leftover temporary item.'
     }
@@ -80,7 +81,9 @@ function Open-Duplicates([string]$Root) {
 
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Duplicates-' + [guid]::NewGuid().ToString('N')))).FullName
 $sub = (New-Item -ItemType Directory -Path (Join-Path $folder 'Sub')).FullName
-foreach ($path in $folder, $sub) { Assert-PlainPath $path }
+# The second pane starts away from the results, so that only going there can show them.
+$side = (New-Item -ItemType Directory -Path (Join-Path $Work ('Duplicates-side-' + [guid]::NewGuid().ToString('N')))).FullName
+foreach ($path in $folder, $sub, $side) { Assert-PlainPath $path }
 # One group across folders and longer than the first read, one group within a folder.
 New-Bytes (Join-Path $folder 'big.bin') (Get-Filled 70000 1 2)
 New-Bytes (Join-Path $sub 'big copy.bin') (Get-Filled 70000 1 2)
@@ -92,6 +95,12 @@ New-Bytes (Join-Path $folder 'tail-b.bin') (Get-Filled 80000 3 5)
 New-Bytes (Join-Path $folder 'empty.txt') ([byte[]]::new(0))
 New-Bytes (Join-Path $folder 'linked.txt') ([Text.Encoding]::ASCII.GetBytes('one object under two names'))
 $null = New-Item -ItemType HardLink -Path (Join-Path $folder 'alias.txt') -Target (Join-Path $folder 'linked.txt')
+# A file of its own size, and the newest, so that it is listed first and the file gone to is not under the cursor anyway.
+New-Bytes (Join-Path $sub 'solo.txt') ([Text.Encoding]::ASCII.GetBytes('solo'))
+foreach ($file in Get-ChildItem -LiteralPath $folder -Force -Recurse -File) {
+    $year = if ($file.Name -ceq 'solo.txt') { 2021 } else { 2020 }
+    $file.LastWriteTimeUtc = [datetime]::new($year, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+}
 $contents = @{}
 $facts = @{}
 foreach ($file in Get-ChildItem -LiteralPath $folder -Force -Recurse -File) {
@@ -99,7 +108,7 @@ foreach ($file in Get-ChildItem -LiteralPath $folder -Force -Recurse -File) {
     $facts[$file.FullName] = Get-FileFacts $file.FullName
 }
 Assert-DuplicateFiles
-$app = Start-App ('"{0}" "{1}"' -f $folder, $sub)
+$app = Start-App ('"{0}" "{1}"' -f $folder, $side)
 $window = Get-Window $app
 $rowType = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
 $ready = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneTotals')
@@ -107,7 +116,7 @@ Wait-Until { $app.Refresh(); $app.MainWindowTitle.EndsWith('　' + $folder, [Str
 
 $dialog = Open-Duplicates $folder
 Invoke-Choice $dialog DuplicatesStart '開始尋找'
-$done = '找到 2 組重複，共 4 個檔案，多出 70,011 位元組。看過 6 個檔案、2 個資料夾。' +
+$done = '找到 2 組重複，共 4 個檔案，多出 70,011 位元組。看過 7 個檔案、2 個資料夾。' +
     '另有 2 個檔案沒有比較（讀不到、中途變更、離線或另有其他名稱）。1 個空檔案沒有比較。'
 Wait-Label $dialog DuplicatesState $done 'Unexpected duplicates state.'
 Wait-Until { @(Get-DuplicateRows $dialog).Count -eq 6 } 'Unexpected number of rows.'
@@ -131,8 +140,8 @@ Invoke-Choice $dialog DuplicatesGo '前往所在位置'
 Wait-Until {
     $app.Refresh()
     [FastFilesCheck.Input]::Front($app.Id) -eq $window -and
-        $app.MainWindowTitle.EndsWith('　' + $sub, [StringComparison]::Ordinal)
-} 'The main window did not go to the folder of the result.'
+        $app.MainWindowTitle.EndsWith('　' + $sub, [StringComparison]::Ordinal) -and (Test-CurrentFile 'big copy.bin')
+} 'The main window did not go to the file of the result.'
 Assert-DuplicateFiles
 
 # The same command brings the open window back, now starting at the folder gone to.

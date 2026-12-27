@@ -6,6 +6,7 @@ namespace FastFiles.App;
 internal static class FindText
 {
     internal const string LocalOnly = "內容搜尋目前只支援本機磁碟，可以只用名稱搜尋。";
+    internal const string Listing = "搜尋已結束，正在列出結果。";
     private const string NothingAsked = "請填寫名稱或內容。";
 
     /// <summary>Why this search cannot start, or null. local says whether the start folder is on a disk here.</summary>
@@ -31,7 +32,7 @@ internal static class FindText
         var text = $"找到 {found:N0} 項，看過 {counts.Files:N0} 個檔案、{counts.Folders:N0} 個資料夾。";
         if (counts.Skipped > 0)
             text += $"另有 {counts.Skipped:N0} 個檔案沒有核對內容"
-                + (counts.NotText > 0 ? $"（其中 {counts.NotText:N0} 個不是文字檔）" : "") + "。";
+                + (counts.NotText > 0 ? $"（其中 {counts.NotText:N0} 個不是文字檔或編碼無法確定）" : "") + "。";
         if (counts.Unreadable > 0) text += $"{counts.Unreadable:N0} 個資料夾讀不到。";
         if (counts.NotEntered > 0) text += $"{counts.NotEntered:N0} 個連結或特殊資料夾沒有進入。";
         return text + result.Status switch

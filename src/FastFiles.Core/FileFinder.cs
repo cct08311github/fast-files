@@ -46,7 +46,7 @@ public static class FileFinder
 
     private static readonly Source Disk = new((folder, order, stop) => FolderReader.Read(folder, order, null, stop), null);
 
-    /// <summary>Runs on the calling thread, which must not be the window's. The last batch comes before the return.</summary>
+    /// <summary>Runs on the calling thread, which must not be the window's. The last batch comes before the return, also when cancelled.</summary>
     public static Result Find(string root, FindQuery query, SortOrder order, IProgress<Found[]>? found,
         IProgress<Counts>? progress, CancellationToken stop) => Find(root, query, order, found, progress, stop, Disk);
 
@@ -74,7 +74,12 @@ public static class FileFinder
             Report();
             stop.ThrowIfCancellationRequested();
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested) { return new(State.Cancelled, reached, counts); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            // What was found before the stop is not lost.
+            Report();
+            return new(State.Cancelled, reached, counts);
+        }
         // Nothing is known when not even the start folder could be read.
         if (hits == 0 && counts is { Folders: 0, Unreadable: > 0, Files: 0, Skipped: 0 })
             return new(State.Unavailable, reached, counts);

@@ -101,6 +101,13 @@ public sealed class TextScanTests
     private static void None(byte[] bytes, string text, bool exact = false) =>
         Assert.Equal(TextState.None, Scan(bytes, text, exact).State);
 
+    private static void NotText(byte[] bytes, string text, bool exact = false)
+    {
+        foreach (var block in Blocks) Assert.Equal(new(TextState.NotText), Scan(bytes, text, exact, block: block));
+    }
+
+    private static readonly int[] Blocks = [1, 2, 5, 7, 4096, TextScan.BlockSize];
+
     private static byte[] WithMark(Encoding codec, string text) => [.. codec.GetPreamble(), .. codec.GetBytes(text)];
 
     [Fact]
@@ -136,7 +143,7 @@ public sealed class TextScanTests
             Assert.Equal(1, Hit(WithMark(codec, " .*?"), " .*?").Column);
         }
         // Neither a mark nor a byte that is no character may become the replacement character of a query.
-        None([0xff], "\uFFFD");
+        NotText([0xff], "\uFFFD");
     }
 
     [Fact]
@@ -182,7 +189,7 @@ public sealed class TextScanTests
         Assert.Equal(TextCode.Utf8, Hit([.. marked, .. " end"u8], "end").Code);
         // A character that is cut off at the end is not UTF-8 either.
         Assert.Equal(TextCode.Big5, Hit([(byte)'a', 0xe4], "a").Code);
-        None([(byte)'b', 0xe4], "a");
+        NotText([(byte)'b', 0xe4], "a");
     }
 
     [Fact]
@@ -217,6 +224,86 @@ public sealed class TextScanTests
         Assert.Throws<IOException>(() => TextScan.Find(source, bytes.Length, TextQuery.Create("中文", false)!, default,
             bytePool: a, charPool: b));
         Assert.Equal((0, 0), (a.Outstanding, b.Outstanding));
+    }
+
+    [Fact]
+    public void AWrongByteInLongUtf8DoesNotHideWhatFollows()
+    {
+        byte[] bytes = [.. "x\n中文 甲\n"u8, 0xff, .. Encoding.UTF8.GetBytes(new string('中', 3000) + "\n尋找目標 kite")];
+        foreach (var block in Blocks)
+        {
+            Assert.Equal(new TextHit(4, 1, "尋找目標 kite", TextCode.Utf8), Hit(bytes, "尋找目標", block: block));
+            // An ASCII word after a space is whole in the Big5 reading too, which comes first.
+            var ascii = Hit(bytes, "kite", block: block);
+            Assert.Equal(TextCode.Big5, ascii.Code);
+        }
+        NotText(bytes, "沒有的字");
+    }
+
+    [Fact]
+    public void ALenientMatchBesideAWrongByteIsNotTrusted()
+    {
+        // The unit before, the match and the unit after, the last also in the next block.
+        foreach (var around in new byte[][]
+        {
+            // The first wrong byte comes before the text, so that the strict reading does not have it.
+            [0xff, .. "目標"u8], [0xff, .. " 目標"u8, 0xff], [.. "目"u8, 0xff, .. "標"u8],
+        })
+        {
+            byte[] bytes = [.. "中文中文\n"u8, .. around];
+            NotText(bytes, "目標");
+        }
+        // Only the first match of the lenient reading counts.
+        NotText([0xff, .. "目標 目標"u8], "目標");
+        byte[] apart = [0xff, .. " 目標 "u8, 0xff];
+        foreach (var block in Blocks)
+            Assert.Equal(TextCode.Utf8, Hit(apart, "目標", block: block).Code);
+    }
+
+    [Fact]
+    public void CleanBig5IsSearchedAlsoWithUserDefinedCharacters()
+    {
+        var clean = Big5.GetBytes("中文\t內容\r\n\u001B\u001A");
+        None(clean, "沒有");
+        byte[] own = [.. clean, 0xfa, 0x40];
+        foreach (var block in Blocks) Assert.Equal(default, Scan(own, "沒有", block: block));
+    }
+
+    [Fact]
+    public void Big5WithAWrongByteNeverGivesATrailByteAsAMatch()
+    {
+        byte[] bytes = [.. Big5.GetBytes("許功蓋一"), 0xff];
+        NotText(bytes, "\\");
+        NotText(bytes, "@");
+        foreach (var block in Blocks) Assert.Equal(TextCode.Big5, Hit(bytes, "功蓋", block: block).Code);
+    }
+
+    [Fact]
+    public void Utf16WithoutAMarkAndWithoutZerosIsNotSaidToBeSearched()
+    {
+        var text = string.Concat(Enumerable.Repeat("這是沒有任何標記的純中文內容", 200));
+        foreach (var (_, codec) in Marked[1..])
+        {
+            var bytes = codec.GetBytes(text);
+            Assert.True(bytes.Length > TextScan.SniffSize);
+            Assert.DoesNotContain((byte)0, bytes);
+            NotText(bytes, "尋找");
+        }
+    }
+
+    [Fact]
+    public void TheLenientReadingConfirmsTheEndToo()
+    {
+        byte[] bytes = [0xff, .. " 目標 tail"u8];
+        foreach (var query in new[] { "目標", "沒有" })
+        {
+            using var source = new Input(bytes) { VirtualLength = bytes.Length + 1 };
+            CleanPool<byte> a = new();
+            CleanPool<char> b = new();
+            Assert.Throws<IOException>(() => TextScan.Find(source, bytes.Length, TextQuery.Create(query, false)!, default,
+                bytePool: a, charPool: b));
+            Assert.Equal((0, 0), (a.Outstanding, b.Outstanding));
+        }
     }
 
     [Theory]
@@ -359,14 +446,17 @@ public sealed class TextScanTests
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]
+    [InlineData(5)]
     public void SmallBlocksAgreeWithDecodingEverythingAtOnce(int kind)
     {
         var random = new Random(479 + kind);
         string[] letters = kind == 4
             ? ["a", "b", "A", "中", "文", "許", "一", "臺", "\r", "\n", " ", "\\", "@"]
+            : kind == 5
+            ? ["中", "文", "目", "標", "臺", "台", "尋", "找", "\r", "\n", " ", "a"]
             : ["a", "b", "A", "葉", "叶", "臺", "台", "𠮷", "\u4141", "\r", "\n", " ", "é"];
         Encoding codec = kind switch { 2 => Encoding.Unicode, 3 => Encoding.BigEndianUnicode, 4 => Big5, _ => Encoding.UTF8 };
-        var hits = 0;
+        int hits = 0, lenientHits = 0, unsure = 0;
         for (var trial = 0; trial < 1500; trial++)
         {
             string Some(int most) => string.Concat(Enumerable.Range(0, random.Next(most)).Select(_ => letters[random.Next(letters.Length)]));
@@ -379,18 +469,27 @@ public sealed class TextScanTests
             if (trial % 3 == 0 && bytes.Length > 8)
                 for (var i = 0; i < 3; i++) bytes[random.Next(4, bytes.Length)] = (byte)random.Next(1, 256);
             var exact = trial % 5 == 0;
+            // UTF-8 Chinese with a few wrong bytes, early enough that Big5 is tried.
+            if (kind == 5) bytes = [.. trial % 4 == 0 ? (byte[])[] : [0xff], .. bytes];
 
             var block = random.Next(1, 40);
             var expected = Reference(bytes, needle, exact, kind);
             var actual = Scan(bytes, needle, exact, random.Next(1, 19), block);
-            Assert.True(expected == actual.Hit, $"trial {trial}: {expected} != {actual.Hit}");
-            if (expected is not null) hits++;
+            Assert.True(expected.Result == actual, $"trial {trial}: {expected.Result} != {actual}");
+            if (actual.Hit is not null) hits++;
+            if (expected.Lenient && actual.State == TextState.Found) lenientHits++;
+            if (actual.State == TextState.NotText) unsure++;
         }
         Assert.InRange(hits, 300, 1500);
+        if (kind == 5)
+        {
+            Assert.InRange(lenientHits, 30, 1500);
+            Assert.InRange(unsure, 30, 1500);
+        }
     }
 
     // The rules, written the slow way over the whole file.
-    private static TextHit? Reference(byte[] bytes, string needle, bool exact, int kind)
+    private static (TextScanResult Result, bool Lenient) Reference(byte[] bytes, string needle, bool exact, int kind)
     {
         int Place(string text) => exact ? text.IndexOf(needle, StringComparison.Ordinal)
             : FindFolding.Fold(text).IndexOf(FindFolding.Fold(needle), StringComparison.Ordinal);
@@ -412,22 +511,37 @@ public sealed class TextScanTests
             return new TextHit(lines.Length, column + 1, line[start..end], code);
         }
 
-        if (kind == 1) return In(Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3), TextCode.Utf8);
-        if (kind == 2) return In(Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2), TextCode.Utf16Le);
-        if (kind == 3) return In(Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2), TextCode.Utf16Be);
-        TextHit? AsBig5() => In(CodePagesEncodingProvider.Instance.GetEncoding(950, EncoderFallback.ReplacementFallback,
-            new DecoderReplacementFallback("\uFFFD"))!.GetString(bytes), TextCode.Big5);
+        static (TextScanResult, bool) Of(TextHit? hit) => (hit is null ? default : new(TextState.Found, hit), false);
+
+        if (kind == 1) return Of(In(Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3), TextCode.Utf8));
+        if (kind == 2) return Of(In(Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2), TextCode.Utf16Le));
+        if (kind == 3) return Of(In(Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2), TextCode.Utf16Be));
+        var big5 = CodePagesEncodingProvider.Instance.GetEncoding(950, EncoderFallback.ReplacementFallback,
+            new DecoderReplacementFallback("\uFFFD"))!.GetString(bytes);
 
         var chars = new char[bytes.Length];
         var status = System.Text.Unicode.Utf8.ToUtf16(bytes, chars, out _, out var good, replaceInvalidSequences: false);
         var text = new string(chars, 0, good);
         var wrong = status != OperationStatus.Done;
         var at = Place(text);
-        if (at < 0) return wrong ? AsBig5() : null;
-        // The excerpt is cut short when its line has not ended, and it has not 160 units, where the wrong byte is.
-        var from = Math.Max(text.LastIndexOfAny(['\r', '\n'], at) + 1, at - 40);
-        var cut = wrong && text.IndexOfAny(['\r', '\n'], at) < 0 && text.Length - from < 160;
-        return cut ? AsBig5() ?? In(text, TextCode.Utf8) : In(text, TextCode.Utf8);
+        if (at >= 0)
+        {
+            // The excerpt is cut short when its line has not ended, and it has not 160 units, where the wrong byte is.
+            var from = Math.Max(text.LastIndexOfAny(['\r', '\n'], at) + 1, at - 40);
+            var cut = wrong && text.IndexOfAny(['\r', '\n'], at) < 0 && text.Length - from < 160;
+            return Of(cut ? In(big5, TextCode.Big5) ?? In(text, TextCode.Utf8) : In(text, TextCode.Utf8));
+        }
+        if (!wrong) return Of(null);
+        if (In(big5, TextCode.Big5) is { } found) return Of(found);
+        if (!big5.Any(c => c is '\uFFFD' or '\uF8F8' || char.IsControl(c) && !"\t\n\v\f\r\u001A\u001B".Contains(c)))
+            return Of(null);
+
+        // Once more with the wrong bytes replaced: no replacement in the first match or right beside it.
+        var lenient = Encoding.UTF8.GetString(bytes);
+        var place = Place(lenient);
+        var sound = place >= 0 && !lenient[Math.Max(0, place - 1)..Math.Min(lenient.Length, place + needle.Length + 1)]
+            .Contains('\uFFFD');
+        return (sound ? new(TextState.Found, In(lenient, TextCode.Utf8)) : new(TextState.NotText), true);
     }
 
     [Theory]
