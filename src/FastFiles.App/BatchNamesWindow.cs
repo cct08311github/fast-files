@@ -1,8 +1,11 @@
 using System.Collections.ObjectModel;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
+using Avalonia.Media;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
 
@@ -16,7 +19,8 @@ internal sealed class BatchNamesWindow : OperationWindow
         AutomationProperties.SetAutomationId(this, "BatchNamesWindow");
         var count = Label("BatchCount", "", Palette.Ink, true);
         var lines = new ObservableCollection<string>(Enumerable.Range(0, draft.Count).Select(draft.Line));
-        var rows = new ListBox { ItemsSource = lines, Height = Tokens.RoomyRow * 7 };
+        var rows = SevenRows();
+        rows.ItemsSource = lines;
         AutomationProperties.SetAutomationId(rows, "BatchRows");
         AutomationProperties.SetName(rows, "原名稱與新名稱");
         var detail = Label("BatchDetail", "", Palette.Ink);
@@ -25,7 +29,20 @@ internal sealed class BatchNamesWindow : OperationWindow
         var next = Press("BatchCheck", "檢查所選名稱");
         var cancel = Press("BatchCancel", "取消", () => Close(false));
         cancel.IsCancel = true;
-        Body.Children.AddRange([count,
+        Body.Children.Add(count);
+        var readings = draft.Readings.Count == 0 ? null : new ComboBox
+        {
+            ItemsSource = draft.Readings, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch,
+            // A description holds parts of names, so it wraps and never widens the window.
+            ItemTemplate = new FuncDataTemplate<string>((text, _) => new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap }),
+        };
+        if (readings is not null)
+        {
+            AutomationProperties.SetAutomationId(readings, "BatchReading");
+            AutomationProperties.SetName(readings, "範例的解讀");
+            Body.Children.AddRange([Label("BatchReadingHelp", "這個範例有不只一種解讀，請選一種：", Palette.Ink), readings]);
+        }
+        Body.Children.AddRange([
             Label("BatchHelp", "用方向鍵查看，按空白鍵切換。標示「待選」的項目要逐項同意。", Palette.Quiet),
             rows, toggle, detail, warning]);
         void Display()
@@ -52,10 +69,24 @@ internal sealed class BatchNamesWindow : OperationWindow
             Display();
         }
         rows.SelectionChanged += (_, _) => Display();
+        if (readings is not null)
+            readings.SelectionChanged += (_, _) =>
+            {
+                if (readings.SelectedIndex < 0) return;
+                var at = rows.SelectedIndex;
+                draft.Read(readings.SelectedIndex);
+                for (var i = 0; i < draft.Count; i++) lines[i] = draft.Line(i);
+                rows.SelectedIndex = at;
+                if (at >= 0) rows.ScrollIntoView(at);
+                Display();
+            };
         rows.SelectedIndex = 0;
         Display();
         var pressed = -1;
         toggle.AddHandler(PointerPressedEvent, (_, _) => pressed = rows.SelectedIndex, RoutingStrategies.Tunnel);
+        // Released outside the button there is no click, and the press must not hold back the next one by key.
+        // A click comes before the capture is lost.
+        toggle.PointerCaptureLost += (_, _) => pressed = -1;
         toggle.Click += (_, _) =>
         {
             if (pressed < 0 || pressed == rows.SelectedIndex) Toggle();
@@ -66,6 +97,8 @@ internal sealed class BatchNamesWindow : OperationWindow
         bool held = false;
         AddHandler(KeyDownEvent, (_, e) =>
         {
+            // With the keyboard on the readings, Escape is theirs: an open list closes first, not the window.
+            if (e.Key == Key.Escape && readings is not null && (readings.IsDropDownOpen || readings.IsKeyboardFocusWithin)) return;
             if (e.Key == Key.Escape) { e.Handled = true; Close(false); }
             else if (e.Key == Key.Enter && next.IsKeyboardFocusWithin) e.Handled = true;
             else if (e.Key == Key.Space && (rows.IsKeyboardFocusWithin || toggle.IsKeyboardFocusWithin))

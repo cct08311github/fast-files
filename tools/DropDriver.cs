@@ -36,6 +36,9 @@ namespace FastFilesCheck
         int queries;
         int reads, writes, premature;
         long firstOffer;
+        // Copy only: real paths, what the target last showed, and what the coordinator wants next (0 keeps dragging).
+        string[]? files;
+        int shown, command;
 
         [StructLayout(LayoutKind.Sequential)]
         struct Point { internal int X, Y; }
@@ -60,6 +63,10 @@ namespace FastFilesCheck
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
         [DllImport("user32.dll")] static extern uint GetClipboardSequenceNumber();
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] static extern bool PostThreadMessageW(uint thread, uint message, IntPtr wparam, IntPtr lparam);
+        [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
+        [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr context);
+        [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr context, int x, int y);
         [DllImport("ole32.dll")] static extern int OleInitialize(IntPtr reserved);
         [DllImport("ole32.dll")] static extern void OleUninitialize();
         [DllImport("ole32.dll")] static extern int DoDragDrop(
@@ -94,6 +101,14 @@ namespace FastFilesCheck
 
         public int QueryContinueDrag(int escape, uint keys)
         {
+            if (files != null)
+            {
+                if (escape != 0 || timer.ElapsedMilliseconds > 15000) return Cancel;
+                var next = Volatile.Read(ref command);
+                // Never let go anywhere but over a target of the tested window.
+                return next == Drop && (!GetCursorPos(out var now) || PadAt(root, process, now) == IntPtr.Zero)
+                    ? Cancel : next;
+            }
             queries++;
             if (queries == 1) stage?.Invoke(test + " first drag query");
             if (escape != 0 || refused || timer.ElapsedMilliseconds > 4000 ||
@@ -129,8 +144,28 @@ namespace FastFilesCheck
 
         static IntPtr Position(int x, int y) => unchecked((nint)((uint)(ushort)x | ((uint)(ushort)y << 16)));
 
+        // Queue a transition on this private STA only. Never send a click to the target or desktop.
+        static bool Pulse(Point at, out bool captured)
+        {
+            var capture = GetCapture();
+            var point = at;
+            if (capture != IntPtr.Zero && (GetWindowThreadProcessId(capture, out _) != GetCurrentThreadId()
+                || !ScreenToClient(capture, ref point))) capture = IntPtr.Zero;
+            if (capture == IntPtr.Zero) point = at; // null posts to the calling thread
+            captured = capture != IntPtr.Zero;
+            var position = Position(point.X, point.Y);
+            const uint down = 0x0201, up = 0x0202;
+            return PostMessageW(capture, down, (IntPtr)1, position) && PostMessageW(capture, up, IntPtr.Zero, position);
+        }
+
         public int GiveFeedback(uint effect)
         {
+            if (files != null)
+            {
+                Volatile.Write(ref shown, (int)effect);
+                if (!pulse && Volatile.Read(ref command) != 0 && GetCursorPos(out var now)) pulse = Pulse(now, out _);
+                return DefaultCursor;
+            }
             if (!feedback) stage?.Invoke(test + " first feedback");
             // The target deliberately never queries a provider on hover, even for the missing format.
             // Never send desktop input. Wake only this private OLE loop, including on refusal.
@@ -141,17 +176,9 @@ namespace FastFilesCheck
                 firstOffer = timer.ElapsedMilliseconds;
                 offered = effect == 1;
                 // A lone up with no button initially held need not produce a state change in DoDragDrop.
-                // Queue a transition on this private STA only. Never send a click to the target or desktop.
-                var capture = GetCapture();
-                var point = at;
-                if (capture != IntPtr.Zero && (GetWindowThreadProcessId(capture, out _) != GetCurrentThreadId()
-                    || !ScreenToClient(capture, ref point))) capture = IntPtr.Zero;
-                if (capture == IntPtr.Zero) point = at; // null posts to the calling thread
-                var position = Position(point.X, point.Y);
-                const uint down = 0x0201, up = 0x0202;
-                pulse = PostMessageW(capture, down, (IntPtr)1, position) && PostMessageW(capture, up, IntPtr.Zero, position);
+                pulse = Pulse(at, out var captured);
                 if (!pulse) refused = true;
-                stage?.Invoke($"{test} feedback {effect} capture {capture != IntPtr.Zero} queued {pulse}");
+                stage?.Invoke($"{test} feedback {effect} capture {captured} queued {pulse}");
             }
             return DefaultCursor;
         }
@@ -164,16 +191,18 @@ namespace FastFilesCheck
         {
             medium = default;
             // OLE may request its own metadata. Count file-list reads even if the format is unavailable.
-            if (format.cfFormat == 15 && !sent) { premature++; throw new COMException(null, Unsupported); }
+            // The desktop under a copy drag may read a real list while it passes over.
+            if (format.cfFormat == 15 && !sent && files == null) { premature++; throw new COMException(null, Unsupported); }
             if (QueryGetData(ref format) != 0) throw new COMException(null, Unsupported);
             reads++;
             stage?.Invoke(test + " read");
             if (test == "slow") Thread.Sleep(2350);
             // Match the receiver's fixed-size fixture, including its zero-filled tail.
-            var bytes = new byte[128];
+            var names = files != null ? string.Join("\0", files) + "\0\0"
+                : test == "pair" ? "C:\\Orchard\\梨.bin\0C:\\Orchard\\青松𠮷.txt\0\0" : "C:\\Orchard\\elm.bin\0\0";
+            var bytes = new byte[files != null ? 20 + Encoding.Unicode.GetByteCount(names) : 128];
             bytes[0] = 20;
             bytes[16] = 1;
-            var names = test == "pair" ? "C:\\Orchard\\梨.bin\0C:\\Orchard\\青松𠮷.txt\0\0" : "C:\\Orchard\\elm.bin\0\0";
             if (Encoding.Unicode.GetByteCount(names) > bytes.Length - 20)
                 throw new InvalidOperationException("Fixture is too large.");
             Encoding.Unicode.GetBytes(names, 0, names.Length, bytes, 20);
@@ -355,6 +384,125 @@ namespace FastFilesCheck
                 Thread.Sleep(50);
             }
             throw new InvalidOperationException("Expected two distinct targets in the foreground.");
+        }
+
+        static bool IsPad(IntPtr window, uint pid)
+        {
+            var id = GetDlgCtrlID(window);
+            return (id == 0x1231 || id == 0x1232) && Belongs(window, pid) && IsWindowVisible(window);
+        }
+
+        static IntPtr PadAt(IntPtr root, uint pid, Point at)
+        {
+            var window = WindowFromPoint(at);
+            return IsPad(window, pid) && GetAncestor(window, 2) == root ? window : IntPtr.Zero;
+        }
+
+        static bool AnyPad(IntPtr root, uint pid)
+        {
+            var found = false;
+            EnumChildWindows(root, (window, unused) =>
+            {
+                found |= IsPad(window, pid);
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        // A point near the lower corner of the pad, away from the line of text in the middle of the hint.
+        static uint ColourAt(IntPtr target)
+        {
+            if (!GetWindowRect(target, out var rect)) throw new InvalidOperationException("No pad bounds.");
+            var screen = GetDC(IntPtr.Zero);
+            if (screen == IntPtr.Zero) throw new InvalidOperationException("No screen.");
+            try
+            {
+                var colour = GetPixel(screen, rect.Left + 6, rect.Bottom - 6);
+                if (colour == 0xFFFFFFFF) throw new InvalidOperationException("No pixel.");
+                return colour;
+            }
+            finally { ReleaseDC(IntPtr.Zero, screen); }
+        }
+
+        // Drags real files from a point outside the window onto a list, then drops them, or moves out again and
+        // cancels. Returns "result effect red green blue", the colour being what is seen on the target.
+        public static string Copy(IntPtr root, uint process, string[] paths, int fromX, int fromY, int toX, int toY,
+            bool leave)
+        {
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+                Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+                Environment.GetEnvironmentVariable("CI") != "true" || !Belongs(root, process))
+                throw new InvalidOperationException("Dedicated desktop required.");
+            var from = new Point { X = fromX, Y = fromY };
+            var to = new Point { X = toX, Y = toY };
+            if (!Idle() || GetForegroundWindow() != root || GetAncestor(WindowFromPoint(from), 2) == root
+                || GetAncestor(WindowFromPoint(to), 2) != root)
+                throw new InvalidOperationException("Desktop not ready for a copy drag.");
+            if (!GetCursorPos(out var saved)) throw new InvalidOperationException("No cursor.");
+            var source = new DropDriver(root, IntPtr.Zero, process, "copy") { files = paths };
+            const uint move = 0x0200;
+            uint thread = 0, effect = 0, colour = 0;
+            var hr = 0;
+            var step = 0;
+            Exception? failure = null;
+            var queued = new ManualResetEventSlim();
+            var sta = new Thread(() =>
+            {
+                try
+                {
+                    if (OleInitialize(IntPtr.Zero) < 0) throw new InvalidOperationException("Cannot start OLE.");
+                    try
+                    {
+                        thread = GetCurrentThreadId();
+                        if (!PostMessageW(IntPtr.Zero, move, (IntPtr)1, Position(fromX, fromY)))
+                            throw new InvalidOperationException("Cannot queue private drag motion.");
+                        queued.Set();
+                        source.timer.Start();
+                        hr = DoDragDrop(source, source, 1u, out effect);
+                    }
+                    finally { OleUninitialize(); }
+                }
+                catch (Exception error) { Volatile.Write(ref failure, error); }
+            }) { IsBackground = true };
+            sta.SetApartmentState(ApartmentState.STA);
+            var finished = false;
+            try
+            {
+                if (!SetCursorPos(fromX, fromY)) throw new InvalidOperationException("Cannot move the cursor.");
+                sta.Start();
+                if (!queued.Wait(5000)) throw TimedOut("copy starting OLE", Volatile.Read(ref failure));
+                var clock = Stopwatch.StartNew();
+                long since = 0;
+                while (!(finished = sta.Join(50)) && clock.ElapsedMilliseconds < 20000)
+                {
+                    var target = PadAt(root, process, to);
+                    if (step == 0 && clock.ElapsedMilliseconds > 300) { SetCursorPos(toX, toY); step = 1; }
+                    else if (step == 1 && target != IntPtr.Zero && Volatile.Read(ref source.shown) == 1)
+                    {
+                        since = clock.ElapsedMilliseconds;
+                        step = 2;
+                    }
+                    else if (step == 2 && target != IntPtr.Zero && clock.ElapsedMilliseconds - since > 500)
+                    {
+                        // By now the hint has been drawn.
+                        colour = ColourAt(target);
+                        if (leave) { SetCursorPos(fromX, fromY); step = 3; }
+                        else { Volatile.Write(ref source.command, Drop); step = 4; }
+                    }
+                    else if (step == 3 && !AnyPad(root, process)) { Volatile.Write(ref source.command, Cancel); step = 4; }
+                    if (GetCursorPos(out var at)) PostThreadMessageW(thread, move, (IntPtr)1, Position(at.X, at.Y));
+                }
+            }
+            catch (Exception error) { Volatile.Write(ref failure, error); }
+            if (!finished && sta.IsAlive)
+            {
+                Volatile.Write(ref source.command, Cancel);
+                PostThreadMessageW(thread, move, (IntPtr)1, Position(fromX, fromY));
+                sta.Join(3000);
+            }
+            Finish(finished, Volatile.Read(ref failure), SetCursorPos(saved.X, saved.Y), "copy step " + step);
+            if (step != 4) throw new InvalidOperationException("The copy drag ended early at step " + step);
+            return $"{hr:X8} {effect} {colour & 0xFF} {colour >> 8 & 0xFF} {colour >> 16 & 0xFF}";
         }
 
         public static string Exercise(IntPtr root, uint process)

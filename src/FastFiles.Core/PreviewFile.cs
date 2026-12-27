@@ -17,7 +17,7 @@ public static class PreviewFile
     public const string Changed = "清單或檔案已變更，請重新整理後再選取。";
     public const string Unavailable = "無法確認或讀取這個檔案，未顯示內容。";
 
-    internal static bool LocalPath(string folder) =>
+    public static bool LocalPath(string folder) =>
         folder.Length >= 3 && char.IsAsciiLetter(folder[0]) && folder[1] == ':' && folder[2] is '\\' or '/'
         && Launching.CanSendFolder(folder) && !folder.Replace('/', '\\').Contains(@"\\", StringComparison.Ordinal);
 

@@ -69,7 +69,7 @@ internal sealed partial class MainWindow
     }
 
     private bool ComparisonAllowed() => OperatingSystem.IsWindows() && PreviewAllowed()
-        && _fileStop is null && !OwnedWindows.Any();
+        && _fileStop is null && !DialogOpen;
 
     private async Task CompareFiles()
     {

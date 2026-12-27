@@ -146,7 +146,7 @@ internal sealed class UndoText
             changed |= shown != path;
             text.Append('\n').Append(label).Append("　「").Append(shown).Append('」');
             if (!row.IsFolder && leaf is not null && SafeNames.IsDisguised(leaf))
-                text.Append("（最後的副檔名屬於程式檔）");
+                text.Append(SafeNames.DisguisedNote);
         }
     }
 }

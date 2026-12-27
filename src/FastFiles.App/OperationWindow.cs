@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
 
@@ -62,10 +63,27 @@ internal abstract class OperationWindow : Window
         return button;
     }
 
-    protected void Actions(Button last, Button? first = null)
+    /// <summary>A list of seven whole rows. The theme pads a row to far more than that, and a row out of sight has no
+    /// control, so a screen reader would not find it.</summary>
+    protected static ListBox SevenRows()
+    {
+        var list = new ListBox { Height = Tokens.RoomyRow * 7 };
+        list.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
+        {
+            Setters =
+            {
+                new Setter(ListBoxItem.PaddingProperty, new Thickness(Tokens.Gap, 0)),
+                new Setter(HeightProperty, Tokens.RoomyRow),
+                new Setter(ListBoxItem.VerticalContentAlignmentProperty, VerticalAlignment.Center),
+            },
+        });
+        return list;
+    }
+
+    protected void Actions(Button last, params ReadOnlySpan<Button> before)
     {
         var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        if (first is not null) row.Children.Add(first);
+        row.Children.AddRange(before.ToArray());
         row.Children.Add(last);
         _bottom.Children.Add(row);
         Opened += (_, _) => last.Focus();
@@ -269,7 +287,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
             changed |= shown != path;
             text.Append(label).Append("　「").Append(shown).Append('」');
             if (!item.Source.IsFolder && file is not null && SafeNames.IsDisguised(file))
-                text.Append("（最後的副檔名屬於程式檔）");
+                text.Append(SafeNames.DisguisedNote);
         }
         if (request.Kind != OperationKind.CreateFolder) Place("來源", from, item.RelativePath);
         if (request.Kind != OperationKind.Delete)

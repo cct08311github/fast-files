@@ -7,7 +7,7 @@ internal enum MeasurementMode
 {
     None, Invalid, Frames,
 #if FASTFILES_MEASURE
-    Bench, Startup, Compare, Drop, ComparisonCheck,
+    Bench, Startup, StartupBare, Compare, Drop, ComparisonCheck,
 #endif
 }
 
@@ -26,6 +26,7 @@ internal static class Measurement
 #if FASTFILES_MEASURE
             ["--bench", _] or ["--bench", _, _] => MeasurementMode.Bench,
             ["--time-start", _] => MeasurementMode.Startup,
+            ["--time-start-bare", _] => MeasurementMode.StartupBare,
             ["--drawing"] => MeasurementMode.Frames,
             ["--compare"] => MeasurementMode.Compare,
             ["--check-drop"] => MeasurementMode.Drop,

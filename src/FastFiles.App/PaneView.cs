@@ -24,6 +24,8 @@ internal sealed partial class PaneView : Border
     private readonly TextBlock _totals = new() { FontSize = Tokens.Small, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(Tokens.Gap, 0) };
     private readonly TextBlock _note = new() { FontSize = Tokens.Text, Padding = new Thickness(Tokens.Gap, Tokens.Narrow), TextWrapping = TextWrapping.Wrap, IsVisible = false };
     private readonly TabStrip _strip = new();
+    // The list, and what lies over it.
+    private readonly Panel _cover = new();
     private readonly ButtonBar _drive;
     private CancellationTokenSource _stop = new();
     private Listing _listing = Listing.Empty;
@@ -73,7 +75,8 @@ internal sealed partial class PaneView : Border
         Avalonia.Automation.AutomationProperties.SetLiveSetting(_note, Avalonia.Automation.AutomationLiveSetting.Polite);
         DockPanel.SetDock(_note, Dock.Bottom);
         DockPanel.SetDock(bar, Dock.Right);
-        body.Children.AddRange([top, _strip, foot, _note, bar, List]);
+        _cover.Children.Add(List);
+        body.Children.AddRange([top, _strip, foot, _note, bar, _cover]);
         Child = body;
         // The scroll bar lies below the list in the brief view.
         bar.PropertyChanged += (_, e) =>
@@ -92,6 +95,9 @@ internal sealed partial class PaneView : Border
         _strip.MenuAsked += _ => TabMenuAsked?.Invoke(this);
         _strip.Moved += () => TabsChanged?.Invoke();
     }
+
+    /// <summary>Lays a hint and the child that receives a drop over the list.</summary>
+    internal void Cover(Control hint, Control pad) => _cover.Children.AddRange([hint, pad]);
 
     public FileList List { get; }
     public TextBox Filter { get; }

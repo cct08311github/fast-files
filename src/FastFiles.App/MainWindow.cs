@@ -35,6 +35,7 @@ internal sealed partial class MainWindow : Window
     private int _placeClicks;
     private readonly PressTracker<(PointerPressedEventArgs Args, PaneView Pane, int Visit)> _press = new();
     private PointerPressedEventArgs? _dragging;
+    private bool _draggingOut;
 
     /// <summary>
     /// Every window, box and menu sees this first: a held Enter is one press wherever it goes, also into what opens or
@@ -162,6 +163,7 @@ internal sealed partial class MainWindow : Window
                 SaveState();
             };
         }
+        PrepareDropTargets();
         _ = ShowFirst();
     }
 
@@ -203,12 +205,16 @@ internal sealed partial class MainWindow : Window
         {
 #if FASTFILES_MEASURE
             if (_options.Mode == MeasurementMode.Bench) await _right.ShowTab();
+            // A start without both overlays registered is not the start that is to be measured.
+            if (_options.Mode == MeasurementMode.Startup
+                && !(OperatingSystem.IsWindows() && _drops is [{ Pad.Ready: true }, { Pad.Ready: true }]))
+                throw new InvalidOperationException();
 #endif
             var text = _options.Mode switch
             {
                 MeasurementMode.Frames => await Bench.Drawing(this),
 #if FASTFILES_MEASURE
-                MeasurementMode.Startup => $"{Timing.FirstFolder:F0}",
+                MeasurementMode.Startup or MeasurementMode.StartupBare => $"{Timing.FirstFolder:F0}",
                 MeasurementMode.Compare => await Bench.CompareDrawing(),
                 MeasurementMode.Bench => await Bench.Run(this, _options.Folders) + await Bench.CompareStarts(),
 #endif
@@ -255,9 +261,24 @@ internal sealed partial class MainWindow : Window
         SaveState();
         // Closing during a measurement ends the program, as without the background.
         CloseQuick();
+        // Their searches would be measured too.
+        var searches = Task.WhenAll(_searchesEnding, _find?.Idle ?? Task.CompletedTask, _duplicates?.Idle ?? Task.CompletedTask);
+        _find?.Close();
+        _duplicates?.Close();
         _measuring = true;
         try
         {
+            // Closing only asks a search to stop, and a disk can hold its worker for long.
+            if (!searches.IsCompleted)
+            {
+                await Task.WhenAny(searches, Task.Delay(TimeSpan.FromSeconds(5)));
+                if (_closed) return;
+                if (!searches.IsCompleted)
+                {
+                    pane.Note = "搜尋還沒停下，請稍後再測量。";
+                    return;
+                }
+            }
             pane.Note = "測量中，約兩三分鐘。視窗會自動開關幾次，請先不要操作。";
             var text = await Bench.Run(this, [folder]) + await Bench.CompareDrawing() + await Bench.CompareStarts();
             if (_closed) return;
@@ -348,10 +369,12 @@ internal sealed partial class MainWindow : Window
     /// <summary>Drives can come and go while the program waits in the background.</summary>
     private async Task RefreshDrives() => _drives = await Drives.Elsewhere(_driveList);
 
-    public void GoTo(string folder, string? current = null, bool? expectedFolder = null)
+    /// <summary>The task ends as that of <see cref="PaneView.Go"/> does; most callers need not wait.</summary>
+    public Task GoTo(string folder, string? current = null, bool? expectedFolder = null)
     {
-        _ = _active.Go(folder, current, search: current is not null, expectedFolder: expectedFolder);
+        var going = _active.Go(folder, current, search: current is not null, expectedFolder: expectedFolder);
         _active.Filter.Focus();
+        return going;
     }
 
     /// <summary>Only finds the path; going there checks it and tells what is wrong with the folder.</summary>
@@ -362,7 +385,7 @@ internal sealed partial class MainWindow : Window
         // A late answer must not pull the user away from where they went in the meantime.
         if (click != _placeClicks || pane != _active || pane.Visit != before || _hidden || _closed) return;
         if (folder.Length == 0) _active.Note = "找不到這個資料夾。";
-        else GoTo(folder);
+        else _ = GoTo(folder);
     }
 
     /// <summary>
@@ -471,7 +494,11 @@ internal sealed partial class MainWindow : Window
         if (choice.Items.Length - data.Items.Count is var lost and > 0)
             pane.Note = $"{choice.SaysLeftOut}有 {lost:N0} 個項目的名稱不能交給其他程式，沒有放進拖曳。";
         // Only copying is offered, so that no other program can move files away.
-        if (data.Items.Count > 0) await DragDrop.DoDragDropAsync(drag.Source.Args, data, DragDropEffects.Copy);
+        if (data.Items.Count == 0) return;
+        // Also seen by the other pane, which takes drops from other programs only.
+        _draggingOut = true;
+        try { await DragDrop.DoDragDropAsync(drag.Source.Args, data, DragDropEffects.Copy); }
+        finally { _draggingOut = false; }
     }
 
     private static void SayHidden(PaneView pane, Choice choice)

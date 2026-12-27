@@ -6,9 +6,13 @@ namespace FastFiles.App;
 /// <summary>Read-only suggestions for a single example. The frozen subset still needs planning and confirmation.</summary>
 internal sealed class BatchNames
 {
+    private readonly record struct Reading(IReadOnlyList<RenameProposal> Rows, bool[] Available);
+
     private readonly FileEntry[] _sources;
-    private readonly IReadOnlyList<RenameProposal> _rows;
-    private readonly bool[] _available, _included;
+    private readonly Reading[] _all;
+    private readonly bool[] _included;
+    private IReadOnlyList<RenameProposal> _rows = [];
+    private bool[] _available = [];
 
     internal RenameProposal this[int index] => _rows[index];
     internal int Count => _sources.Length;
@@ -16,26 +20,46 @@ internal sealed class BatchNames
     internal bool CanInclude(int index) => _available[index];
     internal bool IsIncluded(int index) => _included[index];
 
-    private BatchNames(FileEntry[] sources, IReadOnlyList<RenameProposal> rows, bool[] available)
+    /// <summary>Empty when there is nothing to choose. The first is the cautious one, before any choice.</summary>
+    internal IReadOnlyList<string> Readings { get; }
+
+    private BatchNames(FileEntry[] sources, Reading[] all, IReadOnlyList<string> readings)
     {
         _sources = sources;
-        _rows = rows;
-        _available = available;
+        _all = all;
         _included = new bool[sources.Length];
-        for (var i = 0; i < rows.Count; i++)
-            if (rows[i].Certainty == RenameCertainty.Certain && available[i]) Toggle(i);
+        Readings = readings;
+        Read(0);
+    }
+
+    // Consent given to one reading's names must never carry over to another's.
+    internal void Read(int reading)
+    {
+        (_rows, _available) = _all[reading];
+        Array.Clear(_included);
+        Included = 0;
+        for (var i = 0; i < _rows.Count; i++)
+            if (_rows[i].Certainty == RenameCertainty.Certain && _available[i]) Toggle(i);
     }
 
     private static bool Usable(string name) => !string.IsNullOrEmpty(name) && SafeNames.IsNewName(name)
         && SafeNames.IsWellFormedUtf16(name) && SafeNames.Shown(name) == name;
 
-    internal static string? Example(Listing listing, Choice choice)
+    internal static string? Refusal(Listing listing, Choice choice)
     {
-        if (choice.Hidden != 0 || choice.Items is not { Length: >= 2 and <= FileOperations.BatchRenameLimit }
-            || listing.Problem is not null || !listing.Complete
-            || choice.Items.Any(f => f.IsFolder || f.IsLink || !Usable(f.Name))) return null;
-        return choice.Items[0].Name;
+        if (listing.Problem is not null || !listing.Complete) return "資料夾還沒有讀取完整，請重新整理後再試。";
+        // First, so that a selection hidden by the filter is not said to be too small.
+        if (choice.Hidden != 0) return choice.SaysLeftOut + "請先清除篩選。";
+        if (choice.Items is not { Length: >= 2 }) return "批次改名請先選取兩個以上的檔案。";
+        if (choice.Items.Length > FileOperations.BatchRenameLimit)
+            return $"批次改名一次最多 {FileOperations.BatchRenameLimit:N0} 個檔案，請減少選取。";
+        if (choice.Items.Any(f => f.IsFolder || f.IsLink)) return "批次改名只處理檔案，請取消選取資料夾或連結。";
+        return choice.Items.Any(f => !Usable(f.Name))
+            ? "選取的名稱含有無法使用或看不見的字元，請改用單項改名。" : null;
     }
+
+    internal static string? Example(Listing listing, Choice choice) =>
+        Refusal(listing, choice) is null ? choice.Items[0].Name : null;
 
     // Run on a worker. Never select the first reading of an ambiguous example on the user's behalf.
     internal static BatchNames? Preview(Listing listing, Choice choice, string change, CancellationToken stop)
@@ -50,19 +74,43 @@ internal sealed class BatchNames
 
         var rules = RenameByExample.Rules(example, change);
         if (rules.Count == 0) return null;
-        var rows = RenameByExample.Propose(rules[0], [.. rules.Skip(1)], sources.Select(f => f.Name).ToArray(), AllNames(), stop);
+        var files = sources.Select(f => f.Name).ToArray();
+        var existing = AllNames().ToArray();
+        var rows = RenameByExample.Propose(rules[0], [.. rules.Skip(1)], files, existing, stop);
         if (rows.Count != sources.Length || rows[0].NewName != change) return null;
 
-        var available = new bool[sources.Length];
-        for (var i = 0; i < rows.Count; i++)
+        var all = new List<Reading> { Checked(rows) };
+        var readings = new List<string> { "尚未指定，只改沒有疑義的項目" };
+        foreach (var rule in rules)
         {
-            var row = rows[i];
-            available[i] = !row.NameTaken && row.Name == sources[i].Name
-                && row.NewName is { } target && row.Name != target && Usable(target)
-                && (!SafeNames.IsProgram(target) || SafeNames.IsProgram(row.Name));
+            stop.ThrowIfCancellationRequested();
+            var own = RenameByExample.Propose(rule, [], files, existing, stop);
+            if (own.Count != sources.Length || own[0].NewName != change
+                || all.Skip(1).Any(a => a.Rows.Select(r => r.NewName).SequenceEqual(own.Select(r => r.NewName)))) continue;
+            all.Add(Checked(own));
+            readings.Add(SafeNames.Shown(rule.Description));
+        }
+        if (all.Count < 3)
+        {
+            all.RemoveRange(1, all.Count - 1);
+            readings.Clear();
         }
         stop.ThrowIfCancellationRequested();
-        return new BatchNames(sources, rows, available);
+        return new BatchNames(sources, [.. all], readings);
+
+        Reading Checked(IReadOnlyList<RenameProposal> proposed)
+        {
+            var available = new bool[sources.Length];
+            for (var i = 0; i < proposed.Count; i++)
+            {
+                stop.ThrowIfCancellationRequested();
+                var row = proposed[i];
+                available[i] = !row.NameTaken && row.Name == sources[i].Name
+                    && row.NewName is { } target && row.Name != target && Usable(target)
+                    && (!SafeNames.IsProgram(target) || SafeNames.IsProgram(row.Name));
+            }
+            return new Reading(proposed, available);
+        }
 
         IEnumerable<string> AllNames()
         {

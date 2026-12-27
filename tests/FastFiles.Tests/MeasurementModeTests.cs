@@ -9,6 +9,7 @@ public sealed class MeasurementModeTests
     [Theory]
     [InlineData("--bench")]
     [InlineData("--time-start")]
+    [InlineData("--time-start-bare")]
     [InlineData("--drawing")]
     [InlineData("--compare")]
     [InlineData("--check-drop")]

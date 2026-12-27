@@ -123,6 +123,36 @@ public sealed class BatchNamesTests
         Assert.Null(BatchNames.Preview(source, new Choice(rows, problem == "hidden" ? 1 : 0), "new-oak.bin", default));
     }
 
+    [Theory]
+    [InlineData("accepted", 2, null)]
+    [InlineData("accepted", FileOperations.BatchRenameLimit, null)]
+    [InlineData("accepted", 1, "批次改名請先選取兩個以上的檔案。")]
+    [InlineData("accepted", FileOperations.BatchRenameLimit + 1, "批次改名一次最多 1,024 個檔案，請減少選取。")]
+    [InlineData("hidden", 2, "另有 1 個已選取但沒有顯示，這次沒有包含。請先清除篩選。")]
+    // Two selected, one of them hidden by the filter.
+    [InlineData("hidden", 1, "另有 1 個已選取但沒有顯示，這次沒有包含。請先清除篩選。")]
+    [InlineData("folder", 2, "批次改名只處理檔案，請取消選取資料夾或連結。")]
+    [InlineData("link", 2, "批次改名只處理檔案，請取消選取資料夾或連結。")]
+    [InlineData("unseen", 2, "選取的名稱含有無法使用或看不見的字元，請改用單項改名。")]
+    [InlineData("failed", 2, "資料夾還沒有讀取完整，請重新整理後再試。")]
+    [InlineData("incomplete", 1, "資料夾還沒有讀取完整，請重新整理後再試。")]
+    [InlineData("incomplete", 2, "資料夾還沒有讀取完整，請重新整理後再試。")]
+    public void A_refusal_says_why_exactly_when_there_is_no_example(string problem, int count, string? why)
+    {
+        var rows = Enumerable.Range(0, count).Select(i => Entry($"leaf{i}.bin")).ToArray();
+        switch (problem)
+        {
+            case "folder": rows[1] = rows[1] with { Attributes = FileAttributes.Directory }; break;
+            case "link": rows[1] = rows[1] with { Attributes = FileAttributes.ReparsePoint }; break;
+            case "unseen": rows[1] = Entry("a\u200Db"); break;
+        }
+        var listing = ListingOf(rows, problem == "failed" ? "unavailable" : null);
+        if (problem == "incomplete") listing = listing.AsEarlier();
+        var choice = new Choice(rows, problem == "hidden" ? 1 : 0);
+        Assert.Equal(why, BatchNames.Refusal(listing, choice));
+        Assert.Equal(why is null ? rows[0].Name : null, BatchNames.Example(listing, choice));
+    }
+
     [Fact]
     public void An_occupied_target_is_unavailable_even_if_the_user_requests_it()
     {
@@ -177,6 +207,78 @@ public sealed class BatchNamesTests
     {
         var rows = new[] { Entry("oak.bin"), Entry("fir.bin") };
         Assert.Null(BatchNames.Preview(ListingOf(rows), new Choice(rows, 0), "oak\udc00.bin", default));
+    }
+
+    private static string[] Targets(BatchNames draft) =>
+        [.. Enumerable.Range(0, draft.Count).Select(i => draft[i].NewName!)];
+
+    private static BatchNames Pears(string change = "香梨 01.txt") => Draft(change, "梨 01.txt", "梨 02.txt", "梨 03.txt");
+
+    private static int Reading(BatchNames draft, string part) =>
+        Enumerable.Range(1, draft.Readings.Count - 1).Single(i => draft.Readings[i].Contains(part, StringComparison.Ordinal));
+
+    [Fact]
+    public void Choosing_the_number_of_each_name_accepts_every_unambiguous_row()
+    {
+        var draft = Pears();
+        Assert.Equal(3, draft.Readings.Count);
+        Assert.Equal("尚未指定，只改沒有疑義的項目", draft.Readings[0]);
+        Assert.Equal(1, draft.Included);
+        draft.Read(Reading(draft, "原名的「01」"));
+        Assert.Equal(3, draft.Included);
+        Assert.Equal(new[] { "香梨 01.txt", "香梨 02.txt", "香梨 03.txt" }, Targets(draft));
+        Assert.Equal(Targets(draft), draft.Freeze()!.Value.Pairs.Select(p => p.TargetName));
+    }
+
+    [Fact]
+    public void Choosing_the_fixed_text_leaves_every_clashing_row_unavailable()
+    {
+        var draft = Pears();
+        draft.Read(Reading(draft, " 01」"));
+        Assert.All(Targets(draft), name => Assert.Equal("香梨 01.txt", name));
+        Assert.All(Enumerable.Range(0, draft.Count), i => Assert.False(draft.CanInclude(i)));
+        Assert.Equal(0, draft.Included);
+        Assert.Null(draft.Freeze());
+    }
+
+    [Fact]
+    public void Another_reading_forgets_every_consent_and_freeze_uses_the_current_one()
+    {
+        var draft = Pears();
+        Assert.True(draft.Toggle(1));
+        Assert.True(draft.Toggle(2));
+        draft.Read(Reading(draft, " 01」"));
+        Assert.Equal(0, draft.Included);
+        draft.Read(0);
+        Assert.Equal(1, draft.Included);
+        Assert.False(draft.IsIncluded(1));
+        draft.Read(Reading(draft, "原名的「01」"));
+        Assert.True(draft.Toggle(0));
+        Assert.Equal(new RenamePair[] { new("梨 02.txt", "香梨 02.txt"), new("梨 03.txt", "香梨 03.txt") },
+            draft.Freeze()!.Value.Pairs);
+        draft.Read(0);
+        Assert.Null(draft.Freeze());
+    }
+
+    [Fact]
+    public void A_changed_extension_still_needs_consent_after_a_reading_is_chosen()
+    {
+        var draft = Pears("香梨 01.md");
+        draft.Read(Reading(draft, "原名的「01」"));
+        Assert.Equal(0, draft.Included);
+        Assert.All(Enumerable.Range(0, draft.Count), i =>
+        {
+            Assert.Equal(RenameCertainty.Unsure, draft[i].Certainty);
+            Assert.True(draft.CanInclude(i));
+        });
+    }
+
+    [Fact]
+    public void A_single_reading_offers_no_choice()
+    {
+        var draft = Draft("new-oak.bin", "oak.bin", "fir.bin");
+        Assert.Empty(draft.Readings);
+        Assert.Equal(2, draft.Included);
     }
 
     [Fact]

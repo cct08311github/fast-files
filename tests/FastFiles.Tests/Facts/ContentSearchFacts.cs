@@ -22,20 +22,19 @@ public sealed class ContentSearchFacts : WindowsFacts
     public void F119_OnlyRegularMainStreamsMatchAcrossTheReadBoundary(string kind)
     {
         const string query = "樹𠮷";
-        var encoding = Enum.Parse<LiteralEncoding>(kind);
+        var encoding = Enum.Parse<TextCode>(kind);
         var code = encoding switch
         {
-            LiteralEncoding.Utf8 => Encoding.UTF8,
-            LiteralEncoding.Utf16Le => Encoding.Unicode,
+            TextCode.Utf8 => Encoding.UTF8,
+            TextCode.Utf16Le => Encoding.Unicode,
             _ => Encoding.BigEndianUnicode,
         };
         const int start = 65534;
         var folder = Box.Folder("meadow");
         var file = Path.Combine(folder, "pine𠮷.dat");
         var word = code.GetBytes(query);
-        var bytes = new byte[start + 2 * word.Length];
-        word.CopyTo(bytes, start);
-        word.CopyTo(bytes, start + word.Length);
+        var filler = code.GetString(code.GetBytes(new string('a', start)), 0, start);
+        byte[] bytes = [.. code.GetBytes(filler), .. word, .. word];
         File.WriteAllBytes(file, bytes);
         var empty = Box.File(folder, "ash.bin", "");
         File.WriteAllBytes(empty + ":leaf", word);
@@ -46,11 +45,12 @@ public sealed class ContentSearchFacts : WindowsFacts
         var listing = FolderReader.Read(folder, default, null, stop);
         Assert.True(listing.Complete);
         Assert.Equal(3, listing.Count);
-        var result = Find(listing, query, encoding, stop);
+        var result = Find(listing, TextQuery.Create(query, false), stop);
         Expect("search ordinary files only", "one hit in two files", result.Status.ToString(),
             result is { Status: State.Complete, Checked: 2, Skipped: 0, Hits.Length: 1 });
         var hit = Assert.Single(result.Hits);
-        Expect("first byte of first hit", "verified", "checked", hit.Offset == start && listing[hit.Index].Name == Path.GetFileName(file));
+        Expect("place of the first hit", "verified", "checked",
+            hit.Line == 1 && hit.Column == filler.Length + 1 && hit.Code == encoding && listing[hit.Index].Name == Path.GetFileName(file));
         Assert.Equal(bytes, File.ReadAllBytes(file));
         Assert.Empty(File.ReadAllBytes(empty));
         Assert.Equal(word, File.ReadAllBytes(empty + ":leaf"));
@@ -93,7 +93,7 @@ public sealed class ContentSearchFacts : WindowsFacts
                     ExpectError("obtain conflicting access", 0, error);
                     Scan();
                 }
-                var again = Find(listing, "seed", LiteralEncoding.Utf8, stop.Token);
+                var again = Find(listing, TextQuery.Create("seed", false), stop.Token);
                 Assert.Equal((State.Complete, 2, 0, 2), (again.Status, again.Checked, again.Skipped, again.Hits.Length));
             }
             else Scan();
@@ -114,7 +114,7 @@ public sealed class ContentSearchFacts : WindowsFacts
                 ExpectError("previous result already closed", 0, Other.TryOpen(a, Native.FileWriteData | Native.Delete, Native.ShareNone));
                 if (problem == "cancel") stop.Cancel();
             });
-            var result = Find(listing, "seed", LiteralEncoding.Utf8, stop.Token, progress);
+            var result = Find(listing, TextQuery.Create("seed", false), stop.Token, progress);
             if (problem == "cancel")
                 Expect("cancelled search", "no observations", result.Status.ToString(),
                     result is { Status: State.Cancelled, Checked: 0, Skipped: 0, Hits.Length: 0 });
@@ -125,5 +125,49 @@ public sealed class ContentSearchFacts : WindowsFacts
                 Assert.Equal(0, Assert.Single(result.Hits).Index);
             }
         }
+    }
+
+    [Fact]
+    public void F128_TheFinderWalksRealFoldersWithoutEnteringAJunction()
+    {
+        var folder = Box.Folder("meadow");
+        var outside = Box.Folder("elsewhere");
+        Box.File(outside, "seed outside.txt", "seed");
+        Box.File(folder, "ash.txt", "a seed in UTF-8 中文");
+        var big5 = Path.Combine(folder, "birch.txt");
+        File.WriteAllBytes(big5, CodePagesEncodingProvider.Instance.GetEncoding(950)!.GetBytes("中文\r\nseed 許功蓋"));
+        var locked = Box.File(folder, "cedar.txt", "seed");
+        var nested = Directory.CreateDirectory(Path.Combine(folder, "grove")).FullName;
+        Box.File(nested, "fir.txt", "seed");
+        Other.Junction(Path.Combine(folder, "link"), outside);
+        var stop = TestContext.Current.CancellationToken;
+        var found = new List<FileFinder.Found>();
+        var sink = new Batches(found.AddRange);
+
+        FileFinder.Result result;
+        var error = Other.Open(locked, Native.FileWriteData, Native.ShareNone, out var handle);
+        using (handle)
+        {
+            ExpectError("lock a file", 0, error);
+            result = FileFinder.Find(folder, new(null, TextQuery.Create("seed", false), true), default, sink, null, stop);
+        }
+        var names = string.Join(",", found.Select(f => f.Entry.Name));
+        Expect("content below the folder", "ash.txt,birch.txt,fir.txt", names, names == "ash.txt,birch.txt,fir.txt");
+        var counts = result.Counts;
+        Expect("counts", "2 folders, 3 files, 1 skipped, 1 not entered", counts.ToString(),
+            result.Status == FileFinder.State.Complete && counts is { Folders: 2, Files: 3, Skipped: 1, NotText: 0, Unreadable: 0, NotEntered: 1 });
+        var second = found.Single(f => f.Entry.Name == "birch.txt").Hit!;
+        Expect("Big5 hit", "line 2", second.Line.ToString(), second is { Line: 2, Column: 1, Code: TextCode.Big5 });
+
+        found.Clear();
+        var byName = FileFinder.Find(folder, new("seed", null, true), default, sink, null, stop);
+        Expect("name outside the junction", "not found", found.Count.ToString(), byName.Status == FileFinder.State.Complete && found.Count == 0);
+        foreach (var path in new[] { big5, locked, Path.Combine(nested, "fir.txt") })
+            ExpectError("released", 0, Other.TryOpen(path, Native.FileWriteData | Native.Delete, Native.ShareNone));
+    }
+
+    private sealed class Batches(Action<FileFinder.Found[]> report) : IProgress<FileFinder.Found[]>
+    {
+        public void Report(FileFinder.Found[] value) => report(value);
     }
 }

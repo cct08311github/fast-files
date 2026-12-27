@@ -306,6 +306,146 @@ public sealed unsafe class ExplorerTargetTests
         void Cancel() => stopped = target!.DragLeave() < 0;
     }
 
+    [Theory]
+    [InlineData("leave")]
+    [InlineData("stale")]
+    [InlineData("drop")]
+    [InlineData("retire")]
+    [InlineData("entry throws")]
+    [InlineData("hover throws")]
+    [InlineData("receive throws")]
+    [InlineData("foreign")]
+    [InlineData("nested")]
+    public void EveryWayAVisitEndsIsToldExactlyOnce(string how)
+    {
+        var log = new List<string>();
+        var current = true;
+        var throws = false;
+        ExplorerTarget? target = null;
+        target = new ExplorerTarget(() => new DropVisit(_ =>
+        {
+            if (throws) throw new IOException();
+            return current;
+        }, _ =>
+        {
+            log.Add("review");
+            if (how == "receive throws") throw new IOException();
+        }, () => log.Add("ended")), _ => { }, data =>
+        {
+            if (how == "nested") { uint extra = 7; target!.DragOver(1, Here, &extra); }
+            Assert.DoesNotContain("ended", log);
+            return Token(data);
+        });
+        if (how == "entry throws") throws = true;
+        uint effect = 7;
+        target.DragEnter(1, 1, Here, &effect);
+        switch (how)
+        {
+            case "leave": target.DragLeave(); break;
+            case "stale": current = false; effect = 7; target.DragOver(1, Here, &effect); break;
+            case "drop" or "receive throws" or "nested": effect = 7; target.Drop(1, 0, Here, &effect); break;
+            case "retire": target.Retire(); break;
+            case "hover throws": throws = true; effect = 7; target.DragOver(1, Here, &effect); break;
+            case "foreign":
+                var thread = new Thread(() => target.DragLeave()) { IsBackground = true };
+                thread.Start();
+                Assert.True(thread.Join(TimeSpan.FromSeconds(5)));
+                Assert.Empty(log);
+                effect = 7;
+                target.DragOver(1, Here, &effect);
+                break;
+        }
+        // A later call, a second retirement or a leave says nothing more.
+        target.DragLeave();
+        target.Retire();
+        target.Retire();
+        Assert.Equal(how is "drop" or "receive throws" ? ["review", "ended"] : ["ended"], log);
+    }
+
+    [Theory]
+    [InlineData("review")]
+    [InlineData("hover")]
+    [InlineData("entry")]
+    public void ARetirementInsideACallbackIsToldAfterTheCallEnds(string where)
+    {
+        var log = new List<string>();
+        ExplorerTarget? target = null;
+        target = new ExplorerTarget(() =>
+        {
+            if (where == "entry") target!.Retire();
+            return new DropVisit(_ =>
+            {
+                if (where == "hover") target!.Retire();
+                Assert.Empty(log);
+                return true;
+            }, _ =>
+            {
+                target!.Retire();
+                Assert.Empty(log);
+                log.Add("review");
+            }, () => log.Add("ended"));
+        }, _ => { }, Token);
+        uint effect = 7;
+        target.DragEnter(1, 1, Here, &effect);
+        effect = 7;
+        target.Drop(1, 0, Here, &effect);
+        Assert.Equal(where == "review" ? ["review", "ended"] : ["ended"], log);
+    }
+
+    [Fact]
+    public void AnEntryEndsTheEarlierVisitBeforeTheNextBeginsAndTheEndMayCallBackIn()
+    {
+        var log = new List<string>();
+        var visits = 0;
+        ExplorerTarget? target = null;
+        target = new ExplorerTarget(() =>
+        {
+            var number = ++visits;
+            log.Add($"begin {number}");
+            return new DropVisit(_ => true, _ => { }, () =>
+            {
+                log.Add($"end {number}");
+                if (number != 2) return;
+                // Not nested any more: a call from here is an ordinary one.
+                uint inside = 7;
+                Assert.Equal(0, target!.DragOver(1, Here, &inside));
+            });
+        }, _ => { }, Token);
+        uint effect = 7;
+        target.DragEnter(1, 1, Here, &effect);
+        effect = 7;
+        target.DragEnter(1, 1, Here, &effect);
+        Assert.Equal(1u, effect);
+        Assert.Equal(["begin 1", "end 1", "begin 2"], log);
+        Assert.Equal(0, target.DragLeave());
+        Assert.Equal(["begin 1", "end 1", "begin 2", "end 2"], log);
+    }
+
+    [Theory]
+    [InlineData("leave")]
+    [InlineData("drop")]
+    [InlineData("retire")]
+    public void AFailingEndIsReportedAndChangesNothingElse(string how)
+    {
+        var errors = 0;
+        var received = 0;
+        var target = new ExplorerTarget(() => new DropVisit(_ => true, _ => received++, () => throw new IOException()),
+            _ => { errors++; throw new InvalidOperationException(); }, Token);
+        uint effect = 7;
+        Assert.Equal(0, target.DragEnter(1, 1, Here, &effect));
+        Assert.Equal(1u, effect);
+        effect = 7;
+        if (how == "leave") Assert.Equal(0, target.DragLeave());
+        else if (how == "drop") Assert.Equal(0, target.Drop(1, 0, Here, &effect));
+        else target.Retire();
+        Assert.Equal(how == "drop" ? 1 : 0, received);
+        Assert.Equal(1, errors);
+        effect = 7;
+        Assert.Equal(0, target.Drop(1, 0, Here, &effect));
+        Assert.Equal(0u, effect);
+        Assert.Equal(1, errors);
+    }
+
     [Fact]
     public void AnotherThreadCannotObserveOrContinueTheVisit()
     {

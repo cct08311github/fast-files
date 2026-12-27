@@ -88,6 +88,28 @@ function Test-Label($Root, [string]$Text, [bool]$Right) {
     return $false
 }
 
+# The row under the cursor of the left list. The list draws itself and may not be in the control view, so look in the
+# raw view.
+function Test-CurrentFile([string]$Name) {
+    $request = [CacheRequest]::new()
+    $request.TreeFilter = [Automation]::RawViewCondition
+    $active = $request.Activate()
+    try {
+        $root = [AutomationElement]::FromHandle($window)
+        $bounds = $root.Current.BoundingRectangle
+        foreach ($item in $root.FindAll([TreeScope]::Descendants, [Condition]::TrueCondition)) {
+            $info = $item.Current
+            if ($info.ProcessId -eq $app.Id -and !$info.IsOffscreen -and
+                $info.Name.StartsWith("檔案清單，$Name，", [StringComparison]::Ordinal) -and
+                $info.BoundingRectangle.Left -lt $bounds.Left + $bounds.Width / 2) { return $true }
+        }
+        return $false
+    }
+    # An element can go away while being inspected. Wait-Until looks again.
+    catch [ElementNotAvailableException] { return $false }
+    finally { $active.Dispose() }
+}
+
 function Wait-Panes([string]$Active, [int]$Generation, [bool]$Selected = $false, [string]$Note = '') {
     $left = if ($Generation -eq 3) { '0 個檔案，0 B' } else { '2 個檔案，9 B' }
     $right = '{0} 個檔案，{1} B' -f (2 * $Generation), (9 * $Generation)
@@ -164,6 +186,29 @@ function Read-Label($Dialog, [string]$Id) {
     $item.Current.Name.Replace([Environment]::NewLine, [string][char]10)
 }
 
+# An intermittent timeout cannot be explained without knowing what the window showed instead.
+function Wait-Label($Dialog, [string]$Id, [string]$Expected, [string]$Failure) {
+    $seen = @{}
+    try { Wait-Until { $seen.Text = Read-Label $Dialog $Id; $seen.Text -ceq $Expected } $Failure }
+    catch {
+        if ($_.Exception.Message -cne $Failure) { throw }
+        $lines = @($Failure, "Expected ${Id}: $Expected", "Last read: $($seen.Text)")
+        # Every test file is synthetic, and Find-Control refuses controls of other processes.
+        try {
+            if (Find-Control $Dialog OperationDetail) { $lines += "OperationDetail: $(Read-Label $Dialog OperationDetail)" }
+        }
+        catch { $lines += 'OperationDetail could not be read.' }
+        foreach ($name in 'OperationPrevious', 'OperationNext') {
+            try {
+                $button = Find-Control $Dialog $name
+                if ($button) { $lines += "$name enabled: $($button.Current.IsEnabled)" }
+            }
+            catch { $lines += "$name could not be read." }
+        }
+        throw ($lines -join [string][char]10)
+    }
+}
+
 function Invoke-Choice($Dialog, [string]$Id, [string]$Caption, [switch]$Check) {
     $item = Find-Control $Dialog $Id
     if (!$item -or !$item.Current.IsEnabled -or $item.Current.IsOffscreen -or $item.Current.Name -cne $Caption) {
@@ -215,7 +260,7 @@ function Confirm-Plan([string]$Verb, [int]$Generation, [switch]$ChangeClipboard)
     foreach ($number in 1, 2) {
         $position = "第 $number 項，共 2 項"
         if ($prefix) { $position += '　請留意' }
-        Wait-Until { (Read-Label $dialog OperationPosition) -ceq $position } 'Unexpected confirmation item.'
+        Wait-Label $dialog OperationPosition $position 'Unexpected confirmation item.'
         $detail = Read-Label $dialog OperationDetail
         $match = @($expected.Keys | Where-Object { $expected[$_].Equals($detail, [StringComparison]::Ordinal) })
         if ($match.Count -ne 1) { throw 'Unexpected file or location in the operation plan.' }
@@ -299,6 +344,13 @@ function Start-Paste([int]$Generation, [switch]$Cut) {
     $null = [FastFilesCheck.FileClipboard]::Check($window, $before, !$Cut, $paths)
     Send-PaneKey $source $Generation '{TAB}'
     Send-PaneKey $destination $Generation '^v' $sequence
+}
+
+# What a read must leave as it was besides the bytes. The time of the last access is not among them.
+function Get-FileFacts([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force
+    $streams = @(Get-Item -LiteralPath $Path -Force -Stream * | ForEach-Object Stream | Sort-Object) -join ','
+    '{0} {1} {2} {3}' -f $item.LastWriteTimeUtc.Ticks, $item.CreationTimeUtc.Ticks, [int]$item.Attributes, $streams
 }
 
 function New-Sample([string]$Path, [string]$Text) {
@@ -433,3 +485,7 @@ Assert-Files 1
 Assert-PlainPath $log
 'File overwrite passed for both conflicts, original sources and named streams.' | Tee-Object -FilePath $log -Append
 & "$PSScriptRoot/check-file-return.ps1" -Work $Work -Results $Results
+& "$PSScriptRoot/check-batch-rename.ps1" -Work $Work -Results $Results
+& "$PSScriptRoot/check-folder-comparison.ps1" -Work $Work -Results $Results
+& "$PSScriptRoot/check-find.ps1" -Work $Work -Results $Results
+& "$PSScriptRoot/check-duplicates.ps1" -Work $Work -Results $Results
