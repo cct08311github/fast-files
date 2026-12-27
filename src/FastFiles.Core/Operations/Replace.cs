@@ -85,7 +85,11 @@ public sealed partial class FileOperations
             {
                 var rollback = transaction.Rollback();
                 if (!rollback.Ok) throw Fail(rollback, name, false);
-                failure = error is Halt halt ? new(number, halt.Outcome, halt.Reason, halt.Code, null)
+                // Once a cancel was asked for, the proof of the copy answers no; that is the cancel, not a lost proof.
+                failure = error is Halt halt
+                    ? halt.Reason == Reason.VerificationLost && run.Stop.IsCancellationRequested
+                        ? new(number, Outcome.Cancelled, Reason.Cancelled, 0, null)
+                        : new(number, halt.Outcome, halt.Reason, halt.Code, null)
                     : Faulted(run.Now, number, error);
             }
             catch (Exception lost) { failure = UncertainTransfer(run, number, lost); }

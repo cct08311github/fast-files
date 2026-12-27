@@ -16,6 +16,13 @@ public sealed class VersionTests
     [InlineData("甲乙 - 複製.docx", "甲乙.docx", false)]
     [InlineData("甲乙(1).sql.bak", "甲乙(1).sql", false)]
     [InlineData("甲乙_20260105.docx", "甲乙_20260212_1200.docx", true)]
+    // A word on one side alone says nothing, also where that file or the other is a copy.
+    [InlineData("報告.docx", "報告_定稿 - 複製.docx", true)]
+    [InlineData("報告.docx", "報告_定稿.docx", true)]
+    [InlineData("報告 - 複製.docx", "報告_定稿.docx", true)]
+    // Unless the word is "old"; and of two with the same words the copy is behind.
+    [InlineData("報告_old - 複製.docx", "報告.docx", false)]
+    [InlineData("報告 - 複製.docx", "報告.docx", false)]
     public void AtOneTimeAndNumberTheNamesOrderTheFilesOrTheOrderIsUnclear(string older, string newer, bool unclear)
     {
         foreach (var listing in new[] { Files((older, 5), (newer, 5)), Files((newer, 5), (older, 5)) })

@@ -278,14 +278,15 @@ public static class Versions
             if (result == 0) result = x.Copies.CompareTo(y.Copies);
             return result != 0 ? result : string.CompareOrdinal(listing[a].Name, listing[b].Name);
         });
-        // Where only the names decide which file stands in front, the order is not known. A word on one side alone says
-        // nothing, unless it is "old".
+        // Where only the names decide which file stands in front, the order is not known. That is so of two with the same
+        // words and as many copy marks, and of a word on one side alone, whatever the copy marks, unless it is "old". Of
+        // two with the same words the one with fewer copy marks is in front, and two words that differ order the two.
         var front = group[0];
         unclear |= !read[front]!.IsBackup && group.Skip(1).Any(i => !read[i]!.IsBackup && Tie(i) == Tie(front)
-            && read[i]!.Copies == read[front]!.Copies
             && (!dates[Tie(front)] || read[i]!.Date == read[front]!.Date)
             && (read[i]!.Stage == read[front]!.Stage
-                || (read[i]!.Stage is null || read[front]!.Stage is null) && (read[i]!.Stage ?? read[front]!.Stage)!.Value.Stage != 0));
+                ? read[i]!.Copies == read[front]!.Copies
+                : (read[i]!.Stage is null || read[front]!.Stage is null) && (read[i]!.Stage ?? read[front]!.Stage)!.Value.Stage != 0));
         var unlike = Unlike(listing, read, group);
         var firm = Array.TrueForAll(unlike, u => u.Count == 0) && CanClose(read, group);
         return new VersionStack([.. group.Select((i, k) => new VersionFile(i, read[i]!.Differs.Start, read[i]!.Differs.Length, unlike[k]))], unclear)

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
@@ -759,6 +760,16 @@ public sealed class SyncRunTests
         return temporary.Length;
     }
 
+    // Which part of a run the call that is being made belongs to.
+    private static string Part()
+    {
+        var stack = new StackTrace().ToString();
+        if (stack.Contains("SyncRunner.StillAt", StringComparison.Ordinal))
+            return stack.Contains("SyncRunner.Make", StringComparison.Ordinal) ? "the source folder" : "the roots";
+        if (stack.Contains(".PrepareInteractive(", StringComparison.Ordinal)) return "preparing";
+        return stack.Contains("SyncRunner.Execute", StringComparison.Ordinal) ? "running" : "another";
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("CrashBefore")]
@@ -774,6 +785,7 @@ public sealed class SyncRunTests
         // Without a fault the run is cancelled at each call instead.
         Fault? fault = how.Length == 0 ? null : Enum.Parse<Fault>(how);
         var temporary = 0;
+        var cancelledIn = new Dictionary<string, int>();
         (Faulty, SyncResult) Once(int at)
         {
             var rig = Mixture();
@@ -781,9 +793,26 @@ public sealed class SyncRunTests
             var before = rig.Disk.Snapshot();
             using var stop = new CancellationTokenSource();
             var faulty = new Faulty(rig.Disk, rig.Log, fault is null ? 0 : at, fault ?? default);
-            if (fault is null) faulty.Meanwhile = call => { if (call == at) stop.Cancel(); };
+            string? part = null;
+            if (fault is null) faulty.Meanwhile = call =>
+            {
+                if (call != at) return;
+                part = Part();
+                stop.Cancel();
+            };
             var result = new FileOperations(faulty, faulty).RunSync(scan, SyncRig.Runnable(scan),
                 new FileOperations(faulty, new SyncRig.Untouched()), null, stop.Token);
+            if (part is not null)
+            {
+                cancelledIn[part] = cancelledIn.GetValueOrDefault(part) + 1;
+                // A cancelled run says so; it is only whole when everything was done before it could be stopped.
+                Assert.DoesNotContain(result.Items, item => item.Reason == Reason.SystemError);
+                if (!result.Whole)
+                    Assert.Equal((true, true, Reason.Cancelled), (result.Cancelled, result.Stopped, result.StopReason));
+                else Assert.All(result.Items, item => Assert.Equal(SyncOutcome.Done, item.Outcome));
+                // Nothing is changed by looking and preparing, so a cancel there always stops the run.
+                if (part is "preparing" or "the source folder") Assert.True(result.Cancelled, part);
+            }
             Assert.Equal(0, rig.Disk.OpenHandles);
             Whole(rig, before);
             // A program that ended tells nothing, also not where it left a temporary file.
@@ -804,6 +833,32 @@ public sealed class SyncRunTests
         }
         // A connection that stays lost cannot take back what was begun, so this case has to be among them.
         if (fault == Fault.LostFrom) Assert.True(temporary > 0);
+        if (fault is null)
+            Assert.All(new[] { "the source folder", "preparing", "running" },
+                part => Assert.True(cancelledIn.GetValueOrDefault(part) > 0, part));
+    }
+
+    [Fact]
+    public void ACancelWhileTheSourceFolderIsLookedAtIsNotToldAsAChange()
+    {
+        var rig = Mixture();
+        var scan = rig.Scan();
+        using var stop = new CancellationTokenSource();
+        var faulty = new Faulty(rig.Disk, rig.Log);
+        faulty.Meanwhile = _ =>
+        {
+            if (stop.IsCancellationRequested || Part() != "the source folder") return;
+            // The look then fails, and the cancel is what counts.
+            FakeFiles.Remove(rig.Node(A + @"\sub"));
+            stop.Cancel();
+        };
+        var result = new FileOperations(faulty, faulty).RunSync(scan, SyncRig.Runnable(scan),
+            new FileOperations(faulty, new SyncRig.Untouched()), null, stop.Token);
+        Assert.Equal((true, true, Reason.Cancelled), (result.Cancelled, result.Stopped, result.StopReason));
+        var folder = result.Items.Single(i => i.Row == Row(scan, "sub"));
+        Assert.Equal((SyncOutcome.NotStarted, Reason.Cancelled), (folder.Outcome, folder.Reason));
+        Assert.Null(rig.Disk.Find(B + @"\sub"));
+        Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
     [Theory]
