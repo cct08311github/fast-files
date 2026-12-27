@@ -47,6 +47,9 @@ public static class ContentSearch
                         skipped++;
                         continue;
                     }
+                    // Only truncate when another eligible file would actually need to be scanned.
+                    if (hits.Count == HitLimit)
+                        return new(State.Limited, scanned, skipped, hits.ToImmutable());
                     long? offset;
                     try
                     {
@@ -57,8 +60,6 @@ public static class ContentSearch
                     scanned++;
                     if (offset is not { } at) continue;
                     hits.Add(new Hit(i, at));
-                    if (hits.Count == HitLimit && i + 1 < listing.Count)
-                        return new(State.Limited, scanned, skipped, hits.ToImmutable());
                 }
                 progress?.Report(new(listing.Count, listing.Count));
                 return new(State.Complete, scanned, skipped, hits.ToImmutable());

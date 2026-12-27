@@ -19,7 +19,11 @@ public enum RenameCertainty
 /// uses <see cref="SafeNames.Shown"/>.
 /// </param>
 /// <param name="OtherName">What another reading of the example would name the file, when one of them differs.</param>
-public readonly record struct RenameProposal(string Name, string? NewName, RenameCertainty Certainty, string Reason, string? OtherName = null);
+public readonly record struct RenameProposal(string Name, string? NewName, RenameCertainty Certainty, string Reason, string? OtherName = null)
+{
+    /// <summary>Another proposal or an existing entry reserves this name. Consent cannot clear a conflict.</summary>
+    public bool NameTaken { get; internal init; }
+}
 
 /// <summary>One way to read an example: which pieces of a name are kept, rewritten or added.</summary>
 public sealed class RenameRule
@@ -387,7 +391,7 @@ public static class RenameByExample
                 : taken.GetValueOrDefault(p.NewName) > (p.NewName.Equals(p.Name, StringComparison.OrdinalIgnoreCase) && present.Contains(p.Name) ? 1 : 0)
                     ? "資料夾裡已經有這個名稱"
                 : null;
-            if (clash is not null) proposals[i] = p with { Certainty = RenameCertainty.Unsure, Reason = clash };
+            if (clash is not null) proposals[i] = p with { Certainty = RenameCertainty.Unsure, Reason = clash, NameTaken = true };
         }
         return proposals;
     }

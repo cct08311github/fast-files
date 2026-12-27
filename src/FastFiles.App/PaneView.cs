@@ -69,6 +69,8 @@ internal sealed partial class PaneView : Border
         DockPanel.SetDock(_strip, Dock.Top);
         DockPanel.SetDock(top, Dock.Top);
         DockPanel.SetDock(foot, Dock.Bottom);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_note, "PaneNotice");
+        Avalonia.Automation.AutomationProperties.SetLiveSetting(_note, Avalonia.Automation.AutomationLiveSetting.Polite);
         DockPanel.SetDock(_note, Dock.Bottom);
         DockPanel.SetDock(bar, Dock.Right);
         body.Children.AddRange([top, _strip, foot, _note, bar, List]);
@@ -547,6 +549,7 @@ internal sealed partial class PaneView : Border
         var (files, folders, size, allFiles, allFolders, allSize) = List.Totals();
         var problem = _stale ?? _listing.Problem;
         _note.Text = Note is not null && problem is not null ? $"{problem}　{Note}" : Note ?? problem;
+        Avalonia.Automation.AutomationProperties.SetName(_note, _note.Text ?? "");
         _note.IsVisible = _note.Text is not null;
         var selected = files + folders;
         var text = selected > 0 ? $"{selected:N0} 個已選，{FileList.ShowSize(size)}" : "";

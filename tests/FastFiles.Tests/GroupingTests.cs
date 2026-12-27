@@ -11,6 +11,19 @@ public class GroupingTests
     private static readonly VersionGroups None = new([], []);
 
     [Fact]
+    public async Task Cancellation_inside_the_grouper_is_a_failure_while_the_current_listing_still_wants_results()
+    {
+        var listing = Folder("leaf");
+        var grouping = new Grouping();
+        var notes = 0;
+        var shown = 0;
+        grouping.Start(listing, (_, _) => throw new OperationCanceledException(), () => listing, _ => shown++, () => notes++);
+        await grouping.Done;
+        Assert.True(grouping.Failed);
+        Assert.Equal((0, 1), (shown, notes));
+    }
+
+    [Fact]
     public async Task A_failure_for_a_folder_that_was_left_is_not_told()
     {
         var (first, second) = (Folder("a"), Folder("b"));

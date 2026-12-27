@@ -102,6 +102,21 @@ function Assert-WorkspaceRecord([IntPtr]$Handle) {
     } 'Saved workspace folders, name or tab locks were lost.'
 }
 
+function Wait-WorkspaceNotice([string]$Expected) {
+    Wait-Until {
+        $notice = Get-WorkspaceControl $window $Expected -ByName
+        if ($notice -and $notice.Current.AutomationId -ceq 'PaneNotice' -and $notice.Current.Name -ceq $Expected) { return $true }
+        if (Get-WorkspaceControl $window '畫面已變更，請重新選擇工作區。' -ByName) { throw 'Workspace view changed during confirmation.' }
+        if (Get-WorkspaceControl $window '已更新這個視窗，未能確認畫面紀錄已寫入。重新開啟時可能仍顯示舊紀錄。' -ByName) {
+            throw 'Workspace persistence reported a failure.'
+        }
+        if (Get-WorkspaceControl $window '已在這個視窗記住工作區，結束時不會儲存。' -ByName) {
+            throw 'Workspace persistence was unavailable.'
+        }
+        return $false
+    } 'The visible workspace confirmation was missing.'
+}
+
 function Wait-WorkspaceCount([int]$Expected) {
     Wait-Until {
         if ((Get-Item -LiteralPath $state -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Redirected session state.' }
@@ -121,8 +136,9 @@ $field = Get-WorkspaceControl $dialog WorkspaceName
 $field.GetCurrentPattern([ValuePattern]::Pattern).SetValue('青杉')
 Invoke-WorkspaceControl $dialog WorkspaceAdd
 Wait-WorkspacePane $two
-Wait-Until { $null -ne (Get-WorkspaceControl $window '已儲存工作區。' -ByName) } 'Workspace save was not confirmed.'
+Wait-WorkspaceNotice '已儲存工作區。'
 Wait-WorkspaceCount 1
+'Workspace save confirmed on screen and on disk.'
 Send-Key '{TAB}' -Target $window
 Wait-WorkspacePane $one
 Send-Key '^{TAB}' -Target $window
@@ -153,7 +169,7 @@ Assert-WorkspaceRecord $dialog
 Invoke-WorkspaceControl $dialog WorkspaceRemove
 Invoke-WorkspaceControl $dialog WorkspaceConfirm
 Wait-WorkspacePane $three
-Wait-Until { $null -ne (Get-WorkspaceControl $window '已移除工作區紀錄，資料夾與檔案不受影響。' -ByName) } 'Workspace removal was not confirmed.'
+Wait-WorkspaceNotice '已移除工作區紀錄，資料夾與檔案不受影響。'
 Wait-WorkspaceCount 0
 $dialog = Open-Workspaces
 if (!(Get-WorkspaceControl $dialog WorkspaceEmpty)) { throw 'A deleted workspace was still offered.' }

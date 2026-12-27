@@ -8,7 +8,7 @@ internal static partial class Timing
 {
     private static double _beforeMain;
     private static long _mainAt;
-    private static bool _exact;
+    private static readonly Period Steps = new();
 
     public static void MarkStart()
     {
@@ -20,7 +20,7 @@ internal static partial class Timing
     public static double SinceCreation()
     {
         using var process = Process.GetCurrentProcess();
-        return (DateTime.Now - process.StartTime).TotalMilliseconds;
+        return (DateTime.UtcNow - process.StartTime.ToUniversalTime()).TotalMilliseconds;
     }
 
     /// <summary>Milliseconds since Windows created this process.</summary>
@@ -70,11 +70,28 @@ internal static partial class Timing
     /// </summary>
     public static void UseExactSteps(bool exact)
     {
-        if (!OperatingSystem.IsWindows() || exact == _exact || Environment.GetEnvironmentVariable("FASTFILES_STEPS") == "coarse") return;
-        _exact = exact;
-        _ = exact ? timeBeginPeriod(1) : timeEndPeriod(1);
+        if (!OperatingSystem.IsWindows() || exact && Environment.GetEnvironmentVariable("FASTFILES_STEPS") == "coarse") return;
+        Steps.Set(exact, timeBeginPeriod, timeEndPeriod);
     }
 
+    // A failed start must not be paired with an end, and a failed end must not stack another start.
+    internal sealed class Period
+    {
+        private readonly Lock _gate = new();
+        private bool _active;
+
+        internal void Set(bool active, Func<uint, uint> begin, Func<uint, uint> end)
+        {
+            lock (_gate)
+            {
+                if (active == _active) return;
+                if ((active ? begin(1) : end(1)) == 0) _active = active;
+            }
+        }
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("winmm")] private static partial uint timeBeginPeriod(uint milliseconds);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("winmm")] private static partial uint timeEndPeriod(uint milliseconds);
 }

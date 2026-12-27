@@ -175,7 +175,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
             if (item.Refused != Reason.None) refused++;
             else if (item.Conflict is not null) conflicts++;
             if (!item.Source.IsFolder && (SafeNames.IsDisguised(item.RelativePath) ||
-                kind == OperationKind.Rename && plan.Request.NewName is { } name && SafeNames.IsDisguised(name)))
+                kind == OperationKind.Rename && OperationText.Target(plan, item) is { } name && SafeNames.IsDisguised(name)))
             {
                 disguised++;
                 notes.TryAdd(i, "請核對程式檔的副檔名");
@@ -192,12 +192,13 @@ internal sealed class OperationConfirmWindow : OperationWindow
         var warnings = OperationText.Warnings(plan);
         if (warnings.Length != 0) Body.Children.Add(Label("OperationWarnings", warnings, Palette.Warning, true));
 
-        var changesProgram = kind == OperationKind.Rename && plan.Request.NewName is { } renamed
-            && plan.Items is [{ } entry] && OperationText.ChangesProgramEnding(entry.RelativePath, renamed, entry.Source.IsFolder);
+        var changesProgram = plan.Items.Any(i => OperationText.ChangesProgramEnding(plan, i));
+        var tooMany = OperationText.TooManyRenames(plan);
         var endingAccepted = !changesProgram;
+        var limitAccepted = !tooMany;
         var accepted = Confirmed.None;
         var allow = valid && available > 0;
-        bool Ready() => allow && accepted == needed && endingAccepted;
+        bool Ready() => allow && accepted == needed && endingAccepted && limitAccepted;
         var proceed = Press("OperationProceed", action, () =>
         {
             if (Ready()) Close(accepted);
@@ -219,7 +220,19 @@ internal sealed class OperationConfirmWindow : OperationWindow
             };
             Body.Children.Add(check);
         }
-        Ask(Confirmed.None, "OperationProgramEnding", "我了解副檔名改變後，開啟這個檔案時可能執行程式或改變開啟方式。", ending: true);
+        Ask(Confirmed.None, "OperationProgramEnding", plan.Items.Count == 1
+            ? "我了解副檔名改變後，開啟這個檔案時可能執行程式或改變開啟方式。"
+            : "我了解部分檔案的程式副檔名將改變，可能執行程式或改變開啟方式。", ending: true);
+        if (allow && tooMany)
+        {
+            var message = $"我了解完成超過 {UndoHistory.BatchLimit:N0} 項時，整批無法用 Ctrl+Z 復原。";
+            var limit = new CheckBox { Content = Label("OperationBatchLimitText", message, Palette.Warning, true),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetAutomationId(limit, "OperationBatchLimit");
+            AutomationProperties.SetName(limit, message);
+            limit.IsCheckedChanged += (_, _) => { limitAccepted = limit.IsChecked == true; proceed.IsEnabled = Ready(); };
+            Body.Children.Add(limit);
+        }
         Ask(Confirmed.PermanentDelete, "OperationPermanentDelete", "我了解永久刪除無法復原");
         Ask(Confirmed.KeepsOldPermissions, "OperationPermissions", "同意保留原有權限，可能讓更多人存取");
         Ask(Confirmed.LosesStreams, "OperationStreams", "同意複本可能遺失來源標記或其他附加資料");
@@ -231,7 +244,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
         AddHandler(KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Escape) { e.Handled = true; Close(null); }
-            else if (e.Key == Key.Enter && proceed.IsKeyboardFocusWithin && (kind == OperationKind.Delete || needed != Confirmed.None || changesProgram))
+            else if (e.Key == Key.Enter && proceed.IsKeyboardFocusWithin && (kind == OperationKind.Delete || needed != Confirmed.None || changesProgram || kind == OperationKind.Rename && plan.Items.Count > 1))
                 e.Handled = true;
         }, RoutingStrategies.Tunnel);
     }
@@ -241,7 +254,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
         var request = plan.Request;
         var from = request.Items?.Folder ?? plan.SourceFolder?.FinalPath;
         var to = request.Kind == OperationKind.Rename ? from : request.TargetFolder ?? plan.TargetFolder?.FinalPath;
-        var name = request.Kind is OperationKind.CreateFolder or OperationKind.Rename ? request.NewName : item.RelativePath;
+        var name = OperationText.Target(plan, item);
         var text = new StringBuilder();
         if (item.Refused != Reason.None) text.Append("無法處理。").AppendLine(OperationText.ReasonText(item.Refused));
         else if (item.Conflict is not null) text.AppendLine("目的地有同名項目，尚未決定如何處理。");
@@ -276,16 +289,17 @@ internal sealed class OperationResultWindow : OperationWindow
     {
         var summary = OperationText.Summary(plan, result);
         var match = plan.Id == result.Id && plan.Items.Count == result.Items.Count;
+        bool NeedsAttention(ItemResult item) => Attention(item, plan.Request.Kind == OperationKind.Rename);
         var start = -1;
         for (var i = 0; match && i < result.Items.Count; i++)
         {
             var item = result.Items[i];
             match = item.Number == i && plan.Items[i].Number == i;
-            if (start < 0 && Attention(item)) start = i;
+            if (start < 0 && NeedsAttention(item)) start = i;
         }
         var warning = !match || start >= 0 || OperationText.BatchWarning(result);
         Body.Children.Add(Label("OperationSummary", summary, warning ? Palette.Warning : Palette.Ink, true));
-        if (match) Browse(result.Items.Count, i => OperationText.Item(plan, result, i), i => Attention(result.Items[i]), Math.Max(0, start));
+        if (match) Browse(result.Items.Count, i => OperationText.Item(plan, result, i), i => NeedsAttention(result.Items[i]), Math.Max(0, start));
         Done();
     }
 
@@ -295,8 +309,9 @@ internal sealed class OperationResultWindow : OperationWindow
         Done();
     }
 
-    private static bool Attention(ItemResult item) => item.Outcome != Outcome.Done || item.Reason != Reason.None ||
-        item.NotRecorded || item.SourceChangedAfterCopy || item.TempLeft is not null || item.Retention is not null || item.AlternateName is not null || item.WindowsError != 0;
+    private static bool Attention(ItemResult item, bool rename = false) => item.Outcome != Outcome.Done || item.Reason != Reason.None ||
+        item.NotRecorded || item.SourceChangedAfterCopy || item.TempLeft is not null || item.Retention is not null
+        || !rename && item.AlternateName is not null || item.WindowsError != 0;
 
     private void Done()
     {

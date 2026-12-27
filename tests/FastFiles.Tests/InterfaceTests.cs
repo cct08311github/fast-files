@@ -7,6 +7,29 @@ namespace FastFiles.Tests;
 
 public sealed class CommandTests
 {
+    [Theory]
+    [InlineData("NumPad0")]
+    [InlineData("NumPad9")]
+    [InlineData("Decimal")]
+    [InlineData("Separator")]
+    public void Numeric_input_stays_with_the_filter_even_when_shift_is_down(string name)
+    {
+        var map = new Keymap(new Dictionary<string, string[]> { ["tab.new"] = [name, "Shift+" + name, "Ctrl+" + name] });
+        Assert.True(new KeyChord(KeyMods.None, name).Types);
+        Assert.True(new KeyChord(KeyMods.Shift, name).Types);
+        Assert.Equal([new KeyChord(KeyMods.Ctrl, name)], map.KeysOf("tab.new"));
+    }
+
+    [Fact]
+    public void An_invalid_key_entry_cannot_stop_the_other_commands_from_loading()
+    {
+        Assert.Null(KeyChord.Parse(null!));
+        var map = new Keymap(new Dictionary<string, string[]> { ["tab.new"] = [null!, "", "  ", "Ctrl+Y"], ["file.copy"] = null! });
+        Assert.Equal([new KeyChord(KeyMods.Ctrl, "Y")], map.KeysOf("tab.new"));
+        Assert.Empty(map.KeysOf("file.copy"));
+        Assert.NotEmpty(map.KeysOf("go.refresh"));
+    }
+
     /// <summary>The names are read from the screen system's own library, so that the test project needs no package.</summary>
     [Fact]
     public void EveryDefaultKeyIsAKeyOfTheScreenSystem()

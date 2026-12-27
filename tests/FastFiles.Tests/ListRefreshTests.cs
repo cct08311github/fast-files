@@ -19,6 +19,35 @@ public class ListRefreshTests
     }
 
     [Fact]
+    public async Task A_sample_and_a_real_folder_with_case_variants_cannot_leave_an_unreachable_cache_entry()
+    {
+        var memory = new FolderMemory(2);
+        var real = Listing.Create([Leaf(false, "branch")], default, true, folder: "Grove");
+        var sample = Read(Leaf(false, "seed"));
+        memory.Keep("Grove", real);
+        memory.Keep("grove", sample);
+        Assert.Equal("branch", memory.Find("Grove")![0].Name);
+        memory.Forget("Grove");
+        Assert.Null(memory.Find("grove"));
+        Assert.Null(memory.Find("Grove"));
+
+        // Replace the two colliding entries, fill the cache and force a real eviction.
+        var token = TestContext.Current.CancellationToken;
+        await Task.Run(() =>
+        {
+            memory.Keep("Grove", real);
+            memory.Keep("grove", sample);
+            memory.Keep("Grove", Read(Leaf(false, "bud")));
+            memory.Keep("meadow", Read(Leaf(false, "grass")));
+            Assert.Equal("bud", memory.Find("grove")![0].Name);
+            memory.Keep("orchard", Read(Leaf(false, "fruit")));
+            Assert.Null(memory.Find("meadow"));
+            Assert.Equal("bud", memory.Find("Grove")![0].Name);
+            Assert.Equal("fruit", memory.Find("orchard")![0].Name);
+        }, token).WaitAsync(TimeSpan.FromSeconds(5), token);
+    }
+
+    [Fact]
     public void A_cached_reading_is_only_for_the_exact_folder_that_was_read()
     {
         var memory = new FolderMemory(2);

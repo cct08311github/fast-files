@@ -34,7 +34,13 @@ public sealed class FolderMemory(int maxEntries = 1_000_000)
             var cache = listing.Folder is null ? _samples : _places;
             cache[folder] = _latest.AddFirst((folder, listing));
             _entries += listing.Count;
-            while (_entries > maxEntries) Remove(_latest.Last!.Value.Folder);
+            while (_entries > maxEntries)
+            {
+                var oldest = _latest.Last!;
+                var owner = oldest.Value.Listing.Folder is null ? _samples : _places;
+                owner.Remove(oldest.Value.Folder);
+                Unlink(oldest);
+            }
         }
     }
 
@@ -45,7 +51,13 @@ public sealed class FolderMemory(int maxEntries = 1_000_000)
 
     private void Remove(string folder)
     {
-        if (!_places.Remove(folder, out var node) && !_samples.Remove(folder, out node)) return;
+        // A real path and a differently cased sample label can both match the next spelling.
+        if (_places.Remove(folder, out var place)) Unlink(place);
+        if (_samples.Remove(folder, out var sample)) Unlink(sample);
+    }
+
+    private void Unlink(LinkedListNode<(string Folder, Listing Listing)> node)
+    {
         _latest.Remove(node);
         _entries -= node.Value.Listing.Count;
     }

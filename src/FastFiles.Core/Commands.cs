@@ -10,8 +10,9 @@ public enum KeyMods { None = 0, Ctrl = 1, Alt = 2, Shift = 4 }
 
 public readonly record struct KeyChord(KeyMods Mods, string Key)
 {
-    public static KeyChord? Parse(string text)
+    public static KeyChord? Parse(string? text)
     {
+        if (string.IsNullOrWhiteSpace(text)) return null;
         var parts = text.Split('+', StringSplitOptions.TrimEntries);
         var mods = KeyMods.None;
         for (var i = 0; i < parts.Length - 1; i++)
@@ -24,11 +25,14 @@ public readonly record struct KeyChord(KeyMods Mods, string Key)
         return key.Length == 0 || key is "Ctrl" or "Alt" or "Shift" ? null : new KeyChord(mods, key);
     }
 
-    public bool IsNumberPad => Key is "Add" or "Subtract" or "Multiply" or "Divide" || Key.StartsWith("NumPad", StringComparison.Ordinal);
+    public bool IsNumberPad => Key is "Add" or "Subtract" or "Multiply" or "Divide" or "Decimal" or "Separator"
+        || Key.StartsWith("NumPad", StringComparison.Ordinal);
 
     /// <summary>True when pressing it would type into the filter box, so it must never be a command.</summary>
     public bool Types => (Mods & (KeyMods.Ctrl | KeyMods.Alt)) == 0
-        && (Key.Length == 1 || Key.StartsWith("Oem", StringComparison.Ordinal) || Key.Length == 2 && Key[0] == 'D' && char.IsAsciiDigit(Key[1]));
+        && (Key.Length == 1 || Key.StartsWith("Oem", StringComparison.Ordinal)
+            || Key.Length == 2 && Key[0] == 'D' && char.IsAsciiDigit(Key[1])
+            || Key.StartsWith("NumPad", StringComparison.Ordinal) || Key is "Decimal" or "Separator");
 
     /// <summary>A key that edits the text of the filter box: while the box has text, it stays with the box.</summary>
     public bool GivesWayToText => Mods == KeyMods.None && Key is "Back" or "Delete" or "Space" || Mods == KeyMods.Ctrl && Key is "A" or "C" or "V" or "X" or "Z";
@@ -154,7 +158,7 @@ public sealed class Keymap
         var conflicts = new List<(KeyChord, string, string)>();
         foreach (var command in Commands.All)
         {
-            var texts = changed is not null && changed.TryGetValue(command.Id, out var own) ? own : command.Keys;
+            var texts = changed is not null && changed.TryGetValue(command.Id, out var own) ? own ?? [] : command.Keys;
             var chords = new List<KeyChord>();
             foreach (var text in texts)
             {

@@ -39,6 +39,8 @@ internal sealed class TabStrip : Control
     {
         _dragged = -1;
         _drag.Cancel();
+        // A replacement workspace can have the same active index and entirely different tab widths.
+        if (!ReferenceEquals(_set, set)) _laidActive = -1;
         _set = set;
         Rebuild();
     }

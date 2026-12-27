@@ -165,6 +165,23 @@ public sealed class ContentSearchTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void The_hit_limit_allows_counting_trailing_directories_and_unsupported_entries(bool anotherFile)
+    {
+        var sample = new Input("test", 1, 1).Entry;
+        var rows = Enumerable.Range(0, HitLimit).Select(i => sample with { Name = $"leaf{i}" }).ToList();
+        rows.Add(sample with { Name = "forest", Attributes = FileAttributes.Directory });
+        rows.Add(sample with { Name = "pine", Attributes = FileAttributes.ReparsePoint });
+        if (anotherFile) rows.Add(sample with { Name = "tree" });
+        var opened = 0;
+        var result = Find(List([.. rows]), "S", LiteralEncoding.Utf8, default, null, (_, name) =>
+            new Input(name, 1, (uint)++opened));
+        Assert.Equal(anotherFile ? State.Limited : State.Complete, result.Status);
+        Assert.Equal((HitLimit, HitLimit, HitLimit, 1), (result.Hits.Length, opened, result.Checked, result.Skipped));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void The_exact_limit_is_complete_only_if_the_listing_ends_there(bool extra)
     {
         var sample = new Input("test", 1, 1).Entry;

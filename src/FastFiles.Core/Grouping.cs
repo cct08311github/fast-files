@@ -32,7 +32,7 @@ public sealed class Grouping
     {
         VersionGroups? groups = null;
         try { groups = await Task.Run(() => find(listing, stop), stop); }
-        catch (OperationCanceledException) { return; }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { return; }
         // Whatever the names do to the rules, the folder must still be listed.
         catch (Exception) { }
         bool Stale() => stop.IsCancellationRequested || !ReferenceEquals(listing, shown());

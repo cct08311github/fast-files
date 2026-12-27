@@ -109,7 +109,12 @@ internal sealed partial class MainWindow
                 // Closing returns control immediately. Keep the slot until a blocked read has actually ended.
                 ComparisonResult result;
                 Exception? failure = null;
-                try { result = await Task.Run(() => FileComparison.Compare(left, right, stop.Token, view)); }
+                // The read changes this worker's placeholder mode. Never return it to a shared pool.
+                try
+                {
+                    result = await Task.Factory.StartNew(() => FileComparison.Compare(left, right, stop.Token, view),
+                        CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                }
                 catch (Exception error) { failure = error; result = default; }
                 if (!shown.IsCompleted && !stop.IsCancellationRequested)
                 {

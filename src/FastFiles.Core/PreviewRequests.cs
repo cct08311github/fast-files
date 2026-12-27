@@ -60,7 +60,9 @@ public sealed class PreviewRequests
                     try
                     {
                         if (!Current()) return;
-                        work = Task.Run(Read, CancellationToken.None);
+                        // At most one read per slot. Isolate per-thread placeholder settings if restoration fails.
+                        work = Task.Factory.StartNew(Read, CancellationToken.None,
+                            TaskCreationOptions.LongRunning, TaskScheduler.Default);
                     }
                     finally { if (work is null) _slot.Release(); }
 

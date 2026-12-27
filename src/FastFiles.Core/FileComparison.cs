@@ -45,35 +45,41 @@ public static class FileComparison
         bool Valid(PreviewTarget target) => target.Problem is null && target.File is { } file
             && target.Listing is not null && PreviewFile.Check(target.Listing, file, stop, comparing: true) is null;
 
-        ComparisonResult Held(Func<string, string, IInput?> acquire)
+        ComparisonResult Held(Func<string, string, IInput?> acquire) =>
+            CompareListed(left.Listing, left.File!.Value, right.Listing, right.File!.Value, stop, progress, acquire).Comparison;
+    }
+
+    internal readonly record struct Observation(ComparisonResult Comparison, ItemStamp? Left, ItemStamp? Right);
+
+    // Callers have checked complete local listings, exact membership, unique spellings and supported entries.
+    // Checking those once per listing avoids scanning both directories for every file in a folder comparison.
+    internal static Observation CompareListed(Listing left, FileEntry a, Listing right, FileEntry b,
+        CancellationToken stop, IProgress<long>? progress, Func<string, string, IInput?> acquire)
+    {
+        stop.ThrowIfCancellationRequested();
+        using var first = acquire(left.Folder!, a.Name);
+        if (first is null) return default;
+        stop.ThrowIfCancellationRequested();
+        using var second = acquire(right.Folder!, b.Name);
+        if (second is null) return default;
+        stop.ThrowIfCancellationRequested();
+        if (AtPath(first) is not { } one || !PreviewFile.Matches(a, one, null)
+            || AtPath(second) is not { } two || !PreviewFile.Matches(b, two, null)) return default;
+
+        ComparisonResult observation;
+        if (one.Id.IsSameAs(two.Id))
         {
-            var a = left.File!.Value;
-            var b = right.File!.Value;
-            stop.ThrowIfCancellationRequested();
-            using var first = acquire(left.Listing.Folder!, a.Name);
-            if (first is null) return default;
-            stop.ThrowIfCancellationRequested();
-            using var second = acquire(right.Listing.Folder!, b.Name);
-            if (second is null) return default;
-            stop.ThrowIfCancellationRequested();
-            if (AtPath(first) is not { } one || !PreviewFile.Matches(a, one, null)
-                || AtPath(second) is not { } two || !PreviewFile.Matches(b, two, null)) return default;
-
-            ComparisonResult observation;
-            if (one.Id.IsSameAs(two.Id))
-            {
-                // A copied disk can have the same volume serial number and file IDs as its original.
-                if (one != two || first.Device is not { } volume || volume != second.Device) return default;
-                observation = new(ComparisonKind.SameFile);
-            }
-            else observation = MainStreams(first.Read, a.Size, second.Read, b.Size, stop, progress);
-
-            stop.ThrowIfCancellationRequested();
-            if (observation.Kind == ComparisonKind.Unknown
-                || AtPath(first) is not { } afterA || !PreviewFile.Matches(a, afterA, one)
-                || AtPath(second) is not { } afterB || !PreviewFile.Matches(b, afterB, two)) return default;
-            return observation;
+            // A copied disk can have the same volume serial number and file IDs as its original.
+            if (one != two || first.Device is not { } volume || volume != second.Device) return default;
+            observation = new(ComparisonKind.SameFile);
         }
+        else observation = MainStreams(first.Read, a.Size, second.Read, b.Size, stop, progress);
+
+        stop.ThrowIfCancellationRequested();
+        if (observation.Kind == ComparisonKind.Unknown
+            || AtPath(first) is not { } afterA || !PreviewFile.Matches(a, afterA, one)
+            || AtPath(second) is not { } afterB || !PreviewFile.Matches(b, afterB, two)) return default;
+        return new(observation, one, two);
     }
 
     internal static ItemStamp? AtPath(IInput input) =>
@@ -83,14 +89,9 @@ public static class FileComparison
     internal static T WithLocalInputs<T>(Func<Func<string, string, IInput?>, T> inspect) where T : struct
     {
         if (!OperatingSystem.IsWindows()) return default;
-        const sbyte expose = 2;
-        var previous = Native.RtlSetThreadPlaceholderCompatibilityMode(expose);
-        if (previous < 0) return default;
-        bool restored;
-        T result;
-        try { result = inspect(WindowsInput.Open); }
-        finally { restored = Native.RtlSetThreadPlaceholderCompatibilityMode(previous) == expose; }
-        return restored ? result : default;
+        Func<string, string, IInput?> open = WindowsInput.Open;
+        return PreviewFile.InReadMode(Native.RtlSetThreadPlaceholderCompatibilityMode,
+            () => inspect(open), default);
     }
 
     internal static bool Unreadable(Exception error) =>

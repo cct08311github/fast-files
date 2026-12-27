@@ -100,14 +100,31 @@ public static class PreviewFile
     {
         if (Check(listing, entry, stop) is { } problem) return PreviewPage.Failed(problem);
         if (!OperatingSystem.IsWindows()) return PreviewPage.Failed(LocalOnly);
-        // The worker is synchronous until the previous mode has been restored, on this same thread.
-        const sbyte exposePlaceholders = 2;
-        sbyte previous;
-        try { previous = Native.RtlSetThreadPlaceholderCompatibilityMode(exposePlaceholders); }
+        return ReadOnWindows(listing.Folder!, entry, offset, original, stop);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static PreviewPage ReadOnWindows(string folder, FileEntry entry, long offset, ItemStamp? original, CancellationToken stop)
+    {
+        try
+        {
+            return InReadMode(Native.RtlSetThreadPlaceholderCompatibilityMode,
+                () => ReadLocal(folder, entry, offset, original, stop), PreviewPage.Failed(Unavailable));
+        }
         catch (EntryPointNotFoundException) { return PreviewPage.Failed(Unavailable); }
-        if (previous < 0) return PreviewPage.Failed(Unavailable);
-        try { return ReadLocal(listing.Folder!, entry, offset, original, stop); }
-        finally { Native.RtlSetThreadPlaceholderCompatibilityMode(previous); }
+    }
+
+    // Enter, read and restore synchronously on the same worker. Never publish a result after a mode failure.
+    internal static T InReadMode<T>(Func<sbyte, sbyte> mode, Func<T> read, T unavailable)
+    {
+        const sbyte expose = 2;
+        var previous = mode(expose);
+        if (previous < 0) return unavailable;
+        bool restored;
+        T value;
+        try { value = read(); }
+        finally { restored = mode(previous) == expose; }
+        return restored ? value : unavailable;
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]

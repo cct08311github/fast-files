@@ -1,0 +1,121 @@
+using FastFiles.Core;
+using FastFiles.Core.Operations;
+
+namespace FastFiles.App;
+
+/// <summary>Read-only suggestions for a single example. The frozen subset still needs planning and confirmation.</summary>
+internal sealed class BatchNames
+{
+    private readonly FileEntry[] _sources;
+    private readonly IReadOnlyList<RenameProposal> _rows;
+    private readonly bool[] _available, _included;
+
+    internal RenameProposal this[int index] => _rows[index];
+    internal int Count => _sources.Length;
+    internal int Included { get; private set; }
+    internal bool CanInclude(int index) => _available[index];
+    internal bool IsIncluded(int index) => _included[index];
+
+    private BatchNames(FileEntry[] sources, IReadOnlyList<RenameProposal> rows, bool[] available)
+    {
+        _sources = sources;
+        _rows = rows;
+        _available = available;
+        _included = new bool[sources.Length];
+        for (var i = 0; i < rows.Count; i++)
+            if (rows[i].Certainty == RenameCertainty.Certain && available[i]) Toggle(i);
+    }
+
+    private static bool Usable(string name) => !string.IsNullOrEmpty(name) && SafeNames.IsNewName(name)
+        && SafeNames.IsWellFormedUtf16(name) && SafeNames.Shown(name) == name;
+
+    internal static string? Example(Listing listing, Choice choice)
+    {
+        if (choice.Hidden != 0 || choice.Items is not { Length: >= 2 and <= FileOperations.BatchRenameLimit }
+            || listing.Problem is not null || !listing.Complete
+            || choice.Items.Any(f => f.IsFolder || f.IsLink || !Usable(f.Name))) return null;
+        return choice.Items[0].Name;
+    }
+
+    // Run on a worker. Never select the first reading of an ambiguous example on the user's behalf.
+    internal static BatchNames? Preview(Listing listing, Choice choice, string change, CancellationToken stop)
+    {
+        stop.ThrowIfCancellationRequested();
+        if (Example(listing, choice) is not { } example || !Usable(change) || example == change
+            || SafeNames.IsProgram(change) && !SafeNames.IsProgram(example)) return null;
+        var sources = choice.Items.ToArray();
+        var selected = Selection.FromChoice(listing, new Choice(sources, 0), out _);
+        if (selected is null || selected.Items.Any(i => i.HasCaseTwin)) return null;
+        stop.ThrowIfCancellationRequested();
+
+        var rules = RenameByExample.Rules(example, change);
+        if (rules.Count == 0) return null;
+        var rows = RenameByExample.Propose(rules[0], [.. rules.Skip(1)], sources.Select(f => f.Name).ToArray(), AllNames(), stop);
+        if (rows.Count != sources.Length || rows[0].NewName != change) return null;
+
+        var available = new bool[sources.Length];
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            available[i] = !row.NameTaken && row.Name == sources[i].Name
+                && row.NewName is { } target && row.Name != target && Usable(target)
+                && (!SafeNames.IsProgram(target) || SafeNames.IsProgram(row.Name));
+        }
+        stop.ThrowIfCancellationRequested();
+        return new BatchNames(sources, rows, available);
+
+        IEnumerable<string> AllNames()
+        {
+            for (var i = 0; i < listing.Count; i++)
+            {
+                if ((i & 255) == 0) stop.ThrowIfCancellationRequested();
+                yield return listing[i].Name;
+            }
+        }
+    }
+
+    internal string Line(int index)
+    {
+        var row = _rows[index];
+        var choice = !_available[index] ? "不改" : _included[index] ? "改名"
+            : row.Certainty == RenameCertainty.Unsure ? "待選" : "略過";
+        var to = row.NewName is null ? "" : "　→　" + SafeNames.Shown(row.NewName);
+        return $"{choice}　{SafeNames.Shown(row.Name)}{to}";
+    }
+
+    internal string Detail(int index)
+    {
+        var row = _rows[index];
+        var text = "原名稱　" + SafeNames.Shown(row.Name)
+            + "\n新名稱　" + (row.NewName is { } name ? SafeNames.Shown(name) : "無法推算");
+        if (row.Reason.Length > 0) text += "\n" + SafeNames.Shown(row.Reason);
+        if (row.OtherName is { } other) text += "\n另一種可能　" + SafeNames.Shown(other);
+        if (row.NewName == row.Name) text += "\n名稱未改變。";
+        if (row.NewName is { } target && (SafeNames.IsProgram(row.Name) || SafeNames.IsProgram(target)))
+            text += "\n這一項涉及程式檔，請核對副檔名。";
+        return text;
+    }
+
+    internal bool Toggle(int index)
+    {
+        if (!_available[index]) return false;
+        _included[index] = !_included[index];
+        Included += _included[index] ? 1 : -1;
+        return true;
+    }
+
+    internal (Choice Choice, RenamePair[] Pairs)? Freeze()
+    {
+        if (Included < 2) return null;
+        var entries = new FileEntry[Included];
+        var pairs = new RenamePair[Included];
+        var at = 0;
+        for (var i = 0; i < Count; i++)
+        {
+            if (!_included[i]) continue;
+            entries[at] = _sources[i];
+            pairs[at++] = new RenamePair(_sources[i].Name, _rows[i].NewName!);
+        }
+        return (new Choice(entries, 0), pairs);
+    }
+}

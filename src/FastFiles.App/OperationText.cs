@@ -16,6 +16,20 @@ internal static class OperationText
         !folder && (SafeNames.IsProgram(oldName) || SafeNames.IsProgram(newName))
         && !SafeNames.EndingOf(oldName).Equals(SafeNames.EndingOf(newName), StringComparison.OrdinalIgnoreCase);
 
+    internal static string? Target(OperationPlan plan, PlannedItem item) => plan.Request.Kind switch
+    {
+        OperationKind.Rename => item.RenameTo ?? plan.Request.NewName,
+        OperationKind.CreateFolder => plan.Request.NewName,
+        _ => item.RelativePath,
+    };
+
+    internal static bool ChangesProgramEnding(OperationPlan plan, PlannedItem item) =>
+        plan.Request.Kind == OperationKind.Rename && item.Refused == Reason.None && Target(plan, item) is { } name
+        && ChangesProgramEnding(item.RelativePath, name, item.Source.IsFolder);
+
+    internal static bool TooManyRenames(OperationPlan plan) => plan.Request.Kind == OperationKind.Rename
+        && plan.Items.Count > UndoHistory.BatchLimit && plan.Items.All(item => item.Refused == Reason.None);
+
     /// <summary>Show each kind once, before confirmation. Only the plan determines which warnings require consent.</summary>
     public static string Warnings(OperationPlan plan)
     {
@@ -82,7 +96,7 @@ internal static class OperationText
                 case Outcome.Done:
                     if (item.Reason == Reason.CopiedWhileOpen) doubtful++;
                     else done++;
-                    if (item.AlternateName is not null) renamed++;
+                    if (plan.Request.Kind != OperationKind.Rename && item.AlternateName is not null) renamed++;
                     if (item.SourceChangedAfterCopy) changedSources++;
                     break;
                 case Outcome.Skipped: skipped++; break;
@@ -109,6 +123,8 @@ internal static class OperationText
         Count(cancelled, "取消");
         Count(skipped, "略過");
         Count(done, "完成");
+        if (plan.Request.Kind == OperationKind.Rename && done > UndoHistory.BatchLimit)
+            text.Append($"\n完成超過 {UndoHistory.BatchLimit:N0} 項，整批無法用 Ctrl+Z 復原。");
         if (unknown > 0) text.Append('\n').Append(CheckFirst);
         if (journal) text.Append('\n').Append(Journal);
         if (temps > 0) text.Append($"\n{temps:N0} 項可能留下暫存檔，請查看個別位置，勿直接刪除。");
@@ -133,8 +149,7 @@ internal static class OperationText
         var to = request.Kind == OperationKind.Rename ? from : request.TargetFolder ?? plan.TargetFolder?.FinalPath;
         var existing = item.AlternateName is null && Status(item) is Outcome.Skipped or Outcome.Refused
             ? planned.Conflict?.ExistingName : null;
-        var name = item.AlternateName ?? existing
-            ?? (request.Kind is OperationKind.Rename or OperationKind.CreateFolder ? request.NewName : planned.RelativePath);
+        var name = item.AlternateName ?? existing ?? Target(plan, planned);
         var source = request.Kind == OperationKind.CreateFolder ? null : Join(from, planned.RelativePath);
         var target = request.Kind == OperationKind.Delete ? null : Join(to, name);
         return Detail(item, request.Kind, source, target, to, planned.Source.IsFolder, undo: false, existing is not null);
@@ -174,7 +189,8 @@ internal static class OperationText
         if (item.WindowsError != 0) text.Append($"（代碼 0x{item.WindowsError:X8}）");
         if (item.NotRecorded && item.Reason != Reason.JournalFailed) text.Append('\n').Append(Journal);
         if (status == Outcome.Unknown) text.Append('\n').Append(CheckFirst);
-        if (status == Outcome.Done && item.AlternateName is not null) text.Append("\n已使用新名稱，未覆寫同名項目。");
+        if (status == Outcome.Done && kind != OperationKind.Rename && item.AlternateName is not null)
+            text.Append("\n已使用新名稱，未覆寫同名項目。");
         if (!undo && status == Outcome.Done && kind == OperationKind.Copy)
             text.Append(item.SourceChangedAfterCopy
                 ? "\n已覆寫目的檔，事後核對時來源已變更。請確認兩邊的檔案，勿直接重做。這次操作無法復原。"

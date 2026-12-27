@@ -1,3 +1,4 @@
+using Avalonia.Threading;
 using FastFiles.Core;
 
 namespace FastFiles.App;
@@ -23,6 +24,9 @@ internal sealed partial class MainWindow
             var before = Capture() with { Workspaces = views };
             var window = new WorkspaceWindow(before, store is not null);
             var choice = await window.ShowDialog<WorkspaceWindow.Choice?>(this);
+            // The dialog task may complete inside its close notification. Let ownership and input
+            // settle before checking for another dialog. Revalidate both visits after the yield.
+            await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
             if (_closed || _hidden || OwnedWindows.Any()) return;
             _active.Filter.Focus();
             if (choice is null) return;
