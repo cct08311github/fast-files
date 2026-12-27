@@ -230,7 +230,7 @@ public sealed class UndoHistory
             Retained[index].Retire();
             Retained = Retained.RemoveAt(index);
         }
-        Retained = Retained.Insert(0, new(operation, 0, OperationKind.Rename, original, name, restore, kept));
+        Retained = Retained.Insert(0, new(operation, 0, OperationKind.Rename, original, name, restore, kept) { IsFolder = true });
         return restore is not null;
 
         static string Join(FolderRef folder, string name) => folder.FinalPath.TrimEnd('\\') + '\\' + name;
