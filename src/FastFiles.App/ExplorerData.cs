@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using FastFiles.Core.Operations;
 
 namespace FastFiles.App;
 
@@ -54,6 +55,8 @@ internal static unsafe partial class ExplorerData
             return status is wrongFormat or wrongClipboardFormat;
         }
     }
+
+    internal static byte[]? ReadList(nint data) => Snapshot(data, FileOperations.MaximumDropBytes);
 
     // Only on drop. Copy into our own bounded buffer before returning to the source.
     internal static byte[]? Snapshot(nint data, int limit)

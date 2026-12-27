@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Versioning;
@@ -16,17 +17,7 @@ public sealed partial class ExplorerDropFacts : WindowsFacts
     [InlineData(true)]
     public async Task F93_WindowsFolderSuppliesACompleteUnicodeList(bool several)
     {
-        var done = new TaskCompletionSource<(bool Accepted, bool Exact, bool Preserved, bool NoVirtual, string Offers)>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-        var sta = new Thread(() =>
-        {
-            // The worker owns its sandbox also if a shell extension does not return before the timeout.
-            try { done.SetResult(Sample(several)); }
-            catch (Exception error) { done.SetException(error); }
-        }) { IsBackground = true };
-        sta.SetApartmentState(ApartmentState.STA);
-        sta.Start();
-        var result = await done.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        var result = await FromShell(several, false);
         Expect("system list", "accepted", result.Accepted ? "accepted" : "refused", result.Accepted);
         Expect("folder and ordered names", "all exact", "checked", result.Exact);
         Expect("source unchanged", "all files and bytes", "checked", result.Preserved);
@@ -34,19 +25,48 @@ public sealed partial class ExplorerDropFacts : WindowsFacts
         Note("format queries", result.Offers);
     }
 
-    private static (bool, bool, bool, bool, string) Sample(bool several)
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task F108_OnlyTheDropReadsTheWindowsFileList(bool several)
+    {
+        var result = await FromShell(several, true);
+        Expect("drop reads shell list", "one complete snapshot", result.Accepted ? "accepted" : "refused",
+            result.Accepted && result.Exact);
+        Expect("source retained", "all files and bytes", "checked", result.Preserved);
+        Note("synchronous drop", result.Offers);
+    }
+
+    private static async Task<(bool Accepted, bool Exact, bool Preserved, bool NoVirtual, string Offers)> FromShell(
+        bool several, bool throughTarget)
+    {
+        var done = new TaskCompletionSource<(bool Accepted, bool Exact, bool Preserved, bool NoVirtual, string Offers)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var sta = new Thread(() =>
+        {
+            // The worker owns its sandbox also if a shell extension does not return before the timeout.
+            try { done.SetResult(Sample(several, throughTarget)); }
+            catch (Exception error) { done.SetException(error); }
+        }) { IsBackground = true };
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        return await done.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+    }
+
+    private static (bool, bool, bool, bool, string) Sample(bool several, bool throughTarget)
     {
         using var box = Sandbox.Create();
         var folder = box.Folder("fruit");
         string[] names = several ? ["梨𠮷.txt", "peach.bin", "一 片葉.bin"] : ["pear.txt"];
         foreach (var name in names) box.File(folder, name, "fruit");
-        var drop = Collect(folder, names, out var noVirtual, out var offers);
+        var drop = Collect(folder, names, throughTarget, out var noVirtual, out var offers);
         return (drop is not null, drop?.Folder == folder && names.SequenceEqual(drop.Names),
             Directory.GetFileSystemEntries(folder).Length == names.Length
             && names.All(name => File.ReadAllBytes(Path.Combine(folder, name)).AsSpan().SequenceEqual("fruit"u8)), noVirtual, offers);
     }
 
-    private static unsafe ExplorerDrop? Collect(string folder, string[] names, out bool noVirtual, out string offers)
+    private static unsafe ExplorerDrop? Collect(string folder, string[] names, bool throughTarget, out bool noVirtual,
+        out string offers)
     {
         // All interfaces and item IDs remain in this apartment.
         nint folderId = 0, parent = 0, data = 0;
@@ -72,6 +92,11 @@ public sealed partial class ExplorerDropFacts : WindowsFacts
                 Assert.Equal(0, get(parent, 0, (uint)children.Length, first, &dataInterface, null, &data));
             }
             Assert.NotEqual(0, data);
+            if (throughTarget)
+            {
+                noVirtual = false;
+                return Receive(data, out offers);
+            }
             Assert.True(ExplorerData.OffersFiles(data));
             noVirtual = ExplorerData.NoVirtualFiles(data);
             offers = ObserveOffers(data);
@@ -88,6 +113,34 @@ public sealed partial class ExplorerDropFacts : WindowsFacts
             Marshal.FreeCoTaskMem(folderId);
             OleUninitialize();
         }
+    }
+
+    // This uses a real shell data object on the test STA. No clipboard, registration, cursor or cross-process calls.
+    private static unsafe ExplorerDrop? Receive(nint data, out string timing)
+    {
+        var reads = 0;
+        var errors = 0;
+        var replies = new List<byte[]?>();
+        var target = new ExplorerTarget(() => new DropVisit(_ => true, replies.Add), _ => errors++,
+            item => { reads++; return ExplorerData.ReadList(item); });
+        uint effect = 7;
+        Assert.Equal(0, target.DragEnter(data, 1, default, &effect));
+        Assert.Equal(1u, effect);
+        effect = 7;
+        Assert.Equal(0, target.DragOver(1, default, &effect));
+        Assert.Equal(1u, effect);
+        Assert.Equal(0, reads);
+        Assert.Empty(replies);
+        effect = 7;
+        var start = Stopwatch.GetTimestamp();
+        Assert.Equal(0, target.Drop(data, 0, default, &effect));
+        timing = $"{Stopwatch.GetElapsedTime(start).TotalMilliseconds:F2} ms";
+        Assert.Equal(0u, effect);
+        Assert.Equal(0, errors);
+        Assert.Equal(1, reads);
+        var bytes = Assert.Single(replies);
+        target.Retire();
+        return bytes is null ? null : ExplorerDrop.Read(bytes);
     }
 
     // Observations only. Ask about available representations, never request virtual content or set a mode.

@@ -2,6 +2,9 @@ namespace FastFiles.Core.Operations;
 
 public sealed partial class FileOperations
 {
+    /// <summary>Maximum size of the complete native file list, including its header and allocation padding.</summary>
+    public const int MaximumDropBytes = ExplorerDrop.MaxBytes;
+
     // Only a short-lived engine working against the already held directories can plan this selection.
     private DropInspection? _drop { get; init; }
 

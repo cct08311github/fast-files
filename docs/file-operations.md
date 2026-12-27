@@ -233,7 +233,18 @@ on all three files. Keep the original sources. If cancellation comes after the f
 success separately. A worker setting warning must not discard a completed result. An interrupted copy
 can leave a temporary name for inspection. Report it without assuming ownership of its contents.
 
-Window integration and cross-process behaviour still need independent verification.
+F106 calls the native x64 IDropTarget slots with signed screen coordinates. F107 checks that each
+private child window has its own registration on the owning STA. Retire the target before revoking
+and revoke before destroying the child. Never take over another registration. F108 uses the shell
+folder's data object on the same STA. These tests do not register a target in the main window.
+
+On entry and on hover, offer at most Copy and do no work on the provider. On release, require both
+the previous offer and the current intent to permit Copy. Read the bounded file list synchronously
+during the borrowed call. The recipient receives only a private copy of that list. Check the visit
+again after the provider returns. Discard interrupted visits and results older than two seconds.
+This check cannot interrupt a blocked provider. Drop reports no completed effect to the source.
+No file changes can start until the destination and the entire list pass inspection and the user
+confirms the operation. Window integration and cross-process behaviour still need separate tests.
 
 ## 3. Move to another volume
 
