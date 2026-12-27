@@ -192,7 +192,11 @@ internal sealed class FastFilesApp(StartOptions options, SingleInstance? instanc
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             Timing.WindowStarted = Timing.SinceProcessStart;
-            desktop.MainWindow = new MainWindow(options, instance);
+            desktop.MainWindow =
+#if FASTFILES_MEASURE
+                OperatingSystem.IsWindows() && options.Mode == MeasurementMode.Drop ? new DropProbeWindow() :
+#endif
+                new MainWindow(options, instance);
             if (Program.Reports is { } reports)
             {
                 reports.Stage = DiagnosticStage.Interface;

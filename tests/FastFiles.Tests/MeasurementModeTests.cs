@@ -11,6 +11,7 @@ public sealed class MeasurementModeTests
     [InlineData("--time-start")]
     [InlineData("--drawing")]
     [InlineData("--compare")]
+    [InlineData("--check-drop")]
     public void The_download_has_no_measurement_commands_even_with_a_pipe(string option)
     {
         foreach (var pipe in (bool[])[false, true])

@@ -118,7 +118,7 @@ foreach ($i in 0..99999) { [IO.File]::Create("$work/hundred/專案計畫$i.$($en
 # Use the same pipe and drawing mode as the real child. No old output switch works in the download.
 $env:FASTFILES_DRAWING = 'software'
 $unused = Join-Path $work 'not-a-result.txt'
-foreach ($option in '--time-start', '--bench', '--drawing', '--compare', '--sample-frames') {
+foreach ($option in '--time-start', '--bench', '--drawing', '--compare', '--check-drop', '--sample-frames') {
     Invoke-PipedMeasurement $Program $option @($unused) 15 2
     if (Test-Path -LiteralPath $unused) { throw 'The download wrote a caller-specified result file.' }
     if ($option -ne '--sample-frames') { Invoke-PipedMeasurement $Program $option @() 15 2 }
@@ -447,6 +447,22 @@ else {
         & "$PSScriptRoot/check-journal.ps1" -Work $work -Results $Results
         & "$PSScriptRoot/check-file-clipboard.ps1" -Work $work -Results $Results
         & "$PSScriptRoot/check-file-operations.ps1" -Work $work -Results $Results
+        # Keep the OLE source in its own process even if a provider stops pumping messages.
+        $probe = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        $probe.UseShellExecute = $false
+        foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-File', "$PSScriptRoot/check-drop.ps1", '-Measure', $measure) {
+            $probe.ArgumentList.Add($argument)
+        }
+        $driver = [Diagnostics.Process]::Start($probe)
+        try {
+            if (!$driver.WaitForExit(90000)) {
+                $driver.Kill($true)
+                $null = $driver.WaitForExit(5000)
+                throw 'The isolated drop check timed out.'
+            }
+            if ($driver.ExitCode -ne 0) { throw 'The isolated drop check failed.' }
+        }
+        finally { $driver.Dispose() }
 
         # Ctrl+K must use the download alone. Do not replace any earlier result or upload the contents.
         if (Test-Path -LiteralPath $resultFile) { throw 'The CI measurement needs a fresh result file.' }

@@ -103,7 +103,8 @@ internal static unsafe class WindowsFiles
             Native.ObjectCaseInsensitive | Native.ObjectDontReparse, out listing);
 
     /// <summary>Open the resolved device, never the drive letter again. Neither ancestors nor the leaf may redirect.</summary>
-    internal static SafeFileHandle? OpenPreview(string folder, string name, out string path, Action<string>? refused = null)
+    internal static SafeFileHandle? OpenPreview(string folder, string name, out string path, Action<string>? refused = null,
+        bool comparing = false)
     {
         // The Windows tests need to distinguish a native error from refusal of an unexpected object.
         SafeFileHandle? Reject(string stage, uint code = 0)
@@ -145,7 +146,7 @@ internal static unsafe class WindowsFiles
                     error = FinalPath(first, Native.VolumeNameNt, out var now);
                     return Reject(now.Equals(path, StringComparison.OrdinalIgnoreCase) ? "path case or mapping" : "final path", (uint)error);
                 }
-                status = ReopenPreview(first, out var item);
+                status = ReopenPreview(first, out var item, comparing);
                 if (NtStatus.Ok(status) && !item.IsInvalid && Native.GetFileType(item) == disk
                     && (error = ReadStamp(item, out var reopened)) == 0 && reopened == seen && !reopened!.Id.OnServer) return item;
                 item.Dispose();
@@ -156,9 +157,10 @@ internal static unsafe class WindowsFiles
 
     // An empty relative name requests the held file itself. Keep the NT no-recall flag on both opens.
     // F59 renames the held file and fills its old place before asking for this second handle.
-    internal static uint ReopenPreview(SafeFileHandle first, out SafeFileHandle item) =>
+    // Only comparison holds the main stream against writes and renames through the final check.
+    internal static uint ReopenPreview(SafeFileHandle first, out SafeFileHandle item, bool comparing = false) =>
         Create(first, string.Empty, Native.FileReadData | Native.FileReadAttributes | Native.Synchronize,
-            Native.ShareRead | Native.ShareWrite | Native.ShareDelete, Native.FileOpen,
+            comparing ? Native.ShareRead : Native.ShareRead | Native.ShareWrite | Native.ShareDelete, Native.FileOpen,
             Native.NonDirectoryFile | Native.OpenReparsePoint | Native.OpenNoRecall,
             Native.ObjectCaseInsensitive | Native.ObjectDontReparse, out item);
 

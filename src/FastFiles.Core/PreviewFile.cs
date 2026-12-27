@@ -33,26 +33,31 @@ public static class PreviewFile
         (attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Device
             | (FileAttributes)0x0004_0000 | (FileAttributes)0x0040_0000)) == 0;
 
-    public static string? Refusal(FileEntry entry)
+    public static string? Refusal(FileEntry entry) => Refusal(entry, comparing: false);
+
+    internal static string? Refusal(FileEntry entry, bool comparing)
     {
         if (entry.IsFolder) return "請選取一個檔案。";
-        if (!Ordinary(entry.Attributes) || !SafeNames.IsReachable(entry.Name)) return LocalOnly;
-        if (entry.Size > Limit) return "檔案超過 200 MB，無法預覽。";
-        if (entry.Size < 0 || entry.Modified <= ItemStamp.Ticks(0) || entry.Created <= ItemStamp.Ticks(0)) return Unavailable;
+        if (!Ordinary(entry.Attributes) || entry.Name is null || !SafeNames.IsReachable(entry.Name))
+            return comparing ? "只能比對本機磁碟上的一般檔案。" : LocalOnly;
+        if (!comparing && entry.Size > Limit) return "檔案超過 200 MB，無法預覽。";
+        if (entry.Size < 0 || entry.Modified <= ItemStamp.Ticks(0) || entry.Created <= ItemStamp.Ticks(0))
+            return comparing ? "無法確認檔案的大小或時間。" : Unavailable;
         return null;
     }
 
-    internal static string? Check(Listing listing, FileEntry entry, CancellationToken stop)
+    internal static string? Check(Listing listing, FileEntry entry, CancellationToken stop, bool comparing = false)
     {
         stop.ThrowIfCancellationRequested();
         if (!listing.Complete || listing.Problem is not null || listing.Folder is null) return Changed;
         if (!LocalPath(listing.Folder)) return LocalOnly;
-        if (Refusal(entry) is { } why) return why;
+        if (Refusal(entry, comparing) is { } why) return why;
         // Run after the cursor has settled, off the UI thread. No name table for a one-file lookup.
         var found = false;
         foreach (ref readonly var other in listing.Entries)
         {
             stop.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(other.Name)) return Changed;
             if (!entry.Name.Equals(other.Name, StringComparison.OrdinalIgnoreCase)) continue;
             if (found || other != entry) return Changed;
             found = true;
