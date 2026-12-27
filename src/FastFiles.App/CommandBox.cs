@@ -28,7 +28,8 @@ internal sealed class CommandBox : Panel
     private readonly Border _panel = new() { CornerRadius = new CornerRadius(Tokens.Radius), BorderThickness = new Thickness(Tokens.Hairline) };
     private readonly Popup _popup;
     private CancellationTokenSource _stop = new();
-    private NameIndex? _index;
+    private Task<NameIndex>? _index;
+    private CancellationTokenSource? _reading;
     private (PaneView Pane, int Visit)? _scope;
     private Result? _pressed;
 
@@ -153,6 +154,8 @@ internal sealed class CommandBox : Panel
     {
         _pressed = null;
         // Reuse the index while typing, but never across searches: files may have changed in any subfolder.
+        _reading?.Cancel();
+        _reading = null;
         _index = null;
         _scope = null;
         _rows.Clear();
@@ -180,6 +183,9 @@ internal sealed class CommandBox : Panel
 
     private static bool IsPath(string text) => Path.IsPathFullyQualified(text) || OperatingSystem.IsWindows() && text.Length == 2 && text[1] == ':';
 
+    // A path is often pasted with quotes around it.
+    private static string Typed(string? text) => (text ?? "").Trim().Trim('"');
+
     /// <summary>
     /// A path is gone to. A file is the one marked in the list of results for what is typed now. A command runs only
     /// when it was picked with the arrows or the mouse, or its whole name was typed: it must never run by surprise.
@@ -187,7 +193,7 @@ internal sealed class CommandBox : Panel
     private void Choose()
     {
         if (_popup.IsOpen && _scope != (_window.ActivePane, _window.ActivePane.Visit)) { Close(true); return; }
-        var text = (_text.Text ?? "").Trim().Trim('"');
+        var text = Typed(_text.Text);
         if (IsPath(text))
         {
             _window.GoTo(Path.GetFullPath(text.Length == 2 ? text + "\\" : text));
@@ -226,7 +232,8 @@ internal sealed class CommandBox : Panel
         var pane = _window.ActivePane;
         var (root, visit) = (pane.Folder, pane.Visit);
         bool Stale() => stop.IsCancellationRequested || !_popup.IsOpen || _window.ActivePane != pane || pane.Visit != visit;
-        if (IsPath(text) || text.StartsWith('\\') || !_text.IsFocused) { Hide(); return; }
+        var path = Typed(text);
+        if (IsPath(path) || path.StartsWith('\\') || !_text.IsFocused) { Hide(); return; }
         if (_scope != (pane, visit)) Forget();
         _scope = (pane, visit);
         _popup.IsOpen = true;
@@ -241,22 +248,35 @@ internal sealed class CommandBox : Panel
         }
         try
         {
-            if (_index is null)
+            // One reading of the folder serves every key typed meanwhile; only Forget stops it.
+            if (_index is null || _index.IsFaulted)
             {
-                Offer(text, commands);
-                _state.Text = "正在讀取這個資料夾底下的檔名";
+                var reading = _reading = new CancellationTokenSource();
+                var token = reading.Token;
                 var shown = Environment.TickCount64;
-                var built = await Task.Run(() => NameIndex.Build(root, count =>
+                _index = Task.Run(() => NameIndex.Build(root, count =>
                 {
                     if (Environment.TickCount64 - shown < 200) return;
                     shown = Environment.TickCount64;
-                    Dispatcher.UIThread.Post(() => { if (!Stale()) _state.Text = $"正在讀取檔名，已讀 {count:N0} 個"; });
-                }, stop), stop);
-                if (Stale()) return;
-                _index = built;
-                if (built.Skipped > 0) Program.Reports?.Report(DiagnosticStage.Search);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_reading == reading && _index is { IsCompleted: false } && (_text.Text ?? "").Trim().Length > 0)
+                            _state.Text = $"正在讀取檔名，已讀 {count:N0} 個";
+                    });
+                }, token), token);
+                _ = _index.ContinueWith(t =>
+                {
+                    if (t.IsCompletedSuccessfully && t.Result.Skipped > 0) Program.Reports?.Report(DiagnosticStage.Search);
+                    _ = t.Exception;
+                }, TaskScheduler.Default);
             }
-            var index = _index;
+            if (!_index.IsCompleted)
+            {
+                Offer(text, commands);
+                _state.Text = "正在讀取這個資料夾底下的檔名";
+            }
+            var index = await _index.WaitAsync(stop);
+            if (Stale()) return;
             var (count, results) = await Task.Run(() =>
             {
                 var found = index.Search(new NameFilter(text), stop);
