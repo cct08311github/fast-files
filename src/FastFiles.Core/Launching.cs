@@ -63,7 +63,8 @@ public static class Launching
 
     public static bool IsFileAction(string command) => command is
         "file.copy" or "file.move" or "file.newfolder" or "file.rename" or "file.batchrename"
-        or "file.clipcopy" or "file.cut" or "file.paste" or "file.undo" or "file.restore";
+        or "file.clipcopy" or "file.cut" or "file.paste" or "file.undo" or "file.restore"
+        or "folder.compare";
 
     public static bool CanReadJournal(bool visible, bool measuring, bool currentProfile, bool open, bool windows) =>
         visible && !measuring && currentProfile && !open && windows;

@@ -90,6 +90,8 @@ public class LaunchingTests
     [InlineData("view.quick", false)]
     [InlineData("file.compare", true)]
     [InlineData("file.compare", false)]
+    [InlineData("folder.compare", true)]
+    [InlineData("folder.compare", false)]
     [InlineData("workspace.manage", true)]
     [InlineData("workspace.manage", false)]
     [InlineData("tools.journal", true)]

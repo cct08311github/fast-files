@@ -17,7 +17,7 @@ internal sealed partial class MainWindow
         && _options.DataFolder is null && !Program.Raised && _fileStop is null && !_history.Busy
         && _preview is not { Quick: false } && !OwnedWindows.Any()
         && (command is "file.undo" or "file.restore" || _active.ReadyForFiles
-            && (command is not ("file.copy" or "file.move") || Other.ReadyForFiles));
+            && (command is not ("file.copy" or "file.move" or "folder.compare") || Other.ReadyForFiles));
 
     // The visible choice can change without a visit, for example when the version grouping completes.
     private sealed class FileView(PaneView pane, Choice? choice)
@@ -63,6 +63,11 @@ internal sealed partial class MainWindow
             if (command == "file.batchrename")
             {
                 await BatchRename(pane, stop, () => started = true);
+                return;
+            }
+            if (command == "folder.compare")
+            {
+                await CompareFolders(stop, () => started = true);
                 return;
             }
 
@@ -171,16 +176,7 @@ internal sealed partial class MainWindow
             }
             stop.Token.ThrowIfCancellationRequested();
             if (!SameView()) { pane.Note = ChangedFiles; return; }
-            var confirmed = await new OperationConfirmWindow(plan).ShowDialog<Confirmed?>(this);
-            if (confirmed is null) { pane.Note = BeforeFiles; return; }
-            var (answers, refused) = await AskConflicts(checking, plan, confirmed.Value, stop);
-            if (answers is null)
-            {
-                pane.Note = OperationText.ReasonText(refused) + BeforeFiles;
-                return;
-            }
-            stop.Token.ThrowIfCancellationRequested();
-            await RunFiles(stop, plan, answers, null, () => started = true, CheckRequest);
+            await ConfirmAndRun(pane, checking, plan, stop, () => started = true, CheckRequest);
 
             bool CheckRequest()
             {
@@ -212,18 +208,44 @@ internal sealed partial class MainWindow
         }
     }
 
-    private async Task<T> InspectFiles<T>(OperationKind kind, CancellationTokenSource stop, Func<T> read)
+    // The one way from a checked plan to the disk: consent, an answer for each taken name, then the run.
+    private async Task ConfirmAndRun(PaneView pane, FileOperations checking, OperationPlan plan, CancellationTokenSource stop,
+        Action submitted, Func<bool> checkRequest)
+    {
+        var confirmed = await new OperationConfirmWindow(plan).ShowDialog<Confirmed?>(this);
+        if (confirmed is null) { pane.Note = BeforeFiles; return; }
+        var (answers, refused) = await AskConflicts(checking, plan, confirmed.Value, stop);
+        if (answers is null)
+        {
+            pane.Note = OperationText.ReasonText(refused) + BeforeFiles;
+            return;
+        }
+        stop.Token.ThrowIfCancellationRequested();
+        await RunFiles(stop, plan, answers, null, submitted, checkRequest);
+    }
+
+    private Task<T> InspectFiles<T>(OperationKind kind, CancellationTokenSource stop, Func<T> read) =>
+        Watch(stop, read, () =>
+        {
+            var progress = new OperationProgressWindow(kind, stop.Cancel);
+            return (progress, progress.Finish);
+        });
+
+    // Show the window only for slow work, and close it only when the work has really ended.
+    private async Task<T> Watch<T>(CancellationTokenSource stop, Func<T> read, Func<(Window Window, Action Finish)> open)
     {
         stop.Token.ThrowIfCancellationRequested();
-        var work = Task.Run(read, stop.Token);
+        // Reading can change the thread's placeholder mode. A thread left that way must not return to the shared pool.
+        var work = Task.Factory.StartNew(read, stop.Token, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         if (await Task.WhenAny(work, Task.Delay(240)) == work || _closed || _hidden || stop.IsCancellationRequested)
             return await work;
-        OperationProgressWindow progress;
+        Action finish;
         Task shown;
         try
         {
-            progress = new OperationProgressWindow(kind, stop.Cancel);
-            shown = progress.ShowDialog(this);
+            var progress = open();
+            finish = progress.Finish;
+            shown = progress.Window.ShowDialog(this);
         }
         catch (Exception error)
         {
@@ -232,7 +254,7 @@ internal sealed partial class MainWindow
             return await work;
         }
         try { return await work; }
-        finally { progress.Finish(); await shown; }
+        finally { finish(); await shown; }
     }
 
     private async Task<(Answers? Answers, Reason Refusal)> AskConflicts(FileOperations checking, OperationPlan plan, Confirmed consent,
@@ -296,7 +318,8 @@ internal sealed partial class MainWindow
             try
             {
                 submitted();
-                result = await Task.Run(() =>
+                // As in Watch: the engine gets a thread of its own.
+                result = await Task.Factory.StartNew(() =>
                 {
                     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
                     using var journal = new OperationJournal(static () => new FileJournal(), Program.Reports);
@@ -305,7 +328,7 @@ internal sealed partial class MainWindow
                     var engine = FileOperations.ForWindows(journal, Program.Reports);
                     return attempt is null ? engine.Execute(plan!, answers!, progress, stop.Token)
                         : engine.Undo(attempt.Record, stop.Token);
-                });
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
             finally
             {

@@ -62,10 +62,10 @@ internal abstract class OperationWindow : Window
         return button;
     }
 
-    protected void Actions(Button last, Button? first = null)
+    protected void Actions(Button last, params ReadOnlySpan<Button> before)
     {
         var row = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        if (first is not null) row.Children.Add(first);
+        row.Children.AddRange(before.ToArray());
         row.Children.Add(last);
         _bottom.Children.Add(row);
         Opened += (_, _) => last.Focus();

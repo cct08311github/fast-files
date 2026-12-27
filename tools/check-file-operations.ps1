@@ -434,3 +434,4 @@ Assert-PlainPath $log
 'File overwrite passed for both conflicts, original sources and named streams.' | Tee-Object -FilePath $log -Append
 & "$PSScriptRoot/check-file-return.ps1" -Work $Work -Results $Results
 & "$PSScriptRoot/check-batch-rename.ps1" -Work $Work -Results $Results
+& "$PSScriptRoot/check-folder-comparison.ps1" -Work $Work -Results $Results
