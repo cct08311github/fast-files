@@ -8,6 +8,32 @@ namespace FastFiles.Tests;
 
 public sealed class VersionTests
 {
+    [Theory]
+    [InlineData("甲乙_20260105.docx", "甲乙_20260212.docx", false)]
+    [InlineData("甲乙_v2_初稿.docx", "甲乙_v2_定稿.docx", false)]
+    [InlineData("甲乙_v2.docx", "甲乙_v2_定稿.docx", true)]
+    [InlineData("甲乙_old.docx", "甲乙.docx", false)]
+    [InlineData("甲乙 - 複製.docx", "甲乙.docx", false)]
+    [InlineData("甲乙(1).sql.bak", "甲乙(1).sql", false)]
+    [InlineData("甲乙_20260105.docx", "甲乙_20260212_1200.docx", true)]
+    public void AtOneTimeAndNumberTheNamesOrderTheFilesOrTheOrderIsUnclear(string older, string newer, bool unclear)
+    {
+        foreach (var listing in new[] { Files((older, 5), (newer, 5)), Files((newer, 5), (older, 5)) })
+        {
+            var stack = Assert.Single(Versions.Find(listing).Stacks);
+            Assert.Equal(unclear, stack.UnclearOrder);
+            if (!unclear) Assert.Equal(newer, listing[stack.Shown].Name);
+        }
+    }
+
+    [Theory]
+    [InlineData("api.v2.client.cs", "api.v3.client.cs")]
+    public void AVersionBetweenDotsIsOneInTheMiddleOfAName(string a, string b)
+    {
+        Assert.Equal(VersionVerdict.Possible, Versions.Judge(a, "api.client.cs"));
+        Assert.Equal(VersionVerdict.Possible, Versions.Judge(a, b));
+    }
+
     private static readonly string SharedFile = Path.Combine(AppContext.BaseDirectory, "shared", "version-names.json");
 
     public static TheoryData<string, string, string, string> Cases()
