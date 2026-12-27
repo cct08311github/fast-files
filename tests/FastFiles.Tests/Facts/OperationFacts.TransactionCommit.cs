@@ -202,10 +202,10 @@ public sealed partial class OperationFacts
         return WindowsFiles.Join(FinalPath(((WindowsFileSystem.Held)folder).Handle), name);
     }
 
-    private static SafeFileHandle LocalTransaction()
+    private static SafeFileHandle LocalTransaction(uint timeout = 60_000)
     {
         const uint doNotPromote = 1;
-        var transaction = CreateTransaction(0, 0, doNotPromote, 0, 0, 60_000, 0);
+        var transaction = CreateTransaction(0, 0, doNotPromote, 0, 0, timeout, 0);
         if (!transaction.IsInvalid) return transaction;
         var error = Marshal.GetLastPInvokeError();
         transaction.Dispose();
