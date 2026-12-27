@@ -302,11 +302,17 @@ internal sealed partial class MainWindow
 
     private async Task RefreshAfterOperation(PaneView pane)
     {
-        try { await pane.Refresh(); }
+        var visit = pane.Visit;
+        try
+        {
+            var reading = pane.Refresh();
+            visit = pane.Visit; // Reading again is a visit of its own, counted before the first wait.
+            await reading;
+        }
         catch (Exception error)
         {
             Program.Reports?.Report(DiagnosticStage.Interface, error);
-            if (!_closed && !_hidden) pane.Note = "無法更新畫面，請重新讀取資料夾。";
+            if (!_closed && !_hidden && pane.Visit == visit) pane.Note = "無法更新畫面，請重新讀取資料夾。";
         }
     }
 

@@ -124,7 +124,11 @@ public enum SyncOutcome { Unknown, NotStarted, NotDone, Done, DoneWhileOpen }
 
 /// <param name="Left">Where a temporary file or a kept folder was left.</param>
 public sealed record SyncItem(int Row, SyncOutcome Outcome, Reason Reason, int WindowsError, string? Left,
-    bool SourceChangedAfter);
+    bool SourceChangedAfter)
+{
+    /// <summary>The journal does not have it, or not all of it, whatever its reason says.</summary>
+    public bool NotRecorded { get; init; }
+}
 
 /// <param name="Items">In the order of the rows that were asked for.</param>
 public sealed record SyncResult(IReadOnlyList<SyncItem> Items, bool Stopped, bool Cancelled, Reason StopReason)

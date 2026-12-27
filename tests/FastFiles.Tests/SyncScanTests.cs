@@ -588,22 +588,31 @@ public sealed class SyncScanTests
         var runnable = SyncRig.Runnable(clean).Select(i => $"{clean.PathOf(i)}={clean.Rows[i].Kind}").ToHashSet();
         Assert.Contains(@"both\below=Replace", runnable);
         foreach (var fault in new[] { Fault.Refused, Fault.InUse, Fault.Lost })
+        {
+            // Some failures are only a part of the tree, which the checks below are about.
+            var complete = 0;
             for (var at = 1; at <= counting.Calls; at++)
             {
                 var faulty = new Faulty(Disk, _rig.Log, at, fault);
                 var scan = _rig.Scan(engine: new(faulty, faulty));
                 Assert.True(scan.State is SyncState.Complete or SyncState.Unavailable);
-                if (scan.State == SyncState.Complete) NothingLeftOut(scan, listed, runnable, $"{fault} at call {at}");
+                if (scan.State == SyncState.Complete)
+                {
+                    complete++;
+                    NothingLeftOut(scan, listed, runnable, $"{fault} at call {at}");
+                }
                 Untouched(before);
             }
+            Assert.True(complete > 0, $"{fault}");
+        }
         for (var at = 1; at <= counting.Calls; at++)
         {
             using var stop = new CancellationTokenSource();
             var number = at;
             var faulty = new Faulty(Disk, _rig.Log) { Meanwhile = call => { if (call == number) stop.Cancel(); } };
             var scan = _rig.Scan(engine: new(faulty, faulty), stop: stop.Token);
-            Assert.True(scan.State == SyncState.Cancelled ? scan.Rows.IsEmpty : scan.State == SyncState.Complete);
-            if (scan.State == SyncState.Complete) NothingLeftOut(scan, listed, runnable, $"cancelled at call {at}");
+            Assert.Equal(SyncState.Cancelled, scan.State);
+            Assert.Empty(scan.Rows);
             Untouched(before);
         }
     }

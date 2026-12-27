@@ -36,6 +36,7 @@ internal sealed partial class MainWindow : Window
     private readonly PressTracker<(PointerPressedEventArgs Args, PaneView Pane, int Visit)> _press = new();
     private PointerPressedEventArgs? _dragging;
     private bool _draggingOut;
+    private int _drags; // Tells a drag from those that were started after it.
 
     /// <summary>
     /// Every window, box and menu sees this first: a held Enter is one press wherever it goes, also into what opens or
@@ -297,7 +298,7 @@ internal sealed partial class MainWindow : Window
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Program.Reports?.Report(DiagnosticStage.Interface, e);
-            pane.Note = "無法完成測量。";
+            if (!_closed) pane.Note = "無法完成測量。";
         }
         finally
         {
@@ -479,6 +480,7 @@ internal sealed partial class MainWindow : Window
         }
         // Only the drag that said so takes it back.
         var mine = false;
+        var number = ++_drags;
         try
         {
             _dragging = drag.Source.Args;
@@ -507,7 +509,7 @@ internal sealed partial class MainWindow : Window
         catch (Exception error)
         {
             Program.Reports?.Report(DiagnosticStage.Interface, error);
-            pane.Note = "無法拖曳這些項目。";
+            if (number == _drags && pane.Visit == drag.Source.Visit && !_closed) pane.Note = "無法拖曳這些項目。";
         }
         finally
         {

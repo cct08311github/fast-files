@@ -70,7 +70,32 @@ public class DropDownTests
             var first = file.Text.IndexOf("Key.Escape", StringComparison.Ordinal);
             var line = file.Text[first..file.Text.IndexOf('\n', first)];
             Assert.True(line.Contains(".IsDropDownOpen", StringComparison.Ordinal), file.Name);
+            // Nor does a handler that was added elsewhere close the window on Escape without asking.
+            foreach (var handler in file.Text.Split("AddHandler(").SelectMany(part => part.Split("KeyDown +=")))
+            {
+                var escape = handler.IndexOf("Key.Escape", StringComparison.Ordinal);
+                if (escape < 0 || !handler.Contains("Close(", StringComparison.Ordinal)) continue;
+                var end = handler.IndexOf('\n', escape);
+                Assert.True(handler[..(end < 0 ? handler.Length : end)].Contains(".IsDropDownOpen", StringComparison.Ordinal),
+                    file.Name);
+            }
         });
+    }
+}
+
+public class DragTests
+{
+    // A drag that fails after its pane has gone on, or after the window has closed, has nothing to say there.
+    [Fact]
+    public void A_drag_that_failed_writes_only_to_the_view_it_started_from()
+    {
+        var text = File.ReadAllText(Path.Combine(Source.App, "MainWindow.cs"));
+        var said = text.IndexOf("無法拖曳這些項目", StringComparison.Ordinal);
+        var from = text.LastIndexOf("catch", said, StringComparison.Ordinal);
+        var block = text[from..said];
+        Assert.Contains("!_closed", block);
+        Assert.Contains("pane.Visit == drag.Source.Visit", block);
+        Assert.Contains("== _drags", block);
     }
 }
 

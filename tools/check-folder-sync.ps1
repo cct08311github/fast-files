@@ -187,6 +187,13 @@ Save-Screen 'folder-sync-result'
 $rightFiles = [ordered]@{ 'changed.txt' = 'blue'; 'new.txt' = 'seed'; 'only.txt' = 'corn'; 'same.txt' = 'mint'; 'second.txt' = 'lead!'; 'sub' = $null; 'sub\inner.txt' = 'leaf' }
 $rightTotal = '1 個資料夾、5 個檔案，21 B'
 Assert-SyncFiles
+# What was added or overwritten carries the time of its source.
+foreach ($name in 'new.txt', 'sub\inner.txt', 'changed.txt') {
+    if ([IO.File]::GetLastWriteTimeUtc((Join-Path $destination $name)) -ne
+        [IO.File]::GetLastWriteTimeUtc((Join-Path $source $name))) {
+        throw "The modification time of $name is not that of its source."
+    }
+}
 Invoke-Choice $result SyncResultClose '關閉'
 Wait-Views $source $leftTotal $rightTotal
 
@@ -197,10 +204,11 @@ Invoke-Choice $dialog SyncClose '關閉'
 Wait-Views $source $leftTotal $rightTotal
 Assert-SyncFiles
 
-# A list longer than its seven rows, for a picture with its scroll bar. Only the rows in sight exist, so they are not
-# counted, and nothing is run.
+# A list longer than its seven rows, with names wider than the list, for a picture of the scroll bar beside the cut
+# names. Only the rows in sight exist, so they are not counted, and nothing is run. The names are of a length that
+# keeps the full paths within the classic limit of Windows.
 foreach ($number in 1..9) {
-    $name = "extra$number.txt"
+    $name = "extra$number-" + ('abcdefghij' * 11) + '.txt'
     $path = Join-Path $source $name
     New-Sample $path 'reed'
     [IO.File]::SetLastWriteTimeUtc($path, $old.AddDays(1))

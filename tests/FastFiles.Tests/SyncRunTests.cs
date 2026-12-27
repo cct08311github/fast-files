@@ -594,12 +594,40 @@ public sealed class SyncRunTests
         Assert.Equal((SyncOutcome.NotDone, target ? Reason.TargetChanged : Reason.SourceChanged), (file.Outcome, file.Reason));
         Assert.False(before.ContainsKey(B + @"\sub\add"));
         Assert.False(rig.Disk.Snapshot().ContainsKey(B + @"\sub\add"));
-        // Making a folder writes to the target only, so it is stopped by a change there and not by one in the source.
+        // A folder is made only for the one that was seen in the source, in the folder that was seen in the target.
         var made = result.Items.Single(i => i.Row == Row(scan, @"sub\folder"));
-        Assert.Equal(target ? (SyncOutcome.NotDone, Reason.TargetChanged) : (SyncOutcome.Done, Reason.None),
+        Assert.Equal((SyncOutcome.NotDone, target ? Reason.TargetChanged : Reason.SourceChanged),
             (made.Outcome, made.Reason));
-        if (target) Assert.Null(rig.Disk.Find(B + @"\sub\folder"));
-        else Assert.Empty(rig.Node(B + @"\sub\folder").Children);
+        Assert.Null(rig.Disk.Find(B + @"\sub\folder"));
+        AsTold(rig, scan, result, before);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData("gone")]
+    [InlineData("another folder")]
+    [InlineData("a file")]
+    public void AFolderThatIsNoLongerInTheSourceIsNotMade(string now)
+    {
+        var rig = new SyncRig();
+        rig.Disk.AddFolder(A, "empty");
+        rig.Disk.AddFolder(A + @"\empty", "below");
+        rig.Disk.AddFile(A, "beside", "1");
+        var scan = rig.Scan();
+        FakeFiles.Remove(rig.Node(A + @"\empty"));
+        if (now == "another folder") rig.Disk.AddFolder(A, "empty");
+        else if (now == "a file") rig.Disk.AddFile(A, "empty", "1");
+        var before = rig.Disk.Snapshot();
+        var result = rig.Sync(scan);
+        var made = result.Items.Single(i => i.Row == Row(scan, "empty"));
+        Assert.Equal((SyncOutcome.NotDone, Reason.SourceChanged), (made.Outcome, made.Reason));
+        var below = result.Items.Single(i => i.Row == Row(scan, @"empty\below"));
+        Assert.Equal((SyncOutcome.NotDone, Reason.SourceChanged), (below.Outcome, below.Reason));
+        Assert.Null(rig.Disk.Find(B + @"\empty"));
+        // What is beside it is not held back by it.
+        Assert.Equal(SyncOutcome.Done, result.Items.Single(i => i.Row == Row(scan, "beside")).Outcome);
+        Assert.False(result.Whole);
+        Assert.NotEqual("同步完成", FastFiles.App.SyncText.Title(result));
         AsTold(rig, scan, result, before);
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
@@ -716,6 +744,21 @@ public sealed class SyncRunTests
         }
     }
 
+    // A temporary file that a run leaves is told with its full path, and what is told as left is there. Gives the number
+    // of temporary files that are left.
+    private static int LeftBehind(SyncRig rig, SyncResult result, SortedDictionary<string, string> before)
+    {
+        var temporary = rig.Disk.Snapshot().Keys
+            .Where(path => path.EndsWith(".tmp", StringComparison.Ordinal) && !before.ContainsKey(path)).ToArray();
+        var told = result.Items.Select(item => item.Left).OfType<string>().ToArray();
+        Assert.All(temporary, path => Assert.Contains(path, told));
+        // With the connection gone nobody can look whether the file was made or removed, so it is told as left though
+        // it may not be there. That is the only case in which the place can be empty.
+        foreach (var item in result.Items.Where(item => item.Left is not null && item.Reason != Reason.ConnectionLost))
+            Assert.True(rig.Disk.Find(item.Left!) is not null, $"told as left, not there: {item.Outcome} {item.Reason} {item.Left}");
+        return temporary.Length;
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("CrashBefore")]
@@ -730,6 +773,7 @@ public sealed class SyncRunTests
     {
         // Without a fault the run is cancelled at each call instead.
         Fault? fault = how.Length == 0 ? null : Enum.Parse<Fault>(how);
+        var temporary = 0;
         (Faulty, SyncResult) Once(int at)
         {
             var rig = Mixture();
@@ -742,8 +786,12 @@ public sealed class SyncRunTests
                 new FileOperations(faulty, new SyncRig.Untouched()), null, stop.Token);
             Assert.Equal(0, rig.Disk.OpenHandles);
             Whole(rig, before);
-            // A program that ended tells nothing.
-            if (!faulty.Crashed) AsTold(rig, scan, result, before);
+            // A program that ended tells nothing, also not where it left a temporary file.
+            if (!faulty.Crashed)
+            {
+                AsTold(rig, scan, result, before);
+                temporary += LeftBehind(rig, result, before);
+            }
             return (faulty, result);
         }
 
@@ -754,6 +802,8 @@ public sealed class SyncRunTests
             try { Once(at); }
             catch (Exception e) { Assert.Fail($"{fault} at call {at} ({counted.Names[at - 1]}): {e.Message}"); }
         }
+        // A connection that stays lost cannot take back what was begun, so this case has to be among them.
+        if (fault == Fault.LostFrom) Assert.True(temporary > 0);
     }
 
     [Theory]
@@ -779,6 +829,7 @@ public sealed class SyncRunTests
         Assert.False(result.Whole);
         Whole(rig, before);
         AsTold(rig, scan, result, before);
+        LeftBehind(rig, result, before);
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
@@ -814,6 +865,7 @@ public sealed class SyncRunTests
             Assert.True(result.Stopped, $"write {at}");
             Assert.Equal(Reason.JournalFailed, result.StopReason);
             Whole(rig, before);
+            LeftBehind(rig, result, before);
             var after = rig.Disk.Snapshot();
             // After the failed write at most the change that was recorded as intended by the writes before it is there.
             var changed = after.Where(p => !p.Key.EndsWith(".tmp", StringComparison.Ordinal)

@@ -94,6 +94,8 @@ public sealed partial class FileOperations
         // The folders as the scan saw them; those that this run makes are added as the engine names them.
         private readonly FolderRef?[] _left = [.. scan.Folders.Select(f => f.Left)];
         private readonly FolderRef?[] _right = [.. scan.Folders.Select(f => f.Right)];
+        // Why a folder that was to be made is not there, for what is below it.
+        private readonly Reason[] _unmade = new Reason[scan.Folders.Count];
         private bool _stopped, _cancelled;
         private Reason _why;
         private long _bytes, _files;
@@ -110,7 +112,13 @@ public sealed partial class FileOperations
                 .OrderBy(group => group.Key))
             {
                 foreach (var n in folder.Where(n => scan.Rows[chosen[n]].Kind == SyncKind.CreateFolder).OrderBy(n => chosen[n]))
-                    if (Ready()) Make(folder.Key, n, made[chosen[n]]);
+                {
+                    var child = made[chosen[n]];
+                    if (Ready()) Make(folder.Key, n, child);
+                    // A taken name is the folder's own; what is below it only finds its target not as it was seen.
+                    if (_items[n] is { } told)
+                        _unmade[child] = told.Reason == Reason.NameTaken ? Reason.TargetChanged : told.Reason;
+                }
                 foreach (var toRight in new[] { true, false })
                     foreach (var batch in folder.Where(n => scan.Rows[chosen[n]] is var row && row.ToRight == toRight
                         && row.Kind != SyncKind.CreateFolder).OrderBy(n => chosen[n]).Chunk(SyncBatch))
@@ -139,33 +147,41 @@ public sealed partial class FileOperations
                 return false;
             }
             var forward = scan.Direction != SyncDirection.RightToLeft;
-            var why = Root(scan.LeftRoot, _left[0]!, forward ? Reason.SourceChanged : Reason.TargetChanged);
-            if (why == Reason.None) why = Root(scan.RightRoot, _right[0]!, forward ? Reason.TargetChanged : Reason.SourceChanged);
+            var why = StillAt(scan.LeftRoot, _left[0]!, forward ? Reason.SourceChanged : Reason.TargetChanged);
+            if (why == Reason.None) why = StillAt(scan.RightRoot, _right[0]!, forward ? Reason.TargetChanged : Reason.SourceChanged);
             if (why == Reason.None) return true;
             Halted(why);
             return false;
+        }
 
-            Reason Root(string path, FolderRef expected, Reason gone)
+        /// <summary>None when the path still leads to that folder; it is held for the look only.</summary>
+        private Reason StillAt(string path, FolderRef expected, Reason gone)
+        {
+            try
             {
-                try
-                {
-                    using var held = checking.Hold(path, null, gone);
-                    return IsThatFolder(held.Ref, expected) ? Reason.None : gone;
-                }
-                catch (Halt halt) { return halt.Reason; }
-                catch (Exception e)
-                {
-                    engine._reports?.Report(DiagnosticStage.Planning, e);
-                    return Reason.SystemError;
-                }
+                using var held = checking.Hold(path, null, gone);
+                return IsThatFolder(held.Ref, expected) ? Reason.None : gone;
+            }
+            catch (Halt halt) { return halt.Reason; }
+            catch (Exception e)
+            {
+                engine._reports?.Report(DiagnosticStage.Planning, e);
+                return Reason.SystemError;
             }
         }
 
-        private void Settle(int n, SyncOutcome outcome, Reason why, int code = 0, string? left = null, bool changed = false)
+        private void Settle(int n, SyncOutcome outcome, Reason why, int code = 0, string? left = null, bool changed = false,
+            bool notRecorded = false)
         {
-            _items[n] = new(chosen[n], outcome, why, code, left, changed);
+            _items[n] = new(chosen[n], outcome, why, code, left, changed)
+            {
+                NotRecorded = notRecorded || why == Reason.JournalFailed,
+            };
             _settled++;
         }
+
+        // The reason of a folder that is not there, as far as one is known.
+        private Reason Missing(int folder) => _unmade[folder] is var why and not Reason.None ? why : Reason.TargetChanged;
 
         private void NotDone(IEnumerable<int> batch, Reason why)
         {
@@ -226,12 +242,10 @@ public sealed partial class FileOperations
                 outcome = SyncOutcome.Unknown;
                 if (reason == Reason.None) reason = Reason.TargetChanged;
             }
-            // A finished item that the journal does not have is told as such, also when its own answer gave no reason.
-            if (item.NotRecorded && outcome == SyncOutcome.Done && reason == Reason.None) reason = Reason.JournalFailed;
             var left = item.TempLeft is { Length: > 0 } temp
                 ? temp.Contains('\\') ? temp : PathBelow(targetPath, temp)
                 : item.Retention is { } kept ? kept.ProposedPath ?? kept.OriginalPath : null;
-            Settle(n, outcome, reason, item.WindowsError, left, item.SourceChangedAfterCopy);
+            Settle(n, outcome, reason, item.WindowsError, left, item.SourceChangedAfterCopy, item.NotRecorded);
             if (!halt) return;
             var why = item.NotRecorded ? Reason.JournalFailed
                 : item.SourceChangedAfterCopy ? Reason.SourceChanged
@@ -245,7 +259,21 @@ public sealed partial class FileOperations
             var refs = row.ToRight ? _right : _left;
             if (refs[folder] is not { } parent)
             {
-                Settle(n, SyncOutcome.NotDone, Reason.TargetChanged);
+                Settle(n, SyncOutcome.NotDone, Missing(folder));
+                return;
+            }
+            // A folder is made only while the one that it is made after is still the one that was seen.
+            var seen = (row.ToRight ? _left : _right)[child];
+            var gone = seen is null ? Reason.SourceChanged
+                : StillAt(PathOf(row.ToRight, child), seen, Reason.SourceChanged);
+            if (gone != Reason.None)
+            {
+                if (stop.IsCancellationRequested) Halted(Reason.Cancelled);
+                else
+                {
+                    Settle(n, SyncOutcome.NotDone, gone);
+                    if (gone is Reason.ConnectionLost or Reason.SystemError) Halted(gone);
+                }
                 return;
             }
             var path = PathOf(!row.ToRight, folder);
@@ -295,7 +323,7 @@ public sealed partial class FileOperations
             var targets = toRight ? _right : _left;
             if (targets[folder] is not { } target)
             {
-                NotDone(batch, Reason.TargetChanged);
+                NotDone(batch, Missing(folder));
                 return;
             }
             var listing = toRight ? scan.Folders[folder].LeftList : scan.Folders[folder].RightList;

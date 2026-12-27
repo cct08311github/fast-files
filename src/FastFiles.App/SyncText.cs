@@ -102,12 +102,12 @@ internal static class SyncText
 
     /// <summary>Whether the result window names this item.</summary>
     internal static bool Listed(SyncItem item) =>
-        item.Outcome != SyncOutcome.Done || item.Reason == Reason.JournalFailed || item.SourceChangedAfter
+        item.Outcome != SyncOutcome.Done || item.NotRecorded || item.SourceChangedAfter
         || !string.IsNullOrEmpty(item.Left);
 
     /// <summary>Whether this item is one to look at before anything else is done.</summary>
     internal static bool Attention(SyncItem item) =>
-        item.Outcome is SyncOutcome.Unknown or SyncOutcome.DoneWhileOpen || item.Reason == Reason.JournalFailed
+        item.Outcome is SyncOutcome.Unknown or SyncOutcome.DoneWhileOpen || item.NotRecorded
         || item.SourceChangedAfter || !string.IsNullOrEmpty(item.Left);
 
     internal static string Summary(SyncScan scan, SyncResult result)
@@ -150,9 +150,10 @@ internal static class SyncText
         var text = new StringBuilder(Outcome(item.Outcome)).Append('。');
         // The reason of a finished copy that was made while open is already in its words.
         if (item.Outcome is not (SyncOutcome.Done or SyncOutcome.DoneWhileOpen)) text.Append(OperationText.ReasonText(item.Reason));
-        else if (item.Outcome == SyncOutcome.Done && item.Reason == Reason.JournalFailed)
-            text.Append(OperationText.ReasonText(item.Reason));
         if (item.WindowsError != 0) text.Append($"（代碼 0x{item.WindowsError:X8}）");
+        var unrecorded = OperationText.ReasonText(Reason.JournalFailed);
+        if (item.NotRecorded && !text.ToString().Contains(unrecorded, StringComparison.Ordinal))
+            text.Append('\n').Append(unrecorded);
         var changed = false;
         string Show(string value)
         {

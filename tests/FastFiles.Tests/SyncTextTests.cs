@@ -74,6 +74,26 @@ public sealed class SyncTextTests
         Assert.False(SyncText.Listed(Item(SyncOutcome.Done)));
     }
 
+    [Theory]
+    [InlineData(SyncOutcome.Done, Reason.None)]
+    [InlineData(SyncOutcome.Done, Reason.JournalFailed)]
+    [InlineData(SyncOutcome.DoneWhileOpen, Reason.CopiedWhileOpen)]
+    [InlineData(SyncOutcome.NotDone, Reason.InUse)]
+    public void WhatTheJournalDoesNotHaveIsNamedWhateverElseIsSaid(SyncOutcome outcome, Reason reason)
+    {
+        var rig = new SyncRig();
+        rig.Disk.AddFile(SyncRig.A, "new.txt", "x");
+        var scan = rig.Scan();
+        var item = Item(outcome, reason) with { NotRecorded = true };
+        Assert.True(SyncText.Listed(item));
+        Assert.True(SyncText.Attention(item));
+        var text = SyncText.Item(scan, item, false);
+        Assert.StartsWith(SyncText.Outcome(outcome) + "。", text);
+        Assert.Equal(2, text.Split(OperationText.ReasonText(Reason.JournalFailed)).Length);
+        if (outcome == SyncOutcome.NotDone) Assert.Contains(OperationText.ReasonText(reason), text);
+        Assert.Equal("同步未完成", SyncText.Title(Result(item)));
+    }
+
     [Fact]
     public void AFinishedItemThatCouldNotBeRecordedIsNamed()
     {
@@ -99,7 +119,7 @@ public sealed class SyncTextTests
             var faulty = new Faulty(rig.Disk, rig.Log, at, Fault.Refused);
             var result = new FileOperations(faulty, faulty).RunSync(scan, SyncRig.Runnable(scan), rig.Checking, null, default);
             Assert.Equal(Reason.JournalFailed, result.StopReason);
-            var unrecorded = result.Items.Where(item => item.Reason == Reason.JournalFailed).ToArray();
+            var unrecorded = result.Items.Where(item => item.NotRecorded).ToArray();
             Assert.NotEmpty(unrecorded);
             foreach (var item in unrecorded.Where(item => item.Outcome == SyncOutcome.Done))
             {
