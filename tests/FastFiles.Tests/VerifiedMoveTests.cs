@@ -204,14 +204,20 @@ public sealed class VerifiedMoveTests
             case "no streams": _disk.Find(To)!.Volume.KeepsStreams = false; break;
             case "no IDs": _original.Volume.GivesIds = false; break;
             case "same volume": request = request with { TargetFolder = _disk.AddFolder(@"C:\", "seeds").Path }; break;
-            case "hard link": _disk.HardLink(From, Other, _original); break;
+            case "hard link": _disk.HardLink(From, Other, _original); request = Move(); break;
             case "read only": _original.Attributes |= FileAttributes.ReadOnly; request = Move(); break;
             default: throw new ArgumentException(nameof(condition));
         }
         var before = _disk.Snapshot();
         var ops = new FileOperations(_disk, _journal);
         var plan = ops.PrepareVerifiedMove(request, default);
-        Assert.NotEqual(Reason.None, Assert.Single(plan.Items).Refused);
+        var why = condition switch
+        {
+            "no IDs" => Reason.UnknownIdentity,
+            "no streams" => Reason.CannotKeepStreams,
+            _ => Reason.NotSupported,
+        };
+        Assert.Equal(why, Assert.Single(plan.Items).Refused);
         var result = Assert.Single(ops.Execute(plan, Answer(plan), null, default).Items);
         Assert.Equal(Outcome.Refused, result.Outcome);
         Assert.Equal(before, _disk.Snapshot());
@@ -552,6 +558,10 @@ public sealed class VerifiedMoveTests
             if (fault != Fault.Refused)
             {
                 Assert.True(files.Crashed);
+                // Once the source is gone, the record must at least say that the copy was in place.
+                if (removed)
+                    Assert.Contains(trial._journal.Records[^1].Step,
+                        (JournalStep[])[JournalStep.Committed, JournalStep.SourceRemoved, JournalStep.Finished]);
                 continue;
             }
             Assert.NotNull(item);
@@ -712,14 +722,45 @@ public sealed class VerifiedMoveTests
         if (proofOpen) source.Dispose();
             else proof.Dispose();
             Assert.False(transaction.Commit().Ok);
-            proof.Dispose();
-            source.Dispose();
-            Assert.False(transaction.Commit().Ok);
             Assert.False(transaction.VerifyAbsent().Ok);
         }
         Assert.Equal(0, _disk.ReservedFiles);
         Assert.Same(_original, _disk.Find(Start));
         Assert.Same(final, _disk.Find(Final));
+    }
+
+    // The same releases lead to a commit when none was tried before them, so the earlier try alone refuses it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ATransactionIsCommittedOnlyAtTheFirstTry(bool early)
+    {
+        _disk.AddFile(To, Name, "winter").Streams[Extra] = [1, 2, 3];
+        Assert.True(_disk.HoldFolder(From, out var start).Ok);
+        using var from = start!;
+        Assert.True(_disk.HoldFolder(To, out var target).Ok);
+        using var to = target!;
+        Assert.True(_disk.BeginTransfer(out var transfer).Ok);
+        using (var transaction = transfer!)
+        {
+            Assert.True(transaction.OpenSource(from, Name, out var first).Ok);
+            using var source = first!;
+            Assert.True(transaction.OpenCopy(to, Name, out var second).Ok);
+            using var copy = second!;
+            Assert.True(_disk.Stamp(source, out var stamp).Ok);
+            var (check, reason) = ReplaceProof.RemovalProof.Compare(_disk, source, stamp!, copy, true,
+                default, null, default);
+            Assert.Equal(Reason.None, reason);
+            Assert.NotNull(check);
+            using var proof = check;
+            Assert.True(transaction.MarkRemoval(source, copy, proof).Ok);
+            if (early) Assert.False(transaction.Commit().Ok);
+            proof.Dispose();
+            source.Dispose();
+            Assert.Equal(!early, transaction.Commit().Ok);
+        }
+        Assert.Equal(0, _disk.ReservedFiles);
+        Assert.Equal(early, _disk.Find(Start) is not null);
     }
 
     private sealed class FailKeeping(MemoryJournal journal, bool afterWrite) : IOperationJournal

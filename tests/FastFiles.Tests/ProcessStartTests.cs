@@ -23,7 +23,9 @@ public partial class ProcessStartTests
     [Fact]
     public void Programs_are_started_only_by_the_helper_and_the_measurements()
     {
-        var found = Directory.EnumerateFiles(App, "*.cs", SearchOption.TopDirectoryOnly)
+        // Every folder of the source, but not what the build writes into it.
+        var found = Directory.EnumerateFiles(App, "*.cs", SearchOption.AllDirectories)
+            .Where(file => Path.GetRelativePath(App, file).Split(Path.DirectorySeparatorChar)[0] is not ("bin" or "obj"))
             .Where(file => Path.GetFileName(file) is not ("Helper.cs" or "Bench.cs"))
             .SelectMany(file => File.ReadLines(file).Where(l => Starts().IsMatch(l)).Select(l => $"{Path.GetFileName(file)}: {l.Trim()}"));
         Assert.Empty(found);
@@ -37,18 +39,24 @@ public partial class ProcessStartTests
         var door = Assert.Single(Regex.Matches(helper, @"new Process\b"));
         var start = helper.LastIndexOf("async Task<Process> Start(", door.Index, StringComparison.Ordinal);
         Assert.True(start >= 0);
-        Assert.Contains("Program.Raised", helper[start..door.Index], StringComparison.Ordinal);
+        // The whole statement, so that a turned-around or weakened condition is noticed.
+        Assert.Contains("if (!OperatingSystem.IsWindows() || Program.Raised) throw new InvalidOperationException();",
+            helper[start..door.Index], StringComparison.Ordinal);
         // Each measurement that starts programs asks at its own beginning.
         var bench = File.ReadAllText(Path.Combine(App, "Bench.cs"));
-        foreach (var method in (string[])["Task<string> CompareDrawing()", "Task<string> CompareStarts()"])
+        foreach (var (method, asks) in ((string, string)[])[
+            ("Task<string> CompareDrawing()", "if (Program.Raised) return $\"\\n{Launching.RaisedReason}\\n\";"),
+            ("Task<string> CompareStarts()", "if (!OperatingSystem.IsWindows() || Program.Raised) return \"\";")])
         {
             var at = bench.IndexOf(method, StringComparison.Ordinal);
             Assert.True(at >= 0);
-            Assert.Contains("Program.Raised", bench.Substring(at, 200), StringComparison.Ordinal);
+            Assert.Contains(asks, bench.Substring(at, 200), StringComparison.Ordinal);
         }
         Assert.Equal(2, Regex.Matches(bench, @"Process\.Start\(").Count);
         // What the user asks for is refused with a reason before it gets that far.
-        Assert.Contains("Launching.Refusal(Program.Raised, \"file.open\"", File.ReadAllText(Path.Combine(App, "PaneView.cs")), StringComparison.Ordinal);
-        Assert.Contains("Launching.Refusal(Program.Raised, \"file.menu\"", File.ReadAllText(Path.Combine(App, "MainWindow.cs")), StringComparison.Ordinal);
+        Assert.Contains("if (Launching.Refusal(Program.Raised, \"file.open\", true) is { } reason)",
+            File.ReadAllText(Path.Combine(App, "PaneView.cs")), StringComparison.Ordinal);
+        Assert.Contains("if (Launching.Refusal(Program.Raised, \"file.menu\", false) is { } reason)",
+            File.ReadAllText(Path.Combine(App, "MainWindow.cs")), StringComparison.Ordinal);
     }
 }

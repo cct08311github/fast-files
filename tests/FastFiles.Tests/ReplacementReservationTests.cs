@@ -5,8 +5,24 @@ using RemovalProof = FastFiles.Core.Operations.ReplaceProof.RemovalProof;
 
 namespace FastFiles.Tests;
 
-public sealed class ReplacementReservationTests
+public sealed class ReplacementReservationTests : IDisposable
 {
+    private readonly List<Trio> _made = [];
+
+    private Trio Made(bool across = true, bool streams = true)
+    {
+        var trio = new Trio(across, streams);
+        _made.Add(trio);
+        return trio;
+    }
+
+    // Checked here and not where a trio is disposed: an assertion there would hide why its test failed.
+    public void Dispose() => Assert.All(_made, t =>
+    {
+        Assert.Equal(0, t.Disk.OpenHandles);
+        Assert.Equal(0, t.Disk.ReservedFiles);
+    });
+
     private const string Name = "oak.bin", Existing = "Oak.bin", Temp = "oak.tmp", Bud = ":bud:$DATA";
 
     private sealed class Trio : IDisposable
@@ -99,8 +115,6 @@ public sealed class ReplacementReservationTests
             Transaction.Dispose();
             To.Dispose();
             From.Dispose();
-            Assert.Equal(0, Disk.OpenHandles);
-            Assert.Equal(0, Disk.ReservedFiles);
         }
     }
 
@@ -116,7 +130,7 @@ public sealed class ReplacementReservationTests
     [InlineData("different file")]
     public void RecheckTheActualPlacedFileAndPermissionsAfterCommit(string change)
     {
-        using var t = new Trio();
+        using var t = Made();
         using var old = t.OpenOld();
         using var proof = t.Check();
         Assert.True(t.Transaction.Replace(t.First, t.Second, old, proof, moving: false).Ok);
@@ -158,7 +172,7 @@ public sealed class ReplacementReservationTests
     [InlineData(true, true, true)]
     public void AStagedRenameIsVisibleOnlyThroughTheCopyHandle(bool across, bool moving, bool commit)
     {
-        using var t = new Trio(across);
+        using var t = Made(across);
         using var old = t.OpenOld();
         t.Protected();
         var rights = t.Old.Access;
@@ -222,7 +236,7 @@ public sealed class ReplacementReservationTests
     [InlineData("injected")]
     public void AFaultOpeningTheOriginalCannotBecomeAPlainMove(string fault)
     {
-        using var t = new Trio();
+        using var t = Made();
         Assert.True(t.Disk.HoldFolder(t.Target, out var alternate).Ok);
         using var different = alternate!;
         var parent = fault switch { "other folder" => t.From, "second handle" => different, _ => t.To };
@@ -253,7 +267,7 @@ public sealed class ReplacementReservationTests
     [InlineData("no comparison")]
     public void NoSubstitutionsOrIncompletePermissions(string fault)
     {
-        using var t = new Trio();
+        using var t = Made();
         using var old = t.OpenOld();
         using var proof = fault == "no comparison" ? t.Check() : t.Compare();
         switch (fault)
@@ -278,7 +292,7 @@ public sealed class ReplacementReservationTests
     [Fact]
     public void TwoProofsFromBeforeTheRenameStillDoNotAuthorizeRemoval()
     {
-        using var t = new Trio();
+        using var t = Made();
         using var old = t.OpenOld();
         using var first = t.Compare();
         using var other = t.Compare();
@@ -300,7 +314,7 @@ public sealed class ReplacementReservationTests
     [InlineData("stream")]
     public void ClosingTheFilesAloneCannotReleaseTheProofs(string open)
     {
-        using var t = new Trio(streams: false);
+        using var t = Made(streams: false);
         using var old = t.OpenOld();
         using var first = t.Compare();
         Assert.True(t.Transaction.Replace(t.First, t.Second, old, first, true).Ok);
@@ -323,7 +337,7 @@ public sealed class ReplacementReservationTests
     [InlineData(TransferPoint.Replaced)]
     public void EitherFailureOfTheRenameCanBeRolledBack(TransferPoint fail)
     {
-        using var t = new Trio();
+        using var t = Made();
         using var old = t.OpenOld();
         using var proof = t.Check();
         t.Disk.AtTransfer = point => point == fail ? new(FsKind.ConnectionLost, 59) : default;
@@ -341,7 +355,7 @@ public sealed class ReplacementReservationTests
     [Fact]
     public void ACopyProofWithoutStreamHandlesMustStillBeReleased()
     {
-        using var t = new Trio(streams: false);
+        using var t = Made(streams: false);
         using var old = t.OpenOld();
         using var proof = t.Check();
         Assert.True(t.Transaction.Replace(t.First, t.Second, old, proof, false).Ok);
@@ -361,7 +375,7 @@ public sealed class ReplacementReservationTests
     [InlineData(true)]
     public void AChangeDuringCloseOrAfterTheRenameBlocksPublication(bool after)
     {
-        using var t = new Trio();
+        using var t = Made();
         using var old = t.OpenOld();
         using var proof = t.Check();
         if (!after) ((FakeFiles.Handle)old).OnClose = () => t.Old.Protected = false;
@@ -376,7 +390,7 @@ public sealed class ReplacementReservationTests
     [Fact]
     public void LosingTheCopyRenameReplyMustPreventCommitEvenWithAllTheHandlesClosed()
     {
-        using var t = new Trio();
+        using var t = Made();
         using var old = t.OpenOld();
         using var initial = t.Check();
         t.Disk.AtTransfer = point => point == TransferPoint.Replaced ? new(FsKind.ConnectionLost, 59) : default;
@@ -399,7 +413,7 @@ public sealed class ReplacementReservationTests
     [InlineData(true, false)]
     public void TheProofMustBelongToTheVersionSeenAtTheBeginning(bool checkingContents, bool source)
     {
-        using var t = new Trio();
+        using var t = Made();
         var acted = false;
         var fault = new Faulty(t.Disk, new MemoryJournal());
         fault.Meanwhile = _ =>
@@ -427,7 +441,7 @@ public sealed class ReplacementReservationTests
     [InlineData(TransferPoint.Committed)]
     public void ALostAnswerNeverAllowsASecondAttempt(TransferPoint fail)
     {
-        using var t = new Trio();
+        using var t = Made();
         using var old = t.OpenOld();
         using var initial = t.Compare();
         t.Disk.AtTransfer = point => point == fail ? new(FsKind.ConnectionLost, 59) : default;

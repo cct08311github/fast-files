@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Text.Json;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using FastFiles.Core;
@@ -36,7 +38,13 @@ public sealed class CommandTests
     {
         var packages = Environment.GetEnvironmentVariable("NUGET_PACKAGES")
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
-        using var file = File.OpenRead(Path.Combine(packages, "avalonia", "12.2.2", "lib", "net10.0", "Avalonia.Base.dll"));
+        // The build says where the packages are, and the lock file of the program which version it uses.
+        packages = typeof(Source).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "NuGetPackageRoot")?.Value is { Length: > 0 } root ? root : packages;
+        using var locked = JsonDocument.Parse(File.ReadAllText(Path.Combine(Source.App, "packages.lock.json")));
+        var version = locked.RootElement.GetProperty("dependencies").GetProperty("net10.0").GetProperty("Avalonia")
+            .GetProperty("resolved").GetString()!;
+        using var file = File.OpenRead(Path.Combine(packages, "avalonia", version, "lib", "net10.0", "Avalonia.Base.dll"));
         using var image = new PEReader(file);
         var data = image.GetMetadataReader();
         var keys = data.TypeDefinitions.Select(data.GetTypeDefinition)
@@ -129,10 +137,11 @@ public sealed class DevicePixelTests
         {
             var row = DevicePixels.Snap(height, scale) * scale;
             Assert.Equal(Math.Round(row), row, 9);
+            Assert.InRange(Math.Abs(row - height * scale), 0, 0.5 + 1e-9);
         }
         var line = DevicePixels.Line(scale) * scale;
         Assert.Equal(Math.Round(line), line, 9);
-        Assert.True(line >= 1);
+        Assert.Equal(Math.Max(1, Math.Floor(scale)), line, 9);
     }
 }
 

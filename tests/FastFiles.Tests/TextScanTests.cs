@@ -55,7 +55,8 @@ public sealed class TextScanTests
     }
 
     // Rents exactly what is asked for, so that a buffer that is too small shows, and checks that it comes back clean.
-    private sealed class CleanPool<T> : ArrayPool<T>
+    // With junk given, arrays are longer and already full of it, as a shared pool may hand them out.
+    private sealed class CleanPool<T>(T[]? junk = null) : ArrayPool<T>
     {
         private readonly HashSet<T[]> _out = [];
         public int Rented, Largest;
@@ -65,7 +66,8 @@ public sealed class TextScanTests
         {
             Rented++;
             Largest = Math.Max(Largest, minimumLength);
-            var array = new T[minimumLength];
+            var array = new T[junk is null ? minimumLength : minimumLength + 64];
+            for (var i = 0; junk is not null && i < array.Length; i++) array[i] = junk[i % junk.Length];
             _out.Add(array);
             return array;
         }
@@ -88,6 +90,13 @@ public sealed class TextScanTests
             block, a, b);
         Assert.False(input.Closed);
         Assert.Equal((0, 0), (a.Outstanding, b.Outstanding));
+        // Longer arrays that still hold the searched text must change nothing.
+        using var again = new Input(bytes) { Limit = limit };
+        CleanPool<byte> c = new(Encoding.UTF8.GetBytes(text + "\n"));
+        CleanPool<char> d = new((text + "\n").ToCharArray());
+        Assert.Equal(result, TextScan.Find(again, bytes.Length, TextQuery.Create(text, exact)!, TestContext.Current.CancellationToken,
+            block, c, d));
+        Assert.Equal((0, 0), (c.Outstanding, d.Outstanding));
         return result;
     }
 
@@ -311,6 +320,9 @@ public sealed class TextScanTests
     [InlineData("臺灣", "台湾", true)]
     [InlineData("Ｆａｓｔ", "fast", true)]
     [InlineData("ABC", "abc", true)]
+    [InlineData("ABC", "abd", false)]
+    [InlineData("臺灣", "台弯", false)]
+    [InlineData("Ｆａｓｔ", "last", false)]
     public void CaseWidthAndScriptAreOneUnlessExact(string content, string query, bool found)
     {
         var bytes = Encoding.UTF8.GetBytes("x " + content);

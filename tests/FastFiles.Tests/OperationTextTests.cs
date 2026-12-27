@@ -332,6 +332,7 @@ public sealed class OperationTextTests
             batch with { Items = [done with { Number = 1 }] } })
         {
             Assert.Contains("不符", OperationText.Summary(plan, other));
+            Assert.Contains("不符", OperationText.Item(plan, other, 0));
             Assert.DoesNotContain(Name, OperationText.Item(plan, other, 0));
         }
         Assert.Contains("不符", OperationText.Item(plan, batch, -1));
@@ -350,7 +351,9 @@ public sealed class OperationTextTests
         Assert.Contains("復原完成", OperationText.Undo(record, reverse));
         Assert.Contains("不符", OperationText.Undo(record, forward));
         Assert.Contains("不符", OperationText.Undo(record with { }, reverse));
-        Assert.DoesNotContain("其他", OperationText.Undo(record with { SourceName = "其他.txt" }, reverse));
+        var renamed = OperationText.Undo(record with { SourceName = "其他.txt" }, reverse);
+        Assert.Contains("不符", renamed);
+        Assert.DoesNotContain("其他", renamed);
         using var stop = new CancellationTokenSource();
         stop.Cancel();
         Assert.Contains("已取消", OperationText.Undo(record, engine.Undo(record, stop.Token)));

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Reflection;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using FastFiles.Core.Operations;
@@ -41,10 +42,14 @@ public sealed class FileJournalTests : IDisposable
     [Fact]
     public void NoPublicEntryPointAcceptsADestination()
     {
-        Assert.Empty(Assert.Single(typeof(FileJournal).GetConstructors()).GetParameters());
-        var readers = typeof(FileJournal).GetMethods().Where(m => m.Name is nameof(FileJournal.Read) or nameof(FileJournal.ReadPages));
-        Assert.All(readers, reader => Assert.Equal([typeof(Guid), typeof(CancellationToken)],
-            reader.GetParameters().Select(parameter => parameter.ParameterType)));
+        // The whole public surface, so that a new way in under any name is noticed.
+        var members = typeof(FileJournal).GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static
+                | BindingFlags.DeclaredOnly)
+            .Select(member => member is MethodBase method
+                ? $"{method.Name}({string.Join(", ", method.GetParameters().Select(p => p.ParameterType.Name))})"
+                : member.Name);
+        Assert.Equal([".ctor()", "Dispose()", "Id", "Read(Guid, CancellationToken)", "ReadPages(Guid, CancellationToken)",
+            "Write(JournalRecord)", "get_Id()"], members.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -395,12 +400,18 @@ public sealed class FileJournalTests : IDisposable
     }
 
     [Fact]
-    public void RequiresAnExistingFolderAndRefusesLinksForTheFolderOrFile()
+    public void RequiresAnExistingFolder()
+    {
+        var root = _box.Folder("other");
+        Assert.ThrowsAny<IOException>(() => new FileJournal(root));
+        Assert.False(Directory.Exists(Path.Combine(root, "FastFiles")));
+    }
+
+    [Fact]
+    public void RefusesLinksForTheFolderOrFile()
     {
         var root = _box.Folder("other");
         var folder = Path.Combine(root, "FastFiles");
-        Assert.ThrowsAny<IOException>(() => new FileJournal(root));
-        Assert.False(Directory.Exists(folder));
         Guid id;
         using (var journal = new FileJournal(Data))
         {
@@ -408,12 +419,12 @@ public sealed class FileJournalTests : IDisposable
             journal.Write(Entry());
         }
         var original = Assert.Single(Directory.GetFiles(Settings));
-        Directory.CreateSymbolicLink(folder, Settings);
+        Links.Folder(folder, Settings);
         Assert.ThrowsAny<IOException>(() => new FileJournal(root));
         Assert.Equal(JournalProblem.Unavailable, FileJournal.Read(root, id).Problem);
         var elsewhere = _box.Folder("third");
         var link = Path.Combine(CreateSettings(elsewhere), Path.GetFileName(original));
-        File.CreateSymbolicLink(link, original);
+        Links.File(link, original);
         Assert.Equal(JournalProblem.Unavailable, FileJournal.Read(elsewhere, id).Problem);
         Assert.ThrowsAny<IOException>(() => new FileJournal(elsewhere, id));
         Assert.Single(Directory.GetFiles(Settings));

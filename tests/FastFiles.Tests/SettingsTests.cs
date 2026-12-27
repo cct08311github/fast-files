@@ -61,6 +61,8 @@ public sealed class SettingsTests : IDisposable
     [InlineData(@"\\server\share\data")]
     [InlineData("//server/share/data")]
     [InlineData(@"\\?\C:\data")]
+    [InlineData("C:data")]
+    [InlineData(@"\data")]
     public void OnlyACompleteLocalFolderHoldsTheChoices(string folder) => Assert.Null(Settings.FileIn(folder));
 
     [Fact]

@@ -157,6 +157,8 @@ public class InteractionTests
             {
                 var y = DevicePixels.Centre(top, row, height, scale) * scale;
                 Assert.Equal(Math.Round(y), y, 6);
+                // And in the middle: no farther from it than the half pixel that rounding takes.
+                Assert.InRange(Math.Abs(y - (top + (row - height) / 2) * scale), 0, 0.5 + 1e-6);
             }
         }
     }

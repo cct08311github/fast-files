@@ -353,10 +353,15 @@ public sealed class MoveOperationTests
         Assert.False(after.ContainsKey(gone + @"\dir"));
         Assert.Equal(before.Count, after.Count);
         Assert.Equal(before[To + @"\other.txt"], after[To + @"\other.txt"]);
-        switch (run.Result?.Items[0].Outcome)
+        // No result at all: the run ended in a crash, and only the disk can tell.
+        if (run.Result is not { } result) return;
+        switch (result.Items[0].Outcome)
         {
             case Outcome.Done: Assert.True(moved); break;
-            case Outcome.Refused or Outcome.Failed: Assert.False(moved); break;
+            // Skipped: a failed look left a question about the name, and nothing answers it here.
+            case Outcome.Refused or Outcome.Failed or Outcome.Skipped: Assert.False(moved); break;
+            case Outcome.Unknown: break;
+            case var other: Assert.Fail($"A move is not expected to end as {other}."); break;
         }
     }
 
