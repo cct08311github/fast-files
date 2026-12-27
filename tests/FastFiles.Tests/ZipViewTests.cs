@@ -1,0 +1,184 @@
+using System.Diagnostics;
+using FastFiles.App;
+using FastFiles.Core.Archives;
+using FastFiles.Tests.Archives;
+using Xunit;
+
+namespace FastFiles.Tests;
+
+public sealed class ZipViewTests
+{
+    internal static ZipContents Contents(ZipBytes zip)
+    {
+        var reader = ZipReader.Open(new MemoryStream(zip.Build()), TimeZoneInfo.Utc, default);
+        return ZipContents.Build(reader, ZipNames.For(reader.Entries, ZipNameCoding.Automatic, 437), default);
+    }
+
+    private static ZipView Sample()
+    {
+        var zip = new ZipBytes();
+        zip.Add("b.txt", "123");
+        zip.Add("a10.txt", "1");
+        zip.Add("a2.txt", "12345");
+        zip.Add("dir/one.txt", "11");
+        zip.Add("dir/sub/two.txt", "222");
+        zip.Add("dir/locked.txt", "x").Flags |= 1;
+        zip.Add("zdir/z.txt", "z");
+        return new ZipView(Contents(zip));
+    }
+
+    private static string[] Names(IEnumerable<ZipNode> nodes) => [.. nodes.Select(node => node.Name)];
+    private static ZipNode At(ZipView view, string name) => view.Rows.Single(node => node.Name == name);
+
+    [Fact]
+    public void FoldersComeFirstInEveryOrder()
+    {
+        var view = Sample();
+        Assert.Equal(["dir", "zdir", "a2.txt", "a10.txt", "b.txt"], Names(view.Rows));
+        view.Sort(ZipSort.Name, descending: true);
+        Assert.Equal(["zdir", "dir", "b.txt", "a10.txt", "a2.txt"], Names(view.Rows));
+        view.Sort(ZipSort.Size, descending: false);
+        Assert.Equal(["zdir", "dir", "a10.txt", "b.txt", "a2.txt"], Names(view.Rows));
+        view.Sort(ZipSort.Size, descending: true);
+        Assert.Equal(["dir", "zdir", "a2.txt", "b.txt", "a10.txt"], Names(view.Rows));
+        view.Sort(ZipSort.Time, descending: false);
+        Assert.Equal(["dir", "zdir", "a2.txt", "a10.txt", "b.txt"], Names(view.Rows));
+        Assert.Throws<ArgumentOutOfRangeException>(() => view.Sort((ZipSort)99, false));
+    }
+
+    [Fact]
+    public void GoingUpReturnsToTheFolderThatWasLeftAndTheFilterIsOfOneFolder()
+    {
+        var view = Sample();
+        Assert.False(view.Up());
+        Assert.False(view.Enter(At(view, "b.txt")));
+        view.Filter = "DIR";
+        Assert.Equal(["dir", "zdir"], Names(view.Rows));
+        var dir = At(view, "dir");
+        Assert.True(view.Enter(dir));
+        Assert.False(view.Enter(dir));
+        Assert.Equal("", view.Filter);
+        Assert.Equal("dir", view.Path);
+        Assert.Equal(["sub", "locked.txt", "one.txt"], Names(view.Rows));
+        Assert.True(view.Enter(At(view, "sub")));
+        Assert.Equal(@"dir\sub", view.Path);
+        view.Filter = "nothing";
+        Assert.Empty(view.Rows);
+        Assert.True(view.Up());
+        Assert.Equal("", view.Filter);
+        Assert.Equal("sub", view.Cursor!.Name);
+        Assert.True(view.Up());
+        Assert.Same(dir, view.Cursor);
+        Assert.Equal("", view.Path);
+    }
+
+    [Fact]
+    public void ACheckedFolderStandsForAllBelowIt()
+    {
+        var view = Sample();
+        var dir = At(view, "dir");
+        view.Enter(dir);
+        var sub = At(view, "sub");
+        view.Enter(sub);
+        Assert.Equal(ZipChecking.Done, view.Toggle(At(view, "two.txt")));
+        view.Up();
+        view.Up();
+        Assert.Equal(ZipMark.Partial, view.MarkOf(dir));
+        Assert.Equal(ZipMark.Partial, view.MarkOf(sub));
+        Assert.Equal(ZipChecking.Done, view.Toggle(dir));
+        // The checks below it are gone, so that nothing is taken twice.
+        Assert.Same(dir, Assert.Single(view.Selected));
+        Assert.Equal((2L, 5L), view.SelectedTotals);
+        Assert.Equal(ZipMark.Checked, view.MarkOf(dir));
+        Assert.Equal(ZipMark.Covered, view.MarkOf(sub));
+        view.Enter(dir);
+        var one = At(view, "one.txt");
+        Assert.Equal(ZipMark.Covered, view.MarkOf(one));
+        Assert.Equal(ZipChecking.AncestorChecked, view.Toggle(one));
+        Assert.Equal(ZipChecking.AncestorChecked, view.CheckAllShown());
+        Assert.Same(dir, Assert.Single(view.Selected));
+        view.Up();
+        Assert.Equal(ZipChecking.Done, view.Toggle(dir));
+        Assert.False(view.HasChecks);
+        Assert.Equal(ZipMark.None, view.MarkOf(sub));
+    }
+
+    [Fact]
+    public void WhatCannotBeUnpackedCannotBeCheckedAndSaysWhy()
+    {
+        var view = Sample();
+        Assert.Equal(5 + 1, view.Files);
+        Assert.Equal(1, view.LeftOut);
+        view.Enter(At(view, "dir"));
+        var locked = At(view, "locked.txt");
+        Assert.Equal(ZipMark.Refused, view.MarkOf(locked));
+        Assert.Equal(ZipChecking.NotAllowed, view.Toggle(locked));
+        Assert.Contains("有密碼", ZipText.Detail(locked));
+        Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+        Assert.Equal(["one.txt", "sub"], view.Selected.Select(node => node.Name).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void CheckingAllShownTakesOnlyTheFilteredRowsAndReplacesWhatIsBelowThem()
+    {
+        var view = Sample();
+        view.Enter(At(view, "dir"));
+        view.Enter(At(view, "sub"));
+        view.Toggle(At(view, "two.txt"));
+        view.Up();
+        view.Up();
+        view.Filter = "dir";
+        Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+        Assert.Equal(["dir", "zdir"], view.Selected.Select(node => node.Name).Order(StringComparer.Ordinal));
+        view.Filter = "nothing";
+        Assert.Equal(ZipChecking.NotAllowed, view.CheckAllShown());
+        view.ClearChecks();
+        Assert.Empty(view.Selected);
+        view.Filter = "";
+        Assert.Equal(ZipMark.None, view.MarkOf(At(view, "dir")));
+    }
+
+    [Fact]
+    public void AnArchiveWithNothingToHandleSaysSo()
+    {
+        var zip = new ZipBytes();
+        zip.Add("a.txt", "x").Flags |= 1;
+        Assert.False(new ZipView(Contents(zip)).CanUnpack);
+        Assert.False(new ZipView(Contents(new ZipBytes())).CanUnpack);
+        Assert.True(Sample().CanUnpack);
+    }
+}
+
+[CollectionDefinition(nameof(ZipViewSpeed), DisableParallelization = true)]
+public sealed class ZipViewSpeed;
+
+[Collection(nameof(ZipViewSpeed))]
+public sealed class ZipViewSpeedTests(ITestOutputHelper output)
+{
+    [Fact]
+    public void TwoHundredThousandItemsAreEnteredSortedFilteredAndCheckedQuickly()
+    {
+        var zip = new ZipBytes();
+        for (var i = 0; i < ZipReader.MostEntries; i++) zip.Add($"d/報告_{i * 7919 % ZipReader.MostEntries}.txt", "");
+        var view = new ZipView(ZipViewTests.Contents(zip));
+        var folder = view.Rows.Single();
+        void Timed(string what, Action act)
+        {
+            var clock = Stopwatch.StartNew();
+            act();
+            output.WriteLine($"{what}: {clock.ElapsedMilliseconds} ms");
+            Assert.True(clock.ElapsedMilliseconds < 500, $"{what}: {clock.ElapsedMilliseconds} ms");
+        }
+        Timed("enter", () => { view.Enter(folder); Assert.Equal(ZipReader.MostEntries, view.Rows.Count); });
+        foreach (var order in Enum.GetValues<ZipSort>())
+            foreach (var descending in (bool[])[false, true])
+                Timed($"sort {order} {descending}", () => { view.Sort(order, descending); Assert.Equal(ZipReader.MostEntries, view.Rows.Count); });
+        Timed("filter", () => { view.Filter = "1999"; Assert.NotEmpty(view.Rows); });
+        Timed("clear filter", () => { view.Filter = ""; Assert.Equal(ZipReader.MostEntries, view.Rows.Count); });
+        Timed("check all", () => view.CheckAllShown());
+        Timed("totals", () => Assert.Equal(ZipReader.MostEntries, view.SelectedTotals.Files));
+        Timed("up", () => { view.Up(); Assert.Single(view.Rows); });
+        Timed("check folder", () => view.Toggle(folder));
+        Assert.Same(folder, Assert.Single(view.Selected));
+    }
+}
