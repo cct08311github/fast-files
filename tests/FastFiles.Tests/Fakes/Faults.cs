@@ -35,6 +35,8 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public Action<int>? Meanwhile;
     /// <summary>Change only the length reported by the stream handle. The stamp and stream listing stay as they were.</summary>
     public long HandleSizeDifference;
+    /// <summary>Inject one wrong bit in the read buffer without altering either file.</summary>
+    public Func<IHeld, string, bool>? WrongFirstBit;
 
     /// <summary>Exercise the separate recovery path after the creation itself succeeded.</summary>
     public bool RefuseCreatedCheck;
@@ -187,7 +189,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         Do(nameof(Copy), () => files.Copy(sourceFolder, sourceName, targetFolder, targetName, new Watched(this, watch)));
 
     // Every read counts as a call too.
-    private sealed class Reading(Faulty owner, IContent content) : IContent
+    private sealed class Reading(Faulty owner, IContent content, IHeld file, string stream) : IContent
     {
         public FsError CheckHandle(out long size)
         {
@@ -203,6 +205,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
             var error = content.Read(at, into, out var got);
             var answer = owner.Do("Read", () => error);
             read = answer.Ok ? got : 0;
+            if (at == 0 && read > 0 && owner.WrongFirstBit?.Invoke(file, stream) == true) into[0] ^= 1;
             return answer;
         }
 
@@ -212,10 +215,19 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public FsError OpenContent(IHeld file, string stream, bool pastCache, bool noWriters, out IContent? content)
     {
         IContent? got = null;
-        var error = Do(pastCache ? "OpenContent past cache" : "OpenContent", () => files.OpenContent(file, stream, pastCache, noWriters, out got));
-        if (!error.Ok) got?.Dispose();
-        content = error.Ok && got is not null ? new Reading(this, got) : null;
-        return error;
+        content = null;
+        try
+        {
+            var error = Do(pastCache ? "OpenContent past cache" : "OpenContent",
+                () => files.OpenContent(file, stream, pastCache, noWriters, out got));
+            if (error.Ok && got is not null) content = new Reading(this, got, file, stream);
+            return error;
+        }
+        finally
+        {
+            // A simulated crash after opening must release the handle the caller never received.
+            if (content is null) got?.Dispose();
+        }
     }
 
     public FsError FileSystem(IHeld item, out string name)

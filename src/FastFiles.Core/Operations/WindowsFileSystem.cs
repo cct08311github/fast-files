@@ -9,9 +9,10 @@ namespace FastFiles.Core.Operations;
 internal sealed partial class WindowsFileSystem : IFileSystem
 {
     /// <summary>Open to the fact tests, which open with rights that no operation asks for yet.</summary>
-    internal sealed class Held(SafeFileHandle handle, uint access = 0, uint share = 0) : IHeld
+    internal sealed class Held(SafeFileHandle handle, uint access = 0, uint share = 0, bool transferring = false) : IHeld
     {
         public SafeFileHandle Handle { get; } = handle;
+        public bool Transferring { get; } = transferring;
         public bool KeepsWritersOut => !Handle.IsClosed && !Handle.IsInvalid && share == Native.ShareRead
             && (access & (Native.FileReadData | Native.FileWriteData)) != 0;
         public bool HeldFor(Use use) => KeepsWritersOut && access == Rights(use).Access;
@@ -71,7 +72,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     {
         // ReOpenFile cannot enforce all the original NT create options for a move guard.
         item = null;
-        if (use == Use.ReadForMove) return new(FsKind.Other);
+        if (use == Use.ReadForMove || original is Held { Transferring: true }) return new(FsKind.Other);
         var (access, share, options) = Rights(use);
         const uint writeThrough = 0x80000000; // FILE_FLAG_WRITE_THROUGH, not the NT create option.
         var flags = Native.OpenReparsePoint | (options == Native.WriteThrough ? writeThrough : 0);
@@ -107,9 +108,11 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     public FsError FinalPath(IHeld item, out string path) => FsError.OfWin32(WindowsFiles.FinalPath(Of(item), out path));
 
     public FsError Rename(IHeld item, IHeld? targetFolder, string name) =>
+        item is Held { Transferring: true } ? new(FsKind.AccessDenied) :
         FsError.OfStatus(WindowsFiles.Rename(Of(item), targetFolder is null ? null : Of(targetFolder), name, RenameMode.KeepExisting));
 
-    public FsError Delete(IHeld item) => FsError.OfStatus(WindowsFiles.Delete(Of(item)));
+    public FsError Delete(IHeld item) => item is Held { Transferring: true }
+        ? new(FsKind.AccessDenied) : FsError.OfStatus(WindowsFiles.Delete(Of(item)));
 
     public unsafe FsError CheckEmpty(IHeld folder)
     {
@@ -215,6 +218,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     public FsError KeepsStreams(IHeld folder, out bool keeps) => FsError.OfWin32(WindowsFiles.KeepsStreams(Of(folder), out keeps));
 
     public FsError SetBasic(IHeld item, FileAttributes attributes, long modified, long created = 0) =>
+        item is Held { Transferring: true } ? new(FsKind.AccessDenied) :
         FsError.OfWin32(WindowsFiles.SetBasic(Of(item), attributes, modified, created));
 
     public FsError Flush(IHeld item) => FsError.OfWin32(WindowsFiles.Flush(Of(item)));

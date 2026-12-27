@@ -34,6 +34,8 @@ internal sealed partial class FakeFiles : IFileSystem
         public readonly Dictionary<string, byte[]> Streams = new(StringComparer.OrdinalIgnoreCase);
         public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
         public bool Protected;
+        // TxF reserves the whole file, even a stream which has no open handle yet.
+        public bool InTransfer;
         public long Created, Modified, Changed;
         public readonly List<Handle> Open = [];
     }
@@ -86,6 +88,7 @@ internal sealed partial class FakeFiles : IFileSystem
             && (Access & (Right.Read | Right.Write)) != 0;
         /// <summary>The named stream it reads; sharing counts for each stream on its own.</summary>
         public string Stream = "";
+        public Handle? ReaderOf;
         public void Dispose()
         {
             if (!Node.Open.Remove(this)) return;
@@ -188,7 +191,9 @@ internal sealed partial class FakeFiles : IFileSystem
     }
 
     /// <summary>What another program can do to the item: not while it is held without sharing that.</summary>
-    public static bool Allows(Node node, Right access) => node.Open.All(h => h.Dead || (access & ~h.Share) == 0);
+    public static bool Allows(Node node, Right access) =>
+        (!node.Body.InTransfer || (access & (Right.Write | Right.Delete)) == 0)
+        && node.Open.All(h => h.Dead || (access & ~h.Share) == 0);
 
     /// <summary>A listing as the reader of folders would give it.</summary>
     public Listing List(string folder) => Listing.Create(
@@ -228,6 +233,8 @@ internal sealed partial class FakeFiles : IFileSystem
     private static FsError Take(Node node, Right access, Right share, out IHeld? held, Use? use = null, string stream = "")
     {
         held = null;
+        if (node.Body.InTransfer && ((access & (Right.Write | Right.Delete)) != 0
+            || use is Use.Attributes or Use.TempAttributes)) return Error(FsKind.InUse);
         // Opens that ask for neither data nor delete are not checked by Windows.
         if (access != Right.None && node.Open.Any(h => !h.Dead && h.Stream == stream && h.Access != Right.None
             && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
@@ -320,8 +327,12 @@ internal sealed partial class FakeFiles : IFileSystem
     }
 
     /// <summary>Whether another program could open this stream of a file to write to it now.</summary>
-    public bool MayWrite(string path, string stream = "") =>
-        !Find(path)!.Open.Any(h => !h.Dead && h.Stream == stream && h.Access != Right.None && !h.Share.HasFlag(Right.Write));
+    public bool MayWrite(string path, string stream = "")
+    {
+        var node = Find(path)!;
+        return !node.Body.InTransfer
+            && !node.Open.Any(h => !h.Dead && h.Stream == stream && h.Access != Right.None && !h.Share.HasFlag(Right.Write));
+    }
 
     public FsError FileSystem(IHeld item, out string name)
     {
@@ -467,7 +478,12 @@ internal sealed partial class FakeFiles : IFileSystem
         if (data is null) return Error(FsKind.NotFound);
         if (!pastCache && stream.Length == 0 && Cached.TryGetValue(node, out var old)) data = old;
         var taken = Take(node, Right.Read, noWriters ? Right.Read | Right.Delete : Right.All, out var held, stream: stream);
-        if (taken.Ok) content = new Content(this, (Handle)held!, data, pastCache);
+        if (taken.Ok)
+        {
+            var reader = (Handle)held!;
+            reader.ReaderOf = (Handle)file;
+            content = new Content(this, reader, data, pastCache);
+        }
         return taken;
     }
 
@@ -487,13 +503,17 @@ internal sealed partial class FakeFiles : IFileSystem
         return default;
     }
 
+    public Action<Node>? AfterSettingAttributes;
+
     public FsError SetBasic(IHeld item, FileAttributes attributes, long modified, long created = 0)
     {
         if (Lost(item)) return Error(FsKind.Other);
+        if (Of(item).Body.InTransfer) return Error(FsKind.InUse);
         // Only these ask for the right to write attributes.
         if (((Handle)item).Use is not (Use.Attributes or Use.TempAttributes or Use.Finish)) return Error(FsKind.AccessDenied);
         var node = Of(item);
         node.Attributes = attributes;
+        AfterSettingAttributes?.Invoke(node);
         if (modified != 0) node.Modified = modified;
         if (created != 0) node.Created = created;
         return default;
@@ -507,6 +527,7 @@ internal sealed partial class FakeFiles : IFileSystem
     public FsError Rename(IHeld item, IHeld? targetFolder, string name)
     {
         if (Lost(item) || targetFolder is not null && Lost(targetFolder)) return Error(FsKind.Other);
+        if (Of(item).Body.InTransfer) return Error(FsKind.InUse);
         if (!((Handle)item).Access.HasFlag(Right.Delete)) return Error(FsKind.AccessDenied);
         var node = Of(item);
         var into = targetFolder is null ? node.Parent! : Of(targetFolder);
@@ -578,6 +599,7 @@ internal sealed partial class FakeFiles : IFileSystem
     public FsError Delete(IHeld item)
     {
         if (Lost(item)) return Error(FsKind.Other);
+        if (Of(item).Body.InTransfer) return Error(FsKind.InUse);
         if (!((Handle)item).Access.HasFlag(Right.Delete)) return Error(FsKind.AccessDenied);
         var node = Of(item);
         if (node.IsFolder && node.Tag == 0 && node.Children.Count > 0) return Error(FsKind.NotEmpty);

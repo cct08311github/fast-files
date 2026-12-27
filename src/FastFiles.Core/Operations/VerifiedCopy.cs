@@ -1,7 +1,7 @@
 namespace FastFiles.Core.Operations;
 
-// The first part of a move to a different local NTFS volume. A verified copy is not a completed move.
-// No source disposition is issued here. Keep the original open from before CopyFile2 through readback.
+// Keep the original open from before CopyFile2 through readback. A verified copy alone
+// never authorizes removal. That also takes a single live transaction protecting both files.
 public sealed partial class FileOperations
 {
     private void RequireTransferVolumes(Folder source, Folder target)
@@ -39,7 +39,11 @@ public sealed partial class FileOperations
     private ItemStamp RequireTransferCopy(Folder target, IHeld copy, FileIdentity id, ItemStamp source, string name)
     {
         var stamp = Read(copy, name, target.OnServer, Reason.TargetChanged);
-        if (!copy.KeepsWritersOut || !TransferFile(target, stamp) || !stamp.Id.IsSameAs(id)
+        // Rename may set Archive. Normal is only the absence of other attributes.
+        const FileAttributes required = FileAttributes.Hidden | FileAttributes.System
+            | FileAttributes.NotContentIndexed | FileAttributes.Temporary;
+        if (((stamp.Attributes ^ source.Attributes) & required) != 0
+            || !copy.KeepsWritersOut || !TransferFile(target, stamp) || !stamp.Id.IsSameAs(id)
             || id.OnServer || source.Id.MayBeSameAs(stamp.Id) || stamp.Size != source.Size
             || stamp.Modified != source.Modified || stamp.Created != source.Created || stamp.Changed <= ItemStamp.Ticks(0))
             throw Refuse(Reason.TargetChanged);
@@ -65,7 +69,7 @@ public sealed partial class FileOperations
     }
 
     private ItemResult ReadBack(Run run, Folder source, Folder target, IHeld item, JournalRecord record,
-        Temp temp, long bytes, Writers writers)
+        Temp temp, long bytes, Writers writers, ITransferTransaction? transfer)
     {
         var number = record.Number;
         var name = record.TargetName;
@@ -80,7 +84,8 @@ public sealed partial class FileOperations
         placed.Dispose();
         temp.Held = null;
         StillThatFolder(target);
-        var error = _files.Open(target.Held, name, Use.Finish, out var final);
+        var error = transfer is null ? _files.Open(target.Held, name, Use.Finish, out var final)
+            : transfer.OpenCopy(target.Held, name, out final);
         if (!error.Ok) throw Fail(error, name, target.OnServer, Reason.TargetChanged);
 
         // On success the proof takes ownership of final. On every refusal it stays with this method.
@@ -110,7 +115,12 @@ public sealed partial class FileOperations
             CheckNames();
             if (run.Stop.IsCancellationRequested) return Keep(Reason.ComparisonCancelled);
             if (run.Bytes != start.Bytes + bytes || !MayRemoveSourceAfterCopy(writers, proof, item, final!))
+            {
+                if (run.Stop.IsCancellationRequested) return Keep(Reason.ComparisonCancelled);
                 throw Refuse(Reason.ContentsDiffer);
+            }
+            if (transfer is not null)
+                return FinishTransfer(run, transfer, record, source, target, item, final!, proof);
             run.Files++;
             return Keep(Reason.SourceRemovalUnavailable);
         }
@@ -130,6 +140,13 @@ public sealed partial class FileOperations
 
         ItemResult Keep(Reason why)
         {
+            if (transfer is not null)
+            {
+                if (proof is null) final!.Dispose();
+                else proof.Dispose();
+                item.Dispose();
+                return AbortTransfer(run, transfer, record, source, target, default);
+            }
             TryLog(run.Now, record with { ContentsVerified = why == Reason.SourceRemovalUnavailable }, JournalStep.SourceKept);
             return new(number, Outcome.CopiedSourceKept, why, 0, null);
         }

@@ -124,7 +124,15 @@ public sealed partial class FileOperations
         return Prepare(request, stop, true);
     }
 
-    private OperationPlan Prepare(OperationRequest request, CancellationToken stop, bool acrossVolumes)
+    // Kept separate from both the copy-only probe and the public same-volume move.
+    internal OperationPlan PrepareVerifiedMove(OperationRequest request, CancellationToken stop)
+    {
+        if (request.Kind != OperationKind.Move) throw new ArgumentException(nameof(request));
+        return Prepare(request, stop, acrossVolumes: true, removeVerifiedSource: true);
+    }
+
+    private OperationPlan Prepare(OperationRequest request, CancellationToken stop, bool acrossVolumes,
+        bool removeVerifiedSource = false)
     {
         var items = new List<PlannedItem>();
         var warnings = new List<Warning>();
@@ -155,7 +163,10 @@ public sealed partial class FileOperations
             items.Count(i => i.Refused == Reason.None && !i.Source.IsFolder),
             items.Where(i => i.Refused == Reason.None).Sum(i => acrossVolumes ? 2 * i.TransferBytes : i.Source.Size),
             warnings.ToImmutableArray())
-        { SourceFolder = source, TargetFolder = target, AcrossVolumes = acrossVolumes }.Issue();
+        {
+            SourceFolder = source, TargetFolder = target, AcrossVolumes = acrossVolumes,
+            RemoveVerifiedSource = removeVerifiedSource,
+        }.Issue();
     }
 
     public OperationResult Execute(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
@@ -210,6 +221,7 @@ public sealed partial class FileOperations
             }
             if (result.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = result.Reason;
             else if (result.NotRecorded) run.Broken = Reason.JournalFailed;
+            else if (plan.RemoveVerifiedSource && result.Outcome == Outcome.Unknown) run.Broken = Reason.SystemError;
             results.Add(result);
             run.Report(run.Bytes, item.Number);
         }
@@ -395,10 +407,12 @@ public sealed partial class FileOperations
     /// Opens a chosen item and refuses it when it is not what the user saw: not as listed, or not as it was when the
     /// run was planned.
     /// </summary>
-    private (IHeld Item, ItemStamp Stamp) Chosen(Folder folder, SelectedItem listed, Use use, ItemStamp? planned = null)
+    private (IHeld Item, ItemStamp Stamp) Chosen(Folder folder, SelectedItem listed, Use use, ItemStamp? planned = null,
+        ITransferTransaction? transfer = null)
     {
         if (listed.HasCaseTwin) throw Refuse(Reason.CaseTwin);
-        var error = _files.Open(folder.Held, listed.Name, use, out var item);
+        var error = transfer is null ? _files.Open(folder.Held, listed.Name, use, out var item)
+            : transfer.OpenSource(folder.Held, listed.Name, out item);
         if (!error.Ok) throw Fail(error, listed.Name, folder.OnServer);
         try
         {

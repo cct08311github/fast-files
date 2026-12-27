@@ -39,11 +39,15 @@ internal class ReplaceProof : IDisposable
         return false;
     }
 
+    // Retirement alone does not mean all stream handles were successfully closed.
+    internal bool Released { get; private set; }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _state, Disposed) == Disposed) return;
         foreach (var held in _held) held.Stream.Dispose();
         _copy.Dispose();
+        Released = true;
     }
 
     // A stream may be added even while all the old ones are held. Check both lists, including sizes, immediately

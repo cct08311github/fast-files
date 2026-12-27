@@ -6,5 +6,5 @@ namespace FastFiles.Tests.Facts;
 /// </summary>
 internal static class FactCount
 {
-    public const int Tests = 78, Cases = 197;
+    public const int Tests = 80, Cases = 214;
 }

@@ -112,6 +112,8 @@ public enum Reason
     NoValidTime,
     /// <summary>A final copy was verified but the source could not safely be removed.</summary>
     SourceRemovalUnavailable,
+    /// <summary>The two objects or the protection used for the comparison could no longer be verified.</summary>
+    VerificationLost,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -178,6 +180,7 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
     public FolderRef? SourceFolder { get; init; }
     public FolderRef? TargetFolder { get; init; }
     internal bool AcrossVolumes { get; init; }
+    internal bool RemoveVerifiedSource { get; init; }
 
     // Only the exact plan that the engine handed to the caller can receive confirmation.
     // A record copy shares this ticket but is not its owner.

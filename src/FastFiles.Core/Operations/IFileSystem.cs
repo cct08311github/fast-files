@@ -26,7 +26,7 @@ internal static class FinalPaths
 internal enum FsKind
 {
     None, NotFound, NameTaken, InUse, AccessDenied, DiskFull, ConnectionLost, OtherVolume, NameInvalid, NotEmpty,
-    Cancelled, Other,
+    Cancelled, Other, ProofLost,
 }
 
 /// <summary>The kind of an error with the number of Windows, which the result keeps.</summary>
@@ -139,11 +139,34 @@ internal interface IContent : IDisposable
 }
 
 /// <summary>
+/// A single scope protecting two different files on local volumes. A name is never enough to mark a
+/// source for removal. Close the two original handles and the proof before committing or rolling back.
+/// A failed commit is indeterminate. It must not be tried again.
+/// </summary>
+internal interface ITransferTransaction : IDisposable
+{
+    FsError OpenSource(IHeld folder, string name, out IHeld? item);
+    FsError OpenCopy(IHeld folder, string name, out IHeld? item);
+    FsError MarkRemoval(IHeld source, IHeld copy, ReplaceProof.RemovalProof proof);
+    FsError Commit();
+    FsError Rollback();
+
+    /// <summary>Check the original name in the held folder after commit. Delete pending is not absence.</summary>
+    FsError VerifyAbsent();
+}
+
+/// <summary>
 /// Everything the operations do to files, by held folders and single names. A link is always opened itself. Nothing
 /// throws for what Windows refuses; the error is returned.
 /// </summary>
 internal interface IFileSystem
 {
+    FsError BeginTransfer(out ITransferTransaction? transaction)
+    {
+        transaction = null;
+        return new(FsKind.Other);
+    }
+
     /// <summary>Opens the folder of a path and keeps it from being renamed or removed.</summary>
     FsError HoldFolder(string path, out IHeld? folder);
 

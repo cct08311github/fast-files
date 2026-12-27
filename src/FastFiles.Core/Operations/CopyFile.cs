@@ -227,7 +227,8 @@ public sealed partial class FileOperations
         var sharing = default(FsError);
         var moving = run.Plan.AcrossVolumes;
         if (moving) RequireTransferVolumes(source, target);
-        try { (item, stamp) = Chosen(source, listed, moving ? Use.ReadForMove : Use.Read, planned.Source); }
+        using var transfer = run.Plan.RemoveVerifiedSource ? BeginTransfer(run, moving) : null;
+        try { (item, stamp) = Chosen(source, listed, moving ? Use.ReadForMove : Use.Read, planned.Source, transfer); }
         // Another program has it open: it may be copied, and the copy is thrown away if it changes meanwhile. A write
         // in place need not change the time until that program closes the file, so the copy is never a plain "done".
         catch (Halt halt) when (!moving && halt.Reason == Reason.InUse)
@@ -272,7 +273,7 @@ public sealed partial class FileOperations
                 if (moving)
                 {
                     published = true;
-                    return ReadBack(run, source, target, item, record, temp, planned.TransferBytes, writers);
+                    return ReadBack(run, source, target, item, record, temp, planned.TransferBytes, writers, transfer);
                 }
                 run.Bytes += stamp.Size;
                 run.Files++;

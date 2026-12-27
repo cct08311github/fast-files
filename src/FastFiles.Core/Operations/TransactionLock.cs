@@ -5,9 +5,12 @@ using Microsoft.Win32.SafeHandles;
 namespace FastFiles.Core.Operations;
 
 /// <summary>Ask the filesystem which transaction holds this file. A successful open alone is insufficient.</summary>
-[SupportedOSPlatform("windows")]
 internal static partial class TransactionLock
 {
+    internal static bool ActiveOwner(Guid expected, Guid actual, uint state, uint returned) =>
+        expected != Guid.Empty && actual == expected && state == 1 && returned == Metadata.Size;
+
+    [SupportedOSPlatform("windows")]
     internal static FsError Check(SafeFileHandle transaction, SafeFileHandle file)
     {
         if (transaction.IsInvalid || transaction.IsClosed || file.IsInvalid || file.IsClosed)
@@ -17,9 +20,7 @@ internal static partial class TransactionLock
         // FSCTL_TXFS_GET_METADATA_INFO = CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 91, METHOD_BUFFERED, FILE_READ_DATA).
         const uint query = (9u << 16) | (1u << 14) | (91u << 2);
         if (!DeviceIoControl(file, query, 0, 0, out var data, Metadata.Size, out var returned, 0)) return Failure();
-        const uint active = 1;
-        return returned is >= 44 and <= Metadata.Size && data.State == active && data.Transaction == expected
-            ? default : new(FsKind.Other);
+        return ActiveOwner(expected, data.Transaction, data.State, returned) ? default : new(FsKind.Other);
     }
 
     private static FsError Failure() => new(FsKind.Other, Marshal.GetLastPInvokeError());
