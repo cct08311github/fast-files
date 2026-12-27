@@ -63,6 +63,8 @@ function Assert-Files([int]$Generation) {
                         throw 'Unexpected named stream after a file operation.'
                     }
                 }
+                # A first stamp alone would take a lost time for the true one: what came from a seed keeps the seed's.
+                if (!$old -and $entry.LastWriteTimeUtc -ne $written) { throw 'A file lost its time of last writing.' }
                 if (!$stamps.ContainsKey($key)) { $stamps[$key] = $stamp }
                 if ($stamps[$key] -cne $stamp) { throw 'An existing file or the moved original changed.' }
             }
@@ -365,11 +367,14 @@ $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Operations-' + 
 $source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Source')).FullName
 $destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Target')).FullName
 $seeds = [ordered]@{ 'Blue leaf.txt' = 'moss'; '青梅.bin' = 'trees' }
+# A time long past, so that a copy stamped with its own time of writing cannot pass for one that kept it.
+$written = [datetime]::new(2020, 1, 2, 3, 4, 5, [DateTimeKind]::Utc)
 $stamps = @{}
 foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
 $paths = foreach ($name in $seeds.Keys) {
     $path = Join-Path $source $name
     New-Sample $path $seeds[$name]
+    [IO.File]::SetLastWriteTimeUtc($path, $written)
     $path
 }
 Assert-Files 0
@@ -467,6 +472,8 @@ foreach ($name in $seeds.Keys) {
         $text = if ($side -eq $source) { $seeds[$name] } else { $prior[$name] }
         New-Sample $path $text
         New-Sample ($path + ':bud') ('+' + $text)
+        # After the stream, whose writing sets the time again.
+        if ($side -eq $source) { [IO.File]::SetLastWriteTimeUtc($path, $written) }
     }
 }
 Assert-Files 1

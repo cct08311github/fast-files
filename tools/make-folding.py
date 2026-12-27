@@ -24,6 +24,8 @@ import unicodedata
 
 VERSION = 1
 SOURCE_COMMIT = "81666789404729469cce022ad8be09cf09ad0a5a"
+# Of FoldingTable.cs at that commit. Another file would be named in the header as something it is not.
+SOURCE_SHA256 = "a941164e549e511b0ee32525dc8e231e50c70365f77d5bfe0e7811a36d855426"
 
 # Written by hand: links that the transforms do not give and that an office user expects.
 HAND = [
@@ -178,6 +180,8 @@ def main():
     if len(paths) != 1 or set(options) - {"--check", "--classes"}:
         raise SystemExit(__doc__)
     source = pathlib.Path(paths[0]).read_bytes()
+    if hashlib.sha256(source).hexdigest() != SOURCE_SHA256:
+        raise SystemExit(f"{paths[0]} is not FoldingTable.cs of FastPdf, commit {SOURCE_COMMIT}.")
     groups = classes()
     if "--classes" in options:
         for chosen, members in groups:
@@ -242,8 +246,9 @@ internal static class FindFoldingTable
         print(f"Both files are what the script makes: {summary}")
     else:
         SHARED.parent.mkdir(exist_ok=True)
-        SHARED.write_text(head + body, encoding="utf-8", newline="\n")
-        TABLE.write_text(table, encoding="utf-8", newline="\n")
+        # As bytes: the line ends stay as they are, also on Windows and before Python 3.10.
+        SHARED.write_bytes((head + body).encode("utf-8"))
+        TABLE.write_bytes(table.encode("utf-8"))
         print(f"Written: {summary}")
 
 

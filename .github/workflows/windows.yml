@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
+  # Every commit on main is checked to the end. A shared group would also drop the one that waits.
+  group: windows-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -70,13 +71,6 @@ jobs:
         run: |
           $version = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
           "version=$version" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: FastFiles-${{ steps.version.outputs.version }}-win-x64
-          path: |
-            artifacts/FastFiles-*.zip
-            artifacts/FastFiles-*.sha256
-          retention-days: 30
       - name: Run the program and measure it
         shell: pwsh
         run: ./tools/check-windows.ps1 -Program artifacts/FastFiles/FastFiles.exe -Results artifacts/results
@@ -86,6 +80,15 @@ jobs:
           $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Force artifacts/measure-names).FullName
           dotnet run -c Release --file tools/measure-names.cs | Tee-Object artifacts/results/measure-names.txt
           exit $LASTEXITCODE
+      # Only after the checks: what failed them is not offered for download.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FastFiles-${{ steps.version.outputs.version }}-win-x64
+          path: |
+            artifacts/FastFiles-*.zip
+            artifacts/FastFiles-*.sha256
+          if-no-files-found: error
+          retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
