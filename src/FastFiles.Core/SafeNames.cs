@@ -176,6 +176,13 @@ public static partial class SafeNames
         { ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".odt", ".txt", ".rtf", ".msg", ".jpg", ".jpeg", ".png", ".gif", ".zip" };
 
     /// <summary>What is written after the name of such a file.</summary>
+    /// <summary>The beginning and the end of a long name, with "…" between them. Never splits a surrogate pair.</summary>
+    public static string Shortened(string name, int head, int tail)
+    {
+        int Cut(int at) => char.IsLowSurrogate(name[at]) ? at - 1 : at;
+        return $"{name[..Cut(head)]}…{name[Cut(name.Length - tail)..]}";
+    }
+
     public const string DisguisedNote = "（最後的副檔名屬於程式檔）";
 
     /// <summary>A program dressed up as a document, such as "說明.pdf.exe": the one case that is marked as a warning.</summary>
