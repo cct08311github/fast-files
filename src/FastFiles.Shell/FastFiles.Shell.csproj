@@ -13,6 +13,7 @@
     <Compile Include="../FastFiles.Core/SafeNames.Paths.cs" Link="SafeNames.Paths.cs" />
     <Compile Include="../FastFiles.Core/Launching.cs" Link="Launching.cs" />
     <Compile Include="../FastFiles.Core/ShellInput.cs" Link="ShellInput.cs" />
+    <Compile Include="../FastFiles.Core/Operations/RecycleInput.cs" Link="RecycleInput.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
     <!-- Windows loads this program's own dependencies from System32 only, even before Main runs. -->

@@ -6,18 +6,27 @@ namespace FastFiles.Core.Operations;
 /// <summary>Read an existing private file or create a new one. No overwrite, fallback or automatic cleanup.</summary>
 internal static class LocalStateFiles
 {
-    internal static FileStream Open(string localData, string name, bool create, bool prepareFolder = false)
+    internal static string Folder(string localData)
     {
-        if (!SafeNames.IsNewName(name) || string.IsNullOrEmpty(localData) || localData.Length > 32_767 || !SafeNames.IsWellFormedUtf16(localData)
+        if (string.IsNullOrEmpty(localData) || localData.Length > 32_767 || !SafeNames.IsWellFormedUtf16(localData)
             || Settings.FileIn(localData) is not { } settings)
             throw new IOException();
         var folder = Path.GetDirectoryName(settings)!;
-        if (OperatingSystem.IsWindows()) return OpenWindows(folder.Replace('/', '\\'), name, create, create && prepareFolder);
+        if (OperatingSystem.IsWindows()) return folder.Replace('/', '\\');
 
-        // Test hosts also use a private, existing directory. Do not follow static links or open an empty pipe.
+        // Test hosts also use a private, existing directory. Do not follow static links.
         if (Path.GetFullPath(folder) != folder) throw new IOException();
         for (var parent = new DirectoryInfo(folder); parent is not null; parent = parent.Parent)
             if (!PreviewFile.Ordinary(parent.Attributes)) throw new IOException();
+        return folder;
+    }
+
+    internal static FileStream Open(string localData, string name, bool create, bool prepareFolder = false)
+    {
+        if (!SafeNames.IsNewName(name)) throw new IOException();
+        var folder = Folder(localData);
+        if (OperatingSystem.IsWindows()) return OpenWindows(folder, name, create, create && prepareFolder);
+
         var path = Path.Combine(folder, name);
         if (!create)
         {
@@ -88,14 +97,41 @@ internal static class LocalStateFiles
     }
 
     [SupportedOSPlatform("windows")]
+    private static void CheckFolder(SafeFileHandle folder, string physical, string user)
+    {
+        CheckHandle(folder, folder: true, user);
+        if (WindowsFiles.FinalPath(folder, Native.VolumeNameNt, out var actual) != 0 || actual != physical)
+            throw new IOException();
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static SafeFileHandle OpenListing(string folder)
+    {
+        var user = CurrentUser();
+        var physical = WindowsFiles.DeviceDirectory(folder) ?? throw new IOException();
+        using var parent = WindowsFiles.OpenStateFolder(physical);
+        CheckFolder(parent, physical, user);
+        var status = WindowsFiles.ReopenStateFolder(parent, out var listing);
+        try
+        {
+            if (!NtStatus.Ok(status)) throw new IOException();
+            CheckFolder(listing, physical, user);
+            return listing;
+        }
+        catch
+        {
+            listing.Dispose();
+            throw;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
     private static FileStream OpenWindows(string folder, string name, bool create, bool prepareFolder)
     {
         var user = CurrentUser();
         var physical = WindowsFiles.DeviceDirectory(folder) ?? throw new IOException();
         using var parent = OpenFolder(folder, physical, user, prepareFolder);
-        CheckHandle(parent, folder: true, user);
-        if (WindowsFiles.FinalPath(parent, Native.VolumeNameNt, out var actual) != 0 || actual != physical)
-            throw new IOException();
+        CheckFolder(parent, physical, user);
 
         const uint metadata = Native.FileReadAttributes | Native.ReadControl;
         var status = WindowsFiles.Open(parent, name, create ? metadata | Native.FileWriteData : metadata,

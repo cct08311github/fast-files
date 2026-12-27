@@ -34,7 +34,7 @@ public sealed class FileJournal : IOperationJournal, IDisposable
     /// <summary>The current user's private FastFiles settings folder on a local Windows volume.</summary>
     public FileJournal() : this(LocalData(), Guid.NewGuid(), prepareFolder: true) { }
 
-    private static string LocalData() => OperatingSystem.IsWindows()
+    internal static string LocalData() => OperatingSystem.IsWindows()
         ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify)
         : throw new PlatformNotSupportedException();
 
@@ -114,7 +114,8 @@ public sealed class FileJournal : IOperationJournal, IDisposable
     internal static JournalHistory Read(string localData, Guid id, CancellationToken stop = default) =>
         ReadPages(localData, id, stop).First();
 
-    internal static IEnumerable<JournalHistory> ReadPages(string? localData, Guid id, CancellationToken stop = default)
+    internal static IEnumerable<JournalHistory> ReadPages(string? localData, Guid id, CancellationToken stop = default,
+        int maxBytes = PageBytes, int maxRecords = PageRecords, int maxPending = PageRecords)
     {
         stop.ThrowIfCancellationRequested();
         FileStream? input = null;
@@ -128,10 +129,10 @@ public sealed class FileJournal : IOperationJournal, IDisposable
             yield break;
         }
         using (input)
-            foreach (var page in ReadPages(input, id, stop: stop)) yield return page;
+            foreach (var page in ReadPages(input, id, maxBytes, maxRecords, maxPending, stop)) yield return page;
     }
 
-    private static bool Unavailable(Exception error) =>
+    internal static bool Unavailable(Exception error) =>
         error is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException
             or System.Security.SecurityException;
 
@@ -213,13 +214,13 @@ public sealed class FileJournal : IOperationJournal, IDisposable
             _bytes += bytes;
         }
 
-        private JournalHistory Finish(List<JournalRecord> records, JournalProblem problem, int maxPending)
+        private JournalHistory Finish(List<JournalRecord> records, JournalProblem problem, int maxPending, int maxBytes)
         {
             var page = new JournalHistory(records.AsReadOnly(), _open.Select(p => p.Record).ToArray(), problem)
             { EarlierUnfinished = _earlier };
             // A journal may contain nothing but abandoned attempts. Keep a bounded amount of context across
             // pages and explicitly flag old attempts left on earlier pages, even if later records look complete.
-            while (_open.First is { } oldest && (_bytes > PageBytes || _open.Count > maxPending))
+            while (_open.First is { } oldest && (_bytes > Math.Min(maxBytes, PageBytes) || _open.Count > maxPending))
             {
                 var key = oldest.Value.Key;
                 if (_latest.GetValueOrDefault(key) == oldest)
@@ -237,7 +238,7 @@ public sealed class FileJournal : IOperationJournal, IDisposable
         public JournalHistory Page(int maxBytes, int maxRecords, int maxPending, CancellationToken stop)
         {
             var records = new List<JournalRecord>();
-            JournalHistory End(JournalProblem problem) => Finish(records, problem, maxPending);
+            JournalHistory End(JournalProblem problem) => Finish(records, problem, maxPending, maxBytes);
             try
             {
                 stop.ThrowIfCancellationRequested();
@@ -398,6 +399,8 @@ public sealed class FileJournal : IOperationJournal, IDisposable
         return record;
     }
 
+    internal static string Name(Guid id) => $"operations-{id:N}.ffj";
+
     private static FileStream Open(string localData, Guid id, bool create, bool prepareFolder = false) =>
-        LocalStateFiles.Open(localData, $"operations-{id:N}.ffj", create, prepareFolder);
+        LocalStateFiles.Open(localData, Name(id), create, prepareFolder);
 }

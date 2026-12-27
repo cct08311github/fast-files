@@ -14,8 +14,8 @@ internal sealed class Sandbox : IDisposable
 
     public static Sandbox Create()
     {
-        var below = Environment.GetEnvironmentVariable("RUNNER_TEMP") is { Length: > 0 } runner ? runner : AppContext.BaseDirectory;
-        var root = Path.Combine(Path.GetFullPath(below), "fftest-" + Guid.NewGuid().ToString("N")[..12]);
+        // Keep the fixtures beside this test build, including on a hosted runner.
+        var root = Path.Combine(AppContext.BaseDirectory, "fftest-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         System.IO.File.WriteAllText(Path.Combine(root, Marker), "");
         return new Sandbox(root);

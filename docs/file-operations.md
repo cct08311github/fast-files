@@ -73,6 +73,7 @@ sealed class FileOperations(IFileSystem files, IRecycler recycler, IOperationJou
 - `IOperationJournal.Write(JournalRecord)` must return only when the record is safe. Any exception, even while recording a failure, stops the batch before another item can start. Preserve the original cause and set `NotRecorded`. After writing intent, check cancellation again before changing a name or creating or removing a folder.
 - `FileJournal` creates a new `operations-<id>.ffj` beside the local settings. Never truncate or resume a previous file. Check the held private file before every write and flush it to disk before returning. These records contain exact paths and must stay private. They are separate from the diagnostic reports, which omit paths and free text.
 - FFJ1 frames carry the file ID, ordinal, byte count and SHA-256 checksum to detect incomplete writes and corruption. The checksum cannot establish trust. Read the initial length in bounded pages. A missing, invalid or incomplete ending, or a page with `EarlierUnfinished`, calls for inspection. Display with `SafeNames.Shown`. Never follow the paths, infer permission to undo, delete, or resume an operation from a record.
+- For the browser, list only canonical run names in the verified private directory. F85 checks listing and refusal of an extra access grant. Directory order is not chronological. The time is a hint only. Each page scans up to 512 entries plus one lookahead and returns at most 64 candidates. Read at most 64 new records or 1 MiB per page. Carry up to another 64 records and 1 MiB of pending context and flag anything left behind. Never hide earlier unresolved attempts on reaching a clean end.
 - A record holds:
   - operation ID, item number, attempt ID, step, UTC time
   - source and target folder: final path and identity
@@ -174,6 +175,8 @@ F75 checks cancellation before and after marking a source for removal, an actual
 
 F82 observes a writer that already holds access to change permissions before the transaction starts. Check both a live file handle and the period after closing it, with controls outside the transaction. If the transaction cannot open the file, record that result separately. It cannot establish how a concurrent permission change would behave.
 
+F83 tests a replacing move in both directions using a disposable local fixture and a virtual disk. After the rename, retire the initial proof and compare every stream again on the same two handles. The test requires a second proof before marking the source. It schedules explicit rollback in every cancellation and mismatch case and checks all three files. Product cancellation handling and power loss still require separate tests.
+
 ### 2.6 Rename and move on one volume
 - Open the source with `DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE`, verify, and rename on the same handle without replace.
 - Move uses `RootDirectory` = target folder handle locally. On the SMB wire that field must be zero [D]. Whether the client translates it is [T]; otherwise pass the full name from the held target handle.
@@ -261,6 +264,8 @@ F65 exercises both directions between a second NTFS volume and a local folder or
 
 ## 4. Recycle bin
 
+**Read-only preflight.** F84 inspects one ordinary local file and its parent twice. It tests refusal of stale input, links and redirection. Unit tests also cover ambiguous names. The bounded UTF-8 message describes only a candidate. It includes the volume GUID, full identities, times and attributes. Keep the message in memory. Never log its values or include them in public results. Missing evidence, elevation or a policy veto rules out a candidate. Record when the host cannot exercise the eligible round trip. No shell action is enabled by this preflight. Per-volume settings, the warning for large files and the final held-object checks remain to be proved.
+
 **When the app may ask Shell.exe to recycle** (all must hold):
 - `DRIVE_FIXED`, NTFS, local after resolving subst
 - the name is `IsExact`, without control characters, and the full path is under 260 characters [T whether longer works]
@@ -274,7 +279,8 @@ Everything else is refused for recycling and offered as permanent delete, which 
 2. Shell.exe itself opens and holds the folder as in 2.1 and checks every ID. The path given to `SHCreateItemFromParsingName` comes from its own handle.
 3. Flags: `FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD | FOF_WANTNUKEWARNING | FOF_NO_CONNECTED_ELEMENTS | FOFX_NOCOPYHOOKS`. Do not set `FOF_NOCONFIRMATION`, `FOF_SILENT` or `FOF_NOERRORUI`, so Windows can still ask.
 4. `PreDeleteItem`: return `E_ABORT` unless `TSF_DELETE_RECYCLE_IF_POSSIBLE` (0x80) is set. An error cancels the item and all later ones. [D] Check the ID again here.
-5. `PostDeleteItem`: `psiNewlyCreated == NULL` means permanently deleted [D]. Report that loudly. Otherwise compare the recycled item's ID.
+5. In [PostDeleteItem](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperationprogresssink-postdeleteitem), first check the result for this item. A success code can also indicate a skipped item. Require explicit evidence that deletion occurred. A null result object after a failed or cancelled request does not prove deletion. On a successful deletion, a null object indicates permanent deletion and requires a prominent warning. Otherwise verify the recycled item's identity.
+6. Always query [GetAnyOperationsAborted](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-getanyoperationsaborted) after attempting the queued operation. The return code alone cannot confirm completion. An uncertain result requires inspection, never a second attempt or a fallback to permanent deletion.
 
 **Limit of the guarantee:** the flag says "if possible". No documented call promises beforehand that an item will fit, so an oversized item depends on Windows' own warning. CI must prove that the warning appears and that the file still exists while it waits. If not, recycling must be refused above a measured size.
 

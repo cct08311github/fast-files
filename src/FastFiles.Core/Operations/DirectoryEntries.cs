@@ -5,20 +5,30 @@ namespace FastFiles.Core.Operations;
 /// <summary>Checks FILE_FULL_DIR_INFO pages for children. Only one "." and one ".." can be ignored across pages.</summary>
 internal struct DirectoryEntries
 {
+    internal const int NameOffset = 68;
     private bool _self, _parent;
+
+    // Both scans must reject a partial name, overlap or an offset outside the supplied page.
+    internal static bool TryEntry(ReadOnlySpan<byte> entries, out int bytes, out int next)
+    {
+        bytes = next = 0;
+        if (entries.Length < NameOffset) return false;
+        var offset = BinaryPrimitives.ReadUInt32LittleEndian(entries);
+        var size = BinaryPrimitives.ReadUInt32LittleEndian(entries[60..]);
+        if (size == 0 || size % 2 != 0 || size > entries.Length - NameOffset
+            || offset != 0 && (offset % 8 != 0 || offset < NameOffset + size || offset > entries.Length - NameOffset))
+            return false;
+        bytes = (int)size;
+        next = (int)offset;
+        return true;
+    }
 
     public FsError Read(ReadOnlySpan<byte> entries)
     {
-        const int header = 68;
         while (true)
         {
-            if (entries.Length < header) return new(FsKind.Other);
-            var next = BinaryPrimitives.ReadUInt32LittleEndian(entries);
-            var bytes = BinaryPrimitives.ReadUInt32LittleEndian(entries[60..]);
-            if (bytes == 0 || bytes % 2 != 0 || bytes > entries.Length - header
-                || next != 0 && (next % 8 != 0 || next < header + bytes || next > entries.Length - header))
-                return new(FsKind.Other);
-            var name = entries.Slice(header, (int)bytes);
+            if (!TryEntry(entries, out var bytes, out var next)) return new(FsKind.Other);
+            var name = entries.Slice(NameOffset, bytes);
             if (name is [46, 0])
             {
                 if (_self) return new(FsKind.Other);
@@ -31,7 +41,7 @@ internal struct DirectoryEntries
             }
             else return new(FsKind.NotEmpty);
             if (next == 0) return default;
-            entries = entries[(int)next..];
+            entries = entries[next..];
         }
     }
 }

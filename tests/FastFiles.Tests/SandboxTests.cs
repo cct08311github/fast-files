@@ -6,6 +6,19 @@ namespace FastFiles.Tests;
 public sealed class SandboxTests
 {
     [Fact]
+    public void EachTestHasItsOwnFolderBesideTheTestAssembly()
+    {
+        using var first = Sandbox.Create();
+        using var second = Sandbox.Create();
+        foreach (var test in new[] { first, second })
+        {
+            Assert.Equal(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory), Path.GetDirectoryName(test.Root));
+            Assert.True(File.Exists(Path.Combine(test.Root, Sandbox.Marker)));
+        }
+        Assert.NotEqual(first.Root, second.Root);
+    }
+
+    [Fact]
     public void CleaningUpRefusesAFolderWithoutTheMarker()
     {
         using var box = Sandbox.Create();

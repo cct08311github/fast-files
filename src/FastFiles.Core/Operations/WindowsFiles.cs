@@ -96,6 +96,12 @@ internal static unsafe class WindowsFiles
         throw new IOException("Cannot open the local folder.", unchecked((int)status));
     }
 
+    // List only a directory already checked through its metadata handle. Keep no-recall on both opens.
+    internal static uint ReopenStateFolder(SafeFileHandle first, out SafeFileHandle listing) =>
+        Create(first, string.Empty, Native.FileListDirectory | Native.FileReadAttributes | Native.ReadControl | Native.Synchronize,
+            Native.ShareRead | Native.ShareWrite, Native.FileOpen, Native.OpenReparsePoint | Native.OpenNoRecall,
+            Native.ObjectCaseInsensitive | Native.ObjectDontReparse, out listing);
+
     /// <summary>Open the resolved device, never the drive letter again. Neither ancestors nor the leaf may redirect.</summary>
     internal static SafeFileHandle? OpenPreview(string folder, string name, out string path, Action<string>? refused = null)
     {
