@@ -7,12 +7,12 @@ public static partial class SafeNames
 {
     private static readonly HashSet<string> Programs = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".accde", ".ade", ".appinstaller", ".application", ".appref-ms", ".appx", ".appxbundle", ".bat", ".cab", ".cdxml", ".chm",
-        ".cmd", ".com", ".cpl", ".diagcab", ".exe", ".gadget", ".hlp", ".hta", ".img", ".inf", ".iso", ".jar", ".jnlp", ".js", ".jse",
-        ".library-ms", ".lnk", ".mde", ".msc", ".msi", ".msix", ".msixbundle", ".msp", ".mst", ".msu", ".pif", ".ps1", ".ps1xml",
+        ".accde", ".accdr", ".ade", ".appinstaller", ".application", ".appref-ms", ".appx", ".appxbundle", ".bat", ".cab", ".cdxml", ".chm",
+        ".cmd", ".com", ".cpl", ".deskthemepack", ".diagcab", ".diagpkg", ".exe", ".gadget", ".hlp", ".hta", ".img", ".inf", ".iso", ".jar", ".jnlp", ".js", ".jse",
+        ".library-ms", ".lnk", ".mde", ".msc", ".msi", ".msix", ".msixbundle", ".msp", ".mst", ".msu", ".pif", ".ppa", ".ppam", ".ppkg", ".ps1", ".ps1xml",
         ".psd1", ".psm1", ".py", ".pyw", ".pyz", ".pyzw", ".rdp", ".reg", ".scf", ".scr", ".sct", ".search-ms", ".searchconnector-ms",
-        ".settingcontent-ms", ".sh", ".theme", ".themepack", ".url", ".vb", ".vbe", ".vbs", ".vhd", ".vhdx", ".website", ".ws", ".wsb",
-        ".wsc", ".wsf", ".wsh", ".xbap", ".xlam", ".xll",
+        ".settingcontent-ms", ".sh", ".theme", ".themepack", ".url", ".vb", ".vbe", ".vbs", ".vhd", ".vhdx", ".vsto", ".website", ".wll", ".ws", ".wsb",
+        ".wsc", ".wsf", ".wsh", ".xbap", ".xla", ".xlam", ".xll",
     };
 
     internal static IEnumerable<string> ProgramEndings => Programs;

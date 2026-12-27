@@ -110,7 +110,7 @@ Join the connected components of `same`, including through intermediate names. A
 join. Offer a suggestion for names sharing a stem after removing internal version marks when more than one
 component remains. Apply the 200-file limit to each stack and to the whole suggestion separately.
 
-A stack may start closed only when `Firm` is true. Every file must have an empty `Unlike` list, and each pair
+A stack may start closed only when `Firm` is true and its order is not flagged unclear. For `Firm`, every file must have an empty `Unlike` list, and each pair
 must differ in its set of explicit version numbers, version words with counts, copy marks or backup endings.
 The original extensions must match, ignoring case, after removing only backup endings present in the
 original spelling. Folding cannot supply a missing dot or change an extension to make a stack close.
