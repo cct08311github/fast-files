@@ -21,7 +21,15 @@ internal sealed partial class Mapping : IDisposable
         if (section == 0) throw new InvalidOperationException($"No mapping: error {Marshal.GetLastPInvokeError()}");
         _view = MapViewOfFile(section, mapWrite, 0, 0, 0);
         var error = Marshal.GetLastPInvokeError();
-        CloseHandle(section);
+        if (!CloseHandle(section))
+        {
+            var closeError = Marshal.GetLastPInvokeError();
+            var mappingFailed = _view == 0;
+            Dispose();
+            throw new InvalidOperationException(mappingFailed
+                ? $"Mapping failed, error {error}. Section close failed, error {closeError}"
+                : $"Section close failed, error {closeError}");
+        }
         if (_view == 0) throw new InvalidOperationException($"No view: error {error}");
     }
 
@@ -43,7 +51,7 @@ internal sealed partial class Mapping : IDisposable
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool UnmapViewOfFile(nint view);
 
-    [LibraryImport("kernel32")]
+    [LibraryImport("kernel32", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool CloseHandle(nint handle);
 }
