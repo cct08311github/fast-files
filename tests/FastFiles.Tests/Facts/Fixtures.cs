@@ -7,7 +7,11 @@ namespace FastFiles.Tests.Facts;
 internal static class Run
 {
     /// <summary>Runs a program of Windows to its end; anything but success is a failure of the test.</summary>
-    public static string Program(string file, IEnumerable<string> arguments, params (string Name, string Value)[] environment)
+    public static string Program(string file, IEnumerable<string> arguments, params (string Name, string Value)[] environment) =>
+        Within(180_000, file, arguments, environment);
+
+    public static string Within(int milliseconds, string file, IEnumerable<string> arguments,
+        params (string Name, string Value)[] environment)
     {
         var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, file))
         {
@@ -18,7 +22,7 @@ internal static class Run
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var errors = process.StandardError.ReadToEndAsync();
-        if (!process.WaitForExit(180_000))
+        if (!process.WaitForExit(milliseconds))
         {
             process.Kill(true);
             throw new InvalidOperationException($"{file} did not finish.");
@@ -32,7 +36,10 @@ internal static class Run
 
     /// <summary>Values reach the script through the environment, so that no path is read as part of the script.</summary>
     public static string PowerShell(string script, params (string Name, string Value)[] environment) =>
-        Program(@"WindowsPowerShell\v1.0\powershell.exe",
+        PowerShellWithin(180_000, script, environment);
+
+    public static string PowerShellWithin(int milliseconds, string script, params (string Name, string Value)[] environment) =>
+        Within(milliseconds, @"WindowsPowerShell\v1.0\powershell.exe",
             ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; " + script], environment);
 }
 

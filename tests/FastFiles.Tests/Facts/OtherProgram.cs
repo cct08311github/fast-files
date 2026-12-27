@@ -109,6 +109,14 @@ internal static unsafe partial class Other
         }
     }
 
+    /// <summary>Lets the file have holes, so that a long run of zeros takes no space.</summary>
+    public static void Sparse(SafeFileHandle handle)
+    {
+        uint returned;
+        if (!DeviceIoControl(handle, 0x000900C4, null, 0, null, 0, &returned, 0)) // FSCTL_SET_SPARSE
+            throw new InvalidOperationException($"Could not make the file sparse: error {Marshal.GetLastPInvokeError()}");
+    }
+
     /// <summary>Gives the second item the access list of the first, with its protection against inheritance.</summary>
     public static int CopyDacl(SafeFileHandle from, SafeFileHandle to)
     {

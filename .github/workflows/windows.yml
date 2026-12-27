@@ -80,6 +80,17 @@ jobs:
           $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Force artifacts/measure-names).FullName
           dotnet run -c Release --file tools/measure-names.cs | Tee-Object artifacts/results/measure-names.txt
           exit $LASTEXITCODE
+      - name: Measure packing and unpacking ZIP files (Release JIT)
+        shell: pwsh
+        timeout-minutes: 6
+        env:
+          FASTFILES_MEASURE_ZIP: 1
+          FASTFILES_MEASURE_ZIP_RESULTS: ${{ github.workspace }}/artifacts/results/measure-zip.txt
+        run: |
+          dotnet test -c Release --project tests/FastFiles.Tests -- --filter-class FastFiles.Tests.ZipMeasurement
+          $failed = $LASTEXITCODE
+          if (Test-Path $env:FASTFILES_MEASURE_ZIP_RESULTS) { Get-Content $env:FASTFILES_MEASURE_ZIP_RESULTS -Encoding utf8 }
+          exit $failed
       # Only after the checks: what failed them is not offered for download.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
