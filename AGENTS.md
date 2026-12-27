@@ -6,7 +6,7 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 Windows 用的雙窗格檔案管理程式。.NET 10、Avalonia、Native AOT；檔案處理（`FastFiles.Core`）與畫面（`FastFiles.App`）分開，右鍵選單、開啟檔案與資源回收筒在獨立的 `FastFiles.Shell`。
 
-**主責：** Codex（最先做）
+**主責：** Codex（2026-12-27 起額度用完，由 Claude 接手，直到使用者說 Codex 回來）
 
 **工作分支：** claude/project-thread-sxvr5v（草稿 PR 1，目標 main）
 

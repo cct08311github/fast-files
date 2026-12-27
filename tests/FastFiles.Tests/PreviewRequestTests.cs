@@ -79,6 +79,30 @@ public class PreviewRequestTests
     }
 
     [Fact]
+    public async Task A_failed_mode_restore_cannot_leave_a_shared_worker_or_affect_the_next_page()
+    {
+        var workers = new List<(Thread Thread, bool Pooled)>();
+        var shown = new List<PreviewPage>();
+        var requests = new PreviewRequests((_, _, offset, _, _) =>
+        {
+            var worker = Thread.CurrentThread;
+            workers.Add((worker, worker.IsThreadPoolThread));
+            return PreviewFile.InReadMode(mode => mode == 2 ? (sbyte)0 : workers.Count == 1 ? (sbyte)-1 : (sbyte)2,
+                () => Good(offset), PreviewPage.Failed(PreviewFile.Unavailable));
+        }, new Clock());
+        await requests.Start(Target(), 0, null, false, () => true, shown.Add);
+        await requests.Start(Target(), 0, null, false, () => true, shown.Add);
+
+        Assert.Equal(2, workers.Count);
+        Assert.All(workers, worker => Assert.False(worker.Pooled));
+        Assert.NotSame(workers[0].Thread, workers[1].Thread);
+        Assert.Equal(2, shown.Count);
+        Assert.Equal(PreviewPage.Failed(PreviewFile.Unavailable), shown[0]);
+        Assert.Null(shown[1].Problem);
+        Assert.NotNull(shown[1].Stamp);
+    }
+
+    [Fact]
     public async Task Stale_or_refused_target_does_not_reach_the_worker()
     {
         var clock = new Clock();
