@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
@@ -13,7 +14,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
 
     internal WindowsFileSystem() { }
 
-    // Valid only inside DropInspection.WithFiles. These existing handles own the two locations.
+    // Valid only inside DropInspection.WithFiles or WithRenameFolder. The caller keeps the locations held.
     internal WindowsFileSystem(FixedDirectory from, FixedDirectory to) => _folders = new(from, to);
 
     /// <summary>Open to the fact tests, which open with rights that no operation asks for yet.</summary>
@@ -41,6 +42,43 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         handle.Dispose();
         item = null;
         return FsError.OfStatus(status);
+    }
+
+    public T? WithRenameFolder<T>(string path, CancellationToken stop, Func<IFileSystem, T> use, out bool restored)
+        where T : class
+    {
+        restored = true; // A refusal before changing the thread mode requires no restoration.
+        if (_folders is not null || !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041)) return null;
+        const sbyte expose = 2;
+        var previous = Native.RtlSetThreadPlaceholderCompatibilityMode(expose);
+        if (previous < 0) return null;
+        restored = false;
+        try
+        {
+            using var parent = FixedDirectory.Open(path, stop);
+            return parent is null ? null : use(new WindowsFileSystem(parent, parent));
+        }
+        finally { restored = Native.RtlSetThreadPlaceholderCompatibilityMode(previous) == expose; }
+    }
+
+    public bool ScanRenameNames(IHeld folder, RenameNames names, CancellationToken stop)
+    {
+        if (_folders is null || !ReferenceEquals(_folders.From, _folders.To)) return false;
+        var buffer = new long[65536 / sizeof(long)];
+        var kind = Native.FileFullDirectoryRestartInfo;
+        while (!stop.IsCancellationRequested && DirectoryEntries.ReadPage(Of(folder), buffer, kind))
+        {
+            var page = MemoryMarshal.AsBytes(buffer.AsSpan());
+            while (true)
+            {
+                if (stop.IsCancellationRequested || !DirectoryEntries.TryEntry(page, out var bytes, out var next)
+                    || !names.Observe(MemoryMarshal.Cast<byte, char>(page.Slice(DirectoryEntries.NameOffset, bytes)))) return false;
+                if (next == 0) break;
+                page = page[next..];
+            }
+            kind = Native.FileFullDirectoryInfo;
+        }
+        return !stop.IsCancellationRequested && _folders.From.Current();
     }
 
     public FsError HoldFolder(string path, out IHeld? folder)

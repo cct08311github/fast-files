@@ -107,10 +107,10 @@ internal sealed partial class PaneView : Border
     public event Action? TabsChanged;
     public event Action? PreviewInvalidated;
 
-    public PreviewTarget Preview() =>
+    public PreviewTarget Preview(bool comparing = false) =>
         _reading || _paused || List.Listing.Folder != Folder
             ? new PreviewTarget(List.Listing, null, _reading ? "正在更新清單…" : PreviewFile.Changed)
-            : List.Preview();
+            : List.Preview(comparing);
 
     /// <summary>Text for the user that is not about the folder, until the next key.</summary>
     public string? Note { get; set { field = value; _confirming = null; ShowState(); } }

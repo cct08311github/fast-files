@@ -94,9 +94,12 @@ public sealed class FileComparisonTests
 
     [Theory]
     [InlineData(0)]
+    [InlineData(65534)]
     [InlineData(65535)]
     [InlineData(65536)]
+    [InlineData(65537)]
     [InlineData(200_000_000)]
+    [InlineData(2_147_483_648L)]
     public void First_difference_is_zero_based_with_bounded_reads_and_progress(long offset)
     {
         var left = new Input("oak", offset + 1, 1);

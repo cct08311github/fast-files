@@ -8,6 +8,7 @@ namespace FastFiles.App;
 internal sealed partial class MainWindow
 {
     private PreviewPane? _preview;
+    private bool _comparing;
     private PreviewRequests? _previewRequests;
 
     private bool PreviewAllowed() => !_closed && !_hidden && !_measuring && !_options.Measuring
@@ -64,6 +65,66 @@ internal sealed partial class MainWindow
         {
             _panes.Children.Remove(view);
             _left.IsVisible = _right.IsVisible = true;
+        }
+    }
+
+    private bool ComparisonAllowed() => OperatingSystem.IsWindows() && PreviewAllowed()
+        && _fileStop is null && !OwnedWindows.Any();
+
+    private async Task CompareFiles()
+    {
+        if (!ComparisonAllowed() || Program.Raised) return;
+        if (_comparing) { _active.Note = "上次比對仍在停止中，請稍後再試。"; return; }
+        if (_preview is not null)
+        {
+            _active.Note = "請先按 Ctrl+Q 關閉快速預覽，再比對兩個窗格的檔案。";
+            return;
+        }
+
+        var left = _left.Preview(comparing: true);
+        var right = _right.Preview(comparing: true);
+        if (left.Problem is not null || right.Problem is not null)
+        {
+            _active.Note = ComparisonText.Side(left.Problem is not null, _stacked) + "　" + (left.Problem ?? right.Problem);
+            return;
+        }
+        var visits = (_left.Visit, _right.Visit);
+        bool Current() => !_hidden && !_closed && IsVisible && _preview is null && _fileStop is null
+            && !Program.Raised && _left.IsVisible && _right.IsVisible && _left.ReadyForFiles && _right.ReadyForFiles
+            && visits == (_left.Visit, _right.Visit)
+            && left == _left.Preview(comparing: true) && right == _right.Preview(comparing: true);
+        if (!Current()) { _active.Note = PreviewFile.Changed; return; }
+
+        _comparing = true;
+        using var stop = new CancellationTokenSource();
+        ComparisonWindow? view = null;
+        try
+        {
+            view = new ComparisonWindow(left, right, _stacked, Current, stop.Cancel);
+            // Returning the focus is tied to closing the dialog, never to a late worker response.
+            view.Closed += (_, _) => { if (!_hidden && !_closed) _active.Filter.Focus(); };
+            var shown = view.ShowDialog(this);
+            if (!shown.IsCompleted && Current())
+            {
+                // Closing returns control immediately. Keep the slot until a blocked read has actually ended.
+                ComparisonResult result;
+                Exception? failure = null;
+                try { result = await Task.Run(() => FileComparison.Compare(left, right, stop.Token, view)); }
+                catch (Exception error) { failure = error; result = default; }
+                if (!shown.IsCompleted && !stop.IsCancellationRequested)
+                {
+                    if (result.Kind == ComparisonKind.Unknown) Program.Reports?.Report(DiagnosticStage.Comparing, failure);
+                    view.Finish(result, Current());
+                }
+            }
+            else if (!shown.IsCompleted) view.Finish(default, false);
+            await shown;
+        }
+        finally
+        {
+            // Even a fault while showing the result must disarm UI callbacks before disposing stop.
+            try { view?.EndSession(); }
+            finally { _comparing = false; }
         }
     }
 

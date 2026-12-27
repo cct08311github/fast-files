@@ -28,8 +28,12 @@ namespace FastFilesCheck
         readonly IntPtr root, pad;
         readonly uint process;
         readonly string test;
+        readonly Action<string>? stage;
         readonly Stopwatch timer = new Stopwatch();
-        bool feedback, offered, refused, sent, pulse;
+        // Both messages must be queued. Only the callbacks OLE actually requests are visible here.
+        // pressed is diagnostic. The acceptance checks verify the drop, cancellation and payload instead.
+        bool feedback, offered, refused, sent, pulse, pressed;
+        int queries;
         int reads, writes, premature;
         long firstOffer;
 
@@ -46,6 +50,7 @@ namespace FastFilesCheck
         [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern IntPtr GetCapture();
+        [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr window, ref Point point);
         [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
         [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
@@ -65,12 +70,13 @@ namespace FastFilesCheck
         [DllImport("kernel32.dll", SetLastError = true)] static extern bool GlobalUnlock(IntPtr memory);
         [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr memory);
 
-        DropDriver(IntPtr parent, IntPtr target, uint pid, string scenario)
+        DropDriver(IntPtr parent, IntPtr target, uint pid, string scenario, Action<string>? trace = null)
         {
             root = parent;
             pad = target;
             process = pid;
             test = scenario;
+            stage = trace;
         }
 
         static bool Belongs(IntPtr window, uint pid) => window != IntPtr.Zero && pid != 0 &&
@@ -79,19 +85,38 @@ namespace FastFilesCheck
         bool Here(Point at) => GetForegroundWindow() == root && Belongs(root, process) && Belongs(pad, process)
             && GetAncestor(pad, 2) == root && IsWindowVisible(pad) && IsWindowEnabled(pad) && WindowFromPoint(at) == pad;
 
+        static bool Idle()
+        {
+            foreach (var key in new[] { 1, 2, 4, 5, 6, 16, 17, 18, 27 })
+                if (GetAsyncKeyState(key) < 0) return false;
+            return true;
+        }
+
         public int QueryContinueDrag(int escape, uint keys)
         {
-            if (escape != 0 || refused || timer.ElapsedMilliseconds > 4000 || keys != 0 ||
-                !GetCursorPos(out var at) || !Here(at))
+            queries++;
+            if (escape != 0 || refused || timer.ElapsedMilliseconds > 4000 ||
+                !Idle() || !GetCursorPos(out var at) || !Here(at))
             {
                 refused = true;
                 return Cancel;
             }
+            // Accept a simulated down only while waiting for our own queued up. Never drop with a key down.
+            if (keys == 1 && pulse && !sent)
+            {
+                pressed = true;
+                stage?.Invoke(test + " waiting for release");
+                return 0;
+            }
+            if (keys != 0) { refused = true; return Cancel; }
             if (!feedback) return 0;
+            stage?.Invoke(test + " released");
             if (test == "cancel" || test == "refuse") return Cancel;
             sent = true;
             return Drop;
         }
+
+        static IntPtr Position(int x, int y) => unchecked((nint)((uint)(ushort)x | ((uint)(ushort)y << 16)));
 
         public int GiveFeedback(uint effect)
         {
@@ -103,13 +128,18 @@ namespace FastFilesCheck
                 feedback = true;
                 firstOffer = timer.ElapsedMilliseconds;
                 offered = effect == 1;
+                // A lone up with no button initially held need not produce a state change in DoDragDrop.
+                // Queue a transition on this private STA only. Never send a click to the target or desktop.
                 var capture = GetCapture();
-                if (capture != IntPtr.Zero && GetWindowThreadProcessId(capture, out _) != GetCurrentThreadId())
-                    capture = IntPtr.Zero;
-                // A null target posts to this thread, never the window under the mouse.
-                const uint release = 0x0202;
-                pulse = PostMessageW(capture, release, IntPtr.Zero, IntPtr.Zero);
+                var point = at;
+                if (capture != IntPtr.Zero && (GetWindowThreadProcessId(capture, out _) != GetCurrentThreadId()
+                    || !ScreenToClient(capture, ref point))) capture = IntPtr.Zero;
+                if (capture == IntPtr.Zero) point = at; // null posts to the calling thread
+                var position = Position(point.X, point.Y);
+                const uint down = 0x0201, up = 0x0202;
+                pulse = PostMessageW(capture, down, (IntPtr)1, position) && PostMessageW(capture, up, IntPtr.Zero, position);
                 if (!pulse) refused = true;
+                stage?.Invoke($"{test} feedback {effect} capture {capture != IntPtr.Zero} queued {pulse}");
             }
             return DefaultCursor;
         }
@@ -125,6 +155,7 @@ namespace FastFilesCheck
             if (format.cfFormat == 15 && !sent) { premature++; throw new COMException(null, Unsupported); }
             if (QueryGetData(ref format) != 0) throw new COMException(null, Unsupported);
             reads++;
+            stage?.Invoke(test + " read");
             if (test == "slow") Thread.Sleep(2350);
             // Match the receiver's fixed-size fixture, including its zero-filled tail.
             var bytes = new byte[128];
@@ -168,20 +199,27 @@ namespace FastFilesCheck
         // No enumerator is returned on E_NOTIMPL. The COM signature has a non-nullable out parameter.
         public int EnumDAdvise(out IEnumSTATDATA result) { result = null!; return No; }
 
-        string Run()
+        // The coordinator alone positions and restores the cursor, even if an OLE thread times out.
+        void Aim()
         {
+            if (!Idle()) throw new InvalidOperationException("Desktop not idle.");
             if (!GetWindowRect(pad, out var rect)) throw new InvalidOperationException("No pad bounds.");
             var point = new Point { X = (rect.Left + rect.Right) / 2, Y = (rect.Top + rect.Bottom) / 2 };
             if (!Here(point) || !SetCursorPos(point.X, point.Y) || !GetCursorPos(out var now) || !Here(now))
                 throw new InvalidOperationException("Pad hit test failed.");
-            foreach (var key in new[] { 1, 2, 4, 5, 6, 16, 17, 18, 27 })
-                if (GetAsyncKeyState(key) < 0) throw new InvalidOperationException("Desktop not idle.");
+        }
+
+        string Run()
+        {
+            if (!Idle() || !GetCursorPos(out var now) || !Here(now))
+                throw new InvalidOperationException("Desktop changed before OLE.");
+            stage?.Invoke(test + " entering OLE");
             timer.Start();
             // A move-only offer is a negative control. It can never release data.
             bool deny = test == "refuse", cancel = deny || test == "cancel";
             var hr = DoDragDrop(this, this, deny ? 2u : 1u, out uint result);
             timer.Stop();
-            var report = $"{test} hr {hr:X8} effect {result} pulse {pulse} copy {offered} refused {refused} early {premature} reads {reads} writes {writes} hover {firstOffer} ms total {timer.ElapsedMilliseconds} ms";
+            var report = $"{test} hr {hr:X8} effect {result} pulse {pulse} pressed {pressed} queries {queries} copy {offered} refused {refused} early {premature} reads {reads} writes {writes} hover {firstOffer} ms total {timer.ElapsedMilliseconds} ms";
             if (!feedback || !pulse || offered == deny || refused || result != 0 || firstOffer >= 2000
                 || premature != 0 || writes != 0 || hr != (cancel ? Cancel : Drop) || sent == cancel
                 || reads != (cancel || test == "missing" ? 0 : 1) || cancel && timer.ElapsedMilliseconds > 4000)
@@ -191,6 +229,16 @@ namespace FastFilesCheck
 
         internal static void CheckFormats()
         {
+            if (!TimedOut("pair starting OLE").Message.Contains("pair starting OLE"))
+                throw new InvalidOperationException("Timeout lost its stage.");
+            foreach (var x in new[] { -32768, -1, 0, 32767 })
+            foreach (var y in new[] { -32768, -1, 0, 32767 })
+            {
+                var packed = Position(x, y).ToInt64();
+                if (unchecked((short)packed) != x || unchecked((short)(packed >> 16)) != y
+                    || IntPtr.Size == 8 && packed >> 32 != 0)
+                    throw new InvalidOperationException("Incorrect drop coordinate packing.");
+            }
             var format = new FORMATETC { cfFormat = 15, dwAspect = DVASPECT.DVASPECT_CONTENT, lindex = -1,
                 tymed = TYMED.TYMED_HGLOBAL | TYMED.TYMED_ISTREAM };
             foreach (var scenario in new[] { "one", "missing" })
@@ -228,9 +276,12 @@ namespace FastFilesCheck
             }
         }
 
-        internal static void Finish(bool finished, Exception? failure, bool restored)
+        static TimeoutException TimedOut(string stage, Exception? failure = null) =>
+            new($"Drop driver did not finish at {stage}.", failure);
+
+        internal static void Finish(bool finished, Exception? failure, bool restored, string stage = "unknown")
         {
-            var error = finished ? failure : new TimeoutException("Drop driver did not finish.", failure);
+            var error = finished ? failure : TimedOut(stage, failure);
             if (!restored)
             {
                 var cursor = new InvalidOperationException("Cannot restore cursor.");
@@ -282,28 +333,46 @@ namespace FastFilesCheck
             if (clipboard == 0) throw new InvalidOperationException("No clipboard sequence.");
             var logs = new List<string>();
             Exception? failure = null;
-            var sta = new Thread(() =>
+            string last = "starting OLE";
+            void Trace(string stage) => Volatile.Write(ref last, stage);
+            // Give each offer its own STA. Any remaining private mouse messages die with that thread.
+            var budget = Stopwatch.StartNew();
+            bool finished = true;
+            try
             {
-                try
+                foreach (var test in new[] { "refuse", "cancel", "pair", "one", "missing", "slow", "again" })
                 {
-                    if (OleInitialize(IntPtr.Zero) < 0) throw new InvalidOperationException("Cannot start OLE.");
-                    try
+                    if (budget.ElapsedMilliseconds >= 28000) { finished = false; break; }
+                    var right = test == "pair" || test == "missing" || test == "again";
+                    Trace(test + " hit test");
+                    var source = new DropDriver(root, pads[right ? 1 : 0], process, test, Trace);
+                    source.Aim();
+                    Trace(test + " starting OLE");
+                    var sta = new Thread(() =>
                     {
-                        foreach (var test in new[] { "refuse", "cancel", "pair", "one", "missing", "slow", "again" })
+                        try
                         {
-                            var right = test == "pair" || test == "missing" || test == "again";
-                            var source = new DropDriver(root, pads[right ? 1 : 0], process, test);
-                            logs.Add(source.Run());
+                            if (OleInitialize(IntPtr.Zero) < 0) throw new InvalidOperationException("Cannot start OLE.");
+                            try
+                            {
+                                if (budget.ElapsedMilliseconds >= 28000) throw TimedOut(Volatile.Read(ref last));
+                                logs.Add(source.Run());
+                                Trace(test + " finished");
+                            }
+                            finally { OleUninitialize(); }
                         }
-                    }
-                    finally { OleUninitialize(); }
+                        catch (Exception error) { Volatile.Write(ref failure, error); }
+                    }) { IsBackground = true };
+                    sta.SetApartmentState(ApartmentState.STA);
+                    var remaining = 28000 - budget.ElapsedMilliseconds;
+                    if (remaining <= 0) { finished = false; break; }
+                    sta.Start();
+                    finished = sta.Join((int)remaining);
+                    if (!finished || Volatile.Read(ref failure) != null) break;
                 }
-                catch (Exception error) { Volatile.Write(ref failure, error); }
-            }) { IsBackground = true };
-            sta.SetApartmentState(ApartmentState.STA);
-            sta.Start();
-            var finished = sta.Join(TimeSpan.FromSeconds(28));
-            Finish(finished, Volatile.Read(ref failure), SetCursorPos(saved.X, saved.Y));
+            }
+            catch (Exception error) { failure = error; }
+            Finish(finished, Volatile.Read(ref failure), SetCursorPos(saved.X, saved.Y), Volatile.Read(ref last));
             if (clipboard != GetClipboardSequenceNumber()) throw new InvalidOperationException("Clipboard changed.");
             return string.Join("\n", logs);
         }

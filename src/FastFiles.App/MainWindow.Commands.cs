@@ -56,6 +56,7 @@ internal sealed partial class MainWindow
 
         On("file.open", () => _active.OpenCurrent(), () => List().OnParent || OnEntry());
         On("file.view", () => Run(ViewFile()), PreviewAllowed);
+        On("file.compare", () => Run(CompareFiles()), ComparisonAllowed);
         On("view.quick", ToggleQuick, PreviewAllowed);
         On("file.menu", () => _ = ShowMenu(_active, List().ChooseAt(List().Current), List().CurrentPoint), OnEntry);
         foreach (var action in Commands.All.Where(command => Launching.IsFileAction(command.Id)))

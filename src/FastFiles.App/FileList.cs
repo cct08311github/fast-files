@@ -133,7 +133,8 @@ internal sealed class FileList : Control
     public event Action? CurrentChanged;
     public event Action? ViewportChanged;
 
-    public PreviewTarget Preview() => _rows.Preview(ViewHeight > 0 && Bounds.Width > 0 && CursorSeen);
+    public PreviewTarget Preview(bool comparing = false) =>
+        _rows.Preview(ViewHeight > 0 && Bounds.Width > 0 && CursorSeen, comparing);
 
     public MarkSet Marks => _rows.Marks;
     public Listing Listing => _rows.Listing;

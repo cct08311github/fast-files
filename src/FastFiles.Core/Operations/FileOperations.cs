@@ -189,6 +189,13 @@ public sealed partial class FileOperations
     public OperationResult Execute(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
     {
         if (!plan.IsOriginal) return Rejected(plan, Reason.NotConfirmed);
+        if (plan.RenameOwner is { } owner)
+        {
+            if (!ReferenceEquals(this, owner) || !answers.Bound || !plan.Accept(answers)
+                || answers.Conflicts.Count != 0 || answers.Names.Count != 0)
+                return Rejected(plan, Reason.NotConfirmed);
+            return RunBatchRename(plan, answers, progress, stop);
+        }
         var drop = plan.Request.Items?.Drop;
         if ((plan.AcrossVolumes || drop is not null) && !answers.Bound || !plan.Accept(answers))
             return Rejected(plan, Reason.NotConfirmed);
@@ -206,7 +213,7 @@ public sealed partial class FileOperations
             reason == Reason.Cancelled ? Outcome.Cancelled : Outcome.Refused, reason, 0, null)).ToArray());
 
     private OperationResult RunAccepted(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress,
-        CancellationToken stop)
+        CancellationToken stop, HeldRenames? renames = null)
     {
         using var run = new Run(plan, answers.Snapshot(), progress, _clock, stop);
         var results = new List<ItemResult>(plan.Items.Count);
@@ -215,7 +222,8 @@ public sealed partial class FileOperations
             ItemResult result;
             if (item.Refused != Reason.None) result = new(item.Number, Outcome.Refused, item.Refused, 0, null);
             else if (stop.IsCancellationRequested) result = new(item.Number, Outcome.Cancelled, Reason.Cancelled, 0, null);
-            else if (run.Broken != Reason.None) result = new(item.Number, Outcome.Failed, run.Broken, 0, null);
+            else if (run.Broken != Reason.None)
+                result = new(item.Number, renames is null ? Outcome.Failed : Outcome.Skipped, run.Broken, 0, null);
             else if (item.Conflict is { } conflict && !run.Answers.Bound
                 && run.Answers.For(item.Number) is ConflictChoice.Overwrite or ConflictChoice.KeepBoth)
             {
@@ -230,7 +238,7 @@ public sealed partial class FileOperations
                 {
                     result = plan.Request.Kind switch
                     {
-                        OperationKind.Rename => Rename(run, item),
+                        OperationKind.Rename => Rename(run, item, renames),
                         OperationKind.CreateFolder => Create(run, item),
                         OperationKind.Move or OperationKind.Copy when Replacing(run, item) => Replace(run, item),
                         OperationKind.Move when plan.AcrossVolumes => Copy(run, item),
@@ -260,6 +268,11 @@ public sealed partial class FileOperations
             else if (result.SourceChangedAfterCopy) run.Broken = Reason.PriorSourceChanged;
             else if (result.Outcome == Outcome.Unknown && (plan.RemoveVerifiedSource || Replacing(run, item)))
                 run.Broken = Reason.SystemError;
+            if (renames is not null)
+            {
+                if (result.Outcome == Outcome.Done) run.Files++;
+                else if (run.Broken == Reason.None) run.Broken = result.Reason == Reason.None ? Reason.SystemError : result.Reason;
+            }
             results.Add(result);
             run.Report(run.Bytes, item.Number);
         }
@@ -570,11 +583,11 @@ public sealed partial class FileOperations
     }
 
     /// <summary>After the change: it is done whatever the journal says, and can be undone when the file has a number.</summary>
-    private ItemResult Done(Step at, int number, JournalRecord record, OperationKind kind, IHeld item, Reason doubt = Reason.None)
+    private ItemResult Done(Step at, int number, JournalRecord record, OperationKind kind, IHeld item,
+        Reason doubt = Reason.None, ItemStamp? after = null)
     {
-        ItemStamp? after = null;
         // The change is made, so nothing here may turn the item into anything but done.
-        try { if (_files.Stamp(item, out var stamp).Ok) after = stamp; }
+        try { if (after is null && _files.Stamp(item, out var stamp).Ok) after = stamp; }
         catch (Exception) { }
         var written = record with { Result = after };
         var recorded = TryLog(at, written, JournalStep.Committed) && TryLog(at, written, JournalStep.Finished);

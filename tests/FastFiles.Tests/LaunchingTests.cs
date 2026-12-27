@@ -88,6 +88,8 @@ public class LaunchingTests
     [InlineData("file.view", false)]
     [InlineData("view.quick", true)]
     [InlineData("view.quick", false)]
+    [InlineData("file.compare", true)]
+    [InlineData("file.compare", false)]
     [InlineData("tools.journal", true)]
     [InlineData("tools.journal", false)]
     [InlineData("tools.measure", false)]
@@ -113,6 +115,22 @@ public class LaunchingTests
         Assert.False(Launching.StartsProgram(command, true));
         Assert.Null(Launching.Refusal(false, command, true));
         Assert.Empty(map.Conflicts);
+    }
+
+    [Fact]
+    public void Comparing_two_files_is_a_read_only_command_on_the_palette()
+    {
+        var command = Assert.Single(Commands.All, c => c.Id == "file.compare");
+        Assert.False(command.NotYet);
+        Assert.Equal("比對兩個檔案的內容", command.Name);
+        Assert.Equal("檔案", command.Group);
+        Assert.Empty(command.Keys);
+        Assert.False(Launching.IsFileAction(command.Id));
+        foreach (var onFile in (bool[])[false, true])
+        {
+            Assert.False(Launching.StartsProgram(command.Id, onFile));
+            Assert.Null(Launching.Refusal(false, command.Id, onFile));
+        }
     }
 
     [Fact]

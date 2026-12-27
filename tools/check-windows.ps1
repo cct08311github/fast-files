@@ -118,7 +118,7 @@ foreach ($i in 0..99999) { [IO.File]::Create("$work/hundred/專案計畫$i.$($en
 # Use the same pipe and drawing mode as the real child. No old output switch works in the download.
 $env:FASTFILES_DRAWING = 'software'
 $unused = Join-Path $work 'not-a-result.txt'
-foreach ($option in '--time-start', '--bench', '--drawing', '--compare', '--check-drop', '--sample-frames') {
+foreach ($option in '--time-start', '--bench', '--drawing', '--compare', '--check-drop', '--check-comparison', '--sample-frames') {
     Invoke-PipedMeasurement $Program $option @($unused) 15 2
     if (Test-Path -LiteralPath $unused) { throw 'The download wrote a caller-specified result file.' }
     if ($option -ne '--sample-frames') { Invoke-PipedMeasurement $Program $option @() 15 2 }
@@ -128,6 +128,10 @@ foreach ($drawing in 'invalid', $null) {
     Invoke-PipedMeasurement $Program '--sample-frames' @() 15 2
 }
 $env:FASTFILES_DRAWING = 'software'
+$comparisonCheck = Invoke-PipedMeasurement $measure '--check-comparison' @() 20
+if ($comparisonCheck -cne 'CANCELLED') { throw 'The comparison dialog accepted a late result or lost cancellation.' }
+'Comparison dialog passed for Esc during a pending read, changed selection, failed refresh and late completion.' |
+    Tee-Object "$Results/startup.txt" -Append
 $frames = Invoke-Measurement '--drawing' "$Results/drawing.txt" @() 60
 if ($frames -notmatch '\A([0-9]+\.[0-9] ){8}[0-9]+\.[0-9]\n([0-9]+\.[0-9] ){2}[0-9]+\.[0-9]\z') {
     throw 'Missing drawing sample.'

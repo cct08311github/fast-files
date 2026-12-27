@@ -45,13 +45,16 @@ internal sealed partial class DropPad : NativeControlHost
     {
         if (_stopped || _registration is not { } registration || TopLevel.GetTopLevel(this) is not Window owner
             || owner.TryGetPlatformHandle()?.Handle is not { } root || root == 0) return null;
-        bool Available() => !_stopped && ReferenceEquals(registration, _registration)
+        // ExplorerTarget only calls us on our STA, and checks Current again after the provider returns.
+        // Guard the handoff too, so a visit can never deliver to a later registration.
+        bool Available() => CheckAccess() && !_stopped && ReferenceEquals(registration, _registration)
             && IsEffectivelyVisible && IsEffectivelyEnabled && owner.IsVisible && owner.IsEnabled
             && ReferenceEquals(TopLevel.GetTopLevel(this), owner) && owner.TryGetPlatformHandle()?.Handle == root
             && _window != 0 && GetAncestor(_window, 2) == root && IsWindowEnabled(root) != 0
             && IsWindowVisible(_window) != 0 && IsWindowEnabled(_window) != 0;
         if (!Available() || _begin() is not { } visit) return null;
-        return new DropVisit(point => Available() && WindowFromPoint(point) == _window && visit.Current(point), visit.Review);
+        return new DropVisit(point => Available() && WindowFromPoint(point) == _window && visit.Current(point),
+            bytes => { if (Available()) visit.Review(bytes); });
     }
 
     internal void Stop()

@@ -34,8 +34,16 @@ public sealed partial class FileOperations
         }
     }
 
-    private ItemResult Rename(Run run, PlannedItem planned)
+    private ItemResult Rename(Run run, PlannedItem planned, HeldRenames? batch)
     {
+        if (batch is not null)
+        {
+            var target = planned.RenameTo!;
+            CheckRename(batch, planned, changing: true);
+            Cancelled(run);
+            run.Now.AlternateName = target;
+            return RenameHeld(run, planned, batch.Parent, batch.Files[planned.Number], planned.Source, target, batch);
+        }
         var request = run.Plan.Request;
         var listed = OneItem(request);
         var name = NewName(request);
@@ -45,13 +53,25 @@ public sealed partial class FileOperations
         {
             if (listed.Name == name) return new ItemResult(planned.Number, Outcome.Skipped, Reason.None, 0, null);
             if (!OnlyCase(listed.Name, name)) MustBeFree(folder, name, stamp);
-            var record = Record(run.Plan.Id, planned.Number, folder, folder, listed.Name, name, stamp);
-            Log(run.Now, record, JournalStep.Intended);
-            if (!Unchanged(Read(item, listed.Name, folder.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
-            Cancelled(run);
-            Commit(run.Now, record, item, folder, false, name, stamp.Id);
-            return Done(run.Now, planned.Number, record, OperationKind.Rename, item);
+            return RenameHeld(run, planned, folder, item, stamp, name, null);
         }
+    }
+
+    private ItemResult RenameHeld(Run run, PlannedItem planned, Folder folder, IHeld item, ItemStamp stamp,
+        string name, HeldRenames? batch)
+    {
+        var record = Record(run.Plan.Id, planned.Number, folder, folder, planned.RelativePath, name, stamp);
+        Log(run.Now, record, JournalStep.Intended);
+        if (batch is not null)
+        {
+            Cancelled(run);
+            CheckRename(batch, planned, changing: true);
+        }
+        else if (!Unchanged(Read(item, planned.RelativePath, folder.OnServer), stamp)) throw Refuse(Reason.SourceChanged);
+        Cancelled(run);
+        Commit(run.Now, record, item, folder, false, name, stamp.Id);
+        return Done(run.Now, planned.Number, record, OperationKind.Rename, item,
+            after: batch is null ? null : AfterRename(batch, planned));
     }
 
     private void PlanCreate(OperationRequest request, List<PlannedItem> items, ref FolderRef? target)

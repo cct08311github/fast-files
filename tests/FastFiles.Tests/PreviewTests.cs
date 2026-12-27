@@ -47,6 +47,29 @@ public class PreviewTests
     }
 
     [Fact]
+    public void Comparison_keeps_the_visible_choice_rules_for_files_larger_than_a_preview()
+    {
+        var a = File("ash", PreviewFile.Limit + 1);
+        var b = File("birch");
+        var list = Folder(a, b);
+        var rows = Show(list, a.Name);
+        Assert.Null(rows.Preview(true).File);
+        Assert.Null(rows.Preview(false, comparing: true).File);
+        Assert.Equal(a, rows.Preview(true, comparing: true).File);
+        rows.ToggleCurrent();
+        rows.MoveTo(2);
+        Assert.Equal(a, rows.Preview(false, comparing: true).File);
+        rows.ToggleCurrent();
+        Assert.Null(rows.Preview(true, comparing: true).File);
+        rows.ToggleCurrent();
+        rows.Show(list, [1], null, false, true, true, false, true);
+        Assert.Equal(b, rows.CurrentEntry);
+        Assert.Null(rows.Preview(true, comparing: true).File);
+        rows.Marks.Clear();
+        Assert.Equal(b, rows.Preview(true, comparing: true).File);
+    }
+
+    [Fact]
     public void One_mark_wins_until_cleared_and_a_hidden_mark_never_falls_back_to_the_cursor()
     {
         var (a, b) = (File("ash"), File("birch"));

@@ -143,6 +143,9 @@ public sealed class Selection
     // Only the full checked drop can supply this selection. A clipboard or ordinary request cannot reuse it.
     internal DropInspection? Drop { get; private init; }
 
+    // An explicit mapping cannot stand in for an unread part of the source listing.
+    internal bool FullListing { get; private init; }
+
     internal static Selection FromDrop(DropInspection evidence)
     {
         var items = ImmutableArray.CreateBuilder<SelectedItem>(evidence.Files.Length);
@@ -222,7 +225,7 @@ public sealed class Selection
             }
             items.Add(new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1) { Created = entry.Created });
         }
-        return new Selection(folder!, items.MoveToImmutable()) { SaysLeftOut = leftOut };
+        return new Selection(folder!, items.MoveToImmutable()) { SaysLeftOut = leftOut, FullListing = listing.Problem is null };
     }
 }
 
@@ -240,6 +243,7 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
     public FolderRef? TargetFolder { get; init; }
     internal bool AcrossVolumes { get; init; }
     internal bool RemoveVerifiedSource { get; init; }
+    internal FileOperations? RenameOwner { get; init; }
 
     // Only the exact plan that the engine handed to the caller can receive confirmation.
     // A record copy shares this ticket but is not its owner.
@@ -278,6 +282,7 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
 
     internal OperationPlan Issue()
     {
+        if (RenameOwner is not null && _ticket is not null) throw new InvalidOperationException();
         _ticket = new(this);
         return this;
     }
@@ -289,6 +294,8 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
 
 public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Source, Conflict? Conflict, Reason Refused)
 {
+    /// <summary>For a batch rename only. The exact source is RelativePath.</summary>
+    public string? RenameTo { get; internal init; }
     internal ImmutableArray<NamedStream> TransferStreams { get; init; } = [];
     internal long TransferBytes { get; init; }
     internal ImmutableArray<NamedStream> ReplacedStreams { get; init; }

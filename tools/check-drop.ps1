@@ -40,7 +40,7 @@ try {
         throw 'The drop test received the wrong visits or file lists.'
     }
     $log
-    'Drop targets: move refusal, cancellation, both pads, lists, missing format, late reply and recovery passed.'
+    'Drop targets: move refusal, cancellation, both pads, lists, missing format, late reply, recovery and pad state checks passed.'
 }
 finally {
     if ($null -ne $run) {

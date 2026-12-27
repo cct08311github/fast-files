@@ -24,6 +24,8 @@ internal enum Fault
 internal sealed partial class Faulty(IFileSystem files, IOperationJournal journal, int at = 0, Fault fault = default)
     : IFileSystem, IOperationJournal
 {
+    // A folder-scoped filesystem is a different object. Keep the same fault sequence across that boundary.
+    private Faulty? CountWith { get; init; }
     private bool _crashed;
 
     /// <summary>The program ended, also if somebody caught that on the way out.</summary>
@@ -46,6 +48,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
 
     private FsError Do(string name, Func<FsError> call)
     {
+        if (CountWith is not null) return CountWith.Do(name, call);
         if (_crashed) throw new Crash();
         Names.Add(name);
         Calls++; // Not inside the call below: without a listener that argument is not even counted.
@@ -231,7 +234,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         {
             var error = Do(pastCache ? "OpenContent past cache" : "OpenContent",
                 () => files.OpenContent(file, stream, pastCache, noWriters, out got));
-            if (error.Ok && got is not null) content = new Reading(this, got, file, stream);
+            if (error.Ok && got is not null) content = new Reading(CountWith ?? this, got, file, stream);
             return error;
         }
         finally

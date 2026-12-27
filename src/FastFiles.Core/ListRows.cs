@@ -315,7 +315,7 @@ public sealed class ListRows
     public Choice Choose() => Marks.Choose(Shown, CurrentEntry);
 
     /// <summary>A passive view never acknowledges a missing cursor, or substitutes it for a hidden mark.</summary>
-    public PreviewTarget Preview(bool cursorSeen)
+    public PreviewTarget Preview(bool cursorSeen, bool comparing = false)
     {
         PreviewTarget None(string reason) => new(Listing, null, reason);
         if (!Listing.Complete || Listing.Problem is not null || Listing.Folder is null) return None(PreviewFile.Changed);
@@ -333,7 +333,7 @@ public sealed class ListRows
         else chosen = cursorSeen ? CurrentEntry : null;
         if (chosen is not { } file) return None("請選取一個檔案。");
         if (Marks.Ambiguous(file.Name)) return None(PreviewFile.Changed);
-        return PreviewFile.Refusal(file) is { } reason ? None(reason) : new PreviewTarget(Listing, file, null);
+        return PreviewFile.Refusal(file, comparing) is { } reason ? None(reason) : new PreviewTarget(Listing, file, null);
     }
 
     /// <summary>The same for a menu or a drag at a row: an unmarked row is meant alone.</summary>

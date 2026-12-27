@@ -175,6 +175,12 @@ internal interface IFileSystem
         return new(FsKind.Other);
     }
 
+    /// <summary>Run synchronously in one verified local directory. Never fall back to opening an unchecked path.</summary>
+    T? WithRenameFolder<T>(string path, CancellationToken stop, Func<IFileSystem, T> use, out bool restored) where T : class;
+
+    /// <summary>Read the held directory to its end once, checking only names reserved for this batch.</summary>
+    bool ScanRenameNames(IHeld folder, RenameNames names, CancellationToken stop);
+
     /// <summary>Opens the folder of a path and keeps it from being renamed or removed.</summary>
     FsError HoldFolder(string path, out IHeld? folder);
 

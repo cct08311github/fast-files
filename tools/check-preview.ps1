@@ -173,6 +173,8 @@ if ((Get-Clipboard -Raw) -cne $sentinel) { throw 'Preview changed the clipboard.
 Assert-Names $long 'Closing the quick view changed the current file.'
 'Raw preview: marks, filters, blank files, focus, Tab, dialog return, stacked view and clipboard passed.' | Tee-Object "$Results/startup.txt" -Append
 
+& "$PSScriptRoot/check-file-comparison.ps1" -Work $Work -Results $Results -Preview $Folder -Samples $files
+
 # Verify the entire fixture before changing one synthetic file between pages.
 if (@(Get-ChildItem $Folder -Force).Count -ne $files.Count) { throw 'Preview changed the file count.' }
 foreach ($name in $files.Keys) {
