@@ -29,13 +29,19 @@ internal sealed class BatchNames
     private static bool Usable(string name) => !string.IsNullOrEmpty(name) && SafeNames.IsNewName(name)
         && SafeNames.IsWellFormedUtf16(name) && SafeNames.Shown(name) == name;
 
-    internal static string? Example(Listing listing, Choice choice)
+    internal static string? Refusal(Listing listing, Choice choice)
     {
-        if (choice.Hidden != 0 || choice.Items is not { Length: >= 2 and <= FileOperations.BatchRenameLimit }
-            || listing.Problem is not null || !listing.Complete
-            || choice.Items.Any(f => f.IsFolder || f.IsLink || !Usable(f.Name))) return null;
-        return choice.Items[0].Name;
+        if (choice.Items is not { Length: >= 2 }) return "批次改名請先選取兩個以上的檔案。";
+        if (choice.Items.Length > FileOperations.BatchRenameLimit)
+            return $"批次改名一次最多 {FileOperations.BatchRenameLimit:N0} 個檔案，請減少選取。";
+        if (choice.Hidden != 0) return choice.SaysLeftOut + "請先清除篩選。";
+        if (choice.Items.Any(f => f.IsFolder || f.IsLink)) return "批次改名只處理檔案，請取消選取資料夾或連結。";
+        return listing.Problem is not null || !listing.Complete || choice.Items.Any(f => !Usable(f.Name))
+            ? "選取的名稱含有無法使用或看不見的字元，請改用單項改名。" : null;
     }
+
+    internal static string? Example(Listing listing, Choice choice) =>
+        Refusal(listing, choice) is null ? choice.Items[0].Name : null;
 
     // Run on a worker. Never select the first reading of an ambiguous example on the user's behalf.
     internal static BatchNames? Preview(Listing listing, Choice choice, string change, CancellationToken stop)

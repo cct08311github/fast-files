@@ -71,6 +71,7 @@ public static class Commands
         C("file.newfolder", "新資料夾", "檔案", "F7"),
         Later("file.delete", "刪除", "F8", "Delete"),
         C("file.rename", "改名", "檔案", "F2", "Shift+F6"),
+        C("file.batchrename", "批次改名", "檔案", "Ctrl+M"),
         C("file.clipcopy", "複製檔案到剪貼簿", "檔案", "Ctrl+C"),
         C("file.cut", "剪下檔案", "檔案", "Ctrl+X"),
         C("file.paste", "貼上檔案", "檔案", "Ctrl+V"),

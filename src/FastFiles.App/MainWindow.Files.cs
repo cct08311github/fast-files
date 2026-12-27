@@ -60,6 +60,11 @@ internal sealed partial class MainWindow
                 await RunFiles(stop, null, null, row, () => started = true);
                 return;
             }
+            if (command == "file.batchrename")
+            {
+                await BatchRename(pane, stop, () => started = true);
+                return;
+            }
 
             var saving = command is "file.clipcopy" or "file.cut";
             var transfer = command is "file.copy" or "file.move";
@@ -93,7 +98,7 @@ internal sealed partial class MainWindow
                 if (choice.Items.Length == 0) { pane.Note = choice.SaysLeftOut ?? "請先選取項目。"; return; }
                 if (kind == OperationKind.Rename && choice.Items.Length != 1)
                 {
-                    pane.Note = "改名請只選取一個項目。";
+                    pane.Note = "改名請只選取一個項目。要一次改多個，請按 Ctrl+M 批次改名。";
                     return;
                 }
                 var selected = await Task.Run(() =>
@@ -261,7 +266,7 @@ internal sealed partial class MainWindow
     }
 
     private async Task RunFiles(CancellationTokenSource stop, OperationPlan? plan, Answers? answers,
-        UndoHistory.Row? row, Action submitted, Func<bool>? checkRequest = null)
+        UndoHistory.Row? row, Action submitted, Func<bool>? checkRequest = null, BatchRenameRun? batch = null)
     {
         var progress = row is null ? new OperationProgressWindow(plan!, stop.Cancel)
             : new OperationProgressWindow(row, stop.Cancel);
@@ -295,6 +300,8 @@ internal sealed partial class MainWindow
                 {
                     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
                     using var journal = new OperationJournal(static () => new FileJournal(), Program.Reports);
+                    // The batch plan can only be run by the engine that issued it.
+                    if (batch is not null) return batch.Execute(plan!, answers!, journal, progress, stop.Token);
                     var engine = FileOperations.ForWindows(journal, Program.Reports);
                     return attempt is null ? engine.Execute(plan!, answers!, progress, stop.Token)
                         : engine.Undo(attempt.Record, stop.Token);

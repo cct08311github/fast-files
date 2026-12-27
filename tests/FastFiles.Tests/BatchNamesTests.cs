@@ -123,6 +123,33 @@ public sealed class BatchNamesTests
         Assert.Null(BatchNames.Preview(source, new Choice(rows, problem == "hidden" ? 1 : 0), "new-oak.bin", default));
     }
 
+    [Theory]
+    [InlineData("accepted", 2, null)]
+    [InlineData("accepted", FileOperations.BatchRenameLimit, null)]
+    [InlineData("accepted", 1, "批次改名請先選取兩個以上的檔案。")]
+    [InlineData("accepted", FileOperations.BatchRenameLimit + 1, "批次改名一次最多 1,024 個檔案，請減少選取。")]
+    [InlineData("hidden", 2, "另有 1 個已選取但沒有顯示，這次沒有包含。請先清除篩選。")]
+    [InlineData("folder", 2, "批次改名只處理檔案，請取消選取資料夾或連結。")]
+    [InlineData("link", 2, "批次改名只處理檔案，請取消選取資料夾或連結。")]
+    [InlineData("unseen", 2, "選取的名稱含有無法使用或看不見的字元，請改用單項改名。")]
+    [InlineData("failed", 2, "選取的名稱含有無法使用或看不見的字元，請改用單項改名。")]
+    [InlineData("incomplete", 2, "選取的名稱含有無法使用或看不見的字元，請改用單項改名。")]
+    public void A_refusal_says_why_exactly_when_there_is_no_example(string problem, int count, string? why)
+    {
+        var rows = Enumerable.Range(0, count).Select(i => Entry($"leaf{i}.bin")).ToArray();
+        switch (problem)
+        {
+            case "folder": rows[1] = rows[1] with { Attributes = FileAttributes.Directory }; break;
+            case "link": rows[1] = rows[1] with { Attributes = FileAttributes.ReparsePoint }; break;
+            case "unseen": rows[1] = Entry("a\u200Db"); break;
+        }
+        var listing = ListingOf(rows, problem == "failed" ? "unavailable" : null);
+        if (problem == "incomplete") listing = listing.AsEarlier();
+        var choice = new Choice(rows, problem == "hidden" ? 1 : 0);
+        Assert.Equal(why, BatchNames.Refusal(listing, choice));
+        Assert.Equal(why is null ? rows[0].Name : null, BatchNames.Example(listing, choice));
+    }
+
     [Fact]
     public void An_occupied_target_is_unavailable_even_if_the_user_requests_it()
     {
