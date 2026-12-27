@@ -30,10 +30,10 @@ public sealed class FolderMemory(int maxEntries = 1_000_000)
         lock (_gate)
         {
             Remove(folder);
-            if (listing.Count > maxEntries) return;
+            if (Cost(listing) > maxEntries) return;
             var cache = listing.Folder is null ? _samples : _places;
             cache[folder] = _latest.AddFirst((folder, listing));
-            _entries += listing.Count;
+            _entries += Cost(listing);
             while (_entries > maxEntries)
             {
                 var oldest = _latest.Last!;
@@ -59,6 +59,9 @@ public sealed class FolderMemory(int maxEntries = 1_000_000)
     private void Unlink(LinkedListNode<(string Folder, Listing Listing)> node)
     {
         _latest.Remove(node);
-        _entries -= node.Value.Listing.Count;
+        _entries -= Cost(node.Value.Listing);
     }
+
+    // An empty folder takes room too, so that their number is limited.
+    private static int Cost(Listing listing) => Math.Max(1, listing.Count);
 }
