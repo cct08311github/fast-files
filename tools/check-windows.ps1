@@ -91,7 +91,7 @@ function Invoke-PipedMeasurement([string]$Exe, [string]$Mode, [string[]]$Folders
 
 function Invoke-Measurement([string]$Mode, [string]$File, [string[]]$Folders, [int]$Seconds) {
     $text = Invoke-PipedMeasurement $measure $Mode $Folders $Seconds
-    if ($Mode -eq '--time-start' -and $text -notmatch '\A[0-9]+\z') { throw 'Missing start time.' }
+    if ($Mode -in '--time-start', '--time-start-bare' -and $text -notmatch '\A[0-9]+\z') { throw 'Missing start time.' }
     [IO.File]::WriteAllText($File, $text)
     $text
 }
@@ -118,7 +118,7 @@ foreach ($i in 0..99999) { [IO.File]::Create("$work/hundred/專案計畫$i.$($en
 # Use the same pipe and drawing mode as the real child. No old output switch works in the download.
 $env:FASTFILES_DRAWING = 'software'
 $unused = Join-Path $work 'not-a-result.txt'
-foreach ($option in '--time-start', '--bench', '--drawing', '--compare', '--check-drop', '--check-comparison', '--sample-frames') {
+foreach ($option in '--time-start', '--time-start-bare', '--bench', '--drawing', '--compare', '--check-drop', '--check-comparison', '--sample-frames') {
     Invoke-PipedMeasurement $Program $option @($unused) 15 2
     if (Test-Path -LiteralPath $unused) { throw 'The download wrote a caller-specified result file.' }
     if ($option -ne '--sample-frames') { Invoke-PipedMeasurement $Program $option @() 15 2 }
@@ -145,6 +145,22 @@ foreach ($drawing in 'software', 'graphics', 'composition') {
     "$drawing drawing, start to first folder over $Starts starts: first $($times[0]) ms, median $($sorted[[int]($Starts / 2) - 1]), 95% $($sorted[[int][Math]::Ceiling($Starts * 0.95) - 1]), highest $($sorted[-1])" |
         Tee-Object "$Results/startup.txt" -Append
 }
+# What the two drag-and-drop overlays add: pairs on this machine, the order swapped in every other one. No limit.
+$env:FASTFILES_DRAWING = 'software'
+$pairs = foreach ($n in 0..39) {
+    $modes = if ($n % 2) { '--time-start-bare', '--time-start' } else { '--time-start', '--time-start-bare' }
+    $time = @{}
+    foreach ($mode in $modes) { $time[$mode] = [int](Invoke-Measurement $mode "$Results/start.txt" @("$work/ten") 30) }
+    [pscustomobject]@{ With = $time['--time-start']; Bare = $time['--time-start-bare'] }
+}
+[IO.File]::WriteAllLines("$Results/drop-start.txt", [string[]]@($pairs | ForEach-Object { "$($_.With) $($_.Bare)" }))
+$with = @($pairs.With | Sort-Object)
+$bare = @($pairs.Bare | Sort-Object)
+$added = @($pairs | ForEach-Object { $_.With - $_.Bare } | Sort-Object)
+$median = ($added[19] + $added[20]) / 2
+$mean = ($added | Measure-Object -Average).Average
+"software drawing, drag-and-drop overlays over 40 pairs of starts: with median $($with[19]) ms, 95% $($with[37]); without median $($bare[19]) ms, 95% $($bare[37]); paired difference median $($median.ToString('F1')) ms, mean $($mean.ToString('F1')) ms" |
+    Tee-Object "$Results/startup.txt" -Append
 $env:FASTFILES_DRAWING = ''
 ($bench = Invoke-Measurement '--bench' "$Results/bench.txt" @("$work/ten", "$work/hundred") 300)
 if ([regex]::Matches($bench, '5 次正常結束').Count -ne 3) { throw 'The start comparison is missing or incomplete.' }

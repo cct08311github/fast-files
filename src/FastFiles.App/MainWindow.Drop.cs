@@ -39,7 +39,12 @@ internal sealed partial class MainWindow
 
     private void PrepareDropTargets()
     {
-        if (!OperatingSystem.IsWindows() || _options.Measuring || Program.Raised || _options.DataFolder is not null) return;
+        var skipped = _options.Measuring;
+#if FASTFILES_MEASURE
+        // The start time is that of the real program, which lays these over its lists. Nothing is received while measuring.
+        if (_options.Mode == MeasurementMode.Startup) skipped = false;
+#endif
+        if (!OperatingSystem.IsWindows() || skipped || Program.Raised || _options.DataFolder is not null) return;
         foreach (var pane in (PaneView[])[_left, _right]) AddDropTarget(pane);
         _dropWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         _dropWatch.Tick += (_, _) => WatchDrops();

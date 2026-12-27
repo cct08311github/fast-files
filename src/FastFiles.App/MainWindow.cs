@@ -205,12 +205,16 @@ internal sealed partial class MainWindow : Window
         {
 #if FASTFILES_MEASURE
             if (_options.Mode == MeasurementMode.Bench) await _right.ShowTab();
+            // A start without both overlays registered is not the start that is to be measured.
+            if (_options.Mode == MeasurementMode.Startup
+                && !(OperatingSystem.IsWindows() && _drops is [{ Pad.Ready: true }, { Pad.Ready: true }]))
+                throw new InvalidOperationException();
 #endif
             var text = _options.Mode switch
             {
                 MeasurementMode.Frames => await Bench.Drawing(this),
 #if FASTFILES_MEASURE
-                MeasurementMode.Startup => $"{Timing.FirstFolder:F0}",
+                MeasurementMode.Startup or MeasurementMode.StartupBare => $"{Timing.FirstFolder:F0}",
                 MeasurementMode.Compare => await Bench.CompareDrawing(),
                 MeasurementMode.Bench => await Bench.Run(this, _options.Folders) + await Bench.CompareStarts(),
 #endif
