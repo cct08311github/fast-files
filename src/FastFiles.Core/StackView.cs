@@ -38,7 +38,7 @@ public sealed class StackView
     /// <summary>
     /// Only the verdict for this whole set of files can allow a stack to start closed.
     /// </summary>
-    private static bool MayStartClosed(VersionStack stack) => stack.Firm;
+    private static bool MayStartClosed(VersionStack stack) => stack.Firm && !stack.UnclearOrder;
 
     /// <summary>
     /// A stack that <paramref name="closed"/> names by its <see cref="Key"/> was closed by hand. Any other is open, unless

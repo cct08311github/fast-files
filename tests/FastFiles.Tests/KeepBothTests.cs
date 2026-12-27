@@ -199,6 +199,7 @@ public sealed class KeepBothTests
 
     [Theory]
     [InlineData(OperationKind.Copy, false)]
+    [InlineData(OperationKind.Copy, true)]
     [InlineData(OperationKind.Move, false)]
     [InlineData(OperationKind.Move, true)]
     public void TheChosenNameCanBecomeOccupiedBeforeTheRename(OperationKind kind, bool link)
@@ -213,7 +214,9 @@ public sealed class KeepBothTests
             later = link ? disk.HardLink(To, Second, source) : disk.AddFile(To, Second, "later");
         });
         var result = Assert.Single(Keep(disk, new FileOperations(disk, journal), kind, Name).Items);
-        Assert.Equal((Outcome.Refused, link ? Reason.SameFile : Reason.NameTaken), (result.Outcome, result.Reason));
+        // A copy is another file than its source, so a link to the source that took the name is only a taken name.
+        var why = link && kind == OperationKind.Move ? Reason.SameFile : Reason.NameTaken;
+        Assert.Equal((Outcome.Refused, why), (result.Outcome, result.Reason));
         Assert.Null(result.AlternateName);
         Assert.Null(result.Undo);
         Assert.NotNull(later);

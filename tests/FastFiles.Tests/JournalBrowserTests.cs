@@ -77,16 +77,27 @@ public sealed class JournalBrowserTests : IDisposable
                  "operations-ABCDEFABCDEFABCDEFABCDEFABCDEFAB.ffj", $"xoperations-{other:N}.ffj" })
             _box.File(_folder, name);
         Directory.CreateDirectory(Path.Combine(_folder, $"operations-{Guid.NewGuid():N}.ffj"));
-        var link = Guid.NewGuid();
-        File.CreateSymbolicLink(Path.Combine(_folder, $"operations-{link:N}.ffj"), suspect);
         var before = Directory.GetFileSystemEntries(_folder).Order(StringComparer.Ordinal).ToArray();
         var page = Assert.Single(JournalBrowser.Runs(_box.Root));
         Assert.Equal(JournalProblem.None, page.Problem);
         Assert.Equal(new[] { journal.Id, bogus }.Order(), page.Runs.Select(run => run.Id).Order());
         Assert.All(page.Runs, run => Assert.Equal(DateTimeKind.Utc, run.ModifiedUtc?.Kind));
         Assert.Equal(JournalProblem.Damaged, Assert.Single(JournalBrowser.ReadPages(_box.Root, bogus)).Problem);
-        Assert.Equal(JournalProblem.Unavailable, Assert.Single(JournalBrowser.ReadPages(_box.Root, link)).Problem);
         Assert.Equal(before, Directory.GetFileSystemEntries(_folder).Order(StringComparer.Ordinal));
+        Assert.Equal("short", File.ReadAllText(suspect));
+    }
+
+    [Fact]
+    public void ALinkWithTheNameOfARunIsNeitherListedNorRead()
+    {
+        using var journal = new FileJournal(_box.Root);
+        journal.Write(Intent());
+        var suspect = _box.File(_folder, "other.txt", "short");
+        var link = Guid.NewGuid();
+        Links.File(Path.Combine(_folder, $"operations-{link:N}.ffj"), suspect);
+        var page = Assert.Single(JournalBrowser.Runs(_box.Root));
+        Assert.Equal(journal.Id, Assert.Single(page.Runs).Id);
+        Assert.Equal(JournalProblem.Unavailable, Assert.Single(JournalBrowser.ReadPages(_box.Root, link)).Problem);
         Assert.Equal("short", File.ReadAllText(suspect));
     }
 
@@ -125,7 +136,7 @@ public sealed class JournalBrowserTests : IDisposable
     {
         using var journal = new FileJournal(_box.Root);
         var other = _box.Folder("elsewhere");
-        Directory.CreateSymbolicLink(Path.Combine(other, "FastFiles"), _folder);
+        Links.Folder(Path.Combine(other, "FastFiles"), _folder);
         var page = Assert.Single(JournalBrowser.Runs(other));
         Assert.Equal(JournalProblem.Unavailable, page.Problem);
         Assert.Empty(page.Runs);

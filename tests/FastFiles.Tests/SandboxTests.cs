@@ -36,10 +36,27 @@ public sealed class SandboxTests
         var box = Sandbox.Create();
         try
         {
-            Directory.CreateSymbolicLink(Path.Combine(box.Root, "folder link"), Path.Combine(outside.Root, "target"));
-            File.CreateSymbolicLink(Path.Combine(box.Folder("sub"), "file link"), file);
+            Links.Folder(Path.Combine(box.Root, "folder link"), Path.Combine(outside.Root, "target"));
+            Links.File(Path.Combine(box.Folder("sub"), "file link"), file);
         }
-        catch (IOException) { Assert.Skip("This account may not create links."); }
+        finally { box.Dispose(); }
+        Assert.False(Directory.Exists(box.Root));
+        Assert.True(File.Exists(file));
+    }
+
+    // A junction needs no right, so this runs for every Windows account.
+    [Fact]
+    public void CleaningUpRemovesAJunctionAndNotWhatItPointsTo()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Junctions are a Windows matter.");
+            return;
+        }
+        using var outside = Sandbox.Create();
+        var file = outside.File(outside.Folder("target"), "keep.txt");
+        var box = Sandbox.Create();
+        try { Other.Junction(Path.Combine(box.Root, "junction"), Path.Combine(outside.Root, "target")); }
         finally { box.Dispose(); }
         Assert.False(Directory.Exists(box.Root));
         Assert.True(File.Exists(file));

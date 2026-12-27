@@ -3,6 +3,14 @@ param([string]$Output = 'artifacts')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $folder = "$Output/FastFiles"
+# Publishing keeps what an earlier build left, and that would go into the zip. Only the folder of this script is removed.
+$full = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($folder))
+if (Test-Path -LiteralPath $full) {
+    if ($full -ne [IO.Path]::GetFullPath((Join-Path $root 'artifacts/FastFiles'))) {
+        throw "$full exists. Remove it first; this script only removes artifacts/FastFiles of this repository."
+    }
+    Remove-Item -LiteralPath $full -Recurse -Force
+}
 foreach ($project in 'FastFiles.App', 'FastFiles.Shell') {
     dotnet publish "$root/src/$project" -c Release -r win-x64 -p:FastFilesMeasure=false -p:RestoreLockedMode=true -o $folder
     if ($LASTEXITCODE -ne 0) { throw "The build of $project failed." }

@@ -77,8 +77,12 @@ public sealed class UnknownIdentityTests
     {
         var disk = Disk(volumeZero);
         var elsewhere = disk.AddFolder(@"U:\", "elsewhere");
+        var source = disk.Find(@"U:\from\a.txt")!;
+        var content = disk.Text(source);
         var item = Run(disk, Request(disk, OperationKind.Copy, "a.txt"), d => d.MakeJunction(d.Find(@"U:\to")!, elsewhere));
-        Assert.Equal(Reason.TargetChanged, item.Reason);
+        Assert.Equal((Outcome.Refused, Reason.TargetChanged), (item.Outcome, item.Reason));
+        Assert.Same(source, disk.Find(@"U:\from\a.txt"));
+        Assert.Equal(content, disk.Text(source));
         Assert.Empty(elsewhere.Children);
     }
 

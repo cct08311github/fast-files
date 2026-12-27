@@ -4,6 +4,7 @@
 # Left out on purpose, although they can carry code: documents that are kept in versions (.docm .xlsm .pptm .dotm) and
 # pages (.htm .html .mht .svg). The program that opens them guards them.
 .accde
+.accdr
 .ade
 .appinstaller
 .application
@@ -17,7 +18,9 @@
 .cmd
 .com
 .cpl
+.deskthemepack
 .diagcab
+.diagpkg
 .exe
 .gadget
 .hlp
@@ -40,6 +43,9 @@
 .mst
 .msu
 .pif
+.ppa
+.ppam
+.ppkg
 .ps1
 .ps1xml
 .psd1
@@ -65,12 +71,15 @@
 .vbs
 .vhd
 .vhdx
+.vsto
 .website
+.wll
 .ws
 .wsb
 .wsc
 .wsf
 .wsh
 .xbap
+.xla
 .xlam
 .xll

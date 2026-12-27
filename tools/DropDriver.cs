@@ -476,7 +476,11 @@ namespace FastFilesCheck
                 while (!(finished = sta.Join(50)) && clock.ElapsedMilliseconds < 20000)
                 {
                     var target = PadAt(root, process, to);
-                    if (step == 0 && clock.ElapsedMilliseconds > 300) { SetCursorPos(toX, toY); step = 1; }
+                    if (step == 0 && clock.ElapsedMilliseconds > 300)
+                    {
+                        if (!SetCursorPos(toX, toY)) throw new InvalidOperationException("Cannot move the cursor.");
+                        step = 1;
+                    }
                     else if (step == 1 && target != IntPtr.Zero && Volatile.Read(ref source.shown) == 1)
                     {
                         since = clock.ElapsedMilliseconds;
@@ -486,7 +490,11 @@ namespace FastFilesCheck
                     {
                         // By now the hint has been drawn.
                         colour = ColourAt(target);
-                        if (leave) { SetCursorPos(fromX, fromY); step = 3; }
+                        if (leave)
+                        {
+                            if (!SetCursorPos(fromX, fromY)) throw new InvalidOperationException("Cannot move the cursor.");
+                            step = 3;
+                        }
                         else { Volatile.Write(ref source.command, Drop); step = 4; }
                     }
                     else if (step == 3 && !AnyPad(root, process)) { Volatile.Write(ref source.command, Cancel); step = 4; }
@@ -501,7 +509,7 @@ namespace FastFilesCheck
                 sta.Join(3000);
             }
             Finish(finished, Volatile.Read(ref failure), SetCursorPos(saved.X, saved.Y), "copy step " + step);
-            if (step != 4) throw new InvalidOperationException("The copy drag ended early at step " + step);
+            if (step != 4) throw new InvalidOperationException($"The copy drag ended early at step {step}, hr {hr:X8}, effect {effect}");
             return $"{hr:X8} {effect} {colour & 0xFF} {colour >> 8 & 0xFF} {colour >> 16 & 0xFF}";
         }
 

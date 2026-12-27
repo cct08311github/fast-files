@@ -300,7 +300,14 @@ public sealed class ReplacementTests
             using (writer)
             {
                 var result = Assert.Single(e._engine.Execute(plan, Answer(plan), null, default).Items);
-                Assert.NotEqual(Outcome.Done, result.Outcome);
+                var why = change switch
+                {
+                    "writer" or "map" => Reason.InUse,
+                    "new rights" or "cannot set rights" => Reason.CannotKeepPermissions,
+                    "more links" when source => Reason.NotSupported,
+                    _ => source ? Reason.SourceChanged : Reason.TargetChanged,
+                };
+                Assert.Equal((Outcome.Refused, why), (result.Outcome, result.Reason));
                 Assert.DoesNotContain(TransferPoint.Replace, e._disk.TransferCalls);
                 Assert.DoesNotContain(TransferPoint.Commit, e._disk.TransferCalls);
                 Assert.Same(e._old, e._disk.Find(e._final));

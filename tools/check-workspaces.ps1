@@ -69,8 +69,12 @@ function Open-Workspaces([switch]$Keyboard) {
     $title = '儲存與切換工作區'
     if ($Keyboard) {
         Send-Key '^k' -Target $window
-        $command = Get-WorkspaceControl $window '路徑、檔名或指令' -ByName
-        Wait-Until { $command -and $command.Current.HasKeyboardFocus } 'Workspace command did not receive focus.'
+        $found = @{}
+        Wait-Until {
+            $found.Box = Get-WorkspaceControl $window '路徑、檔名或指令' -ByName
+            $found.Box -and $found.Box.Current.HasKeyboardFocus
+        } 'Workspace command did not receive focus.'
+        $command = $found.Box
         $edit = $command.GetCurrentPattern([ValuePattern]::Pattern)
         $edit.SetValue($title)
         Wait-Until {

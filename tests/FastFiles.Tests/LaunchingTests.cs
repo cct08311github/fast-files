@@ -220,6 +220,11 @@ public class LaunchingTests
             commands, StringComparison.Ordinal);
         Assert.Contains("if (!JournalAllowed() || Program.Raised) return;\n        await new JournalWindow().ShowDialog(this);",
             commands, StringComparison.Ordinal);
+        // There is no second way to that window, and the one way names no folder.
+        var made = Directory.EnumerateFiles(Source.App, "*.cs")
+            .SelectMany(file => System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(file), @"new\s+JournalWindow\b[^;]*"))
+            .Select(match => match.Value);
+        Assert.Equal("new JournalWindow().ShowDialog(this)", Assert.Single(made));
     }
 
     [Fact]

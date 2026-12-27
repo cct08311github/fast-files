@@ -29,6 +29,15 @@ public sealed class NativeLayoutTests
     public void FieldsAreWhereWindowsLooks()
     {
         static int At<T>(string field) => (int)Marshal.OffsetOf<T>(field);
+        Assert.Equal(2, At<Native.UnicodeString>(nameof(Native.UnicodeString.MaximumLength)));
+        Assert.Equal(8, At<Native.UnicodeString>(nameof(Native.UnicodeString.Buffer)));
+        Assert.Equal(8, At<Native.ObjectAttributes>(nameof(Native.ObjectAttributes.RootDirectory)));
+        Assert.Equal(16, At<Native.ObjectAttributes>(nameof(Native.ObjectAttributes.ObjectName)));
+        Assert.Equal(24, At<Native.ObjectAttributes>(nameof(Native.ObjectAttributes.Attributes)));
+        Assert.Equal(32, At<Native.ObjectAttributes>(nameof(Native.ObjectAttributes.SecurityDescriptor)));
+        Assert.Equal(40, At<Native.ObjectAttributes>(nameof(Native.ObjectAttributes.SecurityQualityOfService)));
+        Assert.Equal(8, At<Native.IoStatusBlock>(nameof(Native.IoStatusBlock.Information)));
+        Assert.Equal(4, At<Native.AttributeTagInfo>(nameof(Native.AttributeTagInfo.ReparseTag)));
         Assert.Equal(8, At<Native.RenameInformation>(nameof(Native.RenameInformation.RootDirectory)));
         Assert.Equal(16, At<Native.RenameInformation>(nameof(Native.RenameInformation.FileNameLength)));
         Assert.Equal(20, At<Native.RenameInformation>(nameof(Native.RenameInformation.FileName)));

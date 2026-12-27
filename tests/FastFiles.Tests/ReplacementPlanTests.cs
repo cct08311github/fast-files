@@ -420,7 +420,7 @@ public sealed class ReplacementPlanTests
         var last = files.Names.Select((call, index) => (call, index))
             .Where(p => p.call == "FinalPath").Select(p => p.index).TakeLast(6).ToArray();
         Assert.Equal(6, last.Length);
-        foreach (var index in last.Take(4))
+        foreach (var (index, parent) in last.Select((index, place) => (index, place >= 4)))
         {
             var lost = new Faulty(_disk, _journal, index + 1, Fault.Lost);
             var plan = new FileOperations(lost, _journal).PrepareInteractive(request, default);
@@ -428,7 +428,8 @@ public sealed class ReplacementPlanTests
             var conflict = Assert.Single(plan.Items).Conflict;
             Assert.NotNull(conflict);
             Assert.False(conflict.MayOverwrite);
-            Assert.Equal(Reason.ConnectionLost, conflict.WhyNot);
+            // A lost folder gives up on the question for the whole batch, which leaves the plain plan and its reason.
+            Assert.Equal(parent ? Reason.NotSupported : Reason.ConnectionLost, conflict.WhyNot);
             Assert.Empty(_disk.TransferCalls);
             Assert.Empty(_journal.Records);
             Assert.Equal(0, _disk.OpenHandles);
