@@ -6,6 +6,12 @@ namespace FastFiles.Tests;
 
 public sealed class ShellInputTests
 {
+    [Theory]
+    [InlineData("&Open", "Open")]
+    [InlineData("Cut && paste", "Cut & paste")]
+    [InlineData("&Save && &close", "Save & close")]
+    public void AMenuTextKeepsADoubledSign(string written, string shown) => Assert.Equal(shown, ShellInput.MenuText(written));
+
     private static ShellInput? Read(string text, bool open = false) =>
         ShellInput.Read(new MemoryStream(Encoding.UTF8.GetBytes(text)), open);
 
