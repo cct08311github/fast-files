@@ -217,10 +217,23 @@ open while checking the identities again. At most 1,024 files can be held in one
 all handles on return, including on cancellation or refusal. Neither this inspection nor a new matching
 inspection gives permission to copy. A confirmed operation must obtain its own guards.
 
-F98 checks the optional reparse flag on an ordinary file and separately on a test link with a locked
-target. Links remain ineligible. No drop target, disk write from a drop or move request is enabled by
-these checks. Cross-process behaviour, cancellation, actual copy decisions and a responsive window
-still need separate verification.
+F98 checks the reparse flag on an ordinary file and separately on a test link with a locked target.
+Links remain ineligible. No drop target is registered by these checks.
+
+F99 through F105 exercise the copy engine on disposable data. Release the handles during confirmation.
+For each suggested name and once again at submission, hold both original directories and every selected
+file, repeat the full inspection and compare the identities, locations, order and stamps. Do not start
+the batch if that fails. A new operation needs a new plan and new answers. A drop cannot supply a
+clipboard selection, a cut or a move.
+
+Use the existing copy, conflict, journal and replacement rules. In the drop path, require fixed local
+NTFS and normalised volume GUID paths, refuse shared writers and request no delete access on the
+source. A replacement still requires permission to write attributes and a confirmed active transaction
+on all three files. Keep the original sources. If cancellation comes after the first success, report that
+success separately. A worker setting warning must not discard a completed result. An interrupted copy
+can leave a temporary name for inspection. Report it without assuming ownership of its contents.
+
+Window integration and cross-process behaviour still need independent verification.
 
 ## 3. Move to another volume
 

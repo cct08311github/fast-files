@@ -116,6 +116,8 @@ public enum Reason
     VerificationLost,
     /// <summary>Another item in this batch changed. This item was never started.</summary>
     PriorSourceChanged,
+    /// <summary>The full drop or its destination could not be confirmed again before the batch.</summary>
+    DropChanged,
 }
 
 /// <summary>One item that the user chose, named exactly as the folder listed it, however odd the name is.</summary>
@@ -137,6 +139,21 @@ public sealed class Selection
     public IReadOnlyList<SelectedItem> Items { get; }
     /// <summary>Keep the visible-selection warning even when the other pane initiates a paste.</summary>
     public string? SaysLeftOut { get; private init; }
+
+    // Only the full checked drop can supply this selection. A clipboard or ordinary request cannot reuse it.
+    internal DropInspection? Drop { get; private init; }
+
+    internal static Selection FromDrop(DropInspection evidence)
+    {
+        var items = ImmutableArray.CreateBuilder<SelectedItem>(evidence.Files.Length);
+        for (var i = 0; i < evidence.Files.Length; i++)
+        {
+            var stamp = evidence.Files[i];
+            items.Add(new(evidence.Drop.Names[i], stamp.Size, stamp.Modified, stamp.Attributes, false)
+                { Created = stamp.Created });
+        }
+        return new Selection(evidence.Source.Folder, items.MoveToImmutable()) { Drop = evidence };
+    }
 
     // A move with Keep Both has two different names. A caller's NewName cannot choose a restore name.
     internal string? RestoreName { get; private init; }
@@ -386,6 +403,9 @@ public sealed record OperationResult(Guid Id, IReadOnlyList<ItemResult> Items)
     /// once for the batch: a mark on every file would only teach the user to overlook marks.
     /// </summary>
     public bool ServerChangesNotExcluded { get; init; }
+
+    /// <summary>The operation has returned a result but the worker could not confirm restoring its prior mode.</summary>
+    public bool WorkerRestoreFailed { get; internal init; }
 
     /// <summary>
     /// The access list of the target folder was not the same after a move as before it, so what was asked about kept

@@ -24,7 +24,7 @@ public sealed partial class PasteTicket
 
     /// <summary>Remember the exact selection and clipboard version before the worker opens any source.</summary>
     public static Request? Begin(OperationKind kind, Selection? items, nint owner, uint sequence) =>
-        kind is OperationKind.Copy or OperationKind.Move && items is not null && owner != 0 && sequence != 0
+        kind is OperationKind.Copy or OperationKind.Move && items is { Drop: null } && owner != 0 && sequence != 0
             ? new Request(kind, items, owner, sequence) : null;
 
     public sealed class Request

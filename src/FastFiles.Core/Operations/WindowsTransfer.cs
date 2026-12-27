@@ -20,7 +20,7 @@ internal sealed partial class WindowsFileSystem
                 handle.Dispose();
                 return error;
             }
-            transaction = new Transfer(handle);
+            transaction = new Transfer(handle, _folders);
             return default;
         }
         catch (Exception e) when (e is EntryPointNotFoundException or DllNotFoundException)
@@ -31,7 +31,7 @@ internal sealed partial class WindowsFileSystem
 
     // One transaction per item, used synchronously by its operation. A read-only second transaction
     // could end before the first one commits and leave the destination unprotected.
-    internal sealed class Transfer(SafeFileHandle transaction) : ITransferTransaction
+    internal sealed class Transfer(SafeFileHandle transaction, DropFolders? drop = null) : ITransferTransaction
     {
         private const uint Pending = 1, Committed = 2, Aborted = 3;
         private Held? _source, _copy, _original;
@@ -61,7 +61,7 @@ internal sealed partial class WindowsFileSystem
         {
             item = null;
             if (_source is not null || _ended || _attempted) return new(FsKind.Other);
-            var status = OpenProtected(folder, name, out _source);
+            var status = OpenProtected(folder, name, out _source, source: true);
             if (!status.Ok) return status;
             _folder = folder;
             _name = name;
@@ -101,7 +101,7 @@ internal sealed partial class WindowsFileSystem
             return default;
         }
 
-        private FsError OpenProtected(IHeld folder, string name, out Held? item)
+        private FsError OpenProtected(IHeld folder, string name, out Held? item, bool source = false)
         {
             item = null;
             if (!SafeNames.IsReachable(name)) return new(FsKind.NameInvalid);
@@ -113,9 +113,13 @@ internal sealed partial class WindowsFileSystem
             if (directory.Length < 49 || !directory.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase)
                 || !Guid.TryParseExact(directory.AsSpan(10, 38), "B", out _) || directory[48] != '\\')
                 return new(FsKind.NameInvalid);
+            if (drop is not null && (!(source ? drop.From : drop.To).Location((Held)folder, out var confirmed)
+                || directory != confirmed)) return new(FsKind.ProofLost);
             var path = WindowsFiles.Join(directory, name);
-            const uint access = Native.Delete | Native.FileReadAttributes | Native.ReadControl
-                | Native.FileReadData | Native.FileWriteAttributes;
+            // A drop already has a guard against deletion. Its source must remain in place.
+            // Still require the active transaction on all three objects, including this one.
+            var access = Native.FileReadAttributes | Native.ReadControl | Native.FileReadData
+                | Native.FileWriteAttributes | (drop is not null && source ? 0u : Native.Delete);
             const uint openExisting = 3, noRecall = 0x0010_0000;
             var file = CreateFileTransactedW(path, access, Native.ShareRead, 0, openExisting,
                 Native.OpenReparsePoint | noRecall, 0, transaction, 0, 0);
@@ -158,7 +162,7 @@ internal sealed partial class WindowsFileSystem
         // Close the previous destination under its reservation. Any uncertainty leaves only rollback.
         public FsError Replace(IHeld source, IHeld copy, IHeld original, ReplaceProof proof, bool moving)
         {
-            if (!_requested || _ended || _attempted || _replaceAttempted || _marked is not null)
+            if (drop is not null && moving || !_requested || _ended || _attempted || _replaceAttempted || _marked is not null)
                 return new(FsKind.ProofLost);
             _replaceAttempted = true;
             if (_source is null || _copy is null || _original is null || _originalName is null
@@ -206,7 +210,7 @@ internal sealed partial class WindowsFileSystem
 
         public FsError MarkRemoval(IHeld source, IHeld copy, ReplaceProof.RemovalProof proof)
         {
-            if (_marked is not null || _ended || _attempted || !ReferenceEquals(source, _source) || !ReferenceEquals(copy, _copy)
+            if (drop is not null || _marked is not null || _ended || _attempted || !ReferenceEquals(source, _source) || !ReferenceEquals(copy, _copy)
                 || _source is null || _copy is null) return new(FsKind.ProofLost);
             var status = CheckOutcome(Pending);
             if (status.Ok) status = TransactionLock.Check(transaction, _source.Handle);

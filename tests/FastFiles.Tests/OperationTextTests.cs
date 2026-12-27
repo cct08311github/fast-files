@@ -290,7 +290,23 @@ public sealed class OperationTextTests
         Assert.Contains("無法讀取目的資料夾的權限", text);
         Assert.DoesNotContain("權限已變更", text);
         Assert.Contains("權限已變更", OperationText.Summary(plan, batch with { TargetRightsChanged = true, TargetRightsUnread = false }));
+        Assert.Contains("核對各項結果", OperationText.Summary(plan, batch with { WorkerRestoreFailed = true }));
+        Assert.Contains("拖入", OperationText.ReasonText(Reason.DropChanged));
         for (var i = 0; i < results.Length; i++) Assert.DoesNotContain("伺服器", OperationText.Item(plan, batch, i));
+    }
+
+    [Fact]
+    public void AWorkerWarningDoesNotDiscardASuccessOrAppearOnOrdinaryCopies()
+    {
+        var plan = new FileOperations(_disk, _journal).Prepare(Request(), default);
+        var done = new OperationResult(plan.Id, plan.Items.Select(i => new ItemResult(i.Number, Outcome.Done, Reason.None, 0, null)).ToArray());
+        Assert.NotEmpty(done.Items);
+        Assert.False(OperationText.BatchWarning(done));
+        Assert.DoesNotContain("重新啟動", OperationText.Summary(plan, done));
+        var uncertain = done with { WorkerRestoreFailed = true };
+        Assert.True(OperationText.BatchWarning(uncertain));
+        Assert.Contains("重新啟動", OperationText.Summary(plan, uncertain));
+        Assert.Contains($"完成 {done.Items.Count}", OperationText.Summary(plan, uncertain));
     }
 
     [Fact]

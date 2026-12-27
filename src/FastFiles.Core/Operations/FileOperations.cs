@@ -140,6 +140,7 @@ public sealed partial class FileOperations
         try
         {
             stop.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_drop, request.Items?.Drop)) throw Refuse(Reason.NotSupported);
             switch (request.Kind)
             {
                 case OperationKind.Rename: PlanRename(request, items, ref source); break;
@@ -187,8 +188,26 @@ public sealed partial class FileOperations
 
     public OperationResult Execute(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress, CancellationToken stop)
     {
-        if (plan.AcrossVolumes && !answers.Bound || !plan.Accept(answers))
-            return new(plan.Id, plan.Items.Select(i => new ItemResult(i.Number, Outcome.Refused, Reason.NotConfirmed, 0, null)).ToArray());
+        if (!plan.IsOriginal) return Rejected(plan, Reason.NotConfirmed);
+        var drop = plan.Request.Items?.Drop;
+        if ((plan.AcrossVolumes || drop is not null) && !answers.Bound || !plan.Accept(answers))
+            return Rejected(plan, Reason.NotConfirmed);
+        if (drop is null) return RunAccepted(plan, answers, progress, stop);
+        if (stop.IsCancellationRequested) return Rejected(plan, Reason.Cancelled);
+        var result = WithDrop(plan, drop, stop, engine => engine.RunAccepted(plan, answers, progress, stop), out var restored);
+        if (result is null) return Rejected(plan, stop.IsCancellationRequested ? Reason.Cancelled : Reason.DropChanged);
+        if (restored) return result;
+        _reports?.Report(DiagnosticStage.Copying);
+        return result with { WorkerRestoreFailed = true };
+    }
+
+    private static OperationResult Rejected(OperationPlan plan, Reason reason) =>
+        new(plan.Id, plan.Items.Select(i => new ItemResult(i.Number,
+            reason == Reason.Cancelled ? Outcome.Cancelled : Outcome.Refused, reason, 0, null)).ToArray());
+
+    private OperationResult RunAccepted(OperationPlan plan, Answers answers, IProgress<OperationProgress>? progress,
+        CancellationToken stop)
+    {
         using var run = new Run(plan, answers.Snapshot(), progress, _clock, stop);
         var results = new List<ItemResult>(plan.Items.Count);
         foreach (var item in plan.Items)

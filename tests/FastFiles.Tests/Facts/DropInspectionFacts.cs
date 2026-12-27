@@ -172,6 +172,14 @@ public sealed class DropInspectionFacts : WindowsFacts
         Assert.Equal(0, calls);
         Other.HardLink(Path.Combine(Box.Root, "also.bin"), file);
         Refused("another link", offer, to);
+        var twin = Path.Combine(from, "twin.bin");
+        Other.HardLink(twin, file);
+        var journal = new MemoryJournal();
+        var blocked = FileOperations.ForWindows(journal).PrepareDrop(ExplorerDropTests.Files(file, twin), to, stop);
+        Expect("two names for one object", "whole batch refused before any operation", "checked",
+            blocked is null && journal.Records.Count == 0 && File.ReadAllText(twin) == "mint");
+        foreach (var path in new[] { file, twin, from, to })
+            ExpectError("released after refusing both names", 0, Other.TryOpen(path, Native.Delete));
         Expect("untouched folders", "original file and no copy", "checked",
             File.ReadAllText(file) == "mint" && !Directory.EnumerateFileSystemEntries(to).Any());
 

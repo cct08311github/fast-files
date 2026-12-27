@@ -6,7 +6,7 @@ namespace FastFiles.Tests.Facts;
 
 public sealed partial class OperationFacts
 {
-    // Only synthetic files on the test volume. No production caller opts into the new flag yet.
+    // An independent control for the flag used by the restricted drop copy.
     [Theory]
     [InlineData(0)]
     [InlineData(513)]

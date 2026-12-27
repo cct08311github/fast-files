@@ -64,6 +64,16 @@ internal sealed partial class FixedDirectory : IDisposable
         file.KeepsWritersOut && Stamp(file, directory: false) == original
         && PathsMatch(file.Handle, WindowsFiles.Join(Folder, name), WindowsFiles.Join(_physical, name), _root);
 
+    // Creating a temporary file changes directory times. Check the held object and all path forms
+    // without using those times. A failed GUID lookup must never fall back to a DOS path.
+    [SupportedOSPlatform("windows")]
+    internal bool Location(WindowsFileSystem.Held opened, out string path)
+    {
+        path = _root + Folder[3..];
+        return Stamp(opened, directory: true) is { } now && now.Id.IsSameAs(Original.Id)
+            && now.Created == Original.Created && PathsMatch(opened.Handle, Folder, _physical, _root) && SameDrive();
+    }
+
     // Inspect metadata before asking for data access. Neither open follows a link. No protection for other streams.
     [SupportedOSPlatform("windows")]
     internal WindowsFileSystem.Held? OpenFile(FileEntry entry, CancellationToken stop, out ItemStamp? seen)

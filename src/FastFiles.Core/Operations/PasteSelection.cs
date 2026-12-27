@@ -94,7 +94,7 @@ public sealed partial class FileOperations
         stop.ThrowIfCancellationRequested();
         why = Reason.None;
         if (items is null) why = Reason.NothingSelected;
-        else if (kind is not (OperationKind.Copy or OperationKind.Move)) why = Reason.NotSupported;
+        else if (items.Drop is not null || kind is not (OperationKind.Copy or OperationKind.Move)) why = Reason.NotSupported;
         else
         {
             try

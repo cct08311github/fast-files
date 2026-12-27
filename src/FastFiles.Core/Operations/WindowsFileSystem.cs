@@ -8,6 +8,14 @@ namespace FastFiles.Core.Operations;
 [SupportedOSPlatform("windows")]
 internal sealed partial class WindowsFileSystem : IFileSystem
 {
+    internal sealed record DropFolders(FixedDirectory From, FixedDirectory To);
+    private readonly DropFolders? _folders;
+
+    internal WindowsFileSystem() { }
+
+    // Valid only inside DropInspection.WithFiles. These existing handles own the two locations.
+    internal WindowsFileSystem(FixedDirectory from, FixedDirectory to) => _folders = new(from, to);
+
     /// <summary>Open to the fact tests, which open with rights that no operation asks for yet.</summary>
     internal sealed class Held(SafeFileHandle handle, uint access = 0, uint share = 0, bool transferring = false) : IHeld
     {
@@ -37,6 +45,22 @@ internal sealed partial class WindowsFileSystem : IFileSystem
 
     public FsError HoldFolder(string path, out IHeld? folder)
     {
+        if (_folders is not null)
+        {
+            folder = null;
+            var parent = path == _folders.From.Folder ? _folders.From : path == _folders.To.Folder ? _folders.To : null;
+            if (parent is null) return new(FsKind.ProofLost);
+            var opened = WindowsFiles.ReopenStateFolder(parent.Handle, out var same);
+            var result = Give(opened, same, out var reopened);
+            if (!result.Ok) return result;
+            try
+            {
+                if (!parent.Location((Held)reopened!, out _)) return new(FsKind.ProofLost);
+                folder = reopened;
+                return default;
+            }
+            finally { if (folder is null) reopened!.Dispose(); }
+        }
         var status = WindowsFiles.HoldFolder(path, out var handle);
         return Give(status, handle, out folder);
     }
@@ -65,8 +89,17 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     public FsError Open(IHeld folder, string name, Use use, out IHeld? item)
     {
         var (access, share, options) = Rights(use);
+        if (_folders is not null)
+        {
+            item = null;
+            if (use == Use.ReadShared) return new(FsKind.InUse);
+            if (use is not (Use.Read or Use.Look) && !_folders.To.Location((Held)folder, out _))
+                return new(FsKind.AccessDenied);
+            options |= Native.OpenNoRecall;
+            if (use is Use.Read or Use.Finish or Use.TempAttributes) options |= Native.NonDirectoryFile;
+        }
         var status = WindowsFiles.Open(Of(folder), name, access, share, out var handle, options: options,
-            refuseReparse: use is Use.ListFolder or Use.ReadForMove);
+            refuseReparse: _folders is not null || use is Use.ListFolder or Use.ReadForMove);
         return Give(status, handle, out item, access, share);
     }
 
@@ -236,12 +269,21 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     public FsError Copy(IHeld sourceFolder, string sourceName, IHeld targetFolder, string targetName, ICopyWatch watch)
     {
         // The paths come from the held folders, never from what the user typed.
-        var to = "";
-        var error = WindowsFiles.FinalPath(Of(sourceFolder), out var from);
-        if (error == 0) error = WindowsFiles.FinalPath(Of(targetFolder), out to);
-        if (error != 0) return FsError.OfWin32(error);
+        string from, to;
+        if (_folders is not null)
+        {
+            if (!_folders.From.Location((Held)sourceFolder, out from) || !_folders.To.Location((Held)targetFolder, out to))
+                return new(FsKind.ProofLost);
+        }
+        else
+        {
+            var error = WindowsFiles.FinalPath(Of(sourceFolder), out from);
+            if (error != 0) return FsError.OfWin32(error);
+            error = WindowsFiles.FinalPath(Of(targetFolder), out to);
+            if (error != 0) return FsError.OfWin32(error);
+        }
         var result = WindowsFiles.Copy(WindowsFiles.Join(from, sourceName), WindowsFiles.Join(to, targetName), watch,
-            Of(targetFolder));
+            Of(targetFolder), openReparsePoint: _folders is not null);
         // An HRESULT that carries a Windows error has it in the low half.
         return result >= 0 ? default : FsError.OfWin32((result & 0x7FFF_0000) == 0x0007_0000 ? result & 0xFFFF : result);
     }

@@ -62,6 +62,9 @@ internal static class OperationText
         _ => Outcome.Unknown,
     };
 
+    public static bool BatchWarning(OperationResult result) => result.WorkerRestoreFailed
+        || result.ServerChangesNotExcluded || result.TargetRightsChanged || result.TargetRightsUnread;
+
     /// <summary>One pass over the results. Format names only when a particular row is requested.</summary>
     public static string Summary(OperationPlan plan, OperationResult result)
     {
@@ -112,6 +115,7 @@ internal static class OperationText
         if (folders > 0) text.Append($"\n請查看 {folders:N0} 個資料夾的保留狀態和位置。");
         if (renamed > 0) text.Append($"\n其中 {renamed:N0} 項使用新名稱，未覆寫同名項目。");
         if (changedSources > 0) text.Append($"\n{changedSources:N0} 項覆寫已完成，事後核對時來源已變更。請確認兩邊的檔案，勿直接重做。");
+        if (result.WorkerRestoreFailed) text.Append("\n無法確認已還原檔案讀取設定。請先核對各項結果，再重新啟動程式。");
         if (result.ServerChangesNotExcluded) text.Append("\n從伺服器複製時，其他人可能同時修改了來源。");
         if (result.TargetRightsChanged) text.Append("\n目的資料夾的權限已變更，請核對移動後的存取權限。");
         if (result.TargetRightsUnread) text.Append("\n無法讀取目的資料夾的權限，請核對移動後的存取權限。");
@@ -249,6 +253,7 @@ internal static class OperationText
         Reason.NotConfirmed => "這項操作缺少有效的確認。",
         Reason.TargetChanged => "目的地已變更或無法確認。",
         Reason.SourceChanged => "來源已變更或無法確認。",
+        Reason.DropChanged => "無法重新確認拖入的檔案或目的資料夾，請重新拖入。",
         Reason.PriorSourceChanged => "前一個項目的來源已變更，這一項尚未執行。",
         Reason.NameTaken => "名稱已被占用。",
         Reason.InUse => "項目正在使用。",

@@ -47,13 +47,17 @@ jobs:
           $lines
           # A test that says it did not run has shown nothing.
           $ran = @($lines | Where-Object { $_ -notmatch '^FACT [^|]*\| not run \|' })
-          $names = @($ran | ForEach-Object { if ($_ -match '^FACT [^|]*?\.(F\d\d)_') { $Matches[1] } } | Sort-Object -Unique)
+          $names = @($ran | ForEach-Object { if ($_ -match '^FACT [^|]*?\.(F[0-9]{2,})_') { $Matches[1] } } | Sort-Object -Unique)
           $shown = @($ran | ForEach-Object { if ($_ -match '^FACT ([^|]+?) \|') { $Matches[1] } } | Sort-Object -Unique -CaseSensitive)
           $different = @($lines | Where-Object { $_ -match '\| DIFFERS$' })
           "Facts: $($names.Count) of $tests tests and $($shown.Count) of $cases cases ran; $($lines.Count) lines, $($different.Count) DIFFERS, tests exit $failed."
           $different
           if ($lines.Count -eq 0) { Write-Host '::error::facts.txt is missing or empty.'; exit 1 }
           if ($names.Count -lt $tests) { Write-Host "::error::Only $($names.Count) of $tests fact tests ran."; exit 1 }
+          for ($number = 1; $number -le $tests; $number++) {
+            $required = 'F{0:D2}' -f $number
+            if ($names -cnotcontains $required) { Write-Host "::error::Missing fact test $required."; exit 1 }
+          }
           if ($shown.Count -lt $cases) { Write-Host "::error::Only $($shown.Count) of $cases fact test cases ran."; exit 1 }
           if ($different.Count -gt 0) { Write-Host "::error::$($different.Count) facts differ from the design."; exit 1 }
           exit $failed

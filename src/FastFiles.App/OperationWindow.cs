@@ -283,7 +283,7 @@ internal sealed class OperationResultWindow : OperationWindow
             match = item.Number == i && plan.Items[i].Number == i;
             if (start < 0 && Attention(item)) start = i;
         }
-        var warning = !match || start >= 0 || result.ServerChangesNotExcluded || result.TargetRightsChanged || result.TargetRightsUnread;
+        var warning = !match || start >= 0 || OperationText.BatchWarning(result);
         Body.Children.Add(Label("OperationSummary", summary, warning ? Palette.Warning : Palette.Ink, true));
         if (match) Browse(result.Items.Count, i => OperationText.Item(plan, result, i), i => Attention(result.Items[i]), Math.Max(0, start));
         Done();

@@ -34,8 +34,15 @@ public sealed partial class FileOperations
             if (Current is not { } current) return null;
             try
             {
-                using var folder = _operations.Hold(_plan.Request.TargetFolder, _plan.TargetFolder);
-                return _operations.FindSpare(folder, current, _reserved, stop);
+                if (_plan.Request.Items?.Drop is not { } drop) return Suggest(_operations);
+                var name = _operations.WithDrop(_plan, drop, stop, Suggest, out var restored);
+                return restored && !stop.IsCancellationRequested ? name : null;
+
+                string? Suggest(FileOperations engine)
+                {
+                    using var folder = engine.Hold(_plan.Request.TargetFolder, _plan.TargetFolder);
+                    return engine.FindSpare(folder, current, _reserved, stop);
+                }
             }
             catch (Halt) { stop.ThrowIfCancellationRequested(); return null; }
         }

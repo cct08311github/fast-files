@@ -247,6 +247,8 @@ public sealed partial class FileOperations
         {
             if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
             StillLocal(stamp);
+            if (_drop is not null && (!item.KeepsWritersOut || !SameTransferStamp(planned.Source, stamp)))
+                throw Refuse(Reason.SourceChanged);
             if (moving)
             {
                 RequireTransferSource(source, item, stamp, listed);
@@ -256,7 +258,7 @@ public sealed partial class FileOperations
             if (restoreName is not null) VerifyUndoLocation(run, source, target, item, listed.Name);
             var destination = DestinationName(run, planned, target, restoreName ?? listed.Name);
             var keeps = run.Streams ??= KeepsStreams(target);
-            if (moving && keeps != true) throw Refuse(Reason.CannotKeepStreams);
+            if ((moving || _drop is not null) && keeps != true) throw Refuse(Reason.CannotKeepStreams);
             var streams = StreamsOf(item, listed.Name, source.OnServer);
             if (keeps != true && streams.Count > 0 && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
@@ -301,7 +303,7 @@ public sealed partial class FileOperations
                 // After a rename whose answer was lost the file may already have its name, so nothing is touched.
                 // An interrupted transfer may contain extra streams added since creation. Report the
                 // temporary name instead of deleting data for which the source cannot account.
-                if (moving)
+                if (moving || _drop is not null)
                 {
                     var left = TransferRemainder(target, temp);
                     // Keep the last durable record pending for inspection after a restart.
@@ -467,7 +469,8 @@ public sealed partial class FileOperations
     private void Check(Folder source, Folder target, IHeld item, ItemStamp stamp, Temp temp, string name,
         IReadOnlyList<NamedStream> streams, bool? keeps, bool moving)
     {
-        bool SameSource(ItemStamp now) => Unchanged(now, stamp) && now.Changed == stamp.Changed
+        bool SameSource(ItemStamp now) => _drop is not null ? SameTransferStamp(stamp, now)
+            : Unchanged(now, stamp) && now.Changed == stamp.Changed
             && now.Id.OnServer == stamp.Id.OnServer;
 
         Must(_files.SetBasic(temp.Held!, stamp.Attributes, stamp.Modified, moving ? stamp.Created : 0), temp.Name, target.OnServer);
@@ -484,6 +487,10 @@ public sealed partial class FileOperations
         var expectNone = keeps == false || keeps is null && copied.Count == 0;
         if (!SameStreams(copied, expectNone ? [] : streams))
             throw new Halt(Outcome.Failed, Reason.CannotKeepStreams);
+        if (_drop is not null && (!written.Id.IsKnown || written.Id.OnServer || written.Id.MayBeSameAs(stamp.Id)
+            || !written.Id.IsSameAs(temp.Made!.Id) || written.Links != 1 || written.IsFolder || written.ReparseTag != 0
+            || !PreviewFile.Ordinary(written.Attributes) || written.Modified != stamp.Modified))
+            throw Refuse(Reason.TargetChanged);
         if (written.Size != stamp.Size || Math.Abs(written.Modified - stamp.Modified) > TwoSeconds)
             throw new Halt(Outcome.Failed, Reason.SystemError);
         StillThatFolder(source, Reason.SourceChanged);
