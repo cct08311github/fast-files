@@ -435,3 +435,4 @@ Assert-PlainPath $log
 & "$PSScriptRoot/check-file-return.ps1" -Work $Work -Results $Results
 & "$PSScriptRoot/check-batch-rename.ps1" -Work $Work -Results $Results
 & "$PSScriptRoot/check-folder-comparison.ps1" -Work $Work -Results $Results
+& "$PSScriptRoot/check-find.ps1" -Work $Work -Results $Results

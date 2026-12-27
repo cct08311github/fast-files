@@ -9,7 +9,7 @@ internal sealed partial class MainWindow
 
     private bool CanManageWorkspaces() => !_closed && !_hidden && !_measuring && !_options.Measuring &&
         !_managingWorkspaces && _fileStop is null && !_history.Busy && _dragging is null && !_comparing &&
-        !OwnedWindows.Any() && _left.Folder.Length != 0 && _right.Folder.Length != 0;
+        !DialogOpen && _left.Folder.Length != 0 && _right.Folder.Length != 0;
 
     private async Task ManageWorkspaces()
     {
@@ -27,7 +27,7 @@ internal sealed partial class MainWindow
             // The dialog task may complete inside its close notification. Let ownership and input
             // settle before checking for another dialog. Revalidate both visits after the yield.
             await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
-            if (_closed || _hidden || OwnedWindows.Any()) return;
+            if (_closed || _hidden || DialogOpen) return;
             _active.Filter.Focus();
             if (choice is null) return;
             if (_fileStop is not null || _history.Busy || _comparing || _dragging is not null || _active != active
@@ -69,7 +69,7 @@ internal sealed partial class MainWindow
             var persisted = await store.SaveAndCheck(Capture().Write());
             // A delayed save must never take focus or replace a later operation's status on another visit.
             if (_closed || _hidden || _active != active || visits != (_left.Visit, _right.Visit)
-                || _fileStop is not null || OwnedWindows.Any() || !ReferenceEquals(store, _store)
+                || _fileStop is not null || DialogOpen || !ReferenceEquals(store, _store)
                 || !ReferenceEquals(choice.Views, _workspaces)) return;
             _active.Note = !persisted ? "已更新這個視窗，未能確認畫面紀錄已寫入。重新開啟時可能仍顯示舊紀錄。"
                 : added ? "已儲存工作區。" : "已移除工作區紀錄，資料夾與檔案不受影響。";

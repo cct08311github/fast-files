@@ -89,7 +89,7 @@ internal sealed partial class MainWindow
             if (e.CloseReason == WindowCloseReason.WindowClosing)
             {
                 e.Cancel = true;
-                if (OwnedWindows.Count > 0) OwnedWindows[^1].Activate();
+                ActivateDialog();
                 return;
             }
         }
@@ -116,6 +116,7 @@ internal sealed partial class MainWindow
         _closed = true;
         StopDropTargets();
         _fileStop?.Cancel();
+        _find?.Stop();
         _paneClipboard.Forget();
         EndPreview();
         _instance?.Dispose();
@@ -161,7 +162,7 @@ internal sealed partial class MainWindow
             Show();
         }
         Activate();
-        if (OwnedWindows.Count > 0) OwnedWindows[^1].Activate();
+        ActivateDialog();
         if (!wasHidden) return;
         _active.Filter.Focus();
         await Bench.Rendered(this);
@@ -178,7 +179,7 @@ internal sealed partial class MainWindow
         if (_fileStop is { } stop)
         {
             stop.Cancel();
-            if (OwnedWindows.Count > 0) OwnedWindows[^1].Activate();
+            ActivateDialog();
             return;
         }
         Release();

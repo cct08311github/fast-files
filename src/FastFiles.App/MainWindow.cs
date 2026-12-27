@@ -257,6 +257,8 @@ internal sealed partial class MainWindow : Window
         SaveState();
         // Closing during a measurement ends the program, as without the background.
         CloseQuick();
+        // Its search would be measured too.
+        _find?.Close();
         _measuring = true;
         try
         {
@@ -350,10 +352,12 @@ internal sealed partial class MainWindow : Window
     /// <summary>Drives can come and go while the program waits in the background.</summary>
     private async Task RefreshDrives() => _drives = await Drives.Elsewhere(_driveList);
 
-    public void GoTo(string folder, string? current = null, bool? expectedFolder = null)
+    /// <summary>The task ends as that of <see cref="PaneView.Go"/> does; most callers need not wait.</summary>
+    public Task GoTo(string folder, string? current = null, bool? expectedFolder = null)
     {
-        _ = _active.Go(folder, current, search: current is not null, expectedFolder: expectedFolder);
+        var going = _active.Go(folder, current, search: current is not null, expectedFolder: expectedFolder);
         _active.Filter.Focus();
+        return going;
     }
 
     /// <summary>Only finds the path; going there checks it and tells what is wrong with the folder.</summary>
@@ -364,7 +368,7 @@ internal sealed partial class MainWindow : Window
         // A late answer must not pull the user away from where they went in the meantime.
         if (click != _placeClicks || pane != _active || pane.Visit != before || _hidden || _closed) return;
         if (folder.Length == 0) _active.Note = "找不到這個資料夾。";
-        else GoTo(folder);
+        else _ = GoTo(folder);
     }
 
     /// <summary>

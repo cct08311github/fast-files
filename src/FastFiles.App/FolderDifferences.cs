@@ -11,8 +11,6 @@ namespace FastFiles.App;
 /// </summary>
 internal sealed class FolderDifferences
 {
-    private const string Disguised = "（最後的副檔名屬於程式檔）";
-
     private readonly Listing _left, _right;
     private readonly ImmutableArray<FolderComparison.Row> _rows;
     private readonly bool _stacked;
@@ -174,17 +172,20 @@ internal sealed class FolderDifferences
 
     private bool Same(int row) => Group(_rows[row].Difference) == 3;
 
-    private static string Shown(string name)
+    /// <summary>A name or a text from a file as it may be drawn and read aloud.</summary>
+    internal static string Shown(string name)
     {
         var shown = SafeNames.Shown(name);
         return SafeNames.IsWellFormedUtf16(shown) ? shown : Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(shown));
     }
 
     private static string Name(FileEntry entry) =>
-        Shown(entry.Name) + (!entry.IsFolder && SafeNames.IsDisguised(entry.Name) ? Disguised : "");
+        Shown(entry.Name) + (!entry.IsFolder && SafeNames.IsDisguised(entry.Name) ? SafeNames.DisguisedNote : "");
 
-    private static string Facts(FileEntry entry) => $"{entry.Size:N0} 位元組，修改於 " + (entry.Modified <= 0 ? "不明"
-        : new DateTime(entry.Modified, DateTimeKind.Utc).ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture));
+    private static string Facts(FileEntry entry) => $"{entry.Size:N0} 位元組，修改於 {Time(entry.Modified)}";
+
+    internal static string Time(long ticks) => ticks <= 0 ? "不明"
+        : new DateTime(ticks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy/MM/dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     private string Summarize()
     {

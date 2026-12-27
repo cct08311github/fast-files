@@ -17,6 +17,7 @@
     <Compile Include="../../src/FastFiles.App/BatchRenameRun.cs" Link="BatchRenameRun.cs" />
     <Compile Include="../../src/FastFiles.App/ComparisonText.cs" Link="ComparisonText.cs" />
     <Compile Include="../../src/FastFiles.App/FolderDifferences.cs" Link="FolderDifferences.cs" />
+    <Compile Include="../../src/FastFiles.App/FindText.cs" Link="FindText.cs" />
     <Compile Include="../../src/FastFiles.App/UndoText.cs" Link="UndoText.cs" />
     <Compile Include="../../src/FastFiles.App/OperationJournal.cs" Link="OperationJournal.cs" />
     <Compile Include="../../src/FastFiles.App/JournalText.cs" Link="JournalText.cs" />

@@ -71,5 +71,5 @@ public static class Launching
 
     /// <summary>Why this may not be done, or null when it may.</summary>
     public static string? Refusal(bool raised, string command, bool onFile) =>
-        raised && (command is "file.view" or "file.compare" or "view.quick" or "tools.journal" or "workspace.manage" || IsFileAction(command) || StartsProgram(command, onFile)) ? RaisedReason : null;
+        raised && (command is "file.view" or "file.compare" or "go.search" or "view.quick" or "tools.journal" or "workspace.manage" || IsFileAction(command) || StartsProgram(command, onFile)) ? RaisedReason : null;
 }

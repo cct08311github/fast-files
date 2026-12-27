@@ -92,6 +92,8 @@ public class LaunchingTests
     [InlineData("file.compare", false)]
     [InlineData("folder.compare", true)]
     [InlineData("folder.compare", false)]
+    [InlineData("go.search", true)]
+    [InlineData("go.search", false)]
     [InlineData("workspace.manage", true)]
     [InlineData("workspace.manage", false)]
     [InlineData("tools.journal", true)]
@@ -129,6 +131,21 @@ public class LaunchingTests
         Assert.Equal("儲存與切換工作區", command.Name);
         Assert.Equal("工具", command.Group);
         Assert.Empty(command.Keys);
+        Assert.False(Launching.IsFileAction(command.Id));
+        Assert.False(Launching.StartsProgram(command.Id, true));
+        Assert.Null(Launching.Refusal(false, command.Id, true));
+    }
+
+    [Fact]
+    public void Searching_is_a_read_only_command_on_its_own_key()
+    {
+        var map = new Keymap();
+        var command = map.Find(KeyChord.Parse("Alt+F7")!.Value)!;
+        Assert.Equal("go.search", command.Id);
+        Assert.False(command.NotYet);
+        Assert.Equal("搜尋檔案名稱與內容", command.Name);
+        Assert.Equal("前往", command.Group);
+        Assert.Empty(map.Conflicts);
         Assert.False(Launching.IsFileAction(command.Id));
         Assert.False(Launching.StartsProgram(command.Id, true));
         Assert.Null(Launching.Refusal(false, command.Id, true));

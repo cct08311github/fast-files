@@ -175,6 +175,9 @@ public static partial class SafeNames
     private static readonly HashSet<string> Documents = new(StringComparer.OrdinalIgnoreCase)
         { ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".odt", ".txt", ".rtf", ".msg", ".jpg", ".jpeg", ".png", ".gif", ".zip" };
 
+    /// <summary>What is written after the name of such a file.</summary>
+    public const string DisguisedNote = "（最後的副檔名屬於程式檔）";
+
     /// <summary>A program dressed up as a document, such as "說明.pdf.exe": the one case that is marked as a warning.</summary>
     public static bool IsDisguised(string name) =>
         // What stands before the real ending is judged by what can be seen of it.

@@ -206,7 +206,7 @@ internal static class OperationText
             if (!SafeNames.IsWellFormedUtf16(shown)) shown = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(shown));
             changed |= shown != value;
             text.Append('\n').Append(label).Append("　「").Append(shown).Append('」');
-            if (!isFolder && SafeNames.IsDisguised(value)) text.Append("（最後的副檔名屬於程式檔）");
+            if (!isFolder && SafeNames.IsDisguised(value)) text.Append(SafeNames.DisguisedNote);
         }
         if (item.Retention is { } folder)
         {

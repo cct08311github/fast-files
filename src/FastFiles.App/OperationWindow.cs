@@ -269,7 +269,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
             changed |= shown != path;
             text.Append(label).Append("　「").Append(shown).Append('」');
             if (!item.Source.IsFolder && file is not null && SafeNames.IsDisguised(file))
-                text.Append("（最後的副檔名屬於程式檔）");
+                text.Append(SafeNames.DisguisedNote);
         }
         if (request.Kind != OperationKind.CreateFolder) Place("來源", from, item.RelativePath);
         if (request.Kind != OperationKind.Delete)

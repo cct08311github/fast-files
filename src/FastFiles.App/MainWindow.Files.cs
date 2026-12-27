@@ -17,7 +17,7 @@ internal sealed partial class MainWindow
     private bool FilesAllowed() =>
         OperatingSystem.IsWindows() && !_closed && !_hidden && !_measuring && !_options.Measuring
         && _options.DataFolder is null && !Program.Raised && _fileStop is null && !_history.Busy
-        && _preview is not { Quick: false } && !OwnedWindows.Any();
+        && _preview is not { Quick: false } && !DialogOpen;
 
     private bool CanUseFiles(string command) =>
         FilesAllowed()
