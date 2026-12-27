@@ -13,7 +13,7 @@ internal static partial class RecycleInspection
 {
     // Even when the policy or elevation blocks the candidate, the test can check what the handles showed.
     internal static RecycleInput? Inspect(Listing? listing, ReadOnlySpan<int> indexes, out RecycleObservation? evidence,
-        CancellationToken stop = default)
+        CancellationToken stop = default, Action? beforeFinalCheck = null)
     {
         evidence = null;
         if (!OperatingSystem.IsWindows() || stop.IsCancellationRequested || indexes is not [var index]
@@ -31,7 +31,7 @@ internal static partial class RecycleInspection
             if (previous < 0) return null;
             RecycleObservation? found;
             bool restored;
-            try { found = Observe(folder, listing[index], stop); }
+            try { found = Observe(folder, listing[index], stop, beforeFinalCheck); }
             finally { restored = Native.RtlSetThreadPlaceholderCompatibilityMode(previous) == expose; }
             if (!restored || found is null || stop.IsCancellationRequested) return null;
             var candidate = RecycleInput.Preflight(listing, [index], found);
@@ -47,22 +47,30 @@ internal static partial class RecycleInspection
     }
 
     [SupportedOSPlatform("windows")]
-    private static RecycleObservation? Observe(string folder, FileEntry entry, CancellationToken stop)
+    private static RecycleObservation? Observe(string folder, FileEntry entry, CancellationToken stop, Action? beforeFinalCheck)
     {
         if (WindowsFiles.DeviceDirectory(folder) is not { } physical || stop.IsCancellationRequested) return null;
         // Resolve the drive first. Open the NT device path without following links, never a drive alias.
         IFileSystem files = new WindowsFileSystem();
-        using var parent = new WindowsFileSystem.Held(WindowsFiles.OpenStateFolder(physical));
-        if (Stamp(files, parent, directory: true) is not { } originalParent
-            || WindowsFiles.FinalPath(parent.Handle, Native.VolumeNameGuid, out var path) != 0
+        using var initial = new WindowsFileSystem.Held(WindowsFiles.OpenStateFolder(physical));
+        if (Stamp(files, initial, directory: true) is not { } originalParent
+            || WindowsFiles.FinalPath(initial.Handle, Native.VolumeNameGuid, out var path) != 0
             || !VolumeRoot(path, out var root, out var volume)
             || GetDriveTypeW(root) != DriveType.Fixed
-            || !PathsMatch(parent.Handle, folder, physical, root)
+            || !PathsMatch(initial.Handle, folder, physical, root)
+            || stop.IsCancellationRequested) return null;
+
+        // Attribute access alone does not exclude a rename. Reopen this same directory for listing,
+        // sharing reads and writes but not deletes, and hold it until both final checks finish.
+        var status = WindowsFiles.ReopenStateFolder(initial.Handle, out var listing);
+        using var parent = new WindowsFileSystem.Held(listing);
+        if (!NtStatus.Ok(status) || Stamp(files, parent, directory: true) != originalParent
+            || !PathsMatch(listing, folder, physical, root)
             || stop.IsCancellationRequested) return null;
 
         // Inspect the leaf's metadata before asking for a read handle. Neither open follows a link.
         const uint options = Native.NonDirectoryFile | Native.OpenNoRecall;
-        var status = WindowsFiles.Open(parent.Handle, entry.Name, Native.FileReadAttributes,
+        status = WindowsFiles.Open(parent.Handle, entry.Name, Native.FileReadAttributes,
             Native.ShareRead | Native.ShareWrite | Native.ShareDelete, out var first, options: options, refuseReparse: true);
         using var metadata = new WindowsFileSystem.Held(first);
         var full = WindowsFiles.Join(folder, entry.Name);
@@ -81,6 +89,7 @@ internal static partial class RecycleInspection
             || !PathsMatch(handle, full, native, root) || stop.IsCancellationRequested) return null;
 
         var (policy, elevated) = ReadSettings();
+        beforeFinalCheck?.Invoke(); // The Windows test requests rename access while both objects must still be held.
         if (Stamp(files, parent, directory: true) != originalParent || !PathsMatch(parent.Handle, folder, physical, root)
             || Stamp(files, file, directory: false) != original || !PathsMatch(handle, full, native, root)
             || WindowsFiles.DeviceDirectory(folder) != physical || stop.IsCancellationRequested) return null;

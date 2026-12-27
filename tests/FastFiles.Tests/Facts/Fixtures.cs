@@ -74,13 +74,13 @@ internal sealed class MappedDrive : IDisposable
     public void Dispose() => Run.Program("net.exe", ["use", Drive, "/delete", "/y"]);
 }
 
-/// <summary>A small virtual disk in the folder of a test, mounted into a folder there, so that no drive letter is needed.</summary>
+/// <summary>A small virtual disk in the folder of a test, mounted into a folder there. A drive letter is opt-in.</summary>
 [SupportedOSPlatform("windows")]
 internal sealed class TestDisk : IDisposable
 {
     private readonly string _file, _script;
 
-    public TestDisk(Sandbox box, string fileSystem, int megabytes)
+    public TestDisk(Sandbox box, string fileSystem, int megabytes, bool direct = false)
     {
         var id = Guid.NewGuid().ToString("N")[..8];
         _file = Path.Combine(box.Root, $"disk-{id}.vhd");
@@ -88,8 +88,21 @@ internal sealed class TestDisk : IDisposable
         Root = box.Folder("mount-" + id);
         try
         {
-            DiskPart($"create vdisk file=\"{_file}\" maximum={megabytes} type=expandable", "attach vdisk",
-                "create partition primary", $"format fs={fileSystem} quick label=fftest", $"assign mount=\"{Root}\"");
+            List<string> steps =
+            [
+                $"create vdisk file=\"{_file}\" maximum={megabytes} type=expandable", "attach vdisk",
+                "create partition primary", $"format fs={fileSystem} quick label=fftest",
+            ];
+            if (direct)
+            {
+                // Assign only to this new volume. DiskPart must fail if the letter was taken meanwhile.
+                var used = DriveInfo.GetDrives().Select(d => char.ToUpperInvariant(d.Name[0])).ToHashSet();
+                var letter = Enumerable.Range(0, 20).Select(i => (char)('Z' - i)).First(c => !used.Contains(c));
+                steps.Add($"assign letter={letter}");
+                Drive = $@"{letter}:\";
+            }
+            steps.Add($"assign mount=\"{Root}\"");
+            DiskPart([.. steps]);
         }
         catch
         {
@@ -100,6 +113,7 @@ internal sealed class TestDisk : IDisposable
     }
 
     public string Root { get; }
+    public string? Drive { get; }
 
     private void DiskPart(params string[] lines)
     {
