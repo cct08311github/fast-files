@@ -232,7 +232,11 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         // The handle may not have the right to read it; another one that only reads does no harm.
         if (WindowsFiles.FinalPath(Of(item), out var path) != 0) return null;
         var status = WindowsFiles.LookAt(path, Native.ReadControl, out var again, Native.OpenReparsePoint);
-        using (again) return NtStatus.Ok(status) ? WindowsFiles.ReadAccess(again) : null;
+        // Opened by its path, so it must prove to be the same item.
+        using (again)
+            return NtStatus.Ok(status) && WindowsFiles.ReadStamp(Of(item), out var held) == 0
+                && WindowsFiles.ReadStamp(again, out var opened) == 0 && held!.Id.IsSameAs(opened!.Id)
+                ? WindowsFiles.ReadAccess(again) : null;
     }
 
     public Account? CurrentUser()
