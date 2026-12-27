@@ -164,6 +164,29 @@ function Read-Label($Dialog, [string]$Id) {
     $item.Current.Name.Replace([Environment]::NewLine, [string][char]10)
 }
 
+# An intermittent timeout cannot be explained without knowing what the window showed instead.
+function Wait-Label($Dialog, [string]$Id, [string]$Expected, [string]$Failure) {
+    $seen = @{}
+    try { Wait-Until { $seen.Text = Read-Label $Dialog $Id; $seen.Text -ceq $Expected } $Failure }
+    catch {
+        if ($_.Exception.Message -cne $Failure) { throw }
+        $lines = @($Failure, "Expected ${Id}: $Expected", "Last read: $($seen.Text)")
+        # Every test file is synthetic, and Find-Control refuses controls of other processes.
+        try {
+            if (Find-Control $Dialog OperationDetail) { $lines += "OperationDetail: $(Read-Label $Dialog OperationDetail)" }
+        }
+        catch { $lines += 'OperationDetail could not be read.' }
+        foreach ($name in 'OperationPrevious', 'OperationNext') {
+            try {
+                $button = Find-Control $Dialog $name
+                if ($button) { $lines += "$name enabled: $($button.Current.IsEnabled)" }
+            }
+            catch { $lines += "$name could not be read." }
+        }
+        throw ($lines -join [string][char]10)
+    }
+}
+
 function Invoke-Choice($Dialog, [string]$Id, [string]$Caption, [switch]$Check) {
     $item = Find-Control $Dialog $Id
     if (!$item -or !$item.Current.IsEnabled -or $item.Current.IsOffscreen -or $item.Current.Name -cne $Caption) {
@@ -215,7 +238,7 @@ function Confirm-Plan([string]$Verb, [int]$Generation, [switch]$ChangeClipboard)
     foreach ($number in 1, 2) {
         $position = "第 $number 項，共 2 項"
         if ($prefix) { $position += '　請留意' }
-        Wait-Until { (Read-Label $dialog OperationPosition) -ceq $position } 'Unexpected confirmation item.'
+        Wait-Label $dialog OperationPosition $position 'Unexpected confirmation item.'
         $detail = Read-Label $dialog OperationDetail
         $match = @($expected.Keys | Where-Object { $expected[$_].Equals($detail, [StringComparison]::Ordinal) })
         if ($match.Count -ne 1) { throw 'Unexpected file or location in the operation plan.' }

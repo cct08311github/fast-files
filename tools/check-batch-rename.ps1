@@ -139,7 +139,7 @@ if ((Read-Label $dialog OperationQuestion) -cne '要改名這 3 項嗎？' -or
 }
 foreach ($number in 1, 2, 3) {
     $position = "第 $number 項，共 3 項"
-    Wait-Until { (Read-Label $dialog OperationPosition) -ceq $position } 'Unexpected confirmation item.'
+    Wait-Label $dialog OperationPosition $position 'Unexpected confirmation item.'
     $plan = "來源　「$source\梨 0$number.txt」" + $lf + "預定位置　「$source\香梨 0$number.txt」"
     if (!(Read-Label $dialog OperationDetail).Equals($plan, [StringComparison]::Ordinal)) {
         throw 'Unexpected file or name in the batch plan.'

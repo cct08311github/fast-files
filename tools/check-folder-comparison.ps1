@@ -111,7 +111,7 @@ foreach ($name in 'Changed.txt', 'Only left.txt') {
         $position += '　請留意'
         $plan = '目的地有同名項目，尚未決定如何處理。' + $lf + $plan
     }
-    Wait-Until { (Read-Label $dialog OperationPosition) -ceq $position } 'Unexpected confirmation item.'
+    Wait-Label $dialog OperationPosition $position 'Unexpected confirmation item.'
     if (!(Read-Label $dialog OperationDetail).Equals($plan, [StringComparison]::Ordinal)) {
         throw 'Unexpected file or location in the copy plan.'
     }

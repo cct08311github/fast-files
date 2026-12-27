@@ -51,7 +51,7 @@ function Get-FoundRows($Dialog) {
 function Start-Find($Dialog, [string]$State, [int]$Count) {
     Assert-FindFiles
     Invoke-Choice $Dialog FindStart '開始搜尋'
-    Wait-Until { (Read-Label $Dialog FindState) -ceq $State } 'Unexpected search state.'
+    Wait-Label $Dialog FindState $State 'Unexpected search state.'
     Wait-Until { @(Get-FoundRows $Dialog).Count -eq $Count } 'Unexpected number of results.'
     Assert-FindFiles
 }

@@ -106,7 +106,7 @@ $dialog = Open-Duplicates $folder
 Invoke-Choice $dialog DuplicatesStart '開始尋找'
 $done = '找到 2 組重複，共 4 個檔案，多出 70,011 位元組。看過 6 個檔案、2 個資料夾。' +
     '另有 2 個檔案沒有比較（讀不到、中途變更、離線或另有其他名稱）。1 個空檔案沒有比較。'
-Wait-Until { (Read-Label $dialog DuplicatesState) -ceq $done } 'Unexpected duplicates state.'
+Wait-Label $dialog DuplicatesState $done 'Unexpected duplicates state.'
 Wait-Until { @(Get-DuplicateRows $dialog).Count -eq 6 } 'Unexpected number of rows.'
 Assert-DuplicateFiles
 
