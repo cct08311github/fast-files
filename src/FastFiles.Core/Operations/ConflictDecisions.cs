@@ -35,7 +35,8 @@ public sealed partial class FileOperations
             try
             {
                 if (_plan.Request.Items?.Drop is not { } drop) return Suggest(_operations);
-                var name = _operations.WithDrop(_plan, drop, stop, Suggest, out var restored);
+                var name = _operations.WithDrop(_plan, drop, stop, Suggest, out var restored,
+                    () => _operations._reports?.Report(DiagnosticStage.Copying));
                 return restored && !stop.IsCancellationRequested ? name : null;
 
                 string? Suggest(FileOperations engine)
