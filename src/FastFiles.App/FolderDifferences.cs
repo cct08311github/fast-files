@@ -47,8 +47,6 @@ internal sealed class FolderDifferences
     /// <summary>Original row numbers in the order shown.</summary>
     internal int[] Visible(bool showSame) => showSame ? _all : _notSame;
 
-    internal int Hidden(bool showSame) => showSame ? 0 : _checked.Count(Same);
-
     internal bool IsSelected(int row) => _checked.Contains(row);
 
     internal bool CanCopy(int row, FolderComparison.Direction direction) => (_rows[row].Difference, direction) is
@@ -81,6 +79,9 @@ internal sealed class FolderDifferences
     internal void Clear() => _checked.Clear();
 
     internal int SelectedFor(FolderComparison.Direction direction) => _checked.Count(row => CanCopy(row, direction));
+
+    /// <summary>Whether <see cref="Freeze"/> would give rows, told from the checked ones alone.</summary>
+    internal bool CanCopyAll(FolderComparison.Direction direction) => Selected > 0 && SelectedFor(direction) == Selected;
 
     /// <summary>The checked rows in the order shown, so that the confirmation lists them as they were seen. Null
     /// rather than leaving out a checked row which cannot go this way.</summary>

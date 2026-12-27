@@ -265,6 +265,8 @@ internal static class TextScan
     // Null for content that is not text.
     private static (TextCode Code, int Skip, bool Strict)? Sniff(ReadOnlySpan<byte> head, long length)
     {
+        // UTF-32 is not supported, and its little endian mark starts like that of UTF-16.
+        if (head is [0xFF, 0xFE, 0, 0, ..] or [0, 0, 0xFE, 0xFF, ..]) return null;
         if (head is [0xEF, 0xBB, 0xBF, ..]) return (TextCode.Utf8, 3, false);
         if (head is [0xFF, 0xFE, ..]) return (TextCode.Utf16Le, 2, false);
         if (head is [0xFE, 0xFF, ..]) return (TextCode.Utf16Be, 2, false);

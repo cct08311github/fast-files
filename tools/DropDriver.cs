@@ -415,7 +415,12 @@ namespace FastFilesCheck
             if (!GetWindowRect(target, out var rect)) throw new InvalidOperationException("No pad bounds.");
             var screen = GetDC(IntPtr.Zero);
             if (screen == IntPtr.Zero) throw new InvalidOperationException("No screen.");
-            try { return GetPixel(screen, rect.Left + 6, rect.Bottom - 6); }
+            try
+            {
+                var colour = GetPixel(screen, rect.Left + 6, rect.Bottom - 6);
+                if (colour == 0xFFFFFFFF) throw new InvalidOperationException("No pixel.");
+                return colour;
+            }
             finally { ReleaseDC(IntPtr.Zero, screen); }
         }
 

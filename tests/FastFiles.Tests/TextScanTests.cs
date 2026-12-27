@@ -404,8 +404,10 @@ public sealed class TextScanTests
         None(Encoding.UTF8.GetPreamble(), "a");
         None([0xff, 0xfe], "a");
         None([0xff, 0xfe, 65], "a");
-        // UTF-32 is not supported; its mark is read as that of UTF-16.
-        None([.. new UTF32Encoding().GetPreamble(), .. new UTF32Encoding().GetBytes("ab")], "ab");
+        Assert.Equal(TextCode.Utf16Le, Hit([0xff, 0xfe, 65, 0], "a").Code);
+        // UTF-32 is not supported, in either byte order, and is not taken for UTF-16.
+        foreach (var codec in new[] { new UTF32Encoding(false, true), new UTF32Encoding(true, true) })
+            Assert.Equal(TextState.NotText, Scan([.. codec.GetPreamble(), .. codec.GetBytes("ab")], "ab").State);
     }
 
     [Theory]

@@ -189,9 +189,11 @@ public sealed class FileFinderTests
         Assert.Equal(Path.Join(Root, "fine"), Assert.Single(found).Folder);
 
         // Content that cannot be read safely at all: every part is lost, and nothing is opened.
+        var opened = tree.Opened.Count;
         var (none, nothing) = Run(tree, null, "seed", source: tree.Source with { Around = _ => default });
         Assert.Equal((State.Unavailable, 5, 0), (none.Status, none.Counts.Unreadable, none.Counts.Folders));
         Assert.Empty(nothing);
+        Assert.Equal(opened, tree.Opened.Count);
 
         // Where there is no safe way to open at all. On Windows this would read the disk.
         if (!OperatingSystem.IsWindows())
@@ -199,6 +201,7 @@ public sealed class FileFinderTests
             var (unsafely, unseen) = Run(tree, null, "seed", source: tree.Source with { Open = null });
             Assert.Equal((State.Unavailable, 5, 0), (unsafely.Status, unsafely.Counts.Unreadable, unsafely.Counts.Folders));
             Assert.Empty(unseen);
+            Assert.Equal(opened, tree.Opened.Count);
         }
     }
 
@@ -415,19 +418,19 @@ public sealed class FileFinderTests
         using var stop = new CancellationTokenSource();
         var tree = Sample();
         var read = tree.Source.Read;
-        // No report on the way: the first match waits in its batch while the second folder is read.
+        var (apple, berry) = (Path.Join(Root, "apple"), Path.Join(Root, "berry"));
+        // Only the first folder is reported on the way: what apple has waits in its batch until berry stops the search.
         var source = tree.Source with
         {
             Interval = TimeSpan.FromHours(1),
-            Read = (folder, order, token) => { if (folder != Root) stop.Cancel(); return read(folder, order, token); },
+            Read = (folder, order, token) => { if (folder == berry) stop.Cancel(); return read(folder, order, token); },
         };
-        tree.File(Root, "seed first.txt", "seed");
         var found = new List<Found>();
         var counts = new List<Counts>();
         var result = Find(Root, new(text is null ? "seed" : null, text is null ? null : TextQuery.Create(text, false), true),
             default, new Sink<Found[]>(found.AddRange), new Sink<Counts>(counts.Add), stop.Token, source);
         Assert.Equal(State.Cancelled, result.Status);
-        Assert.Contains(found, f => f.Entry.Name == "seed first.txt" && f.Folder == Root);
+        Assert.Contains(found, f => f.Entry.Name == (text is null ? "seed box" : "one.txt") && f.Folder == apple);
         Assert.Equal(result.Counts, counts[^1]);
         tree.AssertClosed();
     }

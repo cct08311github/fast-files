@@ -47,16 +47,20 @@ internal sealed class FolderComparisonWindow : OperationWindow
             Label("FolderHelp", "用方向鍵查看，按空白鍵勾選。只複製勾選的檔案，不刪除任何項目。", Palette.Quiet),
             rows, same, choosing, count, detail]);
         int? Current() => rows.SelectedItem as int?;
+        // What the checked rows allow. Freeze goes through every row, so it is left to the copy itself.
+        void Choices()
+        {
+            var left = view.CanCopyAll(FolderComparison.Direction.RightToLeft);
+            var right = view.CanCopyAll(FolderComparison.Direction.LeftToRight);
+            count.Text = $"已勾選 {view.Selected:N0} 項"
+                + (view.Selected > 0 && !left && !right ? "。勾選的項目不能往同一側複製，請分次處理。" : "");
+            toLeft.IsEnabled = left;
+            toRight.IsEnabled = right;
+            clear.IsEnabled = view.Selected > 0;
+        }
+        // Only the selected row, as this runs at every move.
         void Display()
         {
-            var hidden = view.Hidden(same.IsChecked == true);
-            var mixed = view.Freeze(FolderComparison.Direction.LeftToRight) is null
-                && view.Freeze(FolderComparison.Direction.RightToLeft) is null;
-            count.Text = $"已勾選 {view.Selected:N0} 項" + (hidden > 0 ? $"，其中 {hidden:N0} 項目前沒有顯示" : "")
-                + (mixed ? "。勾選的項目不能往同一側複製，請分次處理。" : "");
-            toLeft.IsEnabled = view.Freeze(FolderComparison.Direction.RightToLeft) is { Length: > 0 };
-            toRight.IsEnabled = view.Freeze(FolderComparison.Direction.LeftToRight) is { Length: > 0 };
-            clear.IsEnabled = view.Selected > 0;
             var current = Current();
             toggle.IsEnabled = current is { } at && view.CanSelect(at);
             toggle.Content = current is { } row && view.CanSelect(row) ? view.IsSelected(row) ? "取消勾選" : "勾選" : "無法複製";
@@ -76,6 +80,7 @@ internal sealed class FolderComparisonWindow : OperationWindow
             foreach (var container in rows.GetRealizedContainers()) Mark(container, rows.IndexFromContainer(container));
             // The selected row can be kept while out of sight.
             Mark(rows.ContainerFromIndex(rows.SelectedIndex), rows.SelectedIndex);
+            Choices();
             Display();
         }
         void Toggle()
@@ -94,6 +99,7 @@ internal sealed class FolderComparisonWindow : OperationWindow
             var at = current is { } row ? Array.IndexOf(shown, row) : -1;
             rows.SelectedIndex = at >= 0 ? at : shown.Length > 0 ? 0 : -1;
             if (rows.SelectedIndex >= 0) rows.ScrollIntoView(rows.SelectedIndex);
+            Choices();
             Display();
         }
         rows.SelectionChanged += (_, _) => Display();

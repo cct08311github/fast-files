@@ -55,11 +55,14 @@ function Get-Seen {
 }
 
 # The title names the folder of the pane at work.
-function Assert-RightActive {
-    Wait-Until {
-        [AutomationElement]::FromHandle($window).Current.Name.EndsWith('\右', [StringComparison]::Ordinal)
-    } "The pane that took the drop was not the active one. $(Get-Seen)"
+function Assert-Active([string]$Side, [string]$Failure) {
+    try { Wait-Until {
+        [AutomationElement]::FromHandle($window).Current.Name.EndsWith("\$Side", [StringComparison]::Ordinal)
+    } $Failure }
+    catch { throw "$($_.Exception.Message) $(Get-Seen)" }
 }
+
+function Assert-RightActive { Assert-Active '右' 'The pane that took the drop was not the active one.' }
 
 function Wait-Dialog([string]$Title, [string]$Id) {
     $found = @{}
@@ -166,6 +169,10 @@ try {
     # Other content, so that the two files kept can be told apart.
     $files['leaf.txt'] = 'fern'
     [IO.File]::WriteAllText($paths[0], $files['leaf.txt'])
+    # Back to the left pane, so that the second drop has to change the active pane too. Only with the window in front.
+    Wait-Ready
+    [System.Windows.Forms.SendKeys]::SendWait('{TAB}')
+    Assert-Active '左' 'The left pane did not become the active one again.'
     $null = Send-Drag ([string[]]@($paths[0]))
     $dialog = Wait-Dialog '確認複製' OperationQuestion
     if ((Read-Label $dialog OperationQuestion) -cne '要複製這 1 項嗎？') { throw 'Unexpected scope of the drop.' }

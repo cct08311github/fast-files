@@ -106,7 +106,24 @@ public sealed class FolderDifferencesTests
         Assert.Null(view.Freeze(Direction.RightToLeft)!);
         view.Toggle(alpha);
         Assert.Equal([beta, changed], view.Freeze(Direction.RightToLeft)!);
-        Assert.Equal(0, view.Hidden(false));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false, "alpha")]
+    [InlineData(false, true, "beta")]
+    [InlineData(true, true, "new")]
+    [InlineData(true, false, "new", "alpha")]
+    [InlineData(false, false, "alpha", "beta")]
+    public void Whether_all_checked_rows_can_go_one_way_agrees_with_freezing(bool right, bool left, params string[] names)
+    {
+        var view = Mixed();
+        foreach (var name in names) view.Toggle(Find(view, name));
+        foreach (var (direction, expected) in new[] { (Direction.LeftToRight, right), (Direction.RightToLeft, left) })
+        {
+            Assert.Equal(expected, view.CanCopyAll(direction));
+            Assert.Equal(expected, view.Freeze(direction) is { Length: > 0 });
+        }
     }
 
     // A pane lists the newest first, so the order of its listing says nothing about the order on screen.

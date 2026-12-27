@@ -105,6 +105,8 @@ function Test-CurrentFile([string]$Name) {
         }
         return $false
     }
+    # An element can go away while being inspected. Wait-Until looks again.
+    catch [ElementNotAvailableException] { return $false }
     finally { $active.Dispose() }
 }
 
