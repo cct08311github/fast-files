@@ -172,6 +172,8 @@ F72–F74 use disposable data only. F72 first places the copy outside the transa
 
 F75 checks cancellation before and after marking a source for removal, an actual transaction timeout and closing the transaction handle without commit. Each must leave the original pair intact. F76 holds another read handle through commit and checks the original name again after that reader closes. A pending deletion is not a confirmed move. F77 combines the permission preparation from F66 with a fresh comparison inside the transaction. Check identity, stream contents and permissions on all three files after rollback. After commit the source must remain intact and the new target must be the prepared file with the intended permissions. A separate observation checks possible changes to the access list. It does not authorize replacement. F78 queries the [transaction metadata](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-txfs_get_metadata_info_out) on each held file. Both must identify the same active transaction and reject another one.
 
+F82 observes a writer that already holds access to change permissions before the transaction starts. Check both a live file handle and the period after closing it, with controls outside the transaction. If the transaction cannot open the file, record that result separately. It cannot establish how a concurrent permission change would behave.
+
 ### 2.6 Rename and move on one volume
 - Open the source with `DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE`, verify, and rename on the same handle without replace.
 - Move uses `RootDirectory` = target folder handle locally. On the SMB wire that field must be zero [D]. Whether the client translates it is [T]; otherwise pass the full name from the held target handle.
@@ -294,6 +296,8 @@ Everything else is refused for recycling and offered as permanent delete, which 
 - For renamed and moved folders only the ID and parent are compared. Their time changes with their content, and renaming back loses nothing.
 - **Refused:** unknown file ID, changed item, occupied old name, missing folder, anything that replaced a file, permanent delete, copy (decision 5). Recycled items are restored from the Windows bin.
 - Every undo requires the record issued by the operation. Check the kind, both parent paths and IDs, both names, the result stamp and how each item was reached against that record, then check the opened items. The journal alone cannot prove an original name.
+
+For the internal move between local NTFS volumes, issue a single-use record in memory only after the move, both postconditions and final journal writes succeed. Check the original spelling, both parents and the moved item again. Never replace an occupied name. While comparing for the forward move, also compute a SHA-256 digest over the main stream followed by named streams in order. Check the exact stream list and sizes separately. Before the first write on undo, check this digest against the held file. Compare every byte again on the reverse move and require a matching digest before removal. The reverse move cannot itself be undone. F81 exercises this route and its refusal cases.
 
 ### Keeping a new folder for recovery
 

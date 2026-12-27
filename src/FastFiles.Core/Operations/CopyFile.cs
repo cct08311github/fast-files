@@ -84,7 +84,7 @@ public sealed partial class FileOperations
                     StillLocal(stamp);
                     HasTime(stamp);
                     if (moving) RequireTransferSource(source, item, stamp, listed);
-                    var conflict = InTheWay(target, listed.Name, stamp);
+                    var conflict = InTheWay(target, request.Items.RestoreName ?? listed.Name, stamp);
                     if (stamp.Links > 1) warnings.Add(new(WarningKind.HardLinked, number));
                     if (keeps != true && StreamsOf(item, listed.Name, source.OnServer).Count > 0)
                         warnings.Add(new(WarningKind.LosesStreams, number));
@@ -246,13 +246,17 @@ public sealed partial class FileOperations
                 RequireTransferSource(source, item, stamp, listed);
                 if (!SameTransferStamp(planned.Source, stamp)) throw Refuse(Reason.SourceChanged);
             }
-            var destination = DestinationName(run, planned, target, listed.Name);
+            var restoreName = request.Items!.RestoreName;
+            if (restoreName is not null) VerifyUndoLocation(run, source, target, item, listed.Name);
+            var destination = DestinationName(run, planned, target, restoreName ?? listed.Name);
             var keeps = run.Streams ??= KeepsStreams(target);
             if (moving && keeps != true) throw Refuse(Reason.CannotKeepStreams);
             var streams = StreamsOf(item, listed.Name, source.OnServer);
             if (keeps != true && streams.Count > 0 && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
             if (moving && !SameStreams(planned.TransferStreams, streams)) throw Refuse(Reason.SourceChanged);
+            if (restoreName is not null)
+                CheckUndoContents(item, planned, request.Items.RestoreDigest, run.Stop);
             var published = false;
             var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, destination, stamp) with { TempName = temp.Name };

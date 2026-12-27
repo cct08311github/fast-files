@@ -105,7 +105,7 @@ public sealed partial class FileOperations
             run.Report(run.Bytes, number, OperationPhase.Comparing);
             var start = new OperationProgress(run.Bytes, run.Files, number);
             var (check, reason) = ReplaceProof.RemovalProof.Compare(_files, item, before, final!, true,
-                start, new Compared(run), run.Stop, _clock);
+                start, new Compared(run), run.Stop, _clock, rememberContents: transfer is not null);
             proof = check;
             if (proof is null)
             {

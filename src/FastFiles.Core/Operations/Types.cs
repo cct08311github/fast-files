@@ -124,8 +124,8 @@ public sealed record SelectedItem(string Name, long Size, long Modified, FileAtt
 }
 
 /// <summary>
-/// The only way to name existing items: from a listing that is complete and current. Content of an earlier visit
-/// gives nothing, so it cannot be deleted or overwritten.
+/// A caller can name existing items only from a complete, current listing. Undo can return one file
+/// described by a live move record after taking the record's only attempt.
 /// </summary>
 public sealed class Selection
 {
@@ -133,6 +133,18 @@ public sealed class Selection
 
     public string Folder { get; }
     public IReadOnlyList<SelectedItem> Items { get; }
+
+    // A move with Keep Both has two different names. A caller's NewName cannot choose a restore name.
+    internal string? RestoreName { get; private init; }
+    internal ImmutableArray<byte> RestoreDigest { get; private init; }
+
+    internal static Selection ForVerifiedUndo(UndoRecord undo) =>
+        new(undo.TargetFolder.FinalPath,
+            [new SelectedItem(undo.TargetName, undo.Result.Size, undo.Result.Modified, undo.Result.Attributes, false)
+                { Created = undo.Result.Created }])
+        {
+            RestoreName = undo.SourceName, RestoreDigest = undo.Issued!.Digest,
+        };
 
     /// <summary>The folder is the one the listing was read from, so that names of one folder never act in another.</summary>
     public static Selection? From(Listing listing, IEnumerable<int> indexes, out Reason why)
@@ -369,14 +381,19 @@ public sealed record FolderRef(string FinalPath, FileIdentity Id);
 public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, FolderRef TargetFolder,
     string SourceName, string TargetName, ItemStamp Result)
 {
-    // The disk cannot tell us the original name or location. Copies share the original record and, for a new
-    // folder, the one attempt to keep or restore it. Reconstructing public fields alone cannot authorise an undo.
+    // Copies share the same authority, including the single attempt for a folder or a verified transfer.
+    // Reconstructing public fields alone cannot authorise an undo.
     internal Original? Issued { get; init; }
 
-    internal sealed class Original(OperationKind kind, JournalRecord record, ItemStamp left)
+    internal sealed class Original(OperationKind kind, JournalRecord record, ItemStamp left,
+        ImmutableArray<NamedStream> verifiedStreams = default, ImmutableArray<byte> digest = default)
     {
         private int _taken;
         internal bool RestoresFolder => record.RetainsFolder;
+        // An empty stream list is valid. Only a verified move supplies a list at all.
+        internal ImmutableArray<NamedStream> VerifiedStreams { get; } = verifiedStreams;
+        internal ImmutableArray<byte> Digest { get; } = digest;
+        internal bool RestoresTransfer => !VerifiedStreams.IsDefault;
 
         // FileIdentity equality ignores how the file was reached. That too must match the issued record.
         internal bool TryTake(UndoRecord undo) =>
@@ -384,7 +401,8 @@ public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, Fold
             && undo.SourceFolder == record.SourceFolder && undo.SourceFolder.Id.OnServer == record.SourceFolder.Id.OnServer
             && undo.TargetFolder == record.TargetFolder && undo.TargetFolder.Id.OnServer == record.TargetFolder.Id.OnServer
             && undo.Result == left && undo.Result.Id.OnServer == left.Id.OnServer
-            && (kind != OperationKind.CreateFolder && !RestoresFolder || Interlocked.Exchange(ref _taken, 1) == 0);
+            && (kind != OperationKind.CreateFolder && !RestoresFolder && !RestoresTransfer
+                || Interlocked.Exchange(ref _taken, 1) == 0);
 
         internal void AllowRetry() => Volatile.Write(ref _taken, 0);
     }

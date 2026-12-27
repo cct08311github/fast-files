@@ -42,7 +42,15 @@ public sealed class VerifiedMoveTests
             receive is null ? null : new Observe(receive), stop);
         Assert.Equal(plan.Id, result.Id);
         var item = Assert.Single(result.Items);
-        Assert.Null(item.Undo);
+        if (item.Outcome == Outcome.Done && !item.NotRecorded)
+        {
+            Assert.NotNull(item.Undo);
+            Assert.Equal(OperationKind.Move, item.Undo.Kind);
+            Assert.Equal(Name, item.Undo.SourceName);
+            Assert.Equal(Name, item.Undo.TargetName);
+            Assert.Equal(_journal.Records[^1].Result, item.Undo.Result);
+        }
+        else Assert.Null(item.Undo);
         Assert.Equal(0, _disk.ReservedFiles);
         Assert.Equal(0, _disk.OpenHandles);
         return item;
@@ -227,16 +235,18 @@ public sealed class VerifiedMoveTests
         Assert.Same(old, _disk.Find(Final));
         Assert.Equal("old", _disk.Text(old));
         Assert.Equal(new byte[] { 42 }, old.Streams[Extra]);
-        Assert.Null(result.Undo);
         if (choice == ConflictChoice.KeepBoth)
         {
             const string spare = "fir (2).bin";
+            Assert.NotNull(result.Undo);
+            Assert.Equal((Name, spare), (result.Undo.SourceName, result.Undo.TargetName));
             Assert.Equal((Outcome.Done, spare), (result.Outcome, result.AlternateName));
             CheckFiles(true, To + @"\" + spare);
             Assert.All(_journal.Records, row => Assert.Equal(spare, row.TargetName));
         }
         else
         {
+            Assert.Null(result.Undo);
             Assert.Equal(choice == ConflictChoice.Skip ? Outcome.Skipped : Outcome.Refused, result.Outcome);
             Assert.Same(_original, _disk.Find(Start));
             Assert.Empty(_disk.TransferCalls);

@@ -72,7 +72,7 @@ public sealed partial class OperationFacts
         var planned = Assert.Single(plan.Items);
         Assert.Equal(Reason.None, planned.Refused);
         Assert.Equal(keepBoth, planned.Conflict is not null);
-        Assert.Equal(original, planned.Source);
+        Assert.True(original == planned.Source && !planned.Source.Id.OnServer);
         var bytes = data.LongLength + extra.LongLength;
         Assert.Equal(2 * bytes, plan.Bytes);
         var choices = new Dictionary<int, ConflictChoice>();
@@ -112,7 +112,15 @@ public sealed partial class OperationFacts
             $"last step {_journal.Records.LastOrDefault()?.Step}, compared {comparing.Count}, removing {removing.Count}");
         Assert.False(item.NotRecorded);
         Assert.Null(item.TempLeft);
-        Assert.Null(item.Undo);
+        if (when is AtMove.Complete or AtMove.KeepBoth)
+        {
+            Assert.NotNull(item.Undo);
+            Assert.Equal((name, placedName), (item.Undo.SourceName, item.Undo.TargetName));
+            Assert.True(a.IsSameAs(item.Undo.SourceFolder.Id) && b.IsSameAs(item.Undo.TargetFolder.Id)
+                && !item.Undo.SourceFolder.Id.OnServer && !item.Undo.TargetFolder.Id.OnServer);
+            Assert.True(_journal.Records[^1].Result == item.Undo.Result && !item.Undo.Result.Id.OnServer);
+        }
+        else Assert.Null(item.Undo);
         var records = _journal.Records;
         if (when == AtMove.MappedStream)
         {
@@ -121,7 +129,7 @@ public sealed partial class OperationFacts
             Assert.Empty(records);
             Assert.Empty(comparing);
             Assert.Empty(removing);
-            Assert.Equal(original, Verify(start, name, a));
+            Assert.True(original == Verify(start, name, a));
             return;
         }
 
@@ -136,7 +144,7 @@ public sealed partial class OperationFacts
         {
             Assert.Equal(1, injected);
             ExpectItem("readback mismatch", Outcome.Unknown, Reason.ContentsDiffer, result);
-            Assert.Equal(original, Verify(start, name, a));
+            Assert.True(original == Verify(start, name, a));
             Assert.Empty(removing);
             Assert.Equal(2, attempts.Count);
             Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed],
@@ -178,7 +186,7 @@ public sealed partial class OperationFacts
         if (cancel)
         {
             ExpectItem("cancelled", Outcome.CopiedSourceKept, Reason.ComparisonCancelled, result);
-            Assert.Equal(original, Verify(start, name, a));
+            Assert.True(original == Verify(start, name, a));
             Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed, JournalStep.SourceKept],
                 records.Select(r => r.Step).ToArray());
             Assert.False(records[^1].ContentsVerified);

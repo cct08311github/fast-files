@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 
 namespace FastFiles.Core.Operations;
 
@@ -121,7 +123,7 @@ internal class ReplaceProof : IDisposable
         }
     }
 
-    private static NamedStream[] Sorted(IReadOnlyList<NamedStream> streams) =>
+    internal static NamedStream[] Sorted(IReadOnlyList<NamedStream> streams) =>
         streams.Count == 0 ? [] : streams.OrderBy(s => s.Name, StringComparer.Ordinal).ToArray();
 
     private static bool SameStreams(NamedStream[] names, IReadOnlyList<NamedStream> other) =>
@@ -138,6 +140,8 @@ internal class ReplaceProof : IDisposable
     internal sealed class RemovalProof : ReplaceProof
     {
         private const int Chunk = 1 << 20, Sector = 4096;
+        // Only for a later in-memory undo. Never a substitute for comparing both live files.
+        internal ImmutableArray<byte> ComparedDigest { get; private init; }
 
         private RemovalProof(IFileSystem files, IHeld source, ItemStamp before, IHeld copy, ItemStamp made,
             NamedStream[] streams, List<(IContent Stream, long Size)> held, CancellationToken stop)
@@ -155,7 +159,7 @@ internal class ReplaceProof : IDisposable
         /// <param name="so">Where the run stands; the bytes compared are added to it and reported.</param>
         public static (RemovalProof? Proof, Reason Why) Compare(IFileSystem files, IHeld source, ItemStamp before, IHeld copy,
             bool streamsKept, OperationProgress so, IProgress<OperationProgress>? progress, CancellationToken stop,
-            TimeProvider? clock = null)
+            TimeProvider? clock = null, bool rememberContents = false)
         {
             var held = new List<(IContent Stream, long Size)>();
             RemovalProof? proof = null;
@@ -177,6 +181,8 @@ internal class ReplaceProof : IDisposable
                 var names = Sorted(expected);
                 if (!SameStreams(names, found)) return (null, Reason.ContentsDiffer);
 
+                // Boundaries are fixed by the separately checked main length and sorted name/size list.
+                using var digest = rememberContents ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
                 long compared = 0;
                 void Count(int bytes)
                 {
@@ -196,7 +202,7 @@ internal class ReplaceProof : IDisposable
                     if (name.Length > 0) held.Add((second!, size));
                     try
                     {
-                        return SameBytes(first!, second!, size, before.Id.OnServer, made.Id.OnServer, Count, stop);
+                        return SameBytes(first!, second!, size, before.Id.OnServer, made.Id.OnServer, Count, stop, digest);
                     }
                     finally
                     {
@@ -209,7 +215,10 @@ internal class ReplaceProof : IDisposable
                     if (why == Reason.None) why = Stream(stream.Name, stream.Size);
                 if (why != Reason.None) return (null, why);
 
-                var candidate = new RemovalProof(files, source, before, copy, made, names, held, stop);
+                var candidate = new RemovalProof(files, source, before, copy, made, names, held, stop)
+                {
+                    ComparedDigest = digest is null ? default : ImmutableArray.Create(digest.GetHashAndReset()),
+                };
                 why = candidate.Recheck();
                 if (why != Reason.None) return (null, why);
                 return (proof = candidate, Reason.None);
@@ -223,7 +232,7 @@ internal class ReplaceProof : IDisposable
         }
 
         private static Reason SameBytes(IContent first, IContent second, long size, bool firstPast, bool secondPast,
-            Action<int> count, CancellationToken stop)
+            Action<int> count, CancellationToken stop, IncrementalHash? digest)
         {
             if (size < 0) return Reason.ContentsDiffer;
             var length = size >= Chunk ? Chunk : Math.Max(Sector, ((int)size + Sector - 1) / Sector * Sector);
@@ -239,6 +248,7 @@ internal class ReplaceProof : IDisposable
                 if (!error.Ok) return Of(error);
                 if (read != want || found != want) return Reason.ContentsDiffer;
                 if (!one.Span[..want].SequenceEqual(other.Span[..want])) return Reason.ContentsDiffer;
+                digest?.AppendData(one.Span[..want]);
                 at += want;
                 count(want);
             }

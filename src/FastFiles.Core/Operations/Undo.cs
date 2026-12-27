@@ -16,7 +16,22 @@ public sealed partial class FileOperations
 
         ItemResult result;
         var at = new Step();
-        try { result = TakeBack(at, id, record, stop); }
+        try
+        {
+            if (record.Issued.RestoresTransfer)
+            {
+                var plan = PrepareVerifiedUndo(record, stop);
+                id = plan.Id;
+                var answers = Answers.ForPlan(plan, new Dictionary<int, ConflictChoice>());
+                at.Changing = true; // Execute handles individual failures and writes its own journal.
+                return Execute(plan, answers, null, stop);
+            }
+            result = TakeBack(at, id, record, stop);
+        }
+        catch (OperationCanceledException) when (record.Issued.RestoresTransfer && !at.Changing && stop.IsCancellationRequested)
+        {
+            result = new(0, Outcome.Cancelled, Reason.Cancelled, 0, null);
+        }
         catch (Halt halt) { result = new(0, halt.Outcome, halt.Reason, halt.Code, null); }
         catch (Exception e) { result = Faulted(at, 0, e); }
         result = End(at, result, DiagnosticStage.Restoring);

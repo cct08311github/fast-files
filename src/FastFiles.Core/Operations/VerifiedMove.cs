@@ -21,6 +21,10 @@ public sealed partial class FileOperations
         Folder source, Folder target, IHeld item, IHeld copy, ReplaceProof.RemovalProof proof)
     {
         var number = record.Number;
+        var selected = run.Plan.Request.Items!;
+        if (proof.ComparedDigest.IsDefaultOrEmpty || selected.RestoreName is not null
+            && !selected.RestoreDigest.AsSpan().SequenceEqual(proof.ComparedDigest.AsSpan()))
+            throw Refuse(Reason.SourceChanged);
         run.Report(run.Bytes, number, OperationPhase.RemovingSource);
         var cancelled = run.Stop.IsCancellationRequested;
         FsError marked = default;
@@ -49,8 +53,11 @@ public sealed partial class FileOperations
         var absence = transfer.VerifyAbsent();
         if (!absence.Ok) throw Fail(absence, record.SourceName, false);
         run.Files++;
-        if (TryLog(run.Now, record, JournalStep.SourceRemoved)) TryLog(run.Now, record, JournalStep.Finished);
-        return new(number, Outcome.Done, Reason.None, 0, null);
+        var recorded = TryLog(run.Now, record, JournalStep.SourceRemoved)
+            && TryLog(run.Now, record, JournalStep.Finished);
+        var undo = recorded && selected.RestoreName is null
+            ? VerifiedUndo(record, run.Plan.Items[number], proof.ComparedDigest) : null;
+        return new(number, Outcome.Done, Reason.None, 0, undo);
     }
 
     // Call after closing all file handles, including the named streams held by the proof.
