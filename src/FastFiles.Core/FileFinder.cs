@@ -46,13 +46,6 @@ public static class FileFinder
 
     private static readonly Source Disk = new((folder, order, stop) => FolderReader.Read(folder, order, null, stop), null);
 
-    private sealed class Level(string folder, List<string> children)
-    {
-        public readonly string Folder = folder;
-        public readonly List<string> Children = children;
-        public int Next;
-    }
-
     /// <summary>Runs on the calling thread, which must not be the window's. The last batch comes before the return.</summary>
     public static Result Find(string root, FindQuery query, SortOrder order, IProgress<Found[]>? found,
         IProgress<Counts>? progress, CancellationToken stop) => Find(root, query, order, found, progress, stop, Disk);
@@ -70,45 +63,19 @@ public static class FileFinder
         var batch = new List<Found>();
         var watch = Stopwatch.StartNew();
         var due = TimeSpan.Zero;
-        // Not by recursion. A level holds only the names of the folders that are still to be read.
-        var levels = new Stack<Level>();
         try
         {
-            Visit(root);
-            while (!reached.HasFlag(Limits.Hits) && levels.TryPeek(out var level))
-            {
-                stop.ThrowIfCancellationRequested();
-                if (level.Next == level.Children.Count) { levels.Pop(); continue; }
-                var name = level.Children[level.Next++];
-                // The root is at depth 0, so the number of open levels is the depth of this folder.
-                if (levels.Count > source.Depth) { reached |= Limits.Depth; continue; }
-                if (counts.Folders + counts.Unreadable == source.Folders) { reached |= Limits.Folders; break; }
-                Visit(Path.Join(level.Folder, name));
-            }
+            var visitor = new FolderWalk.Visitor(Look, Unreadable,
+                () => counts = counts with { NotEntered = counts.NotEntered + 1 },
+                () => { if (watch.Elapsed >= due) Report(); },
+                () => reached.HasFlag(Limits.Hits));
+            FolderWalk.Run(root, source.Read, order, query.Subfolders, source.Folders, source.Depth, visitor, ref reached, stop);
             stop.ThrowIfCancellationRequested();
             Report();
             stop.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return new(State.Cancelled, reached, counts); }
         return new(reached == Limits.None ? State.Complete : State.Limited, reached, counts);
-
-        void Visit(string folder)
-        {
-            stop.ThrowIfCancellationRequested();
-            Listing listing;
-            try { listing = source.Read(folder, order, stop); }
-            catch (Exception error) when (FileComparison.Unreadable(error)) { listing = Listing.Empty.AsEarlier(); }
-            stop.ThrowIfCancellationRequested();
-            // Part of a folder cannot show which names are ambiguous, so nothing in it is used.
-            if (listing is not { Complete: true, Problem: null }
-                || FileComparison.Ambiguous(listing, stop) is not { } avoid) Unreadable();
-            else
-            {
-                Look(folder, listing, avoid);
-                if (query.Subfolders && !reached.HasFlag(Limits.Hits)) Enter(folder, listing, avoid);
-            }
-            if (watch.Elapsed >= due) Report();
-        }
 
         void Unreadable() => counts = counts with { Unreadable = counts.Unreadable + 1 };
 
@@ -160,21 +127,6 @@ public static class FileFinder
                 hits++;
             }
             counts = counts with { Folders = counts.Folders + 1, Files = counts.Files + files };
-        }
-
-        void Enter(string folder, Listing listing, HashSet<string> avoid)
-        {
-            var children = new List<string>();
-            foreach (ref readonly var entry in listing.Entries)
-            {
-                stop.ThrowIfCancellationRequested();
-                if (!entry.IsFolder) continue;
-                // No links, mount points or cloud folders: they can lead in circles or to other disks.
-                if (PreviewFile.Ordinary(entry.Attributes) && SafeNames.IsReachable(entry.Name) && !avoid.Contains(entry.Name))
-                    children.Add(entry.Name);
-                else counts = counts with { NotEntered = counts.NotEntered + 1 };
-            }
-            if (children.Count > 0) levels.Push(new(folder, children));
         }
 
         void Report()

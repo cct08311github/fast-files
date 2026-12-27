@@ -100,6 +100,7 @@ internal sealed partial class MainWindow
         On("go.refresh", () => _ = _active.Refresh());
         On("go.find", () => _command.Open());
         On("go.search", OpenFind, FindAllowed);
+        On("go.duplicates", OpenDuplicates, FindAllowed);
         On("go.desktop", () => Special(Environment.SpecialFolder.DesktopDirectory));
         On("go.documents", () => Special(Environment.SpecialFolder.MyDocuments));
         On("go.downloads", () => Special(Environment.SpecialFolder.UserProfile, "Downloads"));

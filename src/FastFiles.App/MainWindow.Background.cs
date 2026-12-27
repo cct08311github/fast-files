@@ -117,6 +117,7 @@ internal sealed partial class MainWindow
         StopDropTargets();
         _fileStop?.Cancel();
         _find?.Stop();
+        _duplicates?.Stop();
         _paneClipboard.Forget();
         EndPreview();
         _instance?.Dispose();

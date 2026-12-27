@@ -106,6 +106,7 @@ public static class Commands
         C("go.refresh", "重新讀取", "前往", "Ctrl+R"),
         C("go.find", "前往路徑、找檔案或指令", "前往", "Ctrl+K", "Ctrl+Shift+P"),
         C("go.search", "搜尋檔案名稱與內容", "前往", "Alt+F7"),
+        C("go.duplicates", "找重複檔案", "前往"),
         C("go.desktop", "桌面", "前往"),
         C("go.documents", "文件", "前往"),
         C("go.downloads", "下載", "前往"),

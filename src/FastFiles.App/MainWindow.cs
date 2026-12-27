@@ -257,8 +257,9 @@ internal sealed partial class MainWindow : Window
         SaveState();
         // Closing during a measurement ends the program, as without the background.
         CloseQuick();
-        // Its search would be measured too.
+        // Their searches would be measured too.
         _find?.Close();
+        _duplicates?.Close();
         _measuring = true;
         try
         {

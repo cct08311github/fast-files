@@ -94,6 +94,8 @@ public class LaunchingTests
     [InlineData("folder.compare", false)]
     [InlineData("go.search", true)]
     [InlineData("go.search", false)]
+    [InlineData("go.duplicates", true)]
+    [InlineData("go.duplicates", false)]
     [InlineData("workspace.manage", true)]
     [InlineData("workspace.manage", false)]
     [InlineData("tools.journal", true)]
@@ -130,6 +132,19 @@ public class LaunchingTests
         Assert.False(command.NotYet);
         Assert.Equal("儲存與切換工作區", command.Name);
         Assert.Equal("工具", command.Group);
+        Assert.Empty(command.Keys);
+        Assert.False(Launching.IsFileAction(command.Id));
+        Assert.False(Launching.StartsProgram(command.Id, true));
+        Assert.Null(Launching.Refusal(false, command.Id, true));
+    }
+
+    [Fact]
+    public void Finding_duplicates_is_a_read_only_command_without_a_key()
+    {
+        var command = Assert.Single(Commands.All, c => c.Id == "go.duplicates");
+        Assert.False(command.NotYet);
+        Assert.Equal("找重複檔案", command.Name);
+        Assert.Equal("前往", command.Group);
         Assert.Empty(command.Keys);
         Assert.False(Launching.IsFileAction(command.Id));
         Assert.False(Launching.StartsProgram(command.Id, true));

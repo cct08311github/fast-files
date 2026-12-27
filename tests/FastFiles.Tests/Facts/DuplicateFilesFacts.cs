@@ -9,11 +9,6 @@ namespace FastFiles.Tests.Facts;
 [SupportedOSPlatform("windows")]
 public sealed class DuplicateFilesFacts : WindowsFacts
 {
-    private sealed class Sink(Action<Progress> report) : IProgress<Progress>
-    {
-        public void Report(Progress value) => report(value);
-    }
-
     [Theory]
     [InlineData(0)]
     [InlineData(65536)]
@@ -33,15 +28,22 @@ public sealed class DuplicateFilesFacts : WindowsFacts
         File.WriteAllText(b + ":sprout", "garden");
         Other.HardLink(alias, linked);
         var stop = TestContext.Current.CancellationToken;
-        var listing = FolderReader.Read(folder, default, null, stop);
-        Assert.True(listing.Complete);
-        Assert.Equal(5, listing.Count);
-        var result = Find(listing, stop);
-        Expect("distinct objects", "one pair, two aliases skipped", result.Status.ToString(),
-            result is { Status: State.Complete, Checked: 3, Skipped: 2, Groups.Length: 1 });
-        var group = Assert.Single(result.Groups);
-        Assert.Equal(length, group.Size);
-        Assert.Equal(["ash.bin", "birch.bin"], group.Indexes.Select(i => listing[i].Name).Order().ToArray());
+        Assert.Equal(5, Directory.GetFileSystemEntries(folder).Length);
+        var result = Find(folder, true, null, stop);
+        if (length == 0)
+        {
+            // Empty files are counted, not compared, so none of them is opened or grouped.
+            Expect("empty files", "four counted, none compared", result.Status.ToString(),
+                result is { Status: State.Complete, Counts: { Files: 1, Empty: 4, Skipped: 0 }, Groups.Length: 0 });
+        }
+        else
+        {
+            Expect("distinct objects", "one pair, two aliases skipped", result.Status.ToString(),
+                result is { Status: State.Complete, Counts: { Files: 3, Empty: 0, Skipped: 2 }, Groups.Length: 1 });
+            var group = Assert.Single(result.Groups);
+            Assert.Equal(length, group.Size);
+            Assert.Equal(["ash.bin", "birch.bin"], group.Files.Select(f => f.Entry.Name).ToArray());
+        }
         Assert.Equal("garden", File.ReadAllText(b + ":sprout"));
         foreach (var path in new[] { a, b, linked, alias }) Assert.Equal(bytes, File.ReadAllBytes(path));
         Assert.Equal(new byte[length == 0 ? 1 : length], File.ReadAllBytes(c));
@@ -62,14 +64,10 @@ public sealed class DuplicateFilesFacts : WindowsFacts
         var b = Box.File(folder, "birch", "seed");
         var c = Box.File(folder, "cedar", "seed");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        var listing = FolderReader.Read(folder, default, null, stop.Token);
-        Assert.True(listing.Complete);
-        Assert.Equal(("ash", "birch", "cedar"), (listing[0].Name, listing[1].Name, listing[2].Name));
         bool entered = false;
         FileStream? writer = null;
-        var progress = new Sink(p =>
+        Action change = () =>
         {
-            if (!p.Verifying || p.Visited != 0) return;
             Assert.False(entered);
             entered = true;
             switch (problem)
@@ -86,22 +84,22 @@ public sealed class DuplicateFilesFacts : WindowsFacts
                     writer = new FileStream(b, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
                     break;
             }
-        });
+        };
         Result result;
-        try { result = Find(listing, stop.Token, progress); }
+        try { result = Find(folder, true, null, stop.Token, Disk with { Confirming = change }); }
         finally { writer?.Dispose(); }
         Assert.True(entered);
         if (problem == "cancel")
             Expect("cancelled", "nothing published", result.Status.ToString(),
-                result is { Status: State.Cancelled, Checked: 0, Skipped: 0, Groups.Length: 0 });
+                result is { Status: State.Cancelled, Counts: { Files: 0, Skipped: 0 }, Groups.Length: 0 });
         else if (problem == "anchor")
             Expect("changed reference", "discard whole group", result.Status.ToString(),
-                result is { Status: State.Complete, Checked: 0, Skipped: 3, Groups.Length: 0 });
+                result is { Status: State.Complete, Counts: { Files: 0, Skipped: 3 }, Groups.Length: 0 });
         else
         {
             Expect("unavailable member", "retain checked pair", result.Status.ToString(),
-                result is { Status: State.Complete, Checked: 2, Skipped: 1, Groups.Length: 1 });
-            Assert.Equal([0, 2], Assert.Single(result.Groups).Indexes.ToArray());
+                result is { Status: State.Complete, Counts: { Files: 2, Skipped: 1 }, Groups.Length: 1 });
+            Assert.Equal(["ash", "cedar"], Assert.Single(result.Groups).Files.Select(f => f.Entry.Name).ToArray());
         }
         Assert.Equal(problem == "anchor" ? "seeds" : "seed", File.ReadAllText(a));
         Assert.Equal(problem == "changed" ? "seeds" : "seed", File.ReadAllText(b));
