@@ -39,6 +39,20 @@ function Assert-BatchFiles {
     }
 }
 
+function Get-PreviewRows($Dialog) {
+    $list = Find-Control $Dialog BatchRows
+    $rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
+    if ($rows.Count -ne 3) { throw 'Expected three preview rows.' }
+    return $rows
+}
+
+function Select-PreviewRow($Dialog, $Row, [string]$Start) {
+    $selection = $Row.GetCurrentPattern([SelectionItemPattern]::Pattern)
+    Assert-Front $Dialog.Handle
+    $selection.Select()
+    Wait-Until { (Read-Label $Dialog BatchDetail).StartsWith($Start, [StringComparison]::Ordinal) } 'Unexpected suggestion.'
+}
+
 # Select all three, then ask for the batch and give the example.
 function Start-Batch([string]$Before, [string]$After) {
     Assert-BatchFiles
@@ -81,23 +95,38 @@ Assert-BatchFiles
 $app = Start-App ('"{0}" "{1}"' -f $source, $destination)
 $window = Get-Window $app
 
+$rowType = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
 $preview = Start-Batch '梨 01.txt' '香梨 01.txt'
 $check = Find-Control $preview BatchCheck
 if (!$check -or $check.Current.IsEnabled) { throw 'One name alone was not held back.' }
-$list = Find-Control $preview BatchRows
-$rowType = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
-$rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
-if ($rows.Count -ne 3) { throw 'Expected three preview rows.' }
-# Every suggestion which was not typed needs its own consent.
-foreach ($number in 2, 3) {
-    $selection = $rows[$number - 1].GetCurrentPattern([SelectionItemPattern]::Pattern)
-    Assert-Front $preview.Handle
-    $selection.Select()
-    $start = "原名稱　梨 0$number.txt" + $lf + "新名稱　香梨 0$number.txt" + $lf
-    Wait-Until { (Read-Label $preview BatchDetail).StartsWith($start, [StringComparison]::Ordinal) } 'Unexpected suggestion.'
-    Invoke-Choice $preview BatchToggle '同意這一項'
-    $count = "將改名 $number 項，共 3 項。至少選兩項，檢查後會再確認。"
-    Wait-Until { (Read-Label $preview BatchCount) -ceq $count } 'The consent was not counted.'
+
+# One choice of reading stands for all the consents. The open list can be a window of its own.
+$readings = Find-Control $preview BatchReading
+$opening = $readings.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+Assert-Front $preview.Handle
+$opening.Expand()
+$own = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id)
+$found = @{}
+Wait-Until {
+    $roots = @($readings) + @([AutomationElement]::RootElement.FindAll([TreeScope]::Children, $own))
+    foreach ($root in $roots) {
+        foreach ($item in $root.FindAll([TreeScope]::Descendants, $rowType)) {
+            if ($item.Current.ProcessId -eq $app.Id -and $item.Current.Name.Contains('原名的「01」', [StringComparison]::Ordinal)) {
+                $found.Item = $item
+                return $true
+            }
+        }
+    }
+    return $false
+} 'The reading which keeps each number was not offered.'
+$found.Item.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+$opening.Collapse()
+Wait-Until { (Read-Label $preview BatchCount) -ceq '將改名 3 項，共 3 項。至少選兩項，檢查後會再確認。' } 'The reading did not choose all three.'
+$rows = Get-PreviewRows $preview
+foreach ($number in 1, 2, 3) {
+    $detail = "原名稱　梨 0$number.txt" + $lf + "新名稱　香梨 0$number.txt"
+    Select-PreviewRow $preview $rows[$number - 1] $detail
+    if (!(Read-Label $preview BatchDetail).Equals($detail, [StringComparison]::Ordinal)) { throw 'A doubt remained.' }
 }
 Assert-BatchFiles
 Invoke-Choice $preview BatchCheck '檢查所選名稱'
@@ -128,6 +157,10 @@ Invoke-Choice $result OperationClose '關閉'
 
 # Escape in the preview must leave everything as it is.
 $preview = Start-Batch '香梨 01.txt' '甜香梨 01.txt'
+$rows = Get-PreviewRows $preview
+Select-PreviewRow $preview $rows[1] ("原名稱　香梨 02.txt" + $lf + "新名稱　甜香梨 02.txt" + $lf)
+Invoke-Choice $preview BatchToggle '同意這一項'
+Wait-Until { (Read-Label $preview BatchCount) -ceq '將改名 2 項，共 3 項。至少選兩項，檢查後會再確認。' } 'The consent was not counted.'
 Assert-Front $preview.Handle
 [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
 Wait-Views $source $leftTotal $rightTotal $selectedTotal '已取消，未開始檔案操作。'
