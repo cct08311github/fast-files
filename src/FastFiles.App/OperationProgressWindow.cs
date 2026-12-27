@@ -23,6 +23,8 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
     private readonly string _working;
     private readonly int _items;
     private readonly long _bytes;
+    // A synchronisation counts its items over all of its operations.
+    private readonly bool _many;
     private readonly TextBlock _state, _counts, _hint;
     private readonly Button _stop;
     private readonly ProgressBar _bar;
@@ -36,13 +38,21 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
 
     public OperationProgressWindow(UndoHistory.Row row, Action cancel) : this(row.Kind, null, cancel, undo: true) { }
 
+    /// <summary>For a synchronisation, which is many operations told as one.</summary>
+    public OperationProgressWindow(int items, long bytes, Action cancel)
+        : this("同步進度", "正在同步", items, bytes, cancel, "取消可能需要一點時間，已完成的變更不會自動復原。") => _many = true;
+
     private OperationProgressWindow(OperationKind kind, OperationPlan? plan, Action cancel, bool undo = false)
-        : base(undo ? "復原進度" : OperationText.Verb(kind) + "進度", Tokens.SettingsWidth, Tokens.PreviewShort)
+        : this(undo ? "復原進度" : OperationText.Verb(kind) + "進度",
+            undo ? "正在復原" : (plan is null ? "正在準備" : "正在") + OperationText.Verb(kind),
+            plan?.Items.Count ?? 0, plan?.Bytes ?? 0, cancel,
+            plan is null && !undo ? "正在檢查這次操作的項目。" : "取消可能需要一點時間，已完成的變更不會自動復原。") { }
+
+    private OperationProgressWindow(string title, string working, int items, long bytes, Action cancel, string hint)
+        : base(title, Tokens.SettingsWidth, Tokens.PreviewShort)
     {
         _cancel = cancel;
-        _working = undo ? "正在復原" : (plan is null ? "正在準備" : "正在") + OperationText.Verb(kind);
-        _items = plan?.Items.Count ?? 0;
-        _bytes = plan?.Bytes ?? 0;
+        (_working, _items, _bytes) = (working, items, bytes);
         _state = Label("OperationPhase", _working, Palette.Ink, true);
         AutomationProperties.SetLiveSetting(_state, AutomationLiveSetting.Polite);
         _counts = Label("OperationCounts", _items > 0 ? $"共 {_items:N0} 項" : "", Palette.Ink);
@@ -50,8 +60,7 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
         _bar = new ProgressBar { IsVisible = false, Maximum = 1, Foreground = Palette.Accent, Background = Palette.Sheet };
         AutomationProperties.SetAutomationId(_bar, "OperationBytes");
         AutomationProperties.SetName(_bar, "資料處理進度");
-        _hint = Label("OperationProgressHint", plan is null && !undo ? "正在檢查這次操作的項目。"
-            : "取消可能需要一點時間，已完成的變更不會自動復原。", Palette.Quiet);
+        _hint = Label("OperationProgressHint", hint, Palette.Quiet);
         Body.Children.AddRange([_state, _counts, _bar, _hint]);
         _stop = Press("OperationStop", "取消操作", RequestStop);
         Actions(_stop);
@@ -124,7 +133,9 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
         };
         _state.Text = quiet ? phase + "　仍在進行" : phase;
         if (snapshot is not { } p) return;
-        var count = (uint)p.Number < (uint)_items ? $"第 {p.Number + 1:N0} 項，共 {_items:N0} 項" : "";
+        // In a synchronisation the report after an item has ended counts what has ended, not the item at work.
+        var count = _many && p.Phase == OperationPhase.Working ? $"已處理 {Math.Min(p.Number, _items):N0} 項，共 {_items:N0} 項"
+            : (uint)p.Number < (uint)_items ? $"第 {p.Number + 1:N0} 項，共 {_items:N0} 項" : "";
         if (p.Files > 0) count += $"　已處理 {p.Files:N0} 個檔案";
         if (p.Bytes > 0 || p.Phase is OperationPhase.Copying or OperationPhase.Comparing)
         {

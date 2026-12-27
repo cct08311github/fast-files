@@ -22,7 +22,7 @@ internal sealed partial class MainWindow
     private bool CanUseFiles(string command) =>
         FilesAllowed()
         && (command is "file.undo" or "file.restore" || _active.ReadyForFiles
-            && (command is not ("file.copy" or "file.move" or "folder.compare") || Other.ReadyForFiles));
+            && (command is not ("file.copy" or "file.move" or "folder.compare" or "folder.sync") || Other.ReadyForFiles));
 
     // The visible choice can change without a visit, for example when the version grouping completes.
     private sealed class FileView(PaneView pane, Choice? choice)
@@ -105,6 +105,11 @@ internal sealed partial class MainWindow
         if (command == "folder.compare")
         {
             await CompareFolders(stop, submitted);
+            return;
+        }
+        if (command == "folder.sync")
+        {
+            await SyncFolders(stop, submitted);
             return;
         }
 

@@ -92,6 +92,8 @@ public class LaunchingTests
     [InlineData("file.compare", false)]
     [InlineData("folder.compare", true)]
     [InlineData("folder.compare", false)]
+    [InlineData("folder.sync", true)]
+    [InlineData("folder.sync", false)]
     [InlineData("go.search", true)]
     [InlineData("go.search", false)]
     [InlineData("go.duplicates", true)]

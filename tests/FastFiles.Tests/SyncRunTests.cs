@@ -39,7 +39,7 @@ public sealed class SyncRunTests
         }
     }
 
-    private static SyncRig Tree(int seed)
+    internal static SyncRig Tree(int seed)
     {
         var rig = new SyncRig();
         Grow(new Random(seed), rig, A, B, 0);
