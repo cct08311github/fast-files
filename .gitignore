@@ -4,3 +4,4 @@ artifacts/
 *.user
 .vs/
 __pycache__/
+.work/
