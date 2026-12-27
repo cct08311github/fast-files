@@ -89,9 +89,12 @@ public sealed partial class OperationFacts
             var missing = Files.Open(start, name, Use.Look, out var unexpected);
             using (unexpected)
             {
-                Expect("independent lookup of original", "file not found", $"error {missing.Code}",
-                    !missing.Ok && missing.Code == 2 && unexpected is null);
+                // Open relative to the held folder returns the original NT status, not GetLastError.
+                ExpectStatus("independent lookup of original", NtStatus.ObjectNameNotFound, unchecked((uint)missing.Code));
+                Assert.Equal(FsKind.NotFound, missing.Kind);
+                Assert.Null(unexpected);
             }
+            ExpectError("Win32 lookup of original", 2, Other.TryOpen(original, Native.FileReadAttributes));
         }
         else
         {
