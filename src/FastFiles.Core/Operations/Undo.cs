@@ -39,9 +39,9 @@ public sealed partial class FileOperations
         catch (Exception e) { result = Faulted(at, 0, e); }
         result = End(at, result, DiagnosticStage.Restoring);
         // Never retry a possible change or forget evidence of use. A name conflict can be resolved before restoring.
-        if ((record.Kind == OperationKind.CreateFolder || record.Issued.RestoresFolder) && !at.Changing
+        if (!record.Issued.RestoresTransfer && !at.Changing
             && (result.Outcome == Outcome.Cancelled || result.Reason is Reason.InUse or Reason.JournalFailed
-                || record.Issued.RestoresFolder && result.Reason == Reason.NameTaken))
+                || (record.Kind is OperationKind.Move or OperationKind.Rename) && result.Reason == Reason.NameTaken))
             record.Issued.AllowRetry();
         return new OperationResult(id, [result]);
     }
@@ -59,9 +59,38 @@ public sealed partial class FileOperations
 
     // For a folder only which one it is: its size and time change with what is in it, and going back loses nothing.
     private static bool AsLeft(ItemStamp now, ItemStamp left) =>
-        now.Id.IsSameAs(left.Id) && now.IsFolder == left.IsFolder && now.ReparseTag == left.ReparseTag
-        && (now.IsFolder || now.Size == left.Size && now.Modified == left.Modified
+        now.Id.IsSameAs(left.Id) && now.Id.OnServer == left.Id.OnServer
+        && now.IsFolder == left.IsFolder && now.ReparseTag == left.ReparseTag
+        && (now.IsFolder || now.Size == left.Size && now.Created == left.Created && now.Modified == left.Modified
             && (now.Attributes & ~SetByRenaming) == (left.Attributes & ~SetByRenaming) && now.Links == left.Links);
+
+    // A name can resolve to the same object through a different route. The user confirmed the
+    // recorded locations. Recheck both handles even when the file system reports full identities.
+    private void UndoParent(Folder folder, FolderRef expected, Reason gone)
+    {
+        var now = Read(folder.Held, "", folder.OnServer, gone);
+        var asked = _files.NormalizedPath(folder.Held, out var path);
+        if (!asked.Ok) throw Fail(asked, "", folder.OnServer, gone);
+        if (!now.IsFolder || !now.IsOrdinary || !now.Id.IsSameAs(expected.Id)
+            || now.Id.OnServer != expected.Id.OnServer || folder.OnServer != expected.Id.OnServer
+            || path != expected.FinalPath || folder.Ref.FinalPath != expected.FinalPath)
+            throw Refuse(gone);
+    }
+
+    private void CheckReturn(UndoRecord undo, Folder now, IHeld item, Folder? back)
+    {
+        UndoParent(now, undo.TargetFolder, Reason.SourceChanged);
+        var asked = _files.NormalizedPath(item, out var path);
+        if (!asked.Ok) throw Fail(asked, undo.TargetName, now.OnServer);
+        var stamp = Read(item, undo.TargetName, now.OnServer);
+        if (path != ChildPath(now, undo.TargetName) || !AsLeft(stamp, undo.Result)
+            || stamp.Id.OnServer != now.OnServer) throw Refuse(Reason.SourceChanged);
+        if (back is null) return;
+        UndoParent(back, undo.SourceFolder, Reason.TargetChanged);
+        // Consent to the forward move is never consent to broader access in the reverse direction.
+        if (KeepsOldPermissions(item, stamp, _files.ReadAccess(back.Held), _files.CurrentUser()))
+            throw Refuse(Reason.CannotKeepPermissions);
+    }
 
     private ItemResult TakeBack(Step at, Guid id, UndoRecord undo, CancellationToken stop)
     {
@@ -74,6 +103,8 @@ public sealed partial class FileOperations
             throw Refuse(Reason.TargetChanged);
 
         using var now = Hold(undo.TargetFolder.FinalPath, undo.TargetFolder);
+        if (now.Ref.FinalPath != undo.TargetFolder.FinalPath || now.OnServer != undo.TargetFolder.Id.OnServer)
+            throw Refuse(Reason.SourceChanged);
         var folderItself = undo.Result.IsFolder && !undo.Result.IsLink;
         var error = _files.Open(now.Held, undo.TargetName, folderItself ? Use.ChangeFolder : Use.ChangeFile, out var item);
         if (!error.Ok) throw Fail(error, undo.TargetName, now.OnServer);
@@ -90,13 +121,17 @@ public sealed partial class FileOperations
 
             var record = Record(id, 0, now, back ?? now, undo.TargetName, undo.SourceName, stamp);
             if (undo.Issued!.RestoresFolder) VerifyLocation(now, item!, undo.TargetName, undo.Result);
+            else CheckReturn(undo, now, item!, back);
             if (back is not null || !OnlyCase(undo.TargetName, undo.SourceName)) MustBeFree(back ?? now, undo.SourceName, stamp);
             Log(at, record, JournalStep.Intended);
             if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
             using var anchor = back is null ? null : Anchor(back, out _);
-            if (back is not null) StillThatFolder(back);
-            if (undo.Issued.RestoresFolder) VerifyLocation(now, item!, undo.TargetName, undo.Result);
-            if (!AsLeft(Read(item!, undo.TargetName, now.OnServer), undo.Result)) throw Refuse(Reason.SourceChanged);
+            if (undo.Issued.RestoresFolder)
+            {
+                VerifyLocation(now, item!, undo.TargetName, undo.Result);
+                if (!AsLeft(Read(item!, undo.TargetName, now.OnServer), undo.Result)) throw Refuse(Reason.SourceChanged);
+            }
+            else CheckReturn(undo, now, item!, back);
             if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
             try { Commit(at, record, item!, back ?? now, back is not null, undo.SourceName, stamp.Id); }
             catch (Halt failure) when (undo.Issued.RestoresFolder && !now.OnServer

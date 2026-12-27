@@ -14,7 +14,7 @@ public sealed partial class FileOperations
     {
         StillThatFolder(parent);
         if (!parent.Ref.Id.IsKnown || !expected.Id.IsKnown) throw Refuse(Reason.UnknownIdentity);
-        var asked = _files.FinalPath(folder, out var actual);
+        var asked = _files.NormalizedPath(folder, out var actual);
         if (!asked.Ok) throw Fail(asked, name, parent.OnServer);
         var stamp = Read(folder, name, parent.OnServer);
         if (!SameDirectory(stamp, expected) || actual != ChildPath(parent, name)

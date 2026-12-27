@@ -11,6 +11,56 @@ public sealed partial class OperationFacts
         new(OperationKind.Move, Choose(from, names), to, null);
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void F89_TakeBackOnlyOnceAndOnlyAtTheExactName(bool share, bool move)
+    {
+        var (local, seen) = Place(share);
+        var from = Directory.CreateDirectory(Path.Combine(local, "forest")).FullName;
+        var to = Directory.CreateDirectory(Path.Combine(local, "orchard")).FullName;
+        var fromSeen = Path.Combine(seen, "forest");
+        var toSeen = Path.Combine(seen, "orchard");
+        const string original = "ash.txt";
+        var current = move ? original : "fir.txt";
+        var folder = move ? to : from;
+        var path = Path.Combine(folder, current);
+        Box.File(from, original, "meadow");
+
+        UndoRecord Forward()
+        {
+            var plan = Operations.PrepareInteractive(move ? Moving(fromSeen, toSeen, original)
+                : Renaming(fromSeen, original, current), default);
+            Assert.Empty(plan.Warnings);
+            var answers = Answers.ForPlan(plan, new Dictionary<int, ConflictChoice>());
+            var done = ExpectItem("forward operation", Outcome.Done, Reason.None,
+                Operations.Execute(plan, answers, null, default));
+            Assert.NotNull(done.Undo);
+            Assert.Equal(share, done.Undo.Result.Id.OnServer);
+            Assert.Equal("meadow", File.ReadAllText(path));
+            return done.Undo;
+        }
+
+        var first = Forward();
+        ExpectItem("initial undo", Outcome.Done, Reason.None, Operations.Undo(first with { }, default));
+        var second = Forward();
+        var count = _journal.Records.Count;
+        ExpectItem("consumed record", Outcome.Refused, Reason.SourceChanged, Operations.Undo(first, default));
+        Assert.Equal(count, _journal.Records.Count);
+        var between = Path.Combine(folder, "sprout.txt");
+        var changed = current.ToUpperInvariant();
+        File.Move(path, between);
+        File.Move(between, Path.Combine(folder, changed));
+        ExpectNames("external change of spelling", folder, changed);
+        ExpectItem("different spelling", Outcome.Refused, Reason.SourceChanged, Operations.Undo(second, default));
+        Assert.Equal(count, _journal.Records.Count);
+        ExpectNames("same spelling left alone", folder, changed);
+        ExpectNames("other folder left empty", move ? from : to);
+        Assert.Equal("meadow", File.ReadAllText(Path.Combine(folder, changed)));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void F37_AMoveAndItsUndo(bool share)

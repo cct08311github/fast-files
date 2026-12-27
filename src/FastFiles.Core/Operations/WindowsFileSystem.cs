@@ -109,6 +109,14 @@ internal sealed partial class WindowsFileSystem : IFileSystem
 
     public FsError FinalPath(IHeld item, out string path) => FsError.OfWin32(WindowsFiles.FinalPath(Of(item), out path));
 
+    public FsError NormalizedPath(IHeld item, out string path)
+    {
+        var handle = Of(item);
+        var error = WindowsFiles.FinalPath(handle, Native.VolumeNameGuid, out path);
+        if (error != 0) error = WindowsFiles.FinalPath(handle, Native.VolumeNameDos, out path);
+        return error == 0 && path.Length == 0 ? new(FsKind.Other) : FsError.OfWin32(error);
+    }
+
     public FsError Rename(IHeld item, IHeld? targetFolder, string name) =>
         item is Held { Transferring: true } ? new(FsKind.AccessDenied) :
         FsError.OfStatus(WindowsFiles.Rename(Of(item), targetFolder is null ? null : Of(targetFolder), name, RenameMode.KeepExisting));

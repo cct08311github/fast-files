@@ -132,7 +132,7 @@ public sealed partial class FileOperations
     }
 
     private OperationPlan Prepare(OperationRequest request, CancellationToken stop, bool acrossVolumes,
-        bool removeVerifiedSource = false)
+        bool removeVerifiedSource = false, bool interactive = false)
     {
         var items = new List<PlannedItem>();
         var warnings = new List<Warning>();
@@ -149,6 +149,21 @@ public sealed partial class FileOperations
                 case OperationKind.Move: PlanMove(request, items, warnings, ref source, ref target, stop); break;
                 default: throw Refuse(Reason.NotSupported);
             }
+            if (interactive && request.Items is { } selection && request.Kind != OperationKind.CreateFolder)
+            {
+                HashSet<int>? stale = null;
+                for (var i = 0; i < items.Count; i++)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    var item = items[i];
+                    if (item.Refused != Reason.None) continue;
+                    var reason = CreationMismatch(item.Source, selection.Items[item.Number]);
+                    if (reason == Reason.None) continue;
+                    items[i] = item with { Refused = reason, Conflict = null };
+                    (stale ??= []).Add(item.Number);
+                }
+                if (stale is not null) warnings.RemoveAll(warning => stale.Contains(warning.Number));
+            }
         }
         catch (Halt halt)
         {
@@ -156,6 +171,7 @@ public sealed partial class FileOperations
                 _reports?.Report(DiagnosticStage.Planning, code: halt.Code);
             // Nothing could be looked at, so every chosen item says why.
             items.Clear();
+            warnings.Clear();
             var names = request.Items?.Items.Select(i => i.Name).ToArray() ?? [request.NewName ?? ""];
             for (var i = 0; i < names.Length; i++) items.Add(new PlannedItem(i, names[i], NoStamp, null, halt.Reason));
         }
@@ -396,11 +412,17 @@ public sealed partial class FileOperations
             ? (listed.Created == 0 || now.Created == listed.Created) && (now.Id.IsKnown || now.Modified == listed.Modified)
             : now.Size == listed.Size && now.Modified == listed.Modified);
 
+    // A plain probe can describe a newer file for comparison. A command must still match the listing
+    // at confirmation and again on the actual handle, including creation time when the listing has it.
+    private static Reason CreationMismatch(ItemStamp now, SelectedItem listed) =>
+        listed.Created == 0 || now.Created == listed.Created ? Reason.None
+            : now.Created <= ItemStamp.Ticks(0) ? Reason.NoValidTime : Reason.SourceChanged;
+
     // Without a complete identity the size and both times decide, for folders too.
     internal static bool Unchanged(ItemStamp now, ItemStamp before) =>
         now.Id.Equals(before.Id) && now.IsFolder == before.IsFolder && now.ReparseTag == before.ReparseTag
         && (now.IsFolder && now.Id.IsKnown || now.Size == before.Size && now.Modified == before.Modified)
-        && (now.Id.IsKnown || now.Changed == before.Changed);
+        && now.Created == before.Created && (now.Id.IsKnown || now.Changed == before.Changed);
 
     private static Use ToChange(SelectedItem listed) =>
         (listed.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory
@@ -420,6 +442,7 @@ public sealed partial class FileOperations
         try
         {
             var stamp = Read(item!, listed.Name, folder.OnServer);
+            if (planned is not null && CreationMismatch(stamp, listed) is var changed and not Reason.None) throw Refuse(changed);
             if (!AsListed(stamp, listed) || planned is not null && !Unchanged(stamp, planned)) throw Refuse(Reason.SourceChanged);
             if (!stamp.IsOrdinary && !stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
             return (item!, stamp);

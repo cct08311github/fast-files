@@ -123,6 +123,14 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         return error;
     }
 
+    public FsError NormalizedPath(IHeld item, out string path)
+    {
+        var got = "";
+        var error = Do(nameof(NormalizedPath), () => files.NormalizedPath(item, out got));
+        path = got;
+        return error;
+    }
+
     public FsError Rename(IHeld item, IHeld? targetFolder, string name) =>
         Do(nameof(Rename), () => files.Rename(item, targetFolder, name));
 

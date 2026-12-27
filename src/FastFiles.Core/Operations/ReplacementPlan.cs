@@ -8,7 +8,7 @@ public sealed partial class FileOperations
     // The operation still needs its own guards, transaction and exact permission match on a finished copy.
     internal OperationPlan PrepareInteractive(OperationRequest request, CancellationToken stop)
     {
-        var basic = Prepare(request, stop);
+        var basic = Prepare(request, stop, acrossVolumes: false, interactive: true);
         stop.ThrowIfCancellationRequested();
         if (request.Kind is not (OperationKind.Copy or OperationKind.Move) || request.Items?.RestoreName is not null
             || basic.SourceFolder is not { Id.IsKnown: true, Id.OnServer: false } from

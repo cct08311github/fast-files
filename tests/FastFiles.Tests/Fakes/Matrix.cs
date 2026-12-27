@@ -15,13 +15,20 @@ internal static class Matrix
     public static void Every(string what, Func<FakeFiles> make, Func<FakeFiles, FileOperations, OperationResult> operate,
         Action<Run> check)
     {
-        Once(what, make, operate, check, [.. Enum.GetValues<Fault>().Where(f => f is not (Fault.OtherAfter or Fault.TakenAfter))]);
-        Once(what + " on a server", () =>
+        Every(what, server =>
         {
             var made = make();
-            made.MakeServer();
+            if (server) made.MakeServer();
             return made;
-        }, operate, check, Enum.GetValues<Fault>());
+        }, operate, check);
+    }
+
+    // An undo must be issued through the same route being exercised, before injecting any failure.
+    public static void Every(string what, Func<bool, FakeFiles> make, Func<FakeFiles, FileOperations, OperationResult> operate,
+        Action<Run> check)
+    {
+        Once(what, () => make(false), operate, check, [.. Enum.GetValues<Fault>().Where(f => f is not (Fault.OtherAfter or Fault.TakenAfter))]);
+        Once(what + " on a server", () => make(true), operate, check, Enum.GetValues<Fault>());
     }
 
     private static void Once(string what, Func<FakeFiles> make, Func<FakeFiles, FileOperations, OperationResult> operate,

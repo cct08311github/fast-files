@@ -507,13 +507,16 @@ public sealed class RenameOperationTests
     public void AnUndoBrokenAtAnyCallLeavesOneNameOrTheOther()
     {
         UndoRecord? undo = null;
-        FakeFiles Renamed()
+        FakeFiles Renamed(bool server)
         {
             var disk = Disk();
+            if (server) disk.MakeServer();
             undo = Do(Over(disk), Renaming(disk, "a.txt", "b.txt")).Items[0].Undo;
+            Assert.NotNull(undo);
+            Assert.Equal(server, undo.Result.Id.OnServer);
             return disk;
         }
-        var before = Renamed().Snapshot();
+        var before = Renamed(false).Snapshot();
         Matrix.Every("undo rename", Renamed, (_, operations) => operations.Undo(undo!, default),
             run => OneNameOrTheOther(run, before, Work + @"\b.txt", Work + @"\a.txt"));
     }
@@ -562,10 +565,13 @@ public sealed class RenameOperationTests
     public void UndoOfANewFolderBrokenAtAnyCallLeavesEverythingElseAlone()
     {
         UndoRecord? undo = null;
-        FakeFiles Created()
+        FakeFiles Created(bool server)
         {
             var disk = Disk();
+            if (server) disk.MakeServer();
             undo = Assert.Single(Do(Over(disk), Creating("new")).Items).Undo!;
+            Assert.NotNull(undo);
+            Assert.Equal(server, undo.Result.Id.OnServer);
             return disk;
         }
 

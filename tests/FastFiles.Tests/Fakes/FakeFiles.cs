@@ -355,6 +355,14 @@ internal sealed partial class FakeFiles : IFileSystem
         return default;
     }
 
+    public string? NormalizedName;
+    public FsError NormalizedPath(IHeld item, out string path)
+    {
+        var error = FinalPath(item, out path);
+        if (error.Ok && !Of(item).IsFolder && NormalizedName is { } name) path = name;
+        return error;
+    }
+
     public FsError FinalPath(IHeld item, out string path)
     {
         path = "";

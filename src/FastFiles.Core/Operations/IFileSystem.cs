@@ -191,6 +191,9 @@ internal interface IFileSystem
     /// <summary>The path of the held item as it is now.</summary>
     FsError FinalPath(IHeld item, out string path);
 
+    /// <summary>Exact current spelling. Never accept a fallback to the name used when opening it.</summary>
+    FsError NormalizedPath(IHeld item, out string path);
+
     /// <summary>Renames within its folder, or moves into a held folder. Never replaces anything.</summary>
     FsError Rename(IHeld item, IHeld? targetFolder, string name);
 

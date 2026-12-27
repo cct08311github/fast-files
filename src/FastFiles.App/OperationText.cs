@@ -159,7 +159,9 @@ internal static class OperationText
             Outcome.Cancelled => $"已取消{action}。",
             _ => $"{action}結果不明。",
         });
-        if (item.Reason != Reason.Cancelled || status != Outcome.Cancelled) text.Append(ReasonText(item.Reason));
+        if (undo && item.Reason == Reason.CannotKeepPermissions)
+            text.Append("移回後可能讓更多人存取，或無法確認權限。未移回原位置。");
+        else if (item.Reason != Reason.Cancelled || status != Outcome.Cancelled) text.Append(ReasonText(item.Reason));
         if (item.WindowsError != 0) text.Append($"（代碼 0x{item.WindowsError:X8}）");
         if (item.NotRecorded && item.Reason != Reason.JournalFailed) text.Append('\n').Append(Journal);
         if (status == Outcome.Unknown) text.Append('\n').Append(CheckFirst);

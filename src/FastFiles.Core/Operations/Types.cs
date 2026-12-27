@@ -393,7 +393,7 @@ public sealed record FolderRef(string FinalPath, FileIdentity Id);
 public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, FolderRef TargetFolder,
     string SourceName, string TargetName, ItemStamp Result)
 {
-    // Copies share the same authority, including the single attempt for a folder or a verified transfer.
+    // Copies share the same single attempt, including ordinary moves and renames.
     // Reconstructing public fields alone cannot authorise an undo.
     internal Original? Issued { get; init; }
 
@@ -413,8 +413,7 @@ public sealed record UndoRecord(OperationKind Kind, FolderRef SourceFolder, Fold
             && undo.SourceFolder == record.SourceFolder && undo.SourceFolder.Id.OnServer == record.SourceFolder.Id.OnServer
             && undo.TargetFolder == record.TargetFolder && undo.TargetFolder.Id.OnServer == record.TargetFolder.Id.OnServer
             && undo.Result == left && undo.Result.Id.OnServer == left.Id.OnServer
-            && (kind != OperationKind.CreateFolder && !RestoresFolder && !RestoresTransfer
-                || Interlocked.Exchange(ref _taken, 1) == 0);
+            && Interlocked.Exchange(ref _taken, 1) == 0;
 
         internal void AllowRetry() => Volatile.Write(ref _taken, 0);
     }

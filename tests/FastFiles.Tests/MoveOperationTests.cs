@@ -372,13 +372,16 @@ public sealed class MoveOperationTests
     public void AnUndoOfAMoveBrokenAtAnyCallLeavesTheFolderWholeInOnePlace()
     {
         UndoRecord? undo = null;
-        FakeFiles Moved()
+        FakeFiles Moved(bool server)
         {
             var disk = Disk();
+            if (server) disk.MakeServer();
             undo = Do(Over(disk), Moving(disk, To, "dir")).Items[0].Undo;
+            Assert.NotNull(undo);
+            Assert.Equal(server, undo.Result.Id.OnServer);
             return disk;
         }
-        var before = Moved().Snapshot();
+        var before = Moved(false).Snapshot();
         Matrix.Every("undo move", Moved, (_, operations) => operations.Undo(undo!, default),
             run => WholeInOnePlace(run, before, back: true));
     }
