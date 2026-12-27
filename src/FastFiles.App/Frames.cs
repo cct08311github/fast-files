@@ -70,7 +70,7 @@ internal static class Frames
         head.Height = Tokens.PaneBar;
         head.Margin = new Thickness(Tokens.Page + Tokens.Sign, Tokens.Gap, Tokens.Page, Tokens.Gap);
         head.FontWeight = FontWeight.SemiBold;
-        // One grid for the paragraphs of both sides would keep them level; equal widths do that here.
+        // Each row is as high as the longer of its two paragraphs, on both sides alike: that keeps them level.
         var body = new StackPanel();
         foreach (var line in lines)
         {
@@ -90,25 +90,31 @@ internal static class Frames
                 sign.FontWeight = FontWeight.SemiBold;
                 row.Children.Add(sign);
             }
-            // A side without the paragraph keeps its room, so that what follows stays level.
-            var shown = own ?? other!;
-            var text = new TextBlock
+            // The other side's paragraph stands there unseen: it keeps the room where this side has none or less.
+            foreach (var (shown, seen) in ((Piece[]?, bool)[])[(own, true), (other, false)])
             {
-                TextWrapping = TextWrapping.Wrap, LineHeight = Tokens.DocumentLine, FontSize = Tokens.Text,
-                FontFamily = Look.FaceOf(string.Concat(shown.Select(p => p.Text))).FontFamily,
-                FontWeight = line.Heading ? FontWeight.SemiBold : FontWeight.Normal,
-                Opacity = own is null ? 0 : 1,
-            };
-            foreach (var piece in shown)
-                text.Inlines!.Add(new Run(piece.Text)
+                if (shown is null) continue;
+                var text = new TextBlock
+                {
+                    TextWrapping = TextWrapping.Wrap, LineHeight = Tokens.DocumentLine, FontSize = Tokens.Text,
+                    FontFamily = Look.FaceOf(string.Concat(shown.Select(p => p.Text))).FontFamily,
+                    FontWeight = line.Heading ? FontWeight.SemiBold : FontWeight.Normal,
+                    VerticalAlignment = VerticalAlignment.Top, Opacity = seen ? 1 : 0,
+                };
+                foreach (var piece in shown)
                 {
                     // A paragraph that only one side has is changed as a whole. No weight here: a layout of mixed weights
                     // gives Chinese text the weight of what stands before it. A line through or under says it without colour.
-                    Foreground = piece.Changed || other is null ? colour : line.Heading ? look.Ink : look.Quiet,
-                    TextDecorations = !piece.Changed ? null : after ? TextDecorations.Underline : TextDecorations.Strikethrough,
-                });
-            Grid.SetColumn(text, 1);
-            row.Children.Add(text);
+                    var whole = piece.Changed || other is null;
+                    text.Inlines!.Add(new Run(piece.Text)
+                    {
+                        Foreground = whole ? colour : line.Heading ? look.Ink : look.Quiet,
+                        TextDecorations = !whole ? null : after ? TextDecorations.Underline : TextDecorations.Strikethrough,
+                    });
+                }
+                Grid.SetColumn(text, 1);
+                row.Children.Add(text);
+            }
             body.Children.Add(row);
         }
         var sheet = new DockPanel();
