@@ -127,7 +127,11 @@ public sealed partial class RecycleContextFacts
             mark(kind + "-object");
             return true;
         });
-        TrialCompletion Submit() => Perform(file, progress, () => mark(kind + "-queued"), trace, owner.Window);
+        TrialCompletion Submit()
+        {
+            owner.Hide(trace);
+            return Perform(file, progress, () => mark(kind + "-queued"), trace, owner.Window);
+        }
         RecycleReport report;
         try
         {

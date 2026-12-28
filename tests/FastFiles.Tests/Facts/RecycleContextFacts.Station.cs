@@ -82,7 +82,7 @@ public sealed partial class RecycleContextFacts
                 try
                 {
                     Assert.True(ObjectName(GetProcessWindowStation()) == stationName);
-                    desktop = NewDesktop(desktopName, security: security);
+                    desktop = NewDesktop(desktopName, inspect: true, security: security);
                 }
                 finally { Assert.NotEqual(0, SetProcessWindowStation(original)); }
                 Assert.True(ObjectName(GetProcessWindowStation()) == originalName);

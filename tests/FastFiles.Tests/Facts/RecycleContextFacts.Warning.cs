@@ -59,16 +59,16 @@ public sealed partial class RecycleContextFacts
         return WithAutomation((automation, condition) =>
         {
             trace.Record(TrialField.Watch, 2);
-            _ = VisibleWindows();
+            Assert.Contains(owner, VisibleWindows(owner, trace));
             trace.Record(TrialField.Watch, 3);
             ready.SetResult(true);
             var observed = false;
             while (!done.Wait(200))
             {
-                var windows = VisibleWindows();
+                var windows = VisibleWindows(owner);
                 trace.Record(TrialField.Watch, 4);
                 trace.Record(TrialField.Modal, IsWindowEnabled(owner) == 0 ? 1 : 0);
-                if (windows.Length == 0) continue;
+                if (windows.Length == 0 || windows.Contains(owner)) continue;
                 if (!observed)
                 {
                     mark("window");
@@ -77,21 +77,32 @@ public sealed partial class RecycleContextFacts
                 using var first = ReadOneWarning(automation, condition, windows, out var choice);
                 trace.Record(TrialField.Choice, (int)choice);
                 if (choice == TrialChoice.Ambiguous || done.IsSet) return false;
-                if (first is not null) return DeclineWarning(automation, condition, first, file, done, mark);
+                if (first is not null) return DeclineWarning(automation, condition, first, file, done, mark, owner);
             }
             return false;
         });
     }
 
-    private static unsafe nint[] VisibleWindows()
+    private static unsafe nint[] VisibleWindows(nint owner, TrialTrace? trace = null)
     {
+        var ownerThread = GetWindowThreadProcessId(owner, out var pid);
+        Assert.True(ownerThread != 0 && pid == Environment.ProcessId);
         var windows = stackalloc nint[TrialWarningText.MaxWindows + 1];
         windows[0] = 0;
+        var enumerated = EnumThreadWindows(ownerThread, &RememberVisibleWindow, (nint)windows);
+        if (windows[0] > TrialWarningText.MaxWindows) throw new InvalidOperationException("Too many trial windows.");
+        var found = new ReadOnlySpan<nint>(windows + 1, (int)windows[0]).Contains(owner);
+        trace?.Record(ownerThread == GetCurrentThreadId() ? TrialField.OwnerThread : TrialField.ObserverThread,
+            enumerated == 0 ? 0 : found ? 2 : 1);
         using var process = Process.GetCurrentProcess();
         foreach (ProcessThread thread in process.Threads)
         {
             // A thread with no windows also returns zero. The callback reports overflow separately.
-            using (thread) EnumThreadWindows((uint)thread.Id, &RememberVisibleWindow, (nint)windows);
+            using (thread)
+            {
+                if ((uint)thread.Id == ownerThread) continue;
+                EnumThreadWindows((uint)thread.Id, &RememberVisibleWindow, (nint)windows);
+            }
             if (windows[0] > TrialWarningText.MaxWindows) throw new InvalidOperationException("Too many trial windows.");
         }
         return new ReadOnlySpan<nint>(windows + 1, (int)windows[0]).ToArray();
@@ -235,7 +246,7 @@ public sealed partial class RecycleContextFacts
             SameElement(automation, first.Button, second.Button));
 
     private static bool DeclineWarning(nint automation, nint condition, WarningControls first, TrialFile file,
-        ManualResetEventSlim done, Action<string> mark)
+        ManualResetEventSlim done, Action<string> mark, nint owner)
     {
         file.WarningSeen = true;
         mark("size-warning");
@@ -245,7 +256,9 @@ public sealed partial class RecycleContextFacts
         mark("intact-during-warning");
 
         // The file check can take time. Never act on a stale element or search for a substitute.
-        Assert.True(TryDecline(automation, condition, VisibleWindows(), first, done, out _));
+        var current = VisibleWindows(owner);
+        Assert.DoesNotContain(owner, current);
+        Assert.True(TryDecline(automation, condition, current, first, done, out _));
         mark("declined");
         return true;
     }

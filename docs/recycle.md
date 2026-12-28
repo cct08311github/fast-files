@@ -64,6 +64,12 @@
 - 在 `RecycleContextFacts` 的 STA 只為這次作業建立一個無控制項的自有視窗。先驗證其身分與可見性，再隱藏並指定為 [Shell 作業視窗](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-setownerwindow)。限原本的隔離桌面，不切到前景，不使用其他視窗，結束後銷毀。監測仍只認本程序的可見警告及唯一的否定按鈕。
 - 釋放禁止改名的讀取把手後，從已核對的父目錄再開啟測試檔，確認關閉把手後具備改名所需的刪除存取權。只檢查權限、位置及原檔身分，不改權限，不寫入或刪除。開啟失敗、原檔變動或取消就拒絕。保留原有追蹤把手與所有結果檢查，重跑全套測試及 Windows build。
 
+### 區分視窗顯示與列舉
+
+- [Windows build 52328170745](https://github.com/cct08311github/fast-files/actions/runs/52328170745/job/161840040865) 在 `09eafcc` 通過 F148。F149、F150 已核對自有視窗的建立者，但在顯示或列舉階段停止，兩案均未送出操作。三案均確認清理完成。
+- 在 `RecycleContextFacts.Owner.cs` 沿用 F159 的空白對話框類別與不啟用視窗的樣式，不加入按鈕。先呼叫 [ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow) 隱藏，避免第一次顯示受啟動設定影響。另記錄顯示樣式、可見性、擁有者執行緒及本程序的列舉結果。建立這次的桌面時沿用 F159 所需的讀取物件權限，不調整既有桌面。
+- 在 `RecycleContextFacts.Warning.cs` 先以已驗證的視窗執行緒自行列舉，再列舉本程序的其餘執行緒。沿用原本的程序核對、視窗總數上限與二次核對。F150 的監測執行緒也必須先找到這一個自有視窗。送出操作前必須隱藏並核對，不能把自建視窗當成系統警告。任何一步不符都停止，沿用 F149、F150 全部判準。重跑全套測試及 Windows build，連同 F156、F159、F163 一併核對。
+
 ### 容量警告的再次確認
 
 - F150 讀回大型樣本需要時間。核對前與核對後，`RecycleContextFacts.Warning.cs` 都必須從原來的視窗重新找一次。兩次都要有本次檔名、容量原因、永久刪除字樣，以及同一程序內唯一可見且啟用的否定按鈕。文字或狀態讀不到、視窗不明、檢查結束都不操作。

@@ -7,6 +7,7 @@ internal enum TrialField
     PreFlags, Decision, Item, Target, Finish, Ordered, Perform, Aborted, Source, Outcome,
     Watch, Choice, WatchFailure, WatchWin32, Query, PostFlags, Bin, CallbackFailure,
     Rejected, RejectedResult, Access, Owner, Before, Modal,
+    VisibleStyle, OwnerThread, ObserverThread,
 }
 
 // Distinct from the required evidence. The parent never displays filenames or user-controlled text.
