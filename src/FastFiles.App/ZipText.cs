@@ -207,6 +207,8 @@ internal static class ZipText
             : result.LeftOut.Count > 0 ? "解壓縮完成，有項目未處理" : "解壓縮完成",
         ExtractOutcome.Partial => "解壓縮未完成",
         ExtractOutcome.NotRenamed => Whole(result) ? "已解壓縮，但無法改名" : "解壓縮未完成，也無法改名",
+        ExtractOutcome.Cancelled when result.Left is not null => "已取消解壓縮，請核對暫存資料夾",
+        ExtractOutcome.Failed when result.Left is not null => "解壓縮未完成，請核對暫存資料夾",
         ExtractOutcome.Cancelled => "已取消解壓縮",
         ExtractOutcome.Refused or ExtractOutcome.Failed => "未解壓縮",
         ExtractOutcome.Unknown => "結果無法確認",
@@ -319,6 +321,8 @@ internal static class ZipText
     {
         PackOutcome.Complete => Whole(plan) ? "已建立 ZIP" : "已建立 ZIP，有項目未放入",
         PackOutcome.NotRenamed => "已建立，但無法改名",
+        PackOutcome.Cancelled when result.Left is not null => "已取消建立 ZIP，請核對暫存檔",
+        PackOutcome.Failed when result.Left is not null => "建立 ZIP 失敗，請核對暫存檔",
         PackOutcome.Cancelled => "已取消，沒有建立 ZIP",
         PackOutcome.Refused or PackOutcome.Failed => "未建立 ZIP",
         PackOutcome.Unknown => "結果無法確認",

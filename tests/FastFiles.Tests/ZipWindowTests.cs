@@ -66,8 +66,10 @@ public sealed partial class ZipWindowTests
     public void ProgressOfAnArchiveSaysWhatCancellingDoes()
     {
         var text = Read("OperationProgressWindow.cs");
-        Assert.Contains("取消後會移除已解出的項目。", text);
-        Assert.Contains("取消後會移除未完成的 ZIP。", text);
+        Assert.Contains("取消時只清理確認未變動的檔案。若有保留，結果會列出位置。", text);
+        Assert.Contains("取消時會嘗試移除未完成的 ZIP。若有保留，結果會列出位置。", text);
+        Assert.DoesNotContain("取消後會移除已解出的項目。", text);
+        Assert.DoesNotContain("取消後會移除未完成的 ZIP。", text);
         Assert.Contains("2 * bytes", text);
     }
 

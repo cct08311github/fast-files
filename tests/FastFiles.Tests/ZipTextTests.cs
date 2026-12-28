@@ -140,6 +140,37 @@ public sealed class ZipTextTests
         Assert.Contains("勿直接重做", unknown);
     }
 
+    [Theory]
+    [InlineData(true, "已取消解壓縮")]
+    [InlineData(false, "解壓縮未完成")]
+    public void UnpackingThatLeavesFilesCallsAttentionToTheirLocation(bool cancelled, string heading)
+    {
+        const string folder = @"C:\out\~ff-1.tmp";
+        var result = Result(cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed) with { Left = folder };
+        Assert.Equal(heading + "，請核對暫存資料夾", ZipText.Title(result));
+        Assert.True(ZipText.Warns(result));
+        var text = ZipText.Summary(Plan(), result, Size);
+        Assert.Contains($"暫存資料夾留在「{folder}」", text);
+        Assert.DoesNotContain("沒有留下", text);
+    }
+
+    [Theory]
+    [InlineData(true, "已取消建立 ZIP")]
+    [InlineData(false, "建立 ZIP 失敗")]
+    public void PackingThatLeavesAFileDoesNotPromiseItsRemoval(bool cancelled, string heading)
+    {
+        const string file = @"C:\out\~ff-2.tmp";
+        var plan = Pack();
+        var result = new PackResult(cancelled ? PackOutcome.Cancelled : PackOutcome.Failed,
+            cancelled ? Reason.Cancelled : Reason.DiskFull, 0)
+        {
+            Left = file,
+        };
+        Assert.Equal(heading + "，請核對暫存檔", ZipText.Title(plan, result));
+        Assert.True(ZipText.Warns(plan, result));
+        Assert.Contains($"暫存檔留在「{file}」", ZipText.Summary(plan, result, Size));
+    }
+
     private static Selection Chosen(string folder, params SelectedItem[] items) =>
         (Selection)typeof(Selection).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)[0]
             .Invoke([folder, items.ToImmutableArray()]);
