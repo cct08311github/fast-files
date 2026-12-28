@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
 using Xunit;
@@ -14,8 +15,27 @@ public sealed partial class RecycleContextFacts
             (sample, _) => CheckSamples(sample),
             "empty", "streams", "cancelled", "file", "parent");
 
+    // Read access only. Do not attach to this station, enumerate anything or change any permissions.
+    private static int StationReadAccess()
+    {
+        const uint readAttributes = 2;
+        var station = OpenWindowStationW(DisplayStation, 0, readAttributes);
+        if (station == 0)
+        {
+            var error = Marshal.GetLastPInvokeError();
+            return error != 0 ? error : -1;
+        }
+        Assert.NotEqual(0, CloseWindowStation(station));
+        return 0;
+    }
+
+    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint OpenWindowStationW(string name, int inherit, uint access);
+
     private static void ProveCandidates(string sample, Guid volume, Action<string> mark)
     {
+        new TrialTrace("candidate", mark).Record(TrialField.StationRead, StationReadAccess());
         var stop = TestContext.Current.CancellationToken;
         foreach (var kind in new[] { "empty", "streams", "file", "parent" })
         {

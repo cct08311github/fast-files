@@ -7,7 +7,7 @@ internal enum TrialField
     PreFlags, Decision, Item, Target, Finish, Ordered, Perform, Aborted, Source, Outcome,
     Watch, Choice, WatchFailure, WatchWin32, Query, PostFlags, Bin, CallbackFailure,
     Rejected, RejectedResult, Access, Owner, Before, Modal,
-    VisibleStyle, OwnerThread, ObserverThread,
+    VisibleStyle, OwnerThread, ObserverThread, StationRead,
 }
 
 // Distinct from the required evidence. The parent never displays filenames or user-controlled text.
@@ -25,7 +25,7 @@ internal sealed class TrialTrace
         _mark = mark;
     }
 
-    private static bool Known(string kind) => kind is "cancel" or "move" or "large";
+    private static bool Known(string kind) => kind is "candidate" or "cancel" or "move" or "large";
 
     internal void Record(TrialField field, int? value)
     {

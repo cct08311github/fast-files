@@ -76,7 +76,8 @@ public sealed partial class RecycleContextFacts
         var expected = identity.User;
         var source = $"{disk.Drive[0]}|{volume:N}|{id.Volume:X16}|{id.File:X32}|";
         var exit = RunIsolated(method, nonce, source, expected, sameUser: true,
-            (app, command, environment, target) => RunOnDesktop(token, app, command, environment, target));
+            (app, command, environment, target) =>
+                RunOnDesktop(token, app, command, environment, target, NeedsDisplay(method), nonce));
         if (TrialAccountGate.MayTry(exit, HostedRunner, Environment.GetEnvironmentVariable, UnusedDisk))
         {
             Note("limited copy", "initialization failed (0xC0000142) before creating any sample");

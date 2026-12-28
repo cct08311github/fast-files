@@ -21,6 +21,18 @@ public sealed class TrialTraceTests
     }
 
     [Theory]
+    [InlineData(0, "00000000")]
+    [InlineData(5, "00000005")]
+    [InlineData(-1, "FFFFFFFF")]
+    public void ReportOnlyTheStationAccessResult(int error, string code)
+    {
+        var markers = new List<string>();
+        new TrialTrace("candidate", markers.Add).Record(TrialField.StationRead, error);
+        var marker = Assert.Single(markers);
+        Assert.Equal("candidate StationRead 0x" + code, TrialTrace.Describe(marker + ".ok"));
+    }
+
+    [Theory]
     [InlineData("observe-other-Item-00000000.ok")]
     [InlineData("observe-move-Other-00000000.ok")]
     [InlineData("observe-move-0-00000000.ok")]
