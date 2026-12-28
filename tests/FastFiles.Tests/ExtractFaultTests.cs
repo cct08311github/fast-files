@@ -139,6 +139,52 @@ public sealed class ExtractFaultTests
     }
 
     [Theory]
+    [InlineData("replaced")]
+    [InlineData("size")]
+    [InlineData("time")]
+    [InlineData("reparse")]
+    [InlineData("unavailable")]
+    public void AFileWithoutAConfirmedRecordCannotBePlaced(string scenario)
+    {
+        var zip = new ZipBytes();
+        var entry = zip.Add("first.txt", "one");
+        (entry.DosDate, entry.DosTime) = (0x5821, 0x6000);
+        zip.Add("next.txt", "two");
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? file = null;
+        faulty.Meanwhile = _ =>
+        {
+            if (faulty.Names[^1] != "Open Look" || rig.Made?.Children.SingleOrDefault() is not { } leaf) return;
+            faulty.Meanwhile = null;
+            file = leaf;
+            switch (scenario)
+            {
+                case "replaced": leaf.Id++; break;
+                case "size": leaf.Data = "longer"u8.ToArray(); break;
+                case "time": leaf.Modified++; break;
+                case "reparse": leaf.Tag = 0xA000000C; break;
+                case "unavailable": faulty.Busy = call => call == "Open Look"; break;
+            }
+        };
+
+        var result = rig.Extract(rig.Engine(faulty, faulty));
+        Assert.NotNull(file);
+        Assert.NotNull(result);
+        Assert.Equal((ExtractOutcome.Failed, Reason.TargetChanged, 0L), (result.Outcome, result.Reason, result.Files));
+        var failure = Assert.Single(result.Failures);
+        Assert.True(failure.Verification);
+        Assert.Equal("first.txt", failure.Path);
+        Assert.Null(result.Location);
+        Assert.Equal(rig.Made!.Path, result.Left);
+        Assert.Same(file, Assert.Single(rig.Made.Children));
+        Assert.Equal(scenario == "size" ? "longer" : "one", rig.Disk.Text(file));
+        Assert.DoesNotContain("Rename", faulty.Names);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
     [InlineData("same-size")]
     [InlineData("same-size-with-time")]
     [InlineData("extra-stream")]

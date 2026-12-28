@@ -391,9 +391,7 @@ public sealed partial class FileOperations
                     Check(made!);
                     Cancelled();
                     using var mark = engine.HoldZipMark(made!, _mark);
-                    var streams = _files.Streams(made!, out var names);
-                    if (!streams.Ok || !ExpectedZipStreams(names, _mark))
-                        throw new Halt(Outcome.Failed, Reason.CannotKeepStreams, streams.Code);
+                    engine.CheckZipStreams(made!, _mark);
                     Cancelled();
                     whole = true;
                     return Place(target, made!, ours, path);

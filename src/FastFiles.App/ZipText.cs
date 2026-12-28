@@ -224,7 +224,10 @@ internal static class ZipText
         void Add(string line) => text.Append(text.Length > 0 ? "\n" : "").Append(line);
         var made = result.Outcome is ExtractOutcome.Complete or ExtractOutcome.Partial or ExtractOutcome.NotRenamed;
         if (made) Add($"已解出 {result.Files:N0} 個檔案，{size(result.Bytes)}");
-        if (result.Failures.Count > 0) Add($"{result.Failures.Count:N0} 個項目沒有解出。");
+        var unverified = result.Failures.Count(f => f.Verification);
+        var missing = result.Failures.Count - unverified;
+        if (missing > 0) Add($"{missing:N0} 個項目沒有解出。");
+        if (unverified > 0) Add($"{unverified:N0} 個項目無法核對。");
         if (result.LeftOut.Count > 0) Add($"{result.LeftOut.Count:N0} 個項目沒有處理。");
         if (result.Reason != Reason.None && result.Outcome != ExtractOutcome.Cancelled)
             Add("原因：" + (result.Reason == Reason.NotSupported ? "目的地" + LocalOnly
@@ -250,7 +253,8 @@ internal static class ZipText
     {
         var why = failure.Fault != ZipFault.None ? Fault(failure.Fault)
             : OperationText.ReasonText(failure.Reason) + Code(failure.WindowsError);
-        return $"沒有解出{(failure.IsFolder ? "資料夾" : "檔案")}。{why}\n{Quoted(failure.Path)}"
+        var action = failure.Verification ? "無法核對" : "沒有解出";
+        return $"{action}{(failure.IsFolder ? "資料夾" : "檔案")}。{why}\n{Quoted(failure.Path)}"
             + (failure.IsFolder ? "" : Note(failure.Path))
             + (Changed(failure.Path) ? "\n" + Replaced : "");
     }

@@ -48,7 +48,10 @@ internal sealed record ExtractPlan
 
 internal enum ExtractOutcome { Unknown = 0, Complete, Partial, NotRenamed, Refused, Failed, Cancelled }
 
-internal sealed record ExtractFailure(string Path, bool IsFolder, ZipFault Fault, Reason Reason, int WindowsError);
+internal sealed record ExtractFailure(string Path, bool IsFolder, ZipFault Fault, Reason Reason, int WindowsError)
+{
+    public bool Verification { get; init; }
+}
 
 internal sealed record ExtractResult(ExtractOutcome Outcome, Reason Reason, int WindowsError)
 {
@@ -289,7 +292,7 @@ public sealed partial class FileOperations
         finally { plan.Archive.Leave(); }
     }
 
-    /// <summary>What we made. Only files with a complete record are even considered for cleanup.</summary>
+    /// <summary>What we made. Every completed file needs a record for verification and possible cleanup.</summary>
     private sealed class Made(string name, ItemStamp stamp)
     {
         public string Name => name;
@@ -411,6 +414,8 @@ public sealed partial class FileOperations
                     Verify(plan.Root, plan.Root.Name);
                     Fill(made!, plan.Root, tree, "");
                     Cancelled();
+                    CheckOutputs(made!, tree, "");
+                    Cancelled();
                     return Place(target, made!, stamp, path);
                 }
                 catch (Halt halt)
@@ -500,7 +505,7 @@ public sealed partial class FileOperations
                 _failures.Add(new(path, false, ZipFault.None, Why(error, name, false, Reason.TargetChanged), error.Code));
                 return;
             }
-            FileIdentity id = default;
+            FileIdentity id;
             byte[] digest;
             long time = 0;
             using (held)
@@ -554,7 +559,11 @@ public sealed partial class FileOperations
                     // Last of the changes, as writing moves the time. A time that cannot be set is left.
                     if (entry.ModifiedUtc != 0 && _files.SetBasic(held!, FileAttributes.Archive, entry.ModifiedUtc).Ok)
                         time = entry.ModifiedUtc;
-                    if (_files.Stamp(held!, out var open).Ok) id = open!.Id;
+                    error = _files.Stamp(held!, out var open);
+                    if (!error.Ok || open is not { Id.IsKnown: true, Id.OnServer: false }
+                        || open.Id.Volume != made.Stamp.Id.Volume)
+                        throw CheckFailed(path, false, Reason.TargetChanged, error.Code);
+                    id = open.Id;
                     digest = hash.GetHashAndReset();
                     settled = true;
                 }
@@ -563,15 +572,65 @@ public sealed partial class FileOperations
                     if (!settled) engine.RemoveZipOutput(held!, writtenMark);
                 }
             }
+            // The times are final only once it is closed. Another time than the one set means somebody else wrote.
+            using var seen = Reopen(folder, name, Use.Look, path);
+            error = _files.Stamp(seen, out var stamp);
+            if (!error.Ok || stamp is not { Id.OnServer: false, Links: 1, IsFolder: false, ReparseTag: 0 }
+                || !stamp.Id.IsSameAs(id) || stamp.Size != entry.Size
+                || !PreviewFile.Ordinary(stamp.Attributes) || time != 0 && stamp.Modified != time)
+                throw CheckFailed(path, false, Reason.TargetChanged, error.Code);
+            made.Files.Add((name, stamp, digest));
             _count++;
             _bytes += entry.Size;
-            // The times are final only once it is closed. Another time than the one set means somebody else wrote.
-            if (!id.IsKnown || !_files.Open(folder, name, Use.Look, out var seen).Ok) return;
-            using (seen)
-                if (_files.Stamp(seen!, out var stamp).Ok && stamp is { Links: 1, IsFolder: false, ReparseTag: 0 }
-                    && !stamp.Id.OnServer && stamp.Id.IsSameAs(id) && stamp.Size == entry.Size
-                    && PreviewFile.Ordinary(stamp.Attributes) && (time == 0 || stamp.Modified == time))
-                    made.Files.Add((name, stamp, digest));
+        }
+
+        private Halt CheckFailed(string path, bool folder, Reason reason, int code)
+        {
+            _failures.Add(new(path, folder, ZipFault.None, reason, code) { Verification = true });
+            return new Halt(Outcome.Failed, reason, code);
+        }
+
+        private IHeld Reopen(IHeld parent, string name, Use use, string path)
+        {
+            var error = _files.Open(parent, name, use, out var held);
+            if (!error.Ok || held is null)
+                throw CheckFailed(path, use == Use.ChangeFolder, Reason.TargetChanged, error.Code);
+            return held;
+        }
+
+        // An earlier entry can change while later ones are being written. Follow our own records
+        // relative to verified folders. Keep only this path open, not one handle per entry.
+        private void CheckOutputs(IHeld folder, Made made, string prefix)
+        {
+            Check(folder, made.Stamp, prefix.Length == 0 ? plan.Name : prefix[..^1]);
+            foreach (var (name, stamp, _) in made.Files)
+            {
+                Cancelled();
+                var path = prefix + name;
+                using var held = Reopen(folder, name, Use.Read, path);
+                Check(held, stamp, path);
+            }
+            foreach (var child in made.Folders)
+            {
+                Cancelled();
+                var path = prefix + child.Name;
+                using var held = Reopen(folder, child.Name, Use.ChangeFolder, path);
+                CheckOutputs(held, child, path + '\\');
+            }
+
+            void Check(IHeld held, ItemStamp was, string path)
+            {
+                var error = _files.Stamp(held, out var now);
+                if (!error.Ok || now is null || now.Id.OnServer || (was.IsFolder ? !SameDirectory(now, was) : now != was))
+                    throw CheckFailed(path, was.IsFolder, Reason.TargetChanged, error.Code);
+                var mark = was.IsFolder ? null : _mark;
+                try
+                {
+                    using var reader = engine.HoldZipMark(held, mark);
+                    engine.CheckZipStreams(held, mark);
+                }
+                catch (Halt halt) { throw CheckFailed(path, was.IsFolder, halt.Reason, halt.Code); }
+            }
         }
 
         private void Report()

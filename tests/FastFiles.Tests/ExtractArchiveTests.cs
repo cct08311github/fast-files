@@ -468,6 +468,105 @@ public sealed class ExtractArchiveTests
         public void Report(OperationProgress value) => told(value);
     }
 
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("missing")]
+    [InlineData("extra")]
+    [InlineData("unmarked")]
+    [InlineData("busy")]
+    [InlineData("corrupt read")]
+    [InlineData("file identity")]
+    [InlineData("folder identity")]
+    [InlineData("folder stream")]
+    public void VerifyRecordedFilesAndFoldersAfterTheLastReport(string scenario)
+    {
+        var rig = new ExtractRig(Zip("one.txt", "dir/two.txt"), mark: scenario == "unmarked" ? null : ExtractRig.Mark);
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? file = null;
+        var result = rig.Extract(rig.Engine(faulty, faulty), progress: new Listener(value =>
+        {
+            if (value is not { Phase: OperationPhase.Copying, Files: 2 } || file is not null) return;
+            var folder = rig.Made!.Children.Single(f => f.Name == "dir");
+            file = folder.Children.Single();
+            switch (scenario)
+            {
+                case "changed": file.Streams[Stream][^3] = (byte)'2'; break;
+                case "missing": file.Streams.Clear(); break;
+                case "extra" or "unmarked": file.Streams.Add(":notes:$DATA", [7]); break;
+                case "busy": faulty.Busy = call => call == "OpenContent" && file.Open.Count > 0; break;
+                case "corrupt read": faulty.WrongFirstBit = (h, s) => s == Stream && ((FakeFiles.Handle)h).Node == file; break;
+                case "file identity": file.Id++; break;
+                case "folder identity": folder.Created++; break;
+                case "folder stream": folder.Streams.Add(":notes:$DATA", [8]); break;
+            }
+        }));
+
+        Assert.NotNull(file);
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Failed, result.Outcome);
+        var directory = scenario is "folder identity" or "folder stream";
+        var reason = scenario is "file identity" or "folder identity" ? Reason.TargetChanged : Reason.CannotKeepStreams;
+        var failed = Assert.Single(result.Failures);
+        Assert.Equal((reason, directory ? "dir" : @"dir\two.txt", directory, reason),
+            (result.Reason, failed.Path, failed.IsFolder, failed.Reason));
+        Assert.Null(result.Location);
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        Assert.StartsWith("~ff-", rig.Made.Name);
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        Assert.DoesNotContain("Rename", faulty.Names);
+        var left = Assert.Single(rig.Made.Children);
+        Assert.Same(file.Parent, left);
+        if (scenario == "folder stream")
+            Assert.Equal((byte)8, Assert.Single(left.Streams[":notes:$DATA"]));
+        else
+        {
+            Assert.Same(file, Assert.Single(left.Children));
+            Assert.Equal("content of dir/two.txt", rig.Disk.Text(file));
+            if (scenario == "changed") Assert.Equal((byte)'2', file.Streams[Stream][^3]);
+            if (scenario == "missing") Assert.Empty(file.Streams);
+            if (scenario is "extra" or "unmarked") Assert.Equal((byte)7, Assert.Single(file.Streams[":notes:$DATA"]));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadBackTheMarkWithWritersExcludedAndAllowCancellation(bool cancel)
+    {
+        var rig = new ExtractRig(Zip("one.txt"), mark: ExtractRig.Mark);
+        using var stop = new CancellationTokenSource();
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        var checkedMark = false;
+        var result = rig.Extract(rig.Engine(faulty, faulty), stop.Token, progress: new Listener(value =>
+        {
+            if (value is not { Phase: OperationPhase.Copying, Files: 1 }) return;
+            var file = rig.Made!.Children.Single();
+            faulty.Meanwhile = _ =>
+            {
+                if (faulty.Names[^1] != "Streams" || !file.Open.Any(h => h.Stream == Stream
+                    && h.Alive && !h.Share.HasFlag(FakeFiles.Right.Write))) return;
+                checkedMark = true;
+                faulty.Meanwhile = null;
+                if (cancel) stop.Cancel();
+            };
+        }));
+        Assert.True(checkedMark);
+        Assert.NotNull(result);
+        Assert.Equal(cancel ? ExtractOutcome.Cancelled : ExtractOutcome.Complete, result.Outcome);
+        Assert.Null(result.Left);
+        if (cancel)
+        {
+            Assert.DoesNotContain("Rename", faulty.Names);
+            Assert.Null(rig.Made);
+        }
+        else Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(rig.Made!.Children.Single().Streams[Stream]));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
     [Fact]
     public void CancellationAfterTheLastFileStillPrecedesPlacement()
     {

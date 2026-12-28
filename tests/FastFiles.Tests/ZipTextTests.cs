@@ -141,6 +141,31 @@ public sealed class ZipTextTests
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void VerificationFailureDoesNotSayThatNothingWasWritten(bool kept, bool directory)
+    {
+        var item = new ExtractFailure(@"dir\name", directory, ZipFault.None, Reason.CannotKeepStreams, 5)
+            { Verification = true };
+        var failed = Result(ExtractOutcome.Failed) with
+        {
+            Reason = item.Reason, Failures = [item], Left = kept ? @"C:\out\~ff-1.tmp" : null,
+        };
+        var text = ZipText.Summary(Plan(), failed, Size);
+        Assert.Contains("1 個項目無法核對。", text);
+        Assert.DoesNotContain("沒有解出", text);
+        Assert.Contains(kept ? @"暫存資料夾留在「C:\out\~ff-1.tmp」" : "沒有留下新資料夾", text);
+        var detail = ZipText.Failure(item);
+        Assert.StartsWith(directory ? "無法核對資料夾" : "無法核對檔案", detail);
+        Assert.Contains(@"「dir\name」", detail);
+        Assert.Contains(OperationText.ReasonText(item.Reason), detail);
+        var mixed = failed with { Failures = [item, new("other", false, ZipFault.Data, Reason.None, 0)] };
+        var summary = ZipText.Summary(Plan(), mixed, Size);
+        Assert.Contains("1 個項目沒有解出。", summary);
+        Assert.Contains("1 個項目無法核對。", summary);
+    }
+
+    [Theory]
     [InlineData(true, "已取消解壓縮")]
     [InlineData(false, "解壓縮未完成")]
     public void UnpackingThatLeavesFilesCallsAttentionToTheirLocation(bool cancelled, string heading)

@@ -11,6 +11,14 @@ public sealed partial class FileOperations
     private static bool ExpectedZipStreams(IReadOnlyList<NamedStream> streams, byte[]? mark) => mark is null
         ? streams.Count == 0 : streams is [{ Name: ZoneStream } one] && one.Size == mark.Length;
 
+    // Called while the verified mark, if any, is still held against writes.
+    private void CheckZipStreams(IHeld file, byte[]? mark)
+    {
+        var streams = _files.Streams(file, out var names);
+        if (!streams.Ok || !ExpectedZipStreams(names, mark))
+            throw new Halt(Outcome.Failed, Reason.CannotKeepStreams, streams.Code);
+    }
+
     private static bool AtZipEnd(IContent stream, long length) =>
         stream.CheckHandle(out var size).Ok && size == length
         && stream.Read(length, stackalloc byte[1], out var read).Ok && read == 0;

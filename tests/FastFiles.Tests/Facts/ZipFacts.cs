@@ -544,6 +544,70 @@ public sealed class ZipFacts : WindowsFacts
     }
 
     [Theory]
+    [InlineData("mark")]
+    [InlineData("stream")]
+    [InlineData("unchanged")]
+    public void F154_VerifyStreamsAfterClosingTheExtractedFiles(string scenario)
+    {
+        var zip = new ZipBytes();
+        zip.Add("first.txt", "one");
+        zip.Add("inner/last.txt", "two");
+        var from = Box.Folder("in");
+        var to = Box.Folder("out");
+        var source = Zip(from, "sample.zip", zip);
+        File.WriteAllText(source + ":Zone.Identifier", HostMark);
+        var before = File.ReadAllBytes(source);
+        var ready = false;
+        const string last = @"inner\last.txt";
+        var result = Unpack(Engine(), from, "sample.zip", to, progress: new Progress(() =>
+        {
+            if (ready) return;
+            var path = Path.Combine(Directory.GetDirectories(to, "~ff-*").Single(), last);
+            if (!File.Exists(path) || File.ReadAllText(path) != "two" || Zone(path) != Mark) return;
+            if (scenario == "mark")
+            {
+                using var mark = File.Open(path + ":Zone.Identifier", FileMode.Open, FileAccess.Write, FileShare.None);
+                mark.Position = Mark.IndexOf('3');
+                mark.WriteByte((byte)'4');
+            }
+            if (scenario == "stream")
+            {
+                using var note = File.Open(path + ":note", FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                note.Write("kept"u8);
+            }
+            ready = true;
+        })).Result;
+        Expect("last file and mark", "read back", "checked", ready);
+        Assert.True(ready);
+        Expect("original archive and zone", "unchanged", "checked",
+            File.ReadAllBytes(source).SequenceEqual(before) && Zone(source) == HostMark);
+        if (scenario == "unchanged")
+        {
+            var complete = Whole("verified output", result);
+            Expect("both marks", "intact", "checked",
+                Zone(Path.Combine(complete, last)) == Mark && Zone(Path.Combine(complete, "first.txt")) == Mark);
+            return;
+        }
+
+        Expect("changed output", "not placed", Describe(result), result.Outcome == ExtractOutcome.Failed
+            && result.Reason is Reason.TargetChanged or Reason.CannotKeepStreams && result.Location is null
+            && result.Failures is [{ Path: last, IsFolder: false }]);
+        var left = Assert.Single(Directory.GetDirectories(to));
+        Assert.Equal(0, WindowsFiles.FinalPath(Hold(left), Native.VolumeNameGuid, out var physical));
+        Expect("reported folder", "temporary folder", "checked",
+            physical == result.Left && Path.GetFileName(left).StartsWith("~ff-", StringComparison.Ordinal));
+        Assert.Equal(physical, result.Left);
+        var reported = Path.Combine(physical, last);
+        using var actual = File.OpenHandle(Path.Combine(left, last));
+        using var found = File.OpenHandle(reported);
+        Expect("retained file", "same identity", "checked", Stamp(actual).Id.IsSameAs(Stamp(found).Id));
+        ExpectText("main data", reported, "two");
+        Expect("retained zone", "unchanged since callback", "checked",
+            Zone(reported) == (scenario == "mark" ? Mark.Replace('3', '4') : Mark));
+        if (scenario == "stream") Expect("new stream", "intact", "checked", File.ReadAllText(reported + ":note") == "kept");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void F143_AFileOpenInTheTemporaryFolderHoldsBackItsName(bool released)
