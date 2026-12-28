@@ -29,14 +29,22 @@ internal sealed class ZipContents
 
     public ZipNode Root { get; }
     public IReadOnlyList<ZipLeftOut> LeftOut { get; }
+    public int Files { get; }
+    public bool HasUnflaggedNonAscii { get; }
 
-    private ZipContents(ZipNode root, List<ZipLeftOut> leftOut)
+    private ZipContents(ZipNode root, List<ZipLeftOut> leftOut, int files, bool hasUnflaggedNonAscii)
     {
         Root = root;
         LeftOut = leftOut;
+        Files = files;
+        HasUnflaggedNonAscii = hasUnflaggedNonAscii;
     }
 
-    public static ZipContents Build(ZipReader reader, ZipNames names, CancellationToken stop) => new Builder(reader.Entries, names, stop).Build();
+    public static ZipContents Build(ZipReader reader, ZipNames names, CancellationToken stop)
+    {
+        stop.ThrowIfCancellationRequested();
+        return new Builder(reader.Entries, names, stop).Build();
+    }
 
     private sealed class Builder(IReadOnlyList<ZipEntry> entries, ZipNames names, CancellationToken stop)
     {
@@ -45,21 +53,29 @@ internal sealed class ZipContents
         private readonly Dictionary<(ZipNode Parent, string Name), ZipNode> folders = [];
         private readonly Dictionary<ZipNode, List<ZipEntry>> own = [];
         private readonly ZipRefusal[] reasons = new ZipRefusal[entries.Count];
-        private int nodes, settled;
+        private int nodes, files;
 
         public ZipContents Build()
         {
-            for (var i = 0; i < entries.Count; i++)
+            var hasUnflaggedNonAscii = false;
+            foreach (var entry in entries)
             {
-                if (i % 4096 == 0) stop.ThrowIfCancellationRequested();
-                Place(entries[i]);
+                stop.ThrowIfCancellationRequested();
+                // A different coding can help even when this reading has to leave the name out.
+                if (!hasUnflaggedNonAscii && !entry.Utf8Flag && entry.RawName.Span.ContainsAnyExceptInRange((byte)0, (byte)127))
+                    hasUnflaggedNonAscii = true;
+                Place(entry);
             }
             Settle(root, ZipRefusal.None);
             var leftOut = new List<ZipLeftOut>();
             foreach (var entry in entries)
+            {
+                stop.ThrowIfCancellationRequested();
                 if (reasons[entry.Index] != ZipRefusal.None)
                     leftOut.Add(new(entry, names.Decode(entry) ?? Readable(entry.RawName.Span), reasons[entry.Index]));
-            return new ZipContents(root, leftOut);
+            }
+            stop.ThrowIfCancellationRequested();
+            return new ZipContents(root, leftOut, files, hasUnflaggedNonAscii);
         }
 
         private void Place(ZipEntry entry)
@@ -116,7 +132,7 @@ internal sealed class ZipContents
             var groups = inherited == ZipRefusal.None ? Groups(folder.Children) : null;
             foreach (var child in folder.Children)
             {
-                if (++settled % 4096 == 0) stop.ThrowIfCancellationRequested();
+                stop.ThrowIfCancellationRequested();
                 var conflict = groups is null ? inherited : groups[child.Name].Why;
                 if (!child.IsFolder)
                 {
@@ -124,6 +140,7 @@ internal sealed class ZipContents
                     if (reasons[index] == ZipRefusal.None) reasons[index] = conflict;
                     child.Refusal = reasons[index];
                     child.CanExtract = child.Refusal == ZipRefusal.None;
+                    if (child.CanExtract) files++;
                     child.Size = child.Entry.Size;
                     child.ModifiedUtc = child.Entry.ModifiedUtc;
                 }
@@ -135,9 +152,12 @@ internal sealed class ZipContents
                     if (own.TryGetValue(child, out var list))
                     {
                         foreach (var entry in list)
+                        {
+                            stop.ThrowIfCancellationRequested();
                             if (reasons[entry.Index] == ZipRefusal.None)
                                 reasons[entry.Index] = conflict != ZipRefusal.None ? conflict
                                     : list.Count > 1 ? ZipRefusal.SameName : ZipRefusal.None;
+                        }
                         child.Entry = list[0];
                         child.Refusal = reasons[list[0].Index];
                         if (child.Refusal == ZipRefusal.None) child.ModifiedUtc = list[0].ModifiedUtc;
@@ -157,14 +177,18 @@ internal sealed class ZipContents
                 : ZipRefusal.None;
         }
 
-        private static Dictionary<string, Group> Groups(IReadOnlyList<ZipNode> children)
+        private Dictionary<string, Group> Groups(IReadOnlyList<ZipNode> children)
         {
+            stop.ThrowIfCancellationRequested();
             var groups = new Dictionary<string, Group>(children.Count, StringComparer.OrdinalIgnoreCase);
             foreach (var child in children)
+            {
+                stop.ThrowIfCancellationRequested();
                 groups[child.Name] = groups.TryGetValue(child.Name, out var group)
                     ? new(group.Spelling, group.Differs || group.Spelling != child.Name,
                         group.Folder || child.IsFolder, group.File || !child.IsFolder, Several: true)
                     : new(child.Name, false, child.IsFolder, !child.IsFolder, false);
+            }
             return groups;
         }
 

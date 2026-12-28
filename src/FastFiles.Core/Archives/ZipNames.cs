@@ -23,10 +23,21 @@ internal sealed partial class ZipNames
         unflagged = page == Utf8Page ? Strict : Find(page);
     }
 
-    public static ZipNames For(IReadOnlyList<ZipEntry> entries, ZipNameCoding wanted, int oemPage)
+    public static ZipNames For(IReadOnlyList<ZipEntry> entries, ZipNameCoding wanted, int oemPage, CancellationToken stop = default)
     {
         if (wanted == ZipNameCoding.Automatic)
-            wanted = entries.All(e => e.Utf8Flag || Utf8.IsValid(e.RawName.Span)) ? ZipNameCoding.Utf8 : ZipNameCoding.Oem;
+        {
+            wanted = ZipNameCoding.Utf8;
+            for (var i = 0; i < entries.Count; i++)
+            {
+                stop.ThrowIfCancellationRequested();
+                var entry = entries[i];
+                if (entry.Utf8Flag || Utf8.IsValid(entry.RawName.Span)) continue;
+                wanted = ZipNameCoding.Oem;
+                break;
+            }
+        }
+        stop.ThrowIfCancellationRequested();
         return new ZipNames(wanted, wanted switch
         {
             ZipNameCoding.Oem => oemPage,

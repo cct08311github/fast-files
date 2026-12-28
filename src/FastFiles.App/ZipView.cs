@@ -28,19 +28,17 @@ internal sealed class ZipView
         Contents = contents;
         (Wanted, Used) = (wanted, used);
         Folder = contents.Root;
-        Count(contents.Root);
     }
 
     // Read from the same open archive each time. A new decoding has a new tree, never the old checks.
     internal static (ZipView? View, string? Error) Read(ZipReader reader, ZipNameCoding coding, bool toOther, CancellationToken stop)
     {
         stop.ThrowIfCancellationRequested();
-        var names = ZipNames.For(reader.Entries, coding, ZipNames.OemPage());
+        var names = ZipNames.For(reader.Entries, coding, ZipNames.OemPage(), stop);
         try
         {
             var contents = ZipContents.Build(reader, names, stop);
-            var offerCoding = coding != ZipNameCoding.Automatic || reader.Entries.Any(entry =>
-                !entry.Utf8Flag && entry.RawName.Span.ContainsAnyExceptInRange((byte)0, (byte)127));
+            var offerCoding = coding != ZipNameCoding.Automatic || contents.HasUnflaggedNonAscii;
             stop.ThrowIfCancellationRequested();
             return (new ZipView(contents, coding, names.Used) { ToOther = toOther, OfferCoding = offerCoding }, null);
         }
@@ -61,17 +59,10 @@ internal sealed class ZipView
     internal bool ToOther { get; set; } = true;
 
     /// <summary>The files that can be unpacked, in the whole archive.</summary>
-    internal long Files { get; private set; }
+    internal long Files => Contents.Files;
     internal long Bytes => Contents.Root.Size;
     internal int LeftOut => Contents.LeftOut.Count;
     internal bool CanUnpack => Contents.Root.Children.Any(node => node.CanExtract);
-
-    private void Count(ZipNode folder)
-    {
-        foreach (var child in folder.Children)
-            if (child.IsFolder) Count(child);
-            else if (child.CanExtract) Files++;
-    }
 
     /// <summary>The names from the top to the folder shown; "" at the top. Not yet fit to be drawn.</summary>
     internal string Path

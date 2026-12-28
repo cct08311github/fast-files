@@ -40,6 +40,44 @@ public sealed class ZipNamesTests
         Assert.Equal("├⌐", names.Decode(entries[1]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AutomaticStopsBeforeTheNextNameEvenWhenTheFirstWouldDecideTheCoding(bool invalid)
+    {
+        var (_, entries) = For(ZipNameCoding.Automatic, 437, false, invalid ? [0x82] : "ok"u8.ToArray(), "next"u8.ToArray());
+        using var stop = new CancellationTokenSource();
+        var cancel = new CancelOnRead(entries, stop);
+        var error = Assert.Throws<OperationCanceledException>(() => ZipNames.For(cancel, ZipNameCoding.Automatic, 437, stop.Token));
+        Assert.Equal(stop.Token, error.CancellationToken);
+        Assert.Equal(1, cancel.Reads);
+        Assert.Throws<OperationCanceledException>(() => ZipNames.For(cancel, ZipNameCoding.Automatic, 437, stop.Token));
+        Assert.Throws<OperationCanceledException>(() => ZipNames.For([], ZipNameCoding.Big5, 437, stop.Token));
+        Assert.Equal(1, cancel.Reads);
+    }
+
+    private sealed class CancelOnRead(IReadOnlyList<ZipEntry> entries, CancellationTokenSource stop) : IReadOnlyList<ZipEntry>
+    {
+        public int Reads { get; private set; }
+        public int Count => entries.Count;
+        public ZipEntry this[int index]
+        {
+            get
+            {
+                Reads++;
+                stop.Cancel();
+                return entries[index];
+            }
+        }
+
+        public IEnumerator<ZipEntry> GetEnumerator()
+        {
+            for (var i = 0; i < Count; i++) yield return this[i];
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     [Fact]
     public void AFlaggedNameIsUtf8WhateverIsWanted()
     {

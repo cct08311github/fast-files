@@ -219,6 +219,16 @@ public sealed class ZipContentsTests
     }
 
     [Fact]
+    public void EvenAnEmptyArchiveCannotReturnAViewAfterCancellation()
+    {
+        var reader = ZipBytes.Open(new ZipBytes().Build());
+        var names = ZipNames.For(reader.Entries, ZipNameCoding.Automatic, 437);
+        var cancelled = new CancellationToken(true);
+        var error = Assert.Throws<OperationCanceledException>(() => ZipContents.Build(reader, names, cancelled));
+        Assert.Equal(cancelled, error.CancellationToken);
+    }
+
+    [Fact]
     public void CancellationStopsTheBuilding()
     {
         var zip = new ZipBytes();

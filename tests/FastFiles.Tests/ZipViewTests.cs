@@ -77,6 +77,35 @@ public sealed class ZipViewTests
     }
 
     [Fact]
+    public void ARefusedUnlabelledNameStillOffersAChoiceAndConflictsAreNotCounted()
+    {
+        var zip = new ZipBytes();
+        zip.Add("kept/");
+        zip.Add("kept/");
+        zip.Add("kept/ok.txt", "ok");
+        zip.Add("same.txt");
+        zip.Add("SAME.txt");
+        zip.Add("collision");
+        zip.Add("collision/below.txt", "no");
+        zip.Add([.. "../"u8, 0x82], []).Flags = 0;
+        using var stream = new MemoryStream(zip.Build());
+        var reader = ZipReader.Open(stream, TimeZoneInfo.Utc, default);
+        foreach (var coding in new[] { ZipNameCoding.Automatic, ZipNameCoding.Utf8 })
+        {
+            var (view, error) = ZipView.Read(reader, coding, true, default);
+            Assert.Null(error);
+            Assert.NotNull(view);
+            Assert.True(view.OfferCoding);
+            Assert.Equal(7, view.LeftOut);
+            Assert.Equal(1, view.Files);
+            Assert.Equal(2, view.Bytes);
+            Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+            Assert.Equal((view.Files, view.Bytes), view.SelectedTotals);
+            Assert.Equal("kept", Assert.Single(view.Selected).Name);
+        }
+    }
+
+    [Fact]
     public void ATreeOverTheLimitGivesTheSpecificProblemAndCancellationStillPropagates()
     {
         var zip = new ZipBytes();
