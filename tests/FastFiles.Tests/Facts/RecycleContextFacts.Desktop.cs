@@ -29,7 +29,7 @@ public sealed partial class RecycleContextFacts
     // The restricted child may inherit exactly one station and one new desktop. No standard
     // handles, files or access tokens. The desktop cannot be switched to and no ACL is edited.
     private static unsafe uint RunOnDesktop(SafeAccessTokenHandle token, string program, char[] command,
-        string environment, string desktopName)
+        string environment, string desktopName, bool console)
     {
         ProcessInfo info;
         bool desktopClosed, stationClosed;
@@ -56,16 +56,21 @@ public sealed partial class RecycleContextFacts
                     nint* only = stackalloc nint[2] { windowStation, desktop };
                     Assert.NotEqual(0, UpdateProcThreadAttribute(list, 0, handleList, (nint)only,
                         (nuint)(2 * sizeof(nint)), 0, 0));
-                    const uint unicode = 0x400, noWindow = 0x08000000, extended = 0x80000;
+                    const uint unicode = 0x400, noWindow = 0x08000000, extended = 0x80000, newConsole = 0x10;
                     var target = station + @"\" + desktopName;
                     fixed (char* args = command, block = environment, name = target)
                     {
                         var startup = new ExtendedStartup
                         {
-                            Basic = new Startup { Size = (uint)sizeof(ExtendedStartup), Desktop = (nint)name },
+                            Basic = new Startup
+                            {
+                                Size = (uint)sizeof(ExtendedStartup), Desktop = (nint)name,
+                                Flags = console ? 1u : 0u, Show = 0, // STARTF_USESHOWWINDOW, SW_HIDE
+                            },
                             Attributes = list,
                         };
-                        var ok = CreateProcessAsUserW(token, program, args, 0, 0, 1, unicode | noWindow | extended,
+                        var ok = CreateProcessAsUserW(token, program, args, 0, 0, 1,
+                            unicode | (console ? newConsole : noWindow) | extended,
                             block, AppContext.BaseDirectory, in startup, out info);
                         var error = Marshal.GetLastPInvokeError();
                         Assert.True(ok != 0, $"Could not start the limited test process ({error}).");

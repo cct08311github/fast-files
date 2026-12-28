@@ -110,36 +110,84 @@ public sealed partial class RecycleContextFacts
             && disk.TotalSize is > 400L * 1024 * 1024 and <= 512L * 1024 * 1024;
     }
 
-    private static uint RunLimited(string method, Guid nonce, string ticket)
+    private uint RunLimited(string method, Guid nonce, string ticket)
     {
         using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate
             | TokenAccessLevels.AssignPrimary);
-        const uint disableMaxPrivilege = 1, limitedUser = 4;
-        var ok = CreateRestrictedToken(identity.AccessToken, disableMaxPrivilege | limitedUser,
-            0, 0, 0, 0, 0, 0, out var token);
-        var error = Marshal.GetLastPInvokeError();
-        using (token)
+        var program = Path.Combine(AppContext.BaseDirectory, "FastFiles.Tests.exe");
+        Assert.True(File.Exists(program) && method is nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers)
+            or nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk)
+            or nameof(F150_WaitForTheOversizeWarningAndOnlyDecline));
+        // Never inherit credentials or a public fact log. Listing tests cannot start an operation.
+        string[] keys = ["SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+            "TMP", "TEMP", "DOTNET_ROOT", "DOTNET_ROOT_X64", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "CI"];
+        var values = keys.Where(k => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(k)))
+            .Select(k => $"{k}={Environment.GetEnvironmentVariable(k)}")
+            .Append("DOTNET_CLI_TELEMETRY_OPTOUT=1").ToArray();
+        static string Block(IEnumerable<string> entries) => string.Join('\0', entries.Order(StringComparer.OrdinalIgnoreCase))
+            + "\0\0";
+        var desktopName = DesktopName(nonce);
+        var desktop = NewDesktop(desktopName);
+        try
         {
-            Assert.True(ok != 0 && !token.IsInvalid, $"Restricted test identity unavailable ({error}).");
+            using var lua = Limited(identity.AccessToken, true);
+            using var filtered = Limited(identity.AccessToken, false);
+            var a = Diagnose(lua, "limited user");
+            var b = Diagnose(filtered, "administrators disabled");
+            Assert.True(a.HasValue || b.HasValue, "The restricted process could not list tests.");
+            var token = a.HasValue ? lua : filtered;
+            var console = a ?? b!.Value;
             Assert.False(Elevated(token));
-            var program = Path.Combine(AppContext.BaseDirectory, "FastFiles.Tests.exe");
-            Assert.True(File.Exists(program) && method is nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers)
-                or nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk)
-                or nameof(F150_WaitForTheOversizeWarningAndOnlyDecline));
             var command = $"\"{program}\" -method {typeof(RecycleContextFacts).FullName}.{method}\0".ToCharArray();
-            // A small, explicit environment. No CI credentials or public fact log.
-            string[] keys = ["SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-                "TMP", "TEMP", "DOTNET_ROOT", "DOTNET_ROOT_X64", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "CI"];
-            var values = keys.Where(k => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(k)))
-                .Select(k => $"{k}={Environment.GetEnvironmentVariable(k)}")
-                .Append("DOTNET_CLI_TELEMETRY_OPTOUT=1").Append("FASTFILES_SYSTEM_TESTS=1")
-                .Append($"{Trial}={ticket}").Order(StringComparer.OrdinalIgnoreCase);
-            var environment = string.Join('\0', values) + "\0\0";
-            var desktopName = DesktopName(nonce);
-            var desktop = NewDesktop(desktopName);
-            try { return RunOnDesktop(token, program, command, environment, desktopName); }
-            finally { Assert.NotEqual(0, CloseDesktop(desktop)); }
+            var environment = Block(values.Append("FASTFILES_SYSTEM_TESTS=1").Append($"{Trial}={ticket}"));
+            return RunOnDesktop(token, program, command, environment, desktopName, console);
         }
+        finally { Assert.NotEqual(0, CloseDesktop(desktop)); }
+
+        bool? Diagnose(SafeAccessTokenHandle token, string label)
+        {
+            using var user = new WindowsIdentity(token.DangerousGetHandle());
+            if (Elevated(token) || user.User != identity.User
+                || new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator))
+            {
+                Note(label, "not eligible");
+                return null;
+            }
+            var listing = Block(values);
+            foreach (var console in new[] { false, true })
+            {
+                var code = RunOnDesktop(token, program, $"\"{program}\" -list tests\0".ToCharArray(), listing,
+                    desktopName, console);
+                Note(label + (console ? " with own console" : " without console"), $"list tests exit 0x{code:X8}");
+                if (code == 0) return console;
+            }
+            return null;
+        }
+    }
+
+    private static unsafe SafeAccessTokenHandle Limited(SafeAccessTokenHandle original, bool lua)
+    {
+        var group = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var sid = new byte[group.BinaryLength];
+        group.GetBinaryForm(sid, 0);
+        const uint disableMaxPrivilege = 1, limitedUser = 4;
+        fixed (byte* address = sid)
+        {
+            var admin = new Group { Sid = (nint)address };
+            var ok = CreateRestrictedToken(original, disableMaxPrivilege | (lua ? limitedUser : 0),
+                lua ? 0u : 1u, lua ? 0 : (nint)(&admin), 0, 0, 0, 0, out var token);
+            var error = Marshal.GetLastPInvokeError();
+            if (ok != 0 && !token.IsInvalid) return token;
+            token.Dispose();
+            throw new InvalidOperationException($"Restricted test identity unavailable ({error}).");
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Group
+    {
+        internal nint Sid;
+        internal uint Attributes;
     }
 
     private static uint WaitForChild(ProcessInfo info)
