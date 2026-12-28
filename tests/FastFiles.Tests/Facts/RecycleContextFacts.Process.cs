@@ -110,7 +110,8 @@ public sealed partial class RecycleContextFacts
         Assert.True(parts.Length == 6 && parts[0] is [>= 'G' and <= 'Z'] && identity.User?.Value == parts[5]);
         Assert.True(Guid.TryParseExact(parts[1], "N", out var volume) && volume != Guid.Empty);
         Assert.True(Guid.TryParseExact(parts[4], "N", out var nonce) && nonce != Guid.Empty);
-        Assert.True(ObjectName(GetThreadDesktop(GetCurrentThreadId())) == DesktopName(nonce));
+        Assert.True(ObjectName(GetProcessWindowStation()) == StationName(nonce)
+            && ObjectName(GetThreadDesktop(GetCurrentThreadId())) == DesktopName(nonce));
         var drive = parts[0] + @":\";
         var root = Hold(drive);
         var id = Stamp(root).Id;
@@ -266,10 +267,10 @@ public sealed partial class RecycleContextFacts
             .Append("FASTFILES_SYSTEM_TESTS=1").Append($"{Trial}={ticket}");
         var environment = string.Join('\0', values.Order(StringComparer.OrdinalIgnoreCase)) + "\0\0";
         var command = $"\"{program}\" -method {typeof(RecycleContextFacts).FullName}.{method}\0".ToCharArray();
-        var desktopName = DesktopName(nonce);
-        var desktop = NewDesktop(desktopName);
-        try { return RunOnDesktop(token, program, command, environment, desktopName); }
-        finally { Assert.NotEqual(0, CloseDesktop(desktop)); }
+        using var limited = new WindowsIdentity(token.DangerousGetHandle());
+        Assert.NotNull(limited.User);
+        return OnPrivateStation(nonce, limited.User,
+            target => RunOnDesktop(token, program, command, environment, target));
     }
 
     private static uint WaitForChild(ProcessInfo info)

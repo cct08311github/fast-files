@@ -20,6 +20,13 @@
 - 只在一次性 GitHub 託管的 Windows 測試執行機，沿用 F148 至 F150。先找系統提供的一般權杖。沒有配對時，`RecycleContextFacts.Process.cs` 先用原方式建立受限副本。只有與父程序同一身分、未提升、沒有管理員角色且仍為高完整性等級的受限副本，才用 [DuplicateTokenEx](https://learn.microsoft.com/en-us/windows/desktop/api/securitybaseapi/nf-securitybaseapi-duplicatetokenex) 建立不可繼承的主要權杖副本。已是一般等級就沿用，其他等級不得提高。
 - 只用 [SetTokenInformation](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-settokeninformation) 設定新副本的完整性標籤為一般。完整性、安全識別碼、提升狀態或角色不符、權限不足、設定失敗、讀回不符都在建立測試磁碟前停止。核對父程序與第一份副本未變，子程序仍須核對自己與本次獨立桌面。只報告類別、步驟與錯誤碼，不輸出識別碼、封包、權杖或原始環境。
 - 不改正式程式、帳戶、現有權限、桌面存取控制或系統政策。維持自建磁碟、樣本、同一個測試執行檔、固定測試方法與獨立讀回。不降低既有判準。執行 `dotnet test --project tests/FastFiles.Tests`，Windows build 核對 F123、F148 至 F150 和 F159。完整性相符本身不能證明子程序能啟動或回收成功。
+- `1ec15c9` 的 [Windows 主檢查](https://github.com/cct08311github/fast-files/actions/runs/52311935462/job/161784457093) 共 5,001 項，4,997 項通過，3 項失敗，另 1 項留給 Release 量測。F148 至 F150 都成功把第二份副本降至一般完整性，核對原身分未變及新磁碟一致。子程序三次都以 `0xC0000142` 結束，未留下執行證據。尚未證明一般權限下的回收行為。
+
+### 在新的視窗站驗證子程序
+
+- 原執行機的桌面與視窗站都維持原狀。先在 `RecycleContextFacts.Station.cs` 為每個測試建立全新的非互動視窗站與桌面，只在建立新物件時給本次身分及系統使用。沿用已核對的受限副本。名稱由父程序為該次測試產生，若視窗站已存在就失敗。不得把新桌面切到前景，或將任何把手轉交子程序。
+- 建立桌面期間需暫時選用新視窗站，因此 Windows 事實測試不可與其他集合並行。啟動子程序前，父程序要切回原視窗站並讀回確認。子程序必須在建立樣本前獨立核對視窗站、桌面、身分和磁碟。失敗時不能改用現有桌面，不操作現有帳戶。結束時釋放新桌面與視窗站。
+- 驗收以 F148 至 F150 的完整證據為準。另由只使用本次身分與自建空桌面的測試核對視窗站名稱、隔離、重名拒絕、失敗時還原和關閉後重建。執行 `dotnet test --project tests/FastFiles.Tests` 和 Windows build，仍要求全部事實測試與案例相符。
 
 ## 2. 容量、警告與實際回收
 
@@ -64,6 +71,7 @@
 - `TrialWarningTextTests` 核對順序、空清單、上限與不完整的判讀。F159 在原有的測試桌面用 `RecycleContextFacts.Click.cs` 驗證兩個同文警告、無效把手與重複按鈕都沒有通知，只有一個警告及另有一般詢問時才允許原按鈕收到一次通知。不改帳戶、檔案、系統設定或回收前提。執行 `dotnet test --project tests/FastFiles.Tests` 與 Windows build。
 
 - 在 F159 另以建立範例視窗的執行緒核對原生列舉。先檢查四個把手都在，並模擬清單只剩三個位置，核對超量記號及界限之外的哨值。四個視窗中同時有多個相符警告時不能操作。將多餘測試視窗的標題改為一般詢問後重新列舉，仍需核對原本的唯一按鈕。
+- `4b111ab` 的 [Windows F159](https://github.com/cct08311github/fast-files/actions/runs/52304838520/job/161760462895) 通過上述列舉與超量檢查。操作結束、替換、重複、無法讀取和內容改變等情境共收到 0 次通知。唯一相符的原視窗「否」收到 1 次。這項測試只用自建視窗，系統警告另由 F150 驗證。
 
 ### 回呼期間與結束時的查證
 

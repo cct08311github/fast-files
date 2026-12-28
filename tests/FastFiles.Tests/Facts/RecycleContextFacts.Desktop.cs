@@ -8,16 +8,16 @@ public sealed partial class RecycleContextFacts
 {
     private static string DesktopName(Guid nonce) => "FastFilesTrial-" + nonce.ToString("N");
 
-    private static nint NewDesktop(string name, bool inspect = false)
+    private static nint NewDesktop(string name, bool inspect = false, nint security = 0)
     {
-        // A new desktop in this station, with the default security descriptor. Create it on a
+        // A new desktop in this station. Create it on a
         // short-lived thread so that the test thread never attaches to the test desktop.
         nint desktop = 0;
         var error = 0;
         var worker = new Thread(() =>
         {
             const uint readObjects = 1, createWindow = 2;
-            desktop = CreateDesktopW(name, 0, 0, 0, inspect ? createWindow | readObjects : createWindow, 0);
+            desktop = CreateDesktopW(name, 0, 0, 0, inspect ? createWindow | readObjects : createWindow, security);
             error = Marshal.GetLastPInvokeError();
         }) { IsBackground = true };
         worker.Start();
@@ -27,9 +27,8 @@ public sealed partial class RecycleContextFacts
     }
 
     private static unsafe uint RunOnDesktop(SafeAccessTokenHandle token, string program, char[] command,
-        string environment, string desktopName)
+        string environment, string target)
     {
-        var target = ObjectName(GetProcessWindowStation()) + @"\" + desktopName;
         const uint unicode = 0x400, noWindow = 0x08000000;
         ProcessInfo info;
         fixed (char* args = command, block = environment, name = target)
