@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using FastFiles.Core.Archives;
 
@@ -289,12 +290,12 @@ public sealed partial class FileOperations
         finally { plan.Archive.Leave(); }
     }
 
-    /// <summary>What was made, with what a file was like when it was closed; null for one that must stay.</summary>
+    /// <summary>What we made. Only files with a complete record are even considered for cleanup.</summary>
     private sealed class Made(string name, ItemStamp stamp)
     {
         public string Name => name;
         public ItemStamp Stamp => stamp;
-        public List<(string Name, ItemStamp? Stamp)> Files { get; } = [];
+        public List<(string Name, ItemStamp Stamp, byte[] Digest)> Files { get; } = [];
         public List<Made> Folders { get; } = [];
     }
 
@@ -513,6 +514,7 @@ public sealed partial class FileOperations
                 return;
             }
             FileIdentity id = default;
+            byte[] digest;
             long time = 0;
             using (held)
             {
@@ -535,12 +537,14 @@ public sealed partial class FileOperations
                     }
                     long at = 0;
                     ZipFault fault;
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     try
                     {
                         fault = plan.Archive.Reader.Extract(entry, bytes =>
                         {
                             var written = _files.Write(held!, at, bytes);
                             if (!written.Ok) throw new WriteFailed(written);
+                            hash.AppendData(bytes);
                             at += bytes.Length;
                             _written += bytes.Length;
                             if (_written - _reported >= 65536) Report();
@@ -558,6 +562,7 @@ public sealed partial class FileOperations
                     if (entry.ModifiedUtc != 0 && _files.SetBasic(held!, FileAttributes.Archive, entry.ModifiedUtc).Ok)
                         time = entry.ModifiedUtc;
                     if (_files.Stamp(held!, out var open).Ok) id = open!.Id;
+                    digest = hash.GetHashAndReset();
                     settled = true;
                 }
                 finally
@@ -567,14 +572,13 @@ public sealed partial class FileOperations
             }
             _count++;
             _bytes += entry.Size;
-            var index = made.Files.Count;
-            made.Files.Add((name, null));
             // The times are final only once it is closed. Another time than the one set means somebody else wrote.
             if (!id.IsKnown || !_files.Open(folder, name, Use.Look, out var seen).Ok) return;
             using (seen)
-                if (_files.Stamp(seen!, out var stamp).Ok && stamp!.Id.IsSameAs(id) && stamp.Size == entry.Size
-                    && !stamp.IsFolder && stamp.ReparseTag == 0 && (time == 0 || stamp.Modified == time))
-                    made.Files[index] = (name, stamp);
+                if (_files.Stamp(seen!, out var stamp).Ok && stamp is { Links: 1, IsFolder: false, ReparseTag: 0 }
+                    && !stamp.Id.OnServer && stamp.Id.IsSameAs(id) && stamp.Size == entry.Size
+                    && PreviewFile.Ordinary(stamp.Attributes) && (time == 0 || stamp.Modified == time))
+                    made.Files.Add((name, stamp, digest));
         }
 
         private void Discard(IHeld file)
@@ -589,21 +593,47 @@ public sealed partial class FileOperations
             _reports.Report(new OperationProgress(_written, _count, 0) { Phase = OperationPhase.Copying });
         }
 
+        // A file could have changed between closing the writer and recording the final times.
+        // Check the actual bytes we wrote, not an archive-supplied CRC or a name on disk.
+        private void RemoveVerified(IHeld file, ItemStamp was, byte[] digest)
+        {
+            if (!Unchanged() || !ExpectedStreams()) return;
+            if (!_files.OpenContent(file, "", false, true, out var content).Ok || content is null) return;
+            using var main = new ContentStream(content, was.Size);
+            if (!SHA256.HashData(main).AsSpan().SequenceEqual(digest) || !AtEnd(content, was.Size)) return;
+
+            IContent? mark = null;
+            if (plan.Archive.Zone == ZoneState.Marked
+                && (!_files.OpenContent(file, ZoneStream, false, true, out mark).Ok || mark is null)) return;
+            using var zone = mark is null ? null : new ContentStream(mark, _mark.Length);
+            if (zone is not null)
+            {
+                Span<byte> actual = stackalloc byte[_mark.Length];
+                zone.ReadExactly(actual);
+                if (!actual.SequenceEqual(_mark) || !AtEnd(mark!, _mark.Length)) return;
+            }
+            // Both content handles share delete but exclude writers. Keep them until after the decision.
+            if (ExpectedStreams() && Unchanged()) _files.Delete(file);
+
+            bool Unchanged() => file.KeepsWritersOut && _files.Stamp(file, out var now).Ok
+                && now is { Id.OnServer: false } && now == was;
+            bool ExpectedStreams() => _files.Streams(file, out var names).Ok && (plan.Archive.Zone == ZoneState.Marked
+                ? names is [{ Name: ZoneStream } one] && one.Size == _mark.Length : names.Count == 0);
+            static bool AtEnd(IContent stream, long length) =>
+                stream.CheckHandle(out var size).Ok && size == length
+                && stream.Read(length, stackalloc byte[1], out var read).Ok && read == 0;
+        }
+
         // Inside out, and only what is exactly as it was left. Cancelling does not stop it, and no failure of it
         // replaces what stopped the run.
         private void Clean(IHeld folder, Made made)
         {
-            foreach (var (name, was) in made.Files)
+            foreach (var (name, was, digest) in made.Files)
             {
-                if (was is null) continue;
                 try
                 {
-                    if (!_files.Open(folder, name, Use.ChangeFile, out var held).Ok) continue;
-                    using (held)
-                        if (_files.Stamp(held!, out var now).Ok && now!.Id.IsSameAs(was.Id) && !now.IsFolder
-                            && now.ReparseTag == 0 && now.Size == was.Size && now.Modified == was.Modified
-                            && now.Changed == was.Changed)
-                            _files.Delete(held!);
+                    if (!_files.Open(folder, name, Use.ReadForMove, out var held).Ok) continue;
+                    using (held) RemoveVerified(held!, was, digest);
                 }
                 catch (Exception) { }
             }

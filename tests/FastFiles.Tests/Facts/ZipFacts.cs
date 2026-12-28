@@ -43,7 +43,8 @@ public sealed class ZipFacts : WindowsFacts
     }
 
     private (ExtractResult Result, IReadOnlyList<ZipEntry> Entries) Unpack(FileOperations engine, string folder, string name,
-        string to, ZipNameCoding coding = ZipNameCoding.Automatic, IProgress<OperationProgress>? progress = null)
+        string to, ZipNameCoding coding = ZipNameCoding.Automatic, IProgress<OperationProgress>? progress = null,
+        CancellationToken? cancel = null)
     {
         var opening = engine.OpenArchive(Choose(folder, name), Stop);
         Assert.True(opening.Archive is not null, $"{name} not opened: {opening.Reason}, {opening.WindowsError}, {opening.Problem}");
@@ -52,7 +53,7 @@ public sealed class ZipFacts : WindowsFacts
             ZipNames.For(archive.Reader.Entries, coding, ZipNames.OemPage()), Stop);
         var plan = engine.PrepareExtract(archive, contents, null, to, Stop);
         Assert.True(plan.Refused == Reason.None, $"{name}: {plan.Refused}, {plan.WindowsError}");
-        return (engine.RunExtract(plan, progress, Stop), archive.Reader.Entries);
+        return (engine.RunExtract(plan, progress, cancel ?? Stop), archive.Reader.Entries);
     }
 
     private static string Describe(ExtractResult result) => $"{result.Outcome}, {result.Reason}, error {result.WindowsError}; "
@@ -354,6 +355,62 @@ public sealed class ZipFacts : WindowsFacts
     private sealed class Progress(Action act) : IProgress<OperationProgress>
     {
         public void Report(OperationProgress value) => act();
+    }
+
+    [Theory]
+    [InlineData("unmarked")]
+    [InlineData("marked")]
+    [InlineData("added-stream")]
+    [InlineData("same-size")]
+    public void F151_CancellingAnExtractionChecksTheClosedFileAndItsStreams(string scenario)
+    {
+        var zip = new ZipBytes();
+        zip.Add("first.txt", "original");
+        zip.Add("second.txt", "later");
+        var from = Box.Folder("in");
+        var to = Box.Folder("out");
+        var source = Zip(from, "sample.zip", zip);
+        if (scenario != "unmarked") File.WriteAllText(source + ":Zone.Identifier", HostMark);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Stop);
+        var ready = false;
+        var result = Unpack(Engine(), from, "sample.zip", to, progress: new Progress(() =>
+        {
+            if (ready) return;
+            var first = Path.Combine(Directory.GetDirectories(to, "~ff-*").Single(), "first.txt");
+            if (File.ReadAllText(first) != "original") return;
+            if (scenario == "added-stream")
+            {
+                using var note = File.Open(first + ":notes", FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                note.Write("notes"u8);
+            }
+            if (scenario == "same-size")
+            {
+                var time = File.GetLastWriteTimeUtc(first);
+                using (var change = File.Open(first, FileMode.Open, FileAccess.Write, FileShare.None))
+                    change.Write("modified"u8);
+                File.SetLastWriteTimeUtc(first, time);
+            }
+            ready = true;
+            stop.Cancel();
+        }), cancel: stop.Token).Result;
+        Expect("stop after one complete file", "cancelled", $"{result.Outcome}",
+            ready && result.Outcome == ExtractOutcome.Cancelled && result.Location is null);
+        Assert.True(ready && result.Outcome == ExtractOutcome.Cancelled);
+        if (scenario is "unmarked" or "marked")
+        {
+            Expect("unchanged output", "cleaned up", "checked", result.Left is null && Names(to) == "[]");
+        }
+        else
+        {
+            var left = Assert.Single(Directory.GetDirectories(to));
+            Expect("changed output", "kept and reported", "checked",
+                left == result.Left && Names(left) == "[first.txt]");
+            var first = Path.Combine(left, "first.txt");
+            ExpectText("main data", first, scenario == "same-size" ? "modified" : "original");
+            Expect("mark", "intact", "checked", Zone(first) == Mark);
+            if (scenario == "added-stream")
+                Expect("new stream", "intact", "checked", File.ReadAllText(first + ":notes") == "notes");
+        }
     }
 
     [Theory]

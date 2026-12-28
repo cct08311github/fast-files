@@ -138,6 +138,86 @@ public sealed class ExtractFaultTests
         Assert.Superset(new HashSet<ExtractOutcome> { ExtractOutcome.Complete, ExtractOutcome.Partial, ExtractOutcome.Failed }, outcomes);
     }
 
+    [Theory]
+    [InlineData("same-size")]
+    [InlineData("same-size-with-time")]
+    [InlineData("extra-stream")]
+    [InlineData("late-stream")]
+    [InlineData("mark-changed")]
+    [InlineData("mark-missing")]
+    [InlineData("unreadable")]
+    [InlineData("wrong-size")]
+    [InlineData("mark-busy")]
+    [InlineData("changed-tail")]
+    [InlineData("streams-unknown")]
+    [InlineData("short-reads")]
+    [InlineData("untouched")]
+    public void CleanupChecksTheWrittenContentEvenWhenTheRowAndTimesMatch(string scenario)
+    {
+        var zip = new ZipBytes();
+        var first = zip.Add("one.txt", "original");
+        if (scenario == "same-size-with-time") (first.DosDate, first.DosTime) = (0x5821, 0x6000);
+        zip.Add("two.txt", "second");
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        using var stop = new CancellationTokenSource();
+        FakeFiles.Node? found = null;
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        faulty.Meanwhile = _ =>
+        {
+            if (found is not null || rig.Made is not { } made) return;
+            var leaf = made.Children.SingleOrDefault(f => f.Name == "one.txt");
+            if (leaf is null || leaf.Data.Length != 8 || !FakeFiles.Allows(leaf, FakeFiles.Right.Write)) return;
+            // First opportunity after the writer closes, before the final times have been sampled.
+            found = leaf;
+            switch (scenario)
+            {
+                case "same-size":
+                case "same-size-with-time": leaf.Data = "modified"u8.ToArray(); break;
+                case "extra-stream": leaf.Streams.Add(":notes:$DATA", "added"u8.ToArray()); break;
+                case "late-stream":
+                    faulty.Meanwhile = _ =>
+                    {
+                        if (faulty.Names[^1] != "CheckHandle") return;
+                        faulty.Meanwhile = null;
+                        leaf.Streams.Add(":notes:$DATA", "added"u8.ToArray());
+                    };
+                    break;
+                case "mark-changed": leaf.Streams[ExtractRig.Stream][^3] = (byte)'4'; break;
+                case "mark-missing": leaf.Streams.Clear(); break;
+                case "unreadable": faulty.Busy = call => call == "OpenContent"; break;
+                case "wrong-size": faulty.HandleSizeDifference = 1; break;
+                case "mark-busy":
+                    var opened = 0;
+                    faulty.Busy = call => call == "OpenContent" && ++opened == 2;
+                    break;
+                case "changed-tail": faulty.WrongAtEnd = (_, stream, _, _) => stream.Length == 0; break;
+                case "streams-unknown": faulty.Busy = call => call == "Streams"; break;
+                case "short-reads": rig.Disk.ReadsAtMost = 2; break;
+            }
+            stop.Cancel();
+        };
+
+        var result = rig.Extract(rig.Engine(faulty, faulty), stop.Token);
+        Assert.NotNull(found);
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Cancelled, result.Outcome);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        if (scenario is "untouched" or "short-reads")
+        {
+            Assert.Null(rig.Made);
+            Assert.Null(result.Left);
+            return;
+        }
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        Assert.Same(found, Assert.Single(rig.Made.Children));
+        Assert.Equal(scenario.StartsWith("same-size", StringComparison.Ordinal) ? "modified" : "original", rig.Disk.Text(found));
+        if (scenario is "extra-stream" or "late-stream") Assert.Equal("added"u8.ToArray(), found.Streams[":notes:$DATA"]);
+        if (scenario == "mark-missing") Assert.Empty(found.Streams);
+        if (scenario == "mark-changed") Assert.Equal((byte)'4', found.Streams[ExtractRig.Stream][^3]);
+    }
+
     [Fact]
     public void CancellingAtEveryCallRemovesEverythingOrFinishes()
     {
