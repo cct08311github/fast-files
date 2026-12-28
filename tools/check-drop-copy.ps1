@@ -128,6 +128,68 @@ function Send-Drag([string[]]$Paths, [switch]$Leave) {
     return [int[]]$part[2..4]
 }
 
+# A receiver in this STA, above the other pane without taking focus. Do not query a provider on hover.
+function Assert-Outgoing([string[]]$Names, [switch]$Leave) {
+    Wait-Ready
+    Assert-RightActive
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($name in $Names) { $null = $expected.Add((Join-Path $right $name)) }
+    $seen = @{ Entered = 0; Left = 0; Drops = 0; Bad = $false }
+    $receiver = [System.Windows.Forms.Form]::new()
+    try {
+        $receiver.FormBorderStyle = 'None'
+        $receiver.ShowInTaskbar = $false
+        $receiver.AllowDrop = $true
+        $offer = {
+            param($sender, $drag)
+            $drag.Effect = 'None'
+            if ($drag.AllowedEffect -ne [System.Windows.Forms.DragDropEffects]::Copy -or (Get-Front) -ne $window) {
+                $seen.Bad = $true
+            }
+            if (!$Leave -and !$seen.Bad) { $drag.Effect = 'Copy' }
+        }
+        $receiver.add_DragEnter({ param($sender, $drag) $seen.Entered++; & $offer $sender $drag })
+        $receiver.add_DragOver($offer)
+        $receiver.add_DragLeave({ $seen.Left++ })
+        $receiver.add_DragDrop({
+            param($sender, $drag)
+            $seen.Drops++
+            $drag.Effect = 'None'
+            if ($Leave -or $seen.Bad -or $seen.Entered -ne 1 -or $seen.Drops -ne 1 -or
+                $drag.AllowedEffect -ne [System.Windows.Forms.DragDropEffects]::Copy -or (Get-Front) -ne $window) {
+                $seen.Bad = $true
+                return
+            }
+            try {
+                $paths = $drag.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop, $false)
+                if ($paths -isnot [string[]] -or $paths.Length -ne $expected.Count -or !$expected.SetEquals($paths)) {
+                    $seen.Bad = $true
+                    return
+                }
+                $drag.Effect = 'Copy'
+            }
+            catch { $seen.Bad = $true }
+        })
+        if (![FastFilesCheck.Place]::SetWindowPos($receiver.Handle, [IntPtr]::new(-1), 100, 220, 200, 140, 0x50)) {
+            throw 'Could not show the test drop receiver.'
+        }
+        $pump = [Func[int]]{
+            [System.Windows.Forms.Application]::DoEvents()
+            $seen.Entered + $seen.Left + $seen.Drops
+        }
+        [FastFilesCheck.DropDriver]::DragOut($window, $app.Id, $receiver.Handle, $pump, $Leave)
+        if ($seen.Bad -or $seen.Entered -ne 1 -or $seen.Left -ne [int]$Leave.IsPresent -or
+            $seen.Drops -ne [int](!$Leave)) {
+            throw "Incorrect outgoing offer or payload. Entered $($seen.Entered), left $($seen.Left), dropped $($seen.Drops)."
+        }
+    }
+    finally { $receiver.Dispose() }
+    Assert-RightActive
+    Assert-Folder $right $both
+    Assert-Folder $source $files
+    Assert-Folder $left @{}
+}
+
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('DropCopy-' + [guid]::NewGuid().ToString('N')))).FullName
 $left = (New-Item -ItemType Directory -Path (Join-Path $folder '左')).FullName
 $right = (New-Item -ItemType Directory -Path (Join-Path $folder '右')).FullName
@@ -205,6 +267,30 @@ try {
     Assert-Folder $source $files
     Assert-Folder $left @{}
 
+    # Three marked items. A refused drag must not prevent the next one, even with the selection filtered.
+    Wait-Ready
+    Assert-RightActive
+    [System.Windows.Forms.SendKeys]::SendWait('^a')
+    Assert-Outgoing @() -Leave
+    Wait-Ready
+    [System.Windows.Forms.SendKeys]::SendWait('txt')
+    Wait-Until {
+        $items = [AutomationElement]::FromHandle($window).FindAll([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneTotals'))
+        $items.Count -eq 2 -and @($items | Where-Object { $_.Current.Name -like '2 個檔案，*（共 3 項）' }).Count -eq 1
+    } 'The list was not filtered to two visible files.'
+    Assert-Outgoing @('leaf.txt', 'leaf (2).txt')
+    $notice = Read-Label ([AutomationElement]::FromHandle($window)) PaneNotice
+    if ($notice -cne '另有 1 個已選取但沒有顯示，這次沒有包含。') { throw 'Missing hidden mark notice on drag.' }
+    Wait-Ready
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Wait-Until {
+        $items = [AutomationElement]::FromHandle($window).FindAll([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneTotals'))
+        $items.Count -eq 2 -and @($items | Where-Object { $_.Current.Name -like '3 個檔案，*' }).Count -eq 1
+    } 'The filter did not clear.'
+    Assert-Outgoing @($both.Keys)
+
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(5000) -or $app.ExitCode -ne 0) {
         throw 'The drop copy window did not close normally.'
     }
@@ -214,4 +300,6 @@ finally {
     $app.Dispose()
 }
 'Drop copy passed for the overlay, confirmation, a conflict and leaving.' |
+    Tee-Object -FilePath (Join-Path $Results 'startup.txt') -Append
+'Outgoing copy-only drag passed for refusal, filtered marks, a hidden mark notice and three exact paths.' |
     Tee-Object -FilePath (Join-Path $Results 'startup.txt') -Append

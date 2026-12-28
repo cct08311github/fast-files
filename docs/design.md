@@ -98,6 +98,20 @@ previous one. Use test objects without actual files or operating system
 input. Check the packaged program with `tools/check-windows.ps1`. Receiving a drop from another application
 and dragging out to one are separate checks.
 
+For the outgoing check, use the same fresh folders, packaged process and timeout in
+`tools/check-drop-copy.ps1`. Mark the three files on the right. Drag to a nonactivating WinForms
+window owned by the test. Refuse the first offer and leave, then accept a filtered selection of
+two and finally all three. Check the exact paths including the Unicode name, the notice about the
+hidden mark and the offer of copy alone. The receiver never opens files. Read only the native file
+list on an accepted drop. Do not print the payload. Verify all three folders and the clipboard
+sequence after the gestures. This does not cover a particular mail client or Explorer.
+
+`tools/DropDriver.cs` must restrict input to the disposable hosted desktop. Check the source process,
+foreground, idle input, pointer and receiver ownership before pressing. Abort on a changed destination
+or timeout. Pair every press with a release and restore the cursor on failure too. Keep the previous
+incoming tests intact. Run the hosted Windows build with the packaged interaction checks. A missing
+offer or drop, a move or link, a changed file or an unexpected dialog fails the check.
+
 ### Updating a folder listing
 
 While a folder is loading it may show cached rows and then partial results. Keep the longest partial result
