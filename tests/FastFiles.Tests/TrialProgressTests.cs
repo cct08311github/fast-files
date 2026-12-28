@@ -239,6 +239,64 @@ public sealed class TrialProgressTests
         Assert.Equal(late ? RecycleOutcome.Unknown : RecycleOutcome.Recycled, report.Outcome);
     }
 
+    [Theory]
+    [InlineData("progress")]
+    [InlineData("finish")]
+    [InlineData("second target")]
+    [InlineData("no target")]
+    public void ACallbackDuringTheSourceCheckInvalidatesTheEarlierSuccess(string late)
+    {
+        var sink = new TrialProgress(_ => RecycleDecision.Allowed, (_, _) => true);
+        var inspections = 0;
+        var notices = 0;
+        var report = sink.Observe(() =>
+        {
+            Start(sink);
+            Assert.Equal(0, sink.PreDeleteItem(Recycle, 1));
+            Assert.Equal(0, sink.PostDeleteItem(Recycle, 1, 0, 2));
+            Assert.Equal(0, sink.FinishOperations(0));
+            return new(0, false);
+        }, () =>
+        {
+            inspections++;
+            Assert.Equal(Abort, late switch
+            {
+                "progress" => sink.UpdateProgress(1, 1),
+                "finish" => sink.FinishOperations(Abort),
+                "second target" => sink.PostDeleteItem(Recycle, 1, 0, 3),
+                "no target" => sink.PostDeleteItem(Recycle, 1, 0, 0),
+                _ => throw new InvalidOperationException(),
+            });
+            return RecycleSource.Missing;
+        }, () => notices++);
+        Assert.Equal(1, inspections);
+        Assert.Equal(RecycleTarget.Verified, report.Target);
+        Assert.Equal(0, report.Finish);
+        Assert.Equal(late == "no target" ? RecycleOutcome.PossiblePermanentDeletion : RecycleOutcome.Unknown, report.Outcome);
+        Assert.Equal(late == "no target" ? 1 : 0, notices);
+        Assert.False(report.CallbacksInOrder);
+    }
+
+    [Fact]
+    public void LookingAtAnUnchangedSourceCannotHideALateCallbackAfterCancellation()
+    {
+        var sink = new TrialProgress(_ => RecycleDecision.Cancelled, (_, _) => false);
+        var report = sink.Observe(() =>
+        {
+            Start(sink);
+            Assert.Equal(Abort, sink.PreDeleteItem(Recycle, 1));
+            Assert.Equal(0, sink.FinishOperations(Abort));
+            return new(Abort, true);
+        }, () =>
+        {
+            Assert.Equal(Abort, sink.PostDeleteItem(Recycle, 1, 0, 0));
+            return RecycleSource.Unchanged;
+        }, () => Assert.Fail("An unchanged source does not justify a warning."));
+        Assert.Equal(RecycleOutcome.Unknown, report.Outcome);
+        Assert.True(report.UnexpectedDeleteWithoutTarget);
+        Assert.Null(report.Item);
+    }
+
     [Fact]
     public void ARejectedItemWithNoObjectIsNotEvidenceOfDeletionUnlessItReportedSuccess()
     {

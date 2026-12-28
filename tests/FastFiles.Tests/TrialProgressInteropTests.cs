@@ -121,6 +121,38 @@ public sealed unsafe class TrialProgressInteropTests
         Assert.False(sink.Retire().CallbacksInOrder);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void TheLastSourceCheckIncludesRejectedNativeNotifications(int code)
+    {
+        var sink = new TrialProgress(_ => RecycleDecision.Allowed, (_, _) => true);
+        var notices = 0;
+        Invoke(sink, ptr =>
+        {
+            var report = sink.Observe(() =>
+            {
+                sink.BeginPerform();
+                Assert.Equal(0, Start(ptr));
+                Assert.Equal(0, Before(ptr, Recycle, 7));
+                Assert.Equal(0, After(ptr, 7, 0, 8));
+                Assert.Equal(0, Finish(ptr, 0));
+                sink.Stop();
+                return new(0, false);
+            }, () =>
+            {
+                Assert.Equal(Abort, After(ptr, 7, code, 0));
+                return RecycleSource.Missing;
+            }, () => notices++);
+            Assert.Equal(code == 0 ? RecycleOutcome.PossiblePermanentDeletion : RecycleOutcome.Unknown, report.Outcome);
+            Assert.Equal(0, report.Item);
+            Assert.Equal(RecycleTarget.Verified, report.Target);
+            Assert.False(report.CallbacksInOrder);
+        });
+        Assert.Equal(code == 0 ? 1 : 0, notices);
+    }
+
     [Fact]
     public void ACallbackAfterStopStillReportsPossibleLoss()
     {

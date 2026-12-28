@@ -61,6 +61,7 @@
 - 用 `TrialProgressTests.cs`、`RecycleReportTests.cs` 模擬失序、重複、例外、查詢缺失與互相矛盾的回報。只用記憶體中的資料，不操作檔案。Windows 實測仍以 F148 至 F150 為準。
 - `TrialProgressInteropTests.cs` 用測試程式自己的 `TrialProgress` 產生 COM 介面，依 [Windows SDK 的 IFileOperationProgressSink](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/ShObjIdl_core.h) 識別碼查詢，照介面方法的固定順序呼叫。核對來源、回收物、旗標、略過及失敗的結果碼。取消、例外、額外操作或停止後的回呼均須中止。
 - 上述介面測試只傳入測試內的代號，不讀取指標內容，不呼叫 Shell。查詢及建立介面取得的參考即使失敗也要分別釋放。用下列測試指令驗收，不能代替 Windows 一般權限的實測。
+- `TrialProgress.Observe` 查驗來源前就停止接受回呼，查驗完才取最後紀錄。查驗期間收到額外回呼要拒絕，不能沿用先前的成功或取消判定。若收到成功但沒有回收物件的回報，且來源證實消失，只警告一次。原來的項目紀錄仍要保留。用 `TrialProgressTests` 和 `TrialProgressInteropTests` 重現進度、重複通知和無物件的回報，核對來源檢查僅一次。只驗證測試程式，不動磁碟、權限或正式程式。
 
 ## 驗收
 

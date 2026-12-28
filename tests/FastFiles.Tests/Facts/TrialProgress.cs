@@ -70,13 +70,15 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
     internal RecycleReport Retire()
     {
         Stop();
-        return _report with
-        {
-            CallbacksInOrder = _step is Step.Started or Step.Deleting && !_inside && _report.Finish.HasValue
-                && Volatile.Read(ref _invalid) == 0,
-            UnexpectedDeleteWithoutTarget = Volatile.Read(ref _unexpectedDelete) != 0,
-        };
+        return Snapshot();
     }
+
+    private RecycleReport Snapshot() => _report with
+    {
+        CallbacksInOrder = _step is Step.Started or Step.Deleting && !_inside && _report.Finish.HasValue
+            && Volatile.Read(ref _invalid) == 0,
+        UnexpectedDeleteWithoutTarget = Volatile.Read(ref _unexpectedDelete) != 0,
+    };
 
     internal RecycleReport Observe(Func<TrialCompletion> submit, Func<RecycleSource> inspect, Action warn)
     {
@@ -91,15 +93,13 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
         try { completion = submit(); }
         finally
         {
-            report = Retire();
-            // Never let a later failure conceal evidence that the one sample may have been lost.
+            Stop();
+            // Check for a missing sample even after an exception if a callback signalled possible loss.
+            // Inspect once, then include any rejected notifications that arrived during inspection.
+            var source = completion.HasValue || Snapshot().ReportedDeleteWithoutTarget ? inspect() : RecycleSource.Unknown;
+            report = Snapshot() with { Source = source };
             if (completion is { } call)
-                report = report with
-                {
-                    Perform = call.Perform, Aborted = call.Aborted, WarningDeclined = call.WarningDeclined,
-                    Source = inspect(),
-                };
-            else if (report.ReportedDeleteWithoutTarget) report = report with { Source = inspect() };
+                report = report with { Perform = call.Perform, Aborted = call.Aborted, WarningDeclined = call.WarningDeclined };
             if (report.Outcome == RecycleOutcome.PossiblePermanentDeletion) warn();
         }
         return report;
