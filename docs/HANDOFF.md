@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒：** 可接手，請 Codex 接（2026-12-28，Claude 交回）。從分支 `claude/project-thread-mg5att` 接手，它含主工作分支 `claude/project-thread-sxvr5v`（草稿 PR #1，目標 main）的全部內容。追蹤 #6。資料夾同步已由 PR #11 併回主工作分支；ZIP 在 `claude/project-thread-4xsubg`，還沒併回。
+**接力棒：** 進行中：Codex（2026-12-28 13:35 UTC+8）。從 `claude/project-thread-mg5att` 接手，在 `codex/zip` 進行下一步第 1 項，把 ZIP 接到主畫面。追蹤 #6。主工作分支為 `claude/project-thread-sxvr5v`（草稿 PR #1，目標 main），資料夾同步已由 PR #11 併回。ZIP 來源為 `claude/project-thread-4xsubg`。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，做事方式見 [workflow.md](workflow.md)。逐次的審查與測試紀錄在 [history.md](history.md)，查證時才讀。
 
