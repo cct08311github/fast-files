@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒：** 進行中：Codex（2026-12-28 22:56 UTC+8 核對）。[PR #11](https://github.com/cct08311github/fast-files/pull/11) 已將資料夾同步與複審修正併回 `claude/project-thread-sxvr5v`（草稿 [PR #1](https://github.com/cct08311github/fast-files/pull/1)）。#6 在 `codex/zip` 接續，見[交接快照 `08f85e5`](https://github.com/cct08311github/fast-files/blob/08f85e53bdad6e5f2caa38b258388a4b51f4404f/docs/HANDOFF.md)。以該任務最新交接為準，勿重複接手。PR #1 合併後從 `main` 接續。
+**接力棒：** 進行中：Codex（2026-12-28 22:56 UTC+8 核對）。[PR #11](https://github.com/cct08311github/fast-files/pull/11) 已將資料夾同步與複審修正併回 `claude/project-thread-sxvr5v`（草稿 [PR #1](https://github.com/cct08311github/fast-files/pull/1)）。[#6](https://github.com/cct08311github/fast-files/issues/6) 在 `codex/zip` 接續（核對至 `08f85e5`）。先核對該任務最新的交接，勿重複接手。PR #1 合併後從 `main` 接續。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。逐次的審查與測試紀錄在 [history.md](history.md)，查證時才讀。
 
@@ -8,7 +8,7 @@
 
 - 已接到畫面：雙窗格、頁籤、版本疊、Ctrl+K、複製、搬移、改名、新增資料夾、貼上、復原、操作紀錄、位元組預覽、兩個檔案比對、工作區、批次改名（Ctrl+M）、兩側資料夾差異比對（Shift+F2）、拖入複製、搜尋檔案名稱與內容（Alt+F7）、找重複檔案（Ctrl+K）。
 - 2026-12-28 接到畫面：同步兩側資料夾（Ctrl+K）。單向或兩側補齊，先列差異，確認後才新增或覆寫，永遠不刪除。設計、限制與量測見 [sync.md](sync.md)。
-- ZIP 的查看、解壓縮與建立已在 #6 的工作分支實作，尚未併回。設計與驗證見[該次提交的 ZIP 文件](https://github.com/cct08311github/fast-files/blob/08f85e53bdad6e5f2caa38b258388a4b51f4404f/docs/zip.md)。
+- ZIP 的查看、解壓縮與建立已在 #6 的工作分支實作，尚未併回。本分支的 [ZIP 設計](zip.md) 保留實作前提，實作進度與驗證見 #6 工作分支的 `docs/zip.md`。
 - 還沒做完：資源回收、ZIP 整合與驗收、文字與圖片預覽、Office 內容。
 - 檢查：`e9d47ee` 的 Windows `build`（52179890209）4,211 項通過、0 失敗、0 略過，封裝版的操作檢查全部通過；Linux 同一套有 406 項限 Windows 而略過。之後的提交以 PR 的檢查為準。
 
