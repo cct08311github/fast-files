@@ -156,6 +156,57 @@ public sealed class CreateArchiveTests
         Assert.Single(rig.Made);
     }
 
+    [Theory]
+    [InlineData("additional")]
+    [InlineData("changed")]
+    [InlineData("missing")]
+    [InlineData("unknown")]
+    [InlineData("busy")]
+    [InlineData("unmarked")]
+    [InlineData("marked")]
+    public void CancellingDuringPackingChecksDataOnTheOpenOutput(string scenario)
+    {
+        var rig = PackRig.Tree();
+        if (scenario != "unmarked")
+            rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Encoding.ASCII.GetBytes(ExtractRig.Mark);
+        rig.Remember();
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        using var stop = new CancellationTokenSource();
+        FakeFiles.Node? temp = null;
+        var result = rig.Pack(rig.Engine(faulty, faulty), stop.Token, progress: new Listener<OperationProgress>(value =>
+        {
+            if (temp is not null || value.Phase != OperationPhase.Copying || value.Files != 1) return;
+            temp = rig.Made.Single();
+            switch (scenario)
+            {
+                case "additional": temp.Streams.Add(":note:$DATA", [5]); break;
+                case "changed": temp.Streams[Stream][^3] = (byte)'4'; break;
+                case "missing": temp.Streams.Clear(); break;
+                case "unknown": faulty.Busy = call => call == "Streams"; break;
+                case "busy": faulty.Busy = call => call == "OpenContent"; break;
+            }
+            stop.Cancel();
+        })).Result;
+        Assert.NotNull(temp);
+        Assert.NotNull(result);
+        Assert.Equal((PackOutcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+        Assert.Null(result.Location);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        if (scenario is "marked" or "unmarked")
+        {
+            Assert.Empty(rig.Made);
+            Assert.Null(result.Left);
+            return;
+        }
+        Assert.Same(temp, Assert.Single(rig.Made));
+        Assert.Equal(temp.Path, result.Left);
+        Assert.StartsWith("~ff-", temp.Name);
+        if (scenario == "additional") Assert.Equal((byte)5, Assert.Single(temp.Streams[":note:$DATA"]));
+        if (scenario == "changed") Assert.Equal((byte)'4', temp.Streams[Stream][^3]);
+        if (scenario == "missing") Assert.Empty(temp.Streams);
+    }
+
     [Fact]
     public void CancellationAfterTheLastReadBackStillPrecedesPlacement()
     {

@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using FastFiles.Core.Archives;
 
 namespace FastFiles.Core.Operations;
@@ -311,7 +310,7 @@ public sealed partial class FileOperations
         private readonly OperationReports _reports = new(progress, engine._clock, stop);
         private readonly Step _step = new();
         private readonly List<ExtractFailure> _failures = [];
-        private readonly byte[] _mark = Encoding.ASCII.GetBytes($"[ZoneTransfer]\r\nZoneId={plan.Archive.ZoneId}\r\n");
+        private readonly byte[]? _mark = plan.Archive.Zone == ZoneState.Marked ? ZipMark(plan.Archive.ZoneId) : null;
         private long _written, _reported, _bytes, _count;
         private string _finalName = plan.Name;
         private ItemStamp? _finalStamp;
@@ -445,12 +444,6 @@ public sealed partial class FileOperations
             throw error.Ok ? new Halt(Outcome.Failed, Reason.TargetChanged) : Ends(error);
         }
 
-        private bool Removed(IHeld item)
-        {
-            try { return _files.Delete(item).Ok; }
-            catch (Exception) { return false; }
-        }
-
         private void Verify(ExtractFolder folder, string path)
         {
             if (folder.Own is not { Refusal: ZipRefusal.None } own) return;
@@ -512,22 +505,26 @@ public sealed partial class FileOperations
             long time = 0;
             using (held)
             {
-                // Until it is whole and marked, every way out of here removes it.
+                // Never claim a stream that was already there when we tried to mark this file.
                 var settled = false;
+                byte[]? writtenMark = null;
                 try
                 {
                     // Before any content, so that even a program that ends here leaves no content without the mark.
-                    if (plan.Archive.Zone == ZoneState.Marked)
+                    if (_mark is not null)
                     {
                         var marked = _files.WriteStream(held!, ZoneStream, _mark);
                         if (!marked.Ok)
                         {
                             _failures.Add(new(path, false, ZipFault.None, Reason.CannotKeepStreams, marked.Code));
                             settled = true;
-                            Discard(held!);
+                            var lost = marked.Kind == FsKind.ConnectionLost;
+                            var removed = engine.RemoveZipOutput(held!, lost ? _mark : null, markUncertain: lost);
                             if (marked.Kind is FsKind.DiskFull or FsKind.ConnectionLost or FsKind.Cancelled) throw Ends(marked);
+                            if (!removed.Ok) throw new Halt(Outcome.Failed, Reason.CannotKeepStreams, marked.Code);
                             return;
                         }
+                        writtenMark = _mark;
                     }
                     long at = 0;
                     ZipFault fault;
@@ -549,7 +546,9 @@ public sealed partial class FileOperations
                     {
                         _failures.Add(new(path, false, fault, Reason.None, 0));
                         settled = true;
-                        Discard(held!);
+                        var removed = engine.RemoveZipOutput(held!, writtenMark);
+                        if (!removed.Ok) throw removed.Kind == FsKind.ProofLost
+                            ? new Halt(Outcome.Failed, Reason.TargetChanged) : Ends(removed);
                         return;
                     }
                     // Last of the changes, as writing moves the time. A time that cannot be set is left.
@@ -561,7 +560,7 @@ public sealed partial class FileOperations
                 }
                 finally
                 {
-                    if (!settled) Removed(held!);
+                    if (!settled) engine.RemoveZipOutput(held!, writtenMark);
                 }
             }
             _count++;
@@ -575,47 +574,10 @@ public sealed partial class FileOperations
                     made.Files.Add((name, stamp, digest));
         }
 
-        private void Discard(IHeld file)
-        {
-            var error = _files.Delete(file);
-            if (!error.Ok) throw Ends(error);
-        }
-
         private void Report()
         {
             _reported = _written;
             _reports.Report(new OperationProgress(_written, _count, 0) { Phase = OperationPhase.Copying });
-        }
-
-        // A file could have changed between closing the writer and recording the final times.
-        // Check the actual bytes we wrote, not an archive-supplied CRC or a name on disk.
-        private void RemoveVerified(IHeld file, ItemStamp was, byte[] digest)
-        {
-            if (!Unchanged() || !ExpectedStreams()) return;
-            if (!_files.OpenContent(file, "", false, true, out var content).Ok || content is null) return;
-            using var main = new ContentStream(content, was.Size);
-            if (!SHA256.HashData(main).AsSpan().SequenceEqual(digest) || !AtEnd(content, was.Size)) return;
-
-            IContent? mark = null;
-            if (plan.Archive.Zone == ZoneState.Marked
-                && (!_files.OpenContent(file, ZoneStream, false, true, out mark).Ok || mark is null)) return;
-            using var zone = mark is null ? null : new ContentStream(mark, _mark.Length);
-            if (zone is not null)
-            {
-                Span<byte> actual = stackalloc byte[_mark.Length];
-                zone.ReadExactly(actual);
-                if (!actual.SequenceEqual(_mark) || !AtEnd(mark!, _mark.Length)) return;
-            }
-            // Both content handles share delete but exclude writers. Keep them until after the decision.
-            if (ExpectedStreams() && Unchanged()) _files.Delete(file);
-
-            bool Unchanged() => file.KeepsWritersOut && _files.Stamp(file, out var now).Ok
-                && now is { Id.OnServer: false } && now == was;
-            bool ExpectedStreams() => _files.Streams(file, out var names).Ok && (plan.Archive.Zone == ZoneState.Marked
-                ? names is [{ Name: ZoneStream } one] && one.Size == _mark.Length : names.Count == 0);
-            static bool AtEnd(IContent stream, long length) =>
-                stream.CheckHandle(out var size).Ok && size == length
-                && stream.Read(length, stackalloc byte[1], out var read).Ok && read == 0;
         }
 
         // Inside out, and only what is exactly as it was left. Cancelling does not stop it, and no failure of it
@@ -642,7 +604,7 @@ public sealed partial class FileOperations
                 try
                 {
                     if (!_files.Open(folder, name, Use.ReadForMove, out var held).Ok) continue;
-                    using (held) RemoveVerified(held!, was, digest);
+                    using (held) engine.RemoveZipOutput(held!, _mark, (was, digest));
                 }
                 catch (Exception) { }
             }

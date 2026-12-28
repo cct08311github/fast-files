@@ -295,7 +295,7 @@ public sealed partial class FileOperations
         private long _done, _reported, _bytes, _count, _size;
         private OperationPhase _phase = OperationPhase.Copying;
         private string? _item;
-        private int _zone;
+        private byte[]? _mark;
         private string _finalName = plan.Name;
         private ItemStamp? _finalStamp;
 
@@ -378,7 +378,7 @@ public sealed partial class FileOperations
             using (made)
             {
                 PackResult stopped;
-                // Until it is read back whole, every way out of here removes it.
+                // Before placement, only a verified temporary file can be removed.
                 var whole = false;
                 try
                 {
@@ -410,15 +410,9 @@ public sealed partial class FileOperations
                 return stopped with
                 {
                     Item = stopped.Outcome == PackOutcome.Cancelled ? null : _item,
-                    Left = whole || !Removed(made!) ? path : null,
+                    Left = whole || !engine.RemoveZipOutput(made!, _mark).Ok ? path : null,
                 };
             }
-        }
-
-        private bool Removed(IHeld item)
-        {
-            try { return _files.Delete(item).Ok; }
-            catch (Exception) { return false; }
         }
 
         private void Write(IHeld made)
@@ -547,12 +541,13 @@ public sealed partial class FileOperations
         private void Mark(IHeld made, Folder folder, IHeld item)
         {
             var (state, zone) = engine.ReadZone(folder, item);
-            if (state != ZoneState.Marked || zone < InternetZone || _zone != 0) return;
-            var error = _files.WriteStream(made, ZoneStream, Encoding.ASCII.GetBytes($"[ZoneTransfer]\r\nZoneId={zone}\r\n"));
+            if (state != ZoneState.Marked || zone < InternetZone || _mark is not null) return;
+            var mark = ZipMark(zone);
+            var error = _files.WriteStream(made, ZoneStream, mark);
             if (!error.Ok)
                 throw new Halt(Outcome.Failed, error.Kind == FsKind.DiskFull ? Reason.DiskFull : Reason.CannotKeepStreams,
                     error.Code);
-            _zone = zone;
+            _mark = mark;
         }
 
         private void Count(int bytes)

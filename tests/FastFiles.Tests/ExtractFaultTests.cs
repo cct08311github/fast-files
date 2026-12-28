@@ -219,6 +219,87 @@ public sealed class ExtractFaultTests
     }
 
     [Theory]
+    [InlineData("additional")]
+    [InlineData("changed")]
+    [InlineData("missing")]
+    [InlineData("unknown")]
+    [InlineData("busy")]
+    [InlineData("link")]
+    [InlineData("unmarked")]
+    [InlineData("marked")]
+    public void CancellationDuringTheWriteChecksTheStillOpenFile(string scenario)
+    {
+        var zip = new ZipBytes();
+        zip.Add("leaf.txt", new string('a', 260_000));
+        var rig = new ExtractRig(zip, mark: scenario == "unmarked" ? null : ExtractRig.Mark);
+        using var stop = new CancellationTokenSource();
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? file = null;
+        faulty.Meanwhile = _ =>
+        {
+            if (faulty.Names[^1] != "Write" || rig.Made?.Children.SingleOrDefault() is not { Data.Length: > 0 } leaf) return;
+            faulty.Meanwhile = null;
+            file = leaf;
+            switch (scenario)
+            {
+                case "additional": leaf.Streams.Add(":note:$DATA", [5]); break;
+                case "changed": leaf.Streams[ExtractRig.Stream][^3] = (byte)'4'; break;
+                case "missing": leaf.Streams.Clear(); break;
+                case "unknown": faulty.Busy = call => call == "Streams"; break;
+                case "busy": faulty.Busy = call => call == "OpenContent"; break;
+                case "link": leaf.Attributes |= FileAttributes.ReparsePoint; break;
+            }
+            stop.Cancel();
+        };
+        var result = rig.Extract(rig.Engine(faulty, faulty), stop.Token);
+        Assert.NotNull(file);
+        Assert.InRange(file.Data.Length, 1, 259_999);
+        Assert.NotNull(result);
+        Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+        Assert.Null(result.Location);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        if (scenario is "marked" or "unmarked")
+        {
+            Assert.Null(rig.Made);
+            Assert.Null(result.Left);
+            return;
+        }
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        Assert.Same(file, Assert.Single(rig.Made.Children));
+        if (scenario == "additional") Assert.Equal((byte)5, Assert.Single(file.Streams[":note:$DATA"]));
+        if (scenario == "changed") Assert.Equal((byte)'4', file.Streams[ExtractRig.Stream][^3]);
+        if (scenario == "missing") Assert.Empty(file.Streams);
+    }
+
+    [Fact]
+    public void AZoneStreamAlreadyPresentBeforeMarkingCannotBeDiscarded()
+    {
+        var zip = new ZipBytes();
+        zip.Add("leaf.txt", "example");
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        faulty.Meanwhile = _ =>
+        {
+            if (faulty.Names[^1] == "WriteStream")
+                rig.Made!.Children.Single().Streams.Add(ExtractRig.Stream, Encoding.ASCII.GetBytes(ExtractRig.Mark));
+        };
+
+        var result = rig.Extract(rig.Engine(faulty, faulty));
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Failed, result.Outcome);
+        Assert.Null(result.Location);
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        var leaf = Assert.Single(rig.Made.Children);
+        Assert.Empty(leaf.Data);
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(leaf.Streams[ExtractRig.Stream]));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
     [InlineData("root-stream")]
     [InlineData("child-stream")]
     [InlineData("empty-stream")]

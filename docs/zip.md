@@ -39,6 +39,8 @@
 - 測試名稱編碼與一般版拒絕測試指令。另用 `FastFiles.Measure` 的 `--check-zip-contrast` 開啟真正的 ZIP 視窗，只在自己的程序啟用高對比配色程式碼，沿用目前 Windows 系統色。記憶體內產生名稱，不讀取或寫入檔案、不改系統主題、不送出桌面按鍵、不截取螢幕。只允許無參數且標準輸出為管線，輸出固定的通過或失敗代號。檢查實際顯示的列及選取變更。這項檢查不能取代在 Windows 開啟高對比主題的人工驗收。
 - [Windows build 52257867582](https://github.com/cct08311github/fast-files/actions/runs/52257867582) 的獨立檢查（Release JIT）已通過選取、捲動、警告及不處理的項目。回收驗證未通過，封裝後仍須由 `tools/check-windows.ps1` 驗證一般版拒絕與量測版執行（Native AOT）。
 
+- 手動執行 Windows build 時，可勾選 `check_package` 在另一台一次性執行機用相同的 `tools/pack.ps1` 和 `tools/check-windows.ps1` 獨立核對 Native AOT 封裝與桌面操作，另跑 Release ZIP 量測。這台只記錄檢查結果，不上傳程式或下載包。主檢查的測試、失敗條件和下載門檻全部沿用，任一工作失敗整體仍是失敗。
+
 ### 封裝版實測
 
 2026-12-28，`d215c33` 的 [Windows build 52238317815](https://github.com/cct08311github/fast-files/actions/runs/52238317815) 通過。操作檢查直接使用下載檔內的 Native AOT 程式，測試資料由腳本建立。
@@ -110,6 +112,9 @@
 - 最後一個項目處理完到開始改名之前，仍受理取消。用 `dotnet test --project tests/FastFiles.Tests` 執行 `ExtractFaultTests`，注入資料流、無法核對、建立時間改變、重新解析點與最後一次進度通知取消。Windows build 的 F152 再實測 NTFS 暫存資料夾與內層資料夾，核對保留位置及完整資料流，另測沒有新增資料時可清乾淨。
 - `OperationProgressWindow` 在使用者按取消前說明清理範圍與可能保留的項目。建立 ZIP 或解壓縮取消、失敗且回傳暫存位置時，`ZipText` 的結果標題要提醒核對，摘要列出位置。沒有保留項目時才可表示沒有留下。結果無法確認時仍保留「勿直接重做」的提示。以 `ZipTextTests` 及 `ZipWindowTests` 核對各種狀態，保留原有判斷與進度計算。
 - 程式中途被結束：留下 `~ff-….tmp` 資料夾。ZIP 沒有改變，所以不會遺失資料；操作紀錄可以查到這個名稱。程式不自動刪除它。
+
+- 尚未關閉的暫存檔也要核對。`ZipCleanup.cs` 共用解壓與建立 ZIP 的清理條件，沿用 `CreateFile` 的排他寫入把手、`Stamp`、`Streams`、`OpenContent` 與 `Delete`。只處理本次新建、未連結的普通檔案，另行核對具名資料流。新出現的附加資料、標記被改動或無法讀回時，保留暫存位置並停止，不覆蓋原本失敗或取消的原因。檔案仍開著而內容不完整時，不把它改名成正式結果。
+- 在 `CreateArchiveTests`、`ExtractFaultTests` 模擬寫到一半取消、附加資料、標記衝突或內容變動、查詢失敗和未變動的對照組，重跑既有逐步故障測試。Windows build 的 F153 在原寫入把手尚未關閉時加入資料流，核對保留位置、內容及原來的來源標記。無其他資料的對照組應正常清理。
 
 ## 建立
 

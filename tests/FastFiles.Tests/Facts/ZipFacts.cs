@@ -469,6 +469,81 @@ public sealed class ZipFacts : WindowsFacts
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void F153_CancellingWhileWritingChecksTheOtherStreams(bool pack, bool add)
+    {
+        var from = Box.Folder("in");
+        var to = Box.Folder("out");
+        var data = Random(153, 260_000);
+        var source = Path.Combine(from, "leaf.bin");
+        if (pack) File.WriteAllBytes(source, data);
+        else
+        {
+            var zip = new ZipBytes();
+            zip.Add("leaf.bin"u8.ToArray(), data);
+            source = Zip(from, "sample.zip", zip);
+        }
+        File.WriteAllText(source + ":Zone.Identifier", HostMark);
+        var before = File.ReadAllBytes(source);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Stop);
+        string? file = null;
+        var blocked = false;
+        var ready = false;
+        var progress = new Progress(() =>
+        {
+            if (file is not null) return;
+            file = pack ? Directory.GetFiles(to, "~ff-*").Single()
+                : Path.Combine(Directory.GetDirectories(to, "~ff-*").Single(), "leaf.bin");
+            const FileShare share = FileShare.ReadWrite | FileShare.Delete;
+            try { using var writer = File.Open(file, FileMode.Open, FileAccess.Write, share); }
+            catch (IOException e) when ((e.HResult & 0xffff) == 32) { blocked = true; }
+            if (add)
+            {
+                using var note = File.Open(file + ":note", FileMode.CreateNew, FileAccess.Write, share);
+                note.Write("kept"u8);
+            }
+            ready = true;
+            stop.Cancel();
+        });
+        var engine = Engine();
+        string? left;
+        if (pack)
+        {
+            var plan = engine.PreparePack(Choose(from, "leaf.bin"), to, "sample.zip", null, Stop);
+            Assert.Equal(Reason.None, plan.Refused);
+            var result = engine.RunPack(plan, progress, stop.Token);
+            Assert.Equal(PackOutcome.Cancelled, result.Outcome);
+            Assert.Null(result.Location);
+            left = result.Left;
+        }
+        else
+        {
+            var result = Unpack(engine, from, "sample.zip", to, progress: progress, cancel: stop.Token).Result;
+            Assert.Equal(ExtractOutcome.Cancelled, result.Outcome);
+            Assert.Null(result.Location);
+            left = result.Left;
+        }
+        Expect("cancel during the write", "primary writer excluded", "checked", ready && blocked);
+        Expect("source", "unchanged", "checked", File.ReadAllBytes(source).SequenceEqual(before) && Zone(source) == HostMark);
+        if (!add)
+        {
+            Expect("unmodified output", "cleaned up", "checked", left is null && Names(to) == "[]");
+            return;
+        }
+        Assert.NotNull(file);
+        Assert.NotNull(left);
+        var reported = pack ? left : Path.Combine(left, "leaf.bin");
+        using var actual = File.OpenHandle(file);
+        using var found = File.OpenHandle(reported);
+        Expect("retained output", "same file", "checked", Stamp(actual).Id.IsSameAs(Stamp(found).Id));
+        Expect("data streams", "note and zone intact", "checked",
+            File.ReadAllText(reported + ":note") == "kept" && Zone(reported) == Mark);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void F143_AFileOpenInTheTemporaryFolderHoldsBackItsName(bool released)

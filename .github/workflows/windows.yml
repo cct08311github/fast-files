@@ -6,6 +6,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      check_package:
+        description: Check the desktop package independently without uploading it
+        type: boolean
+        default: false
       measure_sync:
         description: Measure sync scans on one million NTFS names
         type: boolean
@@ -55,6 +59,37 @@ jobs:
           path: artifacts/measure-sync.txt
           retention-days: 14
           if-no-files-found: error
+
+  # Manual diagnostics only. The main build still requires every fact before it can offer a download.
+  check-package:
+    if: github.event_name == 'workflow_dispatch' && inputs.check_package
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastFiles.slnx --locked-mode
+      - name: Build an isolated copy for the desktop checks
+        shell: pwsh
+        run: ./tools/pack.ps1
+      - name: Check the program on a fresh desktop
+        shell: pwsh
+        run: ./tools/check-windows.ps1 -Program artifacts/FastFiles/FastFiles.exe -Results artifacts/results
+      - name: Measure packing and unpacking ZIP files (Release JIT)
+        shell: pwsh
+        timeout-minutes: 6
+        env:
+          FASTFILES_MEASURE_ZIP: 1
+          FASTFILES_MEASURE_ZIP_RESULTS: ${{ github.workspace }}/artifacts/results/measure-zip.txt
+        run: |
+          dotnet test -c Release --project tests/FastFiles.Tests -- --filter-class FastFiles.Tests.ZipMeasurement
+          $failed = $LASTEXITCODE
+          if (Test-Path $env:FASTFILES_MEASURE_ZIP_RESULTS) { Get-Content $env:FASTFILES_MEASURE_ZIP_RESULTS -Encoding utf8 }
+          exit $failed
 
   build:
     runs-on: windows-latest
