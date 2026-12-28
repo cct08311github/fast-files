@@ -90,20 +90,27 @@ public sealed partial class FileOperations
             if (!ReferenceEquals(_drop, items.Drop)) throw Refuse(Reason.NotSupported);
             if (items.Items.Count == 0) throw Refuse(Reason.NothingSelected);
             using var source = HoldSource(items.Folder);
+            stop.ThrowIfCancellationRequested();
             RequireLocalNtfs(source);
+            stop.ThrowIfCancellationRequested();
             using var target = Hold(targetFolder);
+            stop.ThrowIfCancellationRequested();
             RequireLocalNtfs(target);
+            stop.ThrowIfCancellationRequested();
             if (Taken(target, name) is not null) throw Refuse(Reason.NameTaken);
+            stop.ThrowIfCancellationRequested();
             plan = plan with { TargetPath = target.Ref.FinalPath, Source = source.Ref, Target = target.Ref };
-            return new PackScan(this, plan, found, list, stop).Run(source);
+            plan = new PackScan(this, plan, found, list, stop).Run(source);
         }
-        catch (Halt halt) { return plan with { Refused = halt.Reason, WindowsError = halt.Code }; }
+        catch (Halt halt) { plan = plan with { Refused = halt.Reason, WindowsError = halt.Code }; }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
         catch (Exception e)
         {
             _reports?.Report(DiagnosticStage.Planning, e);
-            return plan with { Refused = Reason.SystemError, WindowsError = e.HResult };
+            plan = plan with { Refused = Reason.SystemError, WindowsError = e.HResult };
         }
+        stop.ThrowIfCancellationRequested();
+        return plan;
     }
 
     private sealed class PackScan(FileOperations engine, PackPlan plan, IProgress<int>? found,
@@ -138,6 +145,7 @@ public sealed partial class FileOperations
                 // Only now is it known which folders have nothing: one below them may have been left out.
                 for (var i = _tree.Count - 1; i > 0; i--)
                 {
+                    stop.ThrowIfCancellationRequested();
                     var folder = _tree[i];
                     folder.Parent!.HasContent = true;
                     if (folder is { HasContent: false, Counted: false }) Count(folder.Prefix);
@@ -169,7 +177,11 @@ public sealed partial class FileOperations
         private void Take(PackFolder folder, IReadOnlyList<SelectedItem> items)
         {
             var times = new Dictionary<string, int>(items.Count, StringComparer.OrdinalIgnoreCase);
-            foreach (var item in items) times[item.Name] = times.GetValueOrDefault(item.Name) + 1;
+            foreach (var item in items)
+            {
+                stop.ThrowIfCancellationRequested();
+                times[item.Name] = times.GetValueOrDefault(item.Name) + 1;
+            }
             var below = new List<Candidate>();
             var depth = folder.Prefix.AsSpan().Count('/') + 1;
             foreach (var item in items)
@@ -214,13 +226,19 @@ public sealed partial class FileOperations
                 folder.Counted = true;
             }
             // Backwards, so that they are read in the order of the listing.
-            for (var i = below.Count - 1; i >= 0; i--) _pending.Push(below[i]);
+            for (var i = below.Count - 1; i >= 0; i--)
+            {
+                stop.ThrowIfCancellationRequested();
+                _pending.Push(below[i]);
+            }
         }
 
         private void Found()
         {
+            stop.ThrowIfCancellationRequested();
             try { found?.Report(++_seen); }
             catch (Exception) { } // A window that cannot receive progress does not decide the outcome.
+            stop.ThrowIfCancellationRequested();
         }
 
         // As the reading of a level for synchronisation: the folder has to be the one that the path below the parent
@@ -234,7 +252,9 @@ public sealed partial class FileOperations
             try
             {
                 using var held = engine.Hold(path);
+                stop.ThrowIfCancellationRequested();
                 var stamp = engine.Read(held.Held, "", false);
+                stop.ThrowIfCancellationRequested();
                 if (held.Ref.FinalPath.Equals(Below(parent.Ref, item.Name), StringComparison.Ordinal)
                     && held.Ref.Id.IsKnown && !held.Ref.Id.OnServer && held.Ref.Id.Volume == parent.Ref.Id.Volume
                     && stamp.ReparseTag == 0 && AsListed(stamp, item))
@@ -244,6 +264,7 @@ public sealed partial class FileOperations
                     if (listing is { Complete: true, Problem: null })
                     {
                         engine.StillThatFolder(held);
+                        stop.ThrowIfCancellationRequested();
                         // The listing was read by path, so the held folder must still be where that path led.
                         if (engine._files.FinalPath(held.Held, out var now).Ok
                             && now.Equals(held.Ref.FinalPath, StringComparison.Ordinal))
@@ -256,6 +277,7 @@ public sealed partial class FileOperations
                             var items = new SelectedItem[listing.Count];
                             for (var i = 0; i < items.Length; i++)
                             {
+                                stop.ThrowIfCancellationRequested();
                                 var entry = listing[i];
                                 items[i] = new(entry.Name, entry.Size, entry.Modified, entry.Attributes, false)
                                     { Created = entry.Created };
@@ -268,6 +290,7 @@ public sealed partial class FileOperations
             }
             catch (Halt halt) { why = halt.Reason; }
             catch (Exception e) when (FileComparison.Unreadable(e)) { }
+            stop.ThrowIfCancellationRequested();
             _leftOut.Add(new(relative, why));
         }
     }

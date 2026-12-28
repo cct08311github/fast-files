@@ -227,6 +227,114 @@ public sealed class CreateArchiveTests
         rig.Kept();
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void CancelAtTheLastProgressReportDoesNotReturnAPackingPlan(bool emptyFolder, bool brokenListener)
+    {
+        var rig = new PackRig();
+        if (emptyFolder) rig.Disk.AddFolder(In, "one");
+        else rig.Disk.AddFile(In, "one", "content");
+        rig.Remember();
+        var selection = rig.Choose();
+        var engine = rig.Engine();
+        using var stop = new CancellationTokenSource();
+        var heard = new List<int>();
+        var found = new Listener<int>(count =>
+        {
+            heard.Add(count);
+            stop.Cancel();
+            if (brokenListener) throw new IOException();
+        });
+        var error = Assert.Throws<OperationCanceledException>(() =>
+            engine.PreparePack(selection, Out, PackRig.Name, found, stop.Token, rig.List));
+        Assert.Equal(stop.Token, error.CancellationToken);
+        Assert.Equal([1], heard);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        var retry = engine.PreparePack(selection, Out, PackRig.Name,
+            new Listener<int>(_ => throw new IOException()), default, rig.List);
+        Assert.Equal(Reason.None, retry.Refused);
+        Assert.Equal((emptyFolder ? 0L : 1L, emptyFolder ? 1L : 0L), (retry.Files, retry.Folders));
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData("FinalPath", 1, false)]
+    [InlineData("KeepsStreams", 1, false)]
+    [InlineData("FinalPath", 2, false)]
+    [InlineData("KeepsStreams", 2, false)]
+    [InlineData("KeepsStreams", 2, true)]
+    [InlineData("FinalPath", 3, false)]
+    [InlineData("Close", 1, false)]
+    public void CancelPreparingADirectoryDoesNotContinueToReadIt(string when, int occurrence, bool fail)
+    {
+        var rig = PackRig.Tree();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        using var stop = new CancellationTokenSource();
+        calls.Meanwhile = _ =>
+        {
+            var call = calls.Names[^1];
+            if (call == when && --occurrence == 0) stop.Cancel();
+            if (when == "Close" && call == "Open Look")
+                rig.Disk.Find(In)!.Open.Single().OnClose += stop.Cancel;
+        };
+        calls.Busy = name => fail && name == when && stop.IsCancellationRequested;
+        var reads = 0;
+        var reports = 0;
+        var engine = rig.Engine(calls);
+        var error = Assert.Throws<OperationCanceledException>(() => engine.PreparePack(
+            rig.Choose("dir"), Out, PackRig.Name, new Listener<int>(_ => reports++), stop.Token,
+            (path, cancel) => { reads++; return rig.List(path, cancel); }));
+        Assert.Equal(stop.Token, error.CancellationToken);
+        if (when != "Close")
+        {
+            Assert.Equal(when, calls.Names[^1]);
+            Assert.Equal(0, reads);
+            Assert.Equal(0, reports);
+        }
+        else Assert.True(reads > 0 && reports > 0);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CancelJustAfterTheListingDoesNotReportTheFolder(bool failedRead)
+    {
+        var rig = PackRig.Tree();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        using var stop = new CancellationTokenSource();
+        var reports = 0;
+        var engine = rig.Engine(calls);
+        var error = Assert.Throws<OperationCanceledException>(() => engine.PreparePack(
+            rig.Choose("dir"), Out, PackRig.Name, new Listener<int>(_ => reports++), stop.Token,
+            (path, cancel) =>
+            {
+                if (failedRead)
+                {
+                    stop.Cancel();
+                    throw new IOException();
+                }
+                var listing = rig.List(path, cancel);
+                calls.Meanwhile = _ => { if (calls.Names[^1] == "FinalPath") stop.Cancel(); };
+                return listing;
+            }));
+        Assert.Equal(stop.Token, error.CancellationToken);
+        Assert.Equal(0, reports);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+        rig.Kept();
+    }
+
     [Fact]
     public void ProgressRunsOverTheSourcesAndThenOverTheReadingBack()
     {
