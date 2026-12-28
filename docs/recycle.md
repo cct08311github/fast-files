@@ -38,6 +38,8 @@
 - `TrialProgress.cs` 在單次操作結束後停止接受回呼，查詢中止狀態、取消註冊並釋放介面後再讀取最後紀錄。多餘、重入或遲到的回呼不得變成成功。若其中出現成功但沒有回收物件的回報，保留第一筆紀錄及額外的警示，交由 `RecycleReport.cs` 一起判讀。
 - `RecycleContextFacts` 在查詢失敗、監測視窗或釋放介面發生例外時，也要核對上述警示。用獨立的固定記號傳給父程序，即使子程序失敗也要回報。缺少必要證據仍須失敗。不得重試、紀錄來源內容、變更權限或開放刪除。
 - 用 `TrialProgressTests.cs`、`RecycleReportTests.cs` 模擬失序、重複、例外、查詢缺失與互相矛盾的回報。只用記憶體中的資料，不操作檔案。Windows 實測仍以 F148 至 F150 為準。
+- `TrialProgressInteropTests.cs` 用測試程式自己的 `TrialProgress` 產生 COM 介面，依 [Windows SDK 的 IFileOperationProgressSink](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/ShObjIdl_core.h) 識別碼查詢，照介面方法的固定順序呼叫。核對來源、回收物、旗標、略過及失敗的結果碼。取消、例外、額外操作或停止後的回呼均須中止。
+- 上述介面測試只傳入測試內的代號，不讀取指標內容，不呼叫 Shell。查詢及建立介面取得的參考即使失敗也要分別釋放。用下列測試指令驗收，不能代替 Windows 一般權限的實測。
 
 ## 驗收
 
