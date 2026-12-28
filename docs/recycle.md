@@ -49,6 +49,8 @@
 - 在 `RecycleContextFacts.Warning.cs` 讓 F150 和 F159 共用最後一次讀取、比對和取消。只接受剛才的同一個警告和同一個否定按鈕。操作已結束、文字變成一般詢問、換成同文的另一個視窗或多出否定按鈕，都應在呼叫前拒絕。讀取失敗或無法確認一律停止，不找替代按鈕。
 - `RecycleContextFacts.Dialog.cs` 與 `RecycleContextFacts.Click.cs` 只能由建立視窗的執行緒用 [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass) 計數。驗收 [BN_CLICKED](https://learn.microsoft.com/en-us/windows/win32/controls/bn-clicked) 時同時核對父視窗、子視窗和識別碼。拒絕案例不得收到通知，唯一通過的案例應恰好一次。逾時或錯誤都要關閉自建物件。更新 `FactCount.cs`，跑回收相關測試、全套測試和 Windows build。只有自建按鈕的結果，不足以通過 F150。
 
+- [Windows build 52292114843](https://github.com/cct08311github/fast-files/actions/runs/52292114843/job/161717959557) 在 `404369f` 執行 F159。操作結束、換視窗、兩個否定按鈕及變更文字的四個情境合計收到 0 次通知。原視窗的「否」收到 1 次，父視窗、按鈕與識別碼都相符。F148 至 F150 在建立測試磁碟前停止，仍未測到系統回收。
+
 ### 回呼期間與結束時的查證
 
 - `RecycleContextFacts.Shell.cs` 只在項目排入佇列、最後一次確認身分之後，緊接著呼叫 `PerformOperations` 之前才接受操作回呼。註冊或排入佇列期間收到提前的操作回呼，或重複要求開始時，一律停止，不得進入釋放讀取把手的步驟。用假回呼驗證前提，不改 Shell 旗標。

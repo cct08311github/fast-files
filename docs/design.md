@@ -115,6 +115,11 @@ Showing the receiver and the first hit test need not coincide. Pump the receiver
 before pressing, require both exact hits at the same time and stop after two seconds. Report only
 which test surface covered a point. An unknown surface or an early drag still fails the check.
 
+The [packaged check for `404369f`](https://github.com/cct08311github/fast-files/actions/runs/52292114843/job/161717960322)
+passed the incoming and outgoing checks on a hosted Windows desktop. The receiver saw only a copy
+offer, refused the first drag, then received two filtered paths and all three paths. The hidden
+mark notice appeared and the source files and clipboard sequence stayed unchanged.
+
 ### Updating a folder listing
 
 While a folder is loading it may show cached rows and then partial results. Keep the longest partial result
