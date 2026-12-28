@@ -170,6 +170,49 @@ public sealed class ContentSearchFacts : WindowsFacts
             ExpectError("released", 0, Other.TryOpen(path, Native.FileWriteData | Native.Delete, Native.ShareNone));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F160_SearchReadsTheHeldParentAndRefusesASubstitutedJunction(bool localOnly)
+    {
+        var folder = Box.Folder("garden");
+        var nested = Box.Folder("garden", "grove");
+        var branch = Box.File(nested, "枝𠮷.txt", "reed");
+        var other = Box.Folder("outside");
+        var leaf = Box.File(other, "other.txt", "leaf");
+        for (var i = 0; i < 100; i++) Box.File(folder, $"蘋果-{i:D3}.txt");
+        var stop = TestContext.Current.CancellationToken;
+        var expected = FolderReader.Read(folder, default, null, stop);
+        Assert.True(expected.Complete && expected.Count == 101);
+        var page = new long[4096 / sizeof(long)];
+        Assert.True(PreviewFile.InReadMode(Native.RtlSetThreadPlaceholderCompatibilityMode, () =>
+        {
+            using var root = WindowsFiles.OpenSearchRoot(folder, localOnly);
+            Assert.NotNull(root);
+            var list = SearchListing.Read(root, page, folder, default, stop);
+            Expect("directory pages", "all names, lengths, attributes and times", $"{list.Count} rows",
+                list.Complete && list.Folder == folder && list.Entries.SequenceEqual(expected.Entries));
+            using (var child = WindowsFiles.OpenSearchChild(root, "grove", localOnly))
+            {
+                Assert.NotNull(child);
+                var inside = SearchListing.Read(child, page, nested, default, stop);
+                Expect("relative child", "one original entry", $"{inside.Count} rows",
+                    inside.Complete && inside.Count == 1 && inside[0].Name == Path.GetFileName(branch));
+            }
+            using var escape = WindowsFiles.OpenSearchChild(root, @"..\outside", localOnly);
+            Expect("outside component", "no handle", escape is null ? "none" : "opened", escape is null);
+            Directory.Move(nested, nested + ".kept");
+            Other.Junction(nested, other);
+            using var redirect = WindowsFiles.OpenSearchChild(root, "grove", localOnly);
+            Expect("junction after listing", "no handle", redirect is null ? "none" : "opened", redirect is null);
+            return true;
+        }, false));
+        ExpectError("root released", 0, Other.TryOpen(folder, Native.FileListDirectory, Native.ShareNone));
+        ExpectError("child released", 0, Other.TryOpen(nested + ".kept", Native.FileListDirectory, Native.ShareNone));
+        Assert.Equal("leaf", File.ReadAllText(leaf));
+        Assert.Equal("reed", File.ReadAllText(Path.Combine(nested + ".kept", Path.GetFileName(branch))));
+    }
+
     private sealed class Batches(Action<FileFinder.Found[]> report) : IProgress<FileFinder.Found[]>
     {
         public void Report(FileFinder.Found[] value) => report(value);

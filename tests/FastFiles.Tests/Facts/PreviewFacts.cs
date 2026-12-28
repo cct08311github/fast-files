@@ -110,6 +110,28 @@ public sealed class PreviewFacts : WindowsFacts
         CheckLeaf("share target", folder, name);
         Refused("leaf replaced by a link to a share", listing, item);
         Expect("unchanged target", "unchanged", "read back", File.ReadAllText(destination) == "mist");
+
+        // Search may list names beneath these explicitly selected roots. It must not use them for content.
+        foreach (var (route, root) in new[] { ("share", share.Unc), ("mapped", mapped.Drive + @"\"),
+            ("substituted", subst.Drive + @"\") })
+        {
+            var stop = TestContext.Current.CancellationToken;
+            Assert.True(PreviewFile.InReadMode(Native.RtlSetThreadPlaceholderCompatibilityMode, () =>
+            {
+                using var local = WindowsFiles.OpenSearchRoot(root, localOnly: true);
+                Expect(route + " content search", "no handle", local is null ? "none" : "opened", local is null);
+                using var start = WindowsFiles.OpenSearchRoot(root, localOnly: false);
+                Expect(route + " name root", "held", start is null ? "none" : "held", start is not null);
+                if (start is null) return true;
+                using var below = WindowsFiles.OpenSearchChild(start, "other", localOnly: false);
+                Expect(route + " name child", "held", below is null ? "none" : "held", below is not null);
+                if (below is null) return true;
+                var rows = SearchListing.Read(below, new long[4096 / sizeof(long)], Path.Join(root, "other"), default, stop);
+                Expect(route + " name search", "one entry", $"{rows.Count} rows",
+                    rows.Complete && rows.Count == 1 && rows[0].Name == name);
+                return true;
+            }, false));
+        }
     }
 
     private void CheckLeaf(string label, string folder, string name)
