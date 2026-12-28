@@ -47,6 +47,15 @@ public sealed class TrialTraceTests
         Assert.Same(error, Assert.Throws<IOException>(() => full.Check<int>(() => throw error)));
     }
 
+    [Theory]
+    [InlineData(0, true, 0)]
+    [InlineData(0, false, -1)]
+    [InlineData(0, null, -2)]
+    [InlineData(5, true, 5)]
+    [InlineData(87, null, 87)]
+    public void FolderChecksPreserveWindowsErrorsAndDistinguishMissingData(int error, bool? match, int expected) =>
+        Assert.Equal(expected, TrialTrace.Result(error, match));
+
     [Fact]
     public void MissingEvidenceIsDistinctFromBothPolicyValues()
     {

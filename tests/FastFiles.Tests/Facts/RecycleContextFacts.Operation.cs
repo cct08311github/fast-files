@@ -85,6 +85,7 @@ public sealed partial class RecycleContextFacts
         Assert.NotEqual(0, CreateDirectoryW(folder, 0));
         trace.Step = TrialStep.OpenFolder;
         using var created = FixedDirectory.Open(folder, stop);
+        if (created is null) ObserveRejectedFolder(folder, volume, trace, stop);
         Assert.True(created is not null && created.Volume == volume);
         var path = Path.Combine(folder, Leaf);
         var made = large ? CreateSample(path, stream => LargeBlocks(stream, writing: true), trace)

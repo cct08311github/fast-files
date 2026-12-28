@@ -9,6 +9,8 @@ internal enum TrialField
     Rejected, RejectedResult, Access, Owner, Before, Modal,
     VisibleStyle, OwnerThread, ObserverThread, StationRead,
     FailedStep, Failure, Policy, Raised,
+    Device, VolumeMap, Type, SystemName, Stamp, Standard, GuidPath, DosPath, NtPath, DriveType,
+    Reopen, SameStamp, SamePath, SameDevice, FolderError, Stopped,
 }
 
 internal enum TrialStep
@@ -58,6 +60,9 @@ internal sealed class TrialTrace
         Record(TrialField.Raised, Flag(raised));
         static int Flag(bool? value) => value is true ? 1 : value is false ? 0 : -1;
     }
+
+    internal static int Result(int error, bool? matched) =>
+        error != 0 ? error : matched is true ? 0 : matched is false ? -1 : -2;
 
     internal void Record(TrialField field, int? value)
     {

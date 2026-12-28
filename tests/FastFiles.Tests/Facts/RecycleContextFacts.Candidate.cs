@@ -61,6 +61,7 @@ public sealed partial class RecycleContextFacts
             trace.Step = TrialStep.Inspect;
             var candidate = RecycleInspection.Inspect(listing, [0], out var before, stop);
             if (candidate is null) trace.RejectedCandidate(before?.NoRecycleFiles, before?.Elevated);
+            if (before is null) ObserveRejectedFolder(folder, volume, trace, stop);
             Assert.NotNull(candidate);
             Assert.NotNull(before);
             trace.Step = TrialStep.Identity;
