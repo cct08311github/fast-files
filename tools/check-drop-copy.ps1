@@ -139,6 +139,9 @@ function Assert-Outgoing([string[]]$Names, [switch]$Leave) {
     try {
         $receiver.FormBorderStyle = 'None'
         $receiver.ShowInTaskbar = $false
+        $receiver.StartPosition = 'Manual'
+        $receiver.SetBounds(100, 220, 200, 140)
+        $receiver.TopMost = $true
         $receiver.AllowDrop = $true
         $offer = {
             param($sender, $drag)

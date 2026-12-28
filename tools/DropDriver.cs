@@ -461,9 +461,24 @@ namespace FastFilesCheck
             var dpi = GetDpiForWindow(root);
             if (dpi == 0) throw new InvalidOperationException("Cannot measure the row.");
             var from = new Point { X = pane.Right * 3 / 4, Y = (int)Math.Round(132 * dpi / 96.0) };
-            var to = new Point { X = (box.Left + box.Right) / 2, Y = (box.Top + box.Bottom) / 2 };
-            if (!ClientToScreen(root, ref from) || WindowFromPoint(from) != root || WindowFromPoint(to) != receiver)
-                throw new InvalidOperationException("The row or the receiver is covered.");
+            if (!ClientToScreen(root, ref from)) throw new InvalidOperationException("Cannot locate the row.");
+            string Surface(IntPtr hit) => hit == root ? "source" : hit == receiver ? "receiver" :
+                Belongs(hit, process) ? "source child" : Belongs(hit, self) ? "test child" : "other";
+            // Allow the nonactivating form to process its initial layout and become hit-testable.
+            var showing = Stopwatch.StartNew();
+            Point to;
+            while (true)
+            {
+                if (pump() != 0 || !Ready() || !Idle() || !GetWindowRect(receiver, out box))
+                    throw new InvalidOperationException("The desktop changed while showing the receiver.");
+                to = new Point { X = (box.Left + box.Right) / 2, Y = (box.Top + box.Bottom) / 2 };
+                var start = WindowFromPoint(from);
+                var end = WindowFromPoint(to);
+                if (start == root && end == receiver) break;
+                if (showing.ElapsedMilliseconds >= 2000)
+                    throw new InvalidOperationException($"Drag hits: row {Surface(start)}, destination {Surface(end)}.");
+                Thread.Sleep(20);
+            }
             var near = new Point { X = from.X - 32, Y = from.Y };
             bool At(IntPtr window, Point point, bool held) => Ready() && Idle(held) &&
                 GetCursorPos(out var at) && at.X == point.X && at.Y == point.Y && WindowFromPoint(at) == window;

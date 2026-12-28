@@ -111,6 +111,9 @@ foreground, idle input, pointer and receiver ownership before pressing. Abort on
 or timeout. Pair every press with a release and restore the cursor on failure too. Keep the previous
 incoming tests intact. Run the hosted Windows build with the packaged interaction checks. A missing
 offer or drop, a move or link, a changed file or an unexpected dialog fails the check.
+Showing the receiver and the first hit test need not coincide. Pump the receiver's message queue
+before pressing, require both exact hits at the same time and stop after two seconds. Report only
+which test surface covered a point. An unknown surface or an early drag still fails the check.
 
 ### Updating a folder listing
 
