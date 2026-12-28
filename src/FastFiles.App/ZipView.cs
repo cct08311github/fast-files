@@ -17,7 +17,7 @@ internal sealed class ZipView
     private readonly HashSet<ZipNode> _checked = [];
     // How many checked nodes lie below a folder.
     private readonly Dictionary<ZipNode, int> _below = [];
-    private readonly Dictionary<ZipNode, byte[]> _keys = [];
+    private readonly Dictionary<ZipNode, (ZipNode[] Rows, int Folders)> _byName = [];
     // The folder shown, in the order shown, before the filter.
     private ZipNode[]? _sorted;
     private ZipNode[]? _rows;
@@ -142,34 +142,77 @@ internal sealed class ZipView
         (_sorted, _rows) = (null, null);
     }
 
-    // Folders first in either direction.
+    // Cache only the order of names, not the sort keys. The tree never changes within a view.
     private ZipNode[] Sorted()
     {
-        var nodes = Folder.Children.ToArray();
-        var keys = new byte[nodes.Length][];
-        for (var i = 0; i < nodes.Length; i++) _keys.TryGetValue(nodes[i], out keys[i]!);
-        Parallel.For(0, nodes.Length, i => keys[i] ??= NameOrder.KeyOf(nodes[i].Name));
-        for (var i = 0; i < nodes.Length; i++) _keys[nodes[i]] = keys[i];
-        var places = new int[nodes.Length];
-        for (var i = 0; i < places.Length; i++) places[i] = i;
-        var (order, sign) = (Order, Descending ? -1 : 1);
+        if (Folder.Children.Count < 2) return Folder.Children.ToArray();
+        if (!_byName.TryGetValue(Folder, out var names))
+            _byName[Folder] = names = ByName(Folder.Children);
+        if (Order == ZipSort.Name && !Descending) return names.Rows;
+
+        // An earlier array can still be in the window. Always rearrange a copy, folders first.
+        var rows = (ZipNode[])names.Rows.Clone();
+        Arrange(rows.AsSpan(0, names.Folders));
+        Arrange(rows.AsSpan(names.Folders));
+        return rows;
+    }
+
+    private static (ZipNode[] Rows, int Folders) ByName(IReadOnlyList<ZipNode> nodes)
+    {
+        var keys = new byte[nodes.Count][];
+        if (nodes.Count > 2000)
+            Parallel.For(0, nodes.Count, i => keys[i] = NameOrder.KeyOf(nodes[i].Name));
+        else
+            for (var i = 0; i < nodes.Count; i++) keys[i] = NameOrder.KeyOf(nodes[i].Name);
+        var places = new int[nodes.Count];
+        var folders = 0;
+        for (var i = 0; i < places.Length; i++)
+        {
+            places[i] = i;
+            if (nodes[i].IsFolder) folders++;
+        }
         Array.Sort(places, (a, b) =>
         {
-            var (one, other) = (nodes[a], nodes[b]);
-            if (one.IsFolder != other.IsFolder) return one.IsFolder ? -1 : 1;
-            var result = order switch
-            {
-                ZipSort.Size => one.Size.CompareTo(other.Size),
-                ZipSort.Time => one.ModifiedUtc.CompareTo(other.ModifiedUtc),
-                _ => 0,
-            };
-            if (result == 0) result = NameOrder.Compare(keys[a], keys[b]);
-            if (result == 0) result = string.CompareOrdinal(one.Name, other.Name);
-            return result != 0 ? sign * result : a.CompareTo(b);
+            var result = NameOrder.Compare(keys[a], keys[b]);
+            if (result == 0) result = string.CompareOrdinal(nodes[a].Name, nodes[b].Name);
+            return result != 0 ? result : a.CompareTo(b);
         });
-        var sorted = new ZipNode[nodes.Length];
-        for (var i = 0; i < sorted.Length; i++) sorted[i] = nodes[places[i]];
-        return sorted;
+        var rows = new ZipNode[nodes.Count];
+        int folder = 0, file = folders;
+        foreach (var place in places)
+        {
+            var node = nodes[place];
+            rows[node.IsFolder ? folder++ : file++] = node;
+        }
+        return (rows, folders);
+    }
+
+    private void Arrange(Span<ZipNode> rows)
+    {
+        if (rows.Length < 2) return;
+        if (Descending)
+        {
+            rows.Reverse();
+            // Even in reverse order, entries with exactly the same name keep their original positions relative to one another.
+            for (var i = 0; i < rows.Length;)
+            {
+                var next = i + 1;
+                while (next < rows.Length && rows[next].Name == rows[i].Name) next++;
+                if (next > i + 1) rows[i..next].Reverse();
+                i = next;
+            }
+        }
+        if (Order == ZipSort.Name) return;
+        // Sort numeric values, breaking ties by the position already established above.
+        var keys = new (long Value, int Position)[rows.Length];
+        var ordered = true;
+        for (var i = 0; i < rows.Length; i++)
+        {
+            var value = Order == ZipSort.Size ? rows[i].Size : rows[i].ModifiedUtc;
+            keys[i] = (Descending ? ~value : value, i);
+            if (i > 0 && keys[i - 1].Value > keys[i].Value) ordered = false;
+        }
+        if (!ordered) keys.AsSpan().Sort(rows);
     }
 
     private bool Covered(ZipNode node)

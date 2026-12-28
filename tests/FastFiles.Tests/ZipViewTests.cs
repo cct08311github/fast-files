@@ -106,6 +106,53 @@ public sealed class ZipViewTests
     }
 
     [Fact]
+    public void SortingAndReturningReuseTheOriginalNameOrderWithoutMutatingAnEarlierList()
+    {
+        var view = Sample();
+        var names = view.Rows;
+        var original = names.ToArray();
+        var dir = At(view, "dir");
+        view.Cursor = dir;
+        Assert.Equal(ZipChecking.Done, view.Toggle(dir));
+        view.Filter = "dir";
+        view.Sort(ZipSort.Size, true);
+        Assert.Equal(["dir", "zdir"], Names(view.Rows));
+        Assert.Same(dir, view.Cursor);
+        Assert.True(view.Enter(dir));
+        Assert.Equal(["sub", "one.txt", "locked.txt"], Names(view.Rows));
+        Assert.True(view.Up());
+        Assert.Same(dir, view.Cursor);
+        Assert.Equal(ZipMark.Checked, view.MarkOf(dir));
+        view.Sort(ZipSort.Name, false);
+        Assert.Equal(original, names);
+        Assert.Same(names, view.Rows);
+        Assert.Same(dir, Assert.Single(view.Selected));
+    }
+
+    [Theory]
+    [InlineData((int)ZipSort.Name, false, "1,3,0,2,4")]
+    [InlineData((int)ZipSort.Name, true, "4,0,2,1,3")]
+    [InlineData((int)ZipSort.Size, false, "1,3,0,4,2")]
+    [InlineData((int)ZipSort.Size, true, "2,4,0,1,3")]
+    [InlineData((int)ZipSort.Time, false, "1,3,4,0,2")]
+    [InlineData((int)ZipSort.Time, true, "0,2,4,1,3")]
+    public void TheLastTieIsAlwaysTheOriginalPosition(int column, bool descending, string indices)
+    {
+        var zip = new ZipBytes();
+        const ushort day = 44 << 9 | 5 << 5 | 6;
+        zip.Add("x10", "aa").DosDate = day + 1;
+        zip.Add("x2", "a").DosDate = day;
+        zip.Add("x10", "aaa").DosDate = day + 1;
+        zip.Add("x2", "a").DosDate = day;
+        zip.Add("x20", "aa").DosDate = day;
+        var view = new ZipView(Contents(zip));
+        view.Sort((ZipSort)column, descending);
+        Assert.Equal(indices, string.Join(',', view.Rows.Select(n => n.Entry!.Index)));
+        Assert.Single(view.Rows, n => n.CanExtract);
+        Assert.Equal(4, view.LeftOut);
+    }
+
+    [Fact]
     public void GoingUpReturnsToTheFolderThatWasLeftAndTheFilterIsOfOneFolder()
     {
         var view = Sample();
@@ -246,6 +293,37 @@ public sealed class ZipViewSpeed;
 [Collection(nameof(ZipViewSpeed))]
 public sealed class ZipViewSpeedTests(ITestOutputHelper output)
 {
+    [Fact]
+    public void NumericColumnsOrderDifferentValuesAndKeepTheNameOrderOfTies()
+    {
+        var zip = new ZipBytes();
+        for (var i = 0; i < ZipReader.MostEntries; i++)
+        {
+            var item = zip.Add($"{i * 7919 % ZipReader.MostEntries}.txt", new string('a', i % 11));
+            item.DosDate = 44 << 9 | 5 << 5 | 6;
+            item.DosTime = (ushort)(i % 24 << 11 | i / 24 % 60 << 5 | i / 1440 % 30);
+        }
+        var view = new ZipView(ZipViewTests.Contents(zip));
+        var names = view.Rows;
+        Assert.Equal(ZipReader.MostEntries, names.Count);
+        foreach (var order in new[] { ZipSort.Size, ZipSort.Time })
+        {
+            long Value(ZipNode node) => order == ZipSort.Size ? node.Size : node.ModifiedUtc;
+            Assert.True(names.Min(Value) < names.Max(Value));
+            foreach (var descending in new[] { false, true })
+            {
+                var clock = Stopwatch.StartNew();
+                view.Sort(order, descending);
+                var result = view.Rows;
+                clock.Stop();
+                output.WriteLine($"varied {order} {descending}: {clock.ElapsedMilliseconds} ms");
+                Assert.True(clock.ElapsedMilliseconds < 500, $"varied {order} {descending}: {clock.ElapsedMilliseconds} ms");
+                var expected = descending ? names.Reverse().OrderByDescending(Value) : names.OrderBy(Value);
+                Assert.True(expected.SequenceEqual(result));
+            }
+        }
+    }
+
     [Fact]
     public void TwoHundredThousandItemsAreEnteredSortedFilteredAndCheckedQuickly()
     {
