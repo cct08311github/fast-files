@@ -63,7 +63,7 @@
 
 ## 未解決與待確認
 
-- 繁簡折疊表少了幾組（ß/ẞ、İ/i、衛衞、麵麪、値值、查査）：要在 macOS 上改並重跑 `tools/make-folding.py`，不可手改產生的檔案。
+- 已在 macOS 用 `tools/make-folding.py` 補齊 ß/ẞ、İ/i、衛衞、麵麪、値值、查査。重建與逐碼比對通過，65,536 個碼元只改這六個對照。共用資料維護方仍需同步 `shared/folding.txt`、`shared/folding-cases.json` 及說明。
 - 可以抽成函式再測的畫面接線（主視窗的清單更新、選單與拖放結束時的處理）仍以原始碼字串檢查；抽出時一併改測試。
 
 - 要協調共用資料的維護方同步 `shared/runnable-endings.txt` 與 [共用說明](../shared/README.md)。建議下輪共用案例加入雙向判定，未修改 `version-names.json`。

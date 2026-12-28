@@ -6,8 +6,8 @@ no package.
     python3 tools/make-folding.py <FoldingTable.cs of FastPdf> --check    make them again and compare, change nothing
     add --classes to print the Han classes of three and more characters for review
 
-A character is found as: first the one-to-one width or symbol entry of FastPdf's table, then the representative of its
-Han class, then the simple upper case of ICU (u_toupper).
+Apply the width or symbol entry of FastPdf's table, then any one-unit alias, the representative of the Han class
+and the simple upper case of ICU (u_toupper).
 
 Han classes: the ICU transforms Hant-Hans and Hans-Hant of this Mac, asked for every Han character of the Basic
 Multilingual Plane on its own. Every answer links two characters; linked characters, and the links written below by
@@ -35,6 +35,10 @@ HAND = [
     ("擡", "抬"),  # Two spellings of one word.
     ("峯", "峰"),  # Two forms of one character, common in names of people.
 ]
+
+# One-way choices preserve the existing representatives, even when the alias sorts before them.
+# No expansion into SS or i plus a combining dot. Offsets in names and text must stay the same.
+ALIASES = {"ß": "ẞ", "İ": "i", "衞": "衛", "麪": "麵", "値": "值", "査": "查"}
 
 HAN = [(0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF)]
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -138,6 +142,7 @@ def fold_map(width, han):
 
     def once(c):
         c = width.get(c, c)
+        c = ALIASES.get(c, c)
         c = han.get(c, c)
         to = upper(ord(c))
         return chr(to) if to <= 0xFFFF else c
@@ -214,6 +219,7 @@ def main():
 # source, Han: ICU transforms Hant-Hans and Hans-Hant, plus {len(HAND)} links written by hand in the script:
 #   {", ".join(a + "=" + b for a, b in HAND)}
 # source, case: simple upper case of ICU (u_toupper)
+# one-unit aliases before Han and case: {", ".join(a + "=" + b for a, b in ALIASES.items())}
 # licence: width and symbols MIT, Copyright (c) 2026 cct08311github (../licenses/FastPdf-folding.txt);
 #   data from ICU under the Unicode License v3 (../licenses/Unicode.txt)
 # classes: {len(data)}
@@ -222,6 +228,8 @@ def main():
 #   (of the data lines without comments, in this order, each followed by one line feed)
 """
     body = "".join(f"{line}  # {''.join(shown(chr(int(x, 16))) for x in line.split())}\n" for line in data)
+    # Put aliases last in the packed string so adding one does not shift every following source line.
+    packed = sorted(pairs, key=lambda pair: pair[0] in ALIASES)
     table = f"""// Written by tools/make-folding.py. Do not edit by hand.
 // The data of shared/folding.txt, version {VERSION}, in the form that costs least at the start. Its header says where
 // the data come from and under which licences. A test fails when the two differ.
@@ -231,7 +239,7 @@ internal static class FindFoldingTable
 {{
     /// <summary>{len(pairs)} pairs of one UTF-16 unit and the one it is found as.</summary>
     public const string Pairs =
-{lines(pairs, 24)}
+{lines(packed, 24)}
 }}
 """
     summary = f"{len(data)} classes, {len(pairs)} pairs, SHA-256 {digest}"

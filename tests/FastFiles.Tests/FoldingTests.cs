@@ -54,6 +54,35 @@ public sealed class FoldingTests
         Assert.Equal(header["sha256"], Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(data.ToString()))));
     }
 
+    [Theory]
+    [InlineData('ß', 'ẞ', 'ẞ')]
+    [InlineData('İ', 'i', 'I')]
+    [InlineData('衞', '衛', '卫')]
+    [InlineData('麪', '麵', '面')]
+    [InlineData('値', '值', '值')]
+    [InlineData('査', '查', '查')]
+    public void AliasesFindBothOriginalNamesAndKeepTheirPositions(char a, char b, char representative)
+    {
+        Assert.Equal(representative, FindFolding.Of(a));
+        Assert.Equal(representative, FindFolding.Of(b));
+        var left = $"leaf{a}.txt";
+        var right = $"leaf{b}.txt";
+        var index = new NameIndex("");
+        index.Add(left, -1);
+        index.Add(right, -1);
+        foreach (var word in new[] { a, b })
+        {
+            var filter = new NameFilter(word.ToString());
+            Assert.True(filter.Matches(left));
+            Assert.True(filter.Matches(right));
+            Assert.Equal([0, 1], index.Search(filter));
+            var marks = new MarkSet();
+            FileEntry[] entries = [new(left, 1, 0, default), new(right, 2, 0, default)];
+            marks.Match(entries, new Pattern($"*{word}.txt"), true);
+            Assert.Equal(entries, marks.Choose(entries, null).Items);
+        }
+    }
+
     [Fact]
     public void FoldingTwiceIsFoldingOnceAndNothingBecomesASeparator()
     {
