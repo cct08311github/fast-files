@@ -31,6 +31,13 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet restore FastFiles.slnx --locked-mode
+      # Fail early on a manual diagnostic run. The complete suite still runs from a fresh fact log.
+      - name: Check the isolated recycle test process
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          FASTFILES_SYSTEM_TESTS: 1
+        run: dotnet test --no-restore --project tests/FastFiles.Tests -- --filter-class FastFiles.Tests.Facts.RecycleContextFacts
       - name: Test reading, sorting, searching and what Windows does with files
         shell: pwsh
         env:

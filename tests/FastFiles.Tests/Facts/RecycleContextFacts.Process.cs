@@ -110,7 +110,7 @@ public sealed partial class RecycleContextFacts
             && disk.TotalSize is > 400L * 1024 * 1024 and <= 512L * 1024 * 1024;
     }
 
-    private static unsafe uint RunLimited(string method, Guid nonce, string ticket)
+    private static uint RunLimited(string method, Guid nonce, string ticket)
     {
         using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate
             | TokenAccessLevels.AssignPrimary);
@@ -127,7 +127,7 @@ public sealed partial class RecycleContextFacts
                 or nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk)
                 or nameof(F150_WaitForTheOversizeWarningAndOnlyDecline));
             var command = $"\"{program}\" -method {typeof(RecycleContextFacts).FullName}.{method}\0".ToCharArray();
-            // A small, explicit environment. No inherited handles, CI credentials or public fact log.
+            // A small, explicit environment. No CI credentials or public fact log.
             string[] keys = ["SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
                 "TMP", "TEMP", "DOTNET_ROOT", "DOTNET_ROOT_X64", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "CI"];
             var values = keys.Where(k => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(k)))
@@ -137,21 +137,7 @@ public sealed partial class RecycleContextFacts
             var environment = string.Join('\0', values) + "\0\0";
             var desktopName = DesktopName(nonce);
             var desktop = NewDesktop(desktopName);
-            const uint unicode = 0x400, noWindow = 0x08000000;
-            ProcessInfo info;
-            try
-            {
-                var target = ObjectName(GetProcessWindowStation()) + @"\" + desktopName;
-                fixed (char* args = command, block = environment, name = target)
-                {
-                    var startup = new Startup { Size = (uint)sizeof(Startup), Desktop = (nint)name };
-                    ok = CreateProcessAsUserW(token, program, args, 0, 0, 0, unicode | noWindow, block,
-                        AppContext.BaseDirectory, in startup, out info);
-                    error = Marshal.GetLastPInvokeError();
-                }
-                Assert.True(ok != 0, $"Could not start the limited test process ({error}).");
-                return WaitForChild(info);
-            }
+            try { return RunOnDesktop(token, program, command, environment, desktopName); }
             finally { Assert.NotEqual(0, CloseDesktop(desktop)); }
         }
     }
@@ -193,7 +179,7 @@ public sealed partial class RecycleContextFacts
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static unsafe partial int CreateProcessAsUserW(SafeAccessTokenHandle token, string app, char* args,
         nint processAttributes, nint threadAttributes, int inherit, uint flags, char* environment, string directory,
-        in Startup startup, out ProcessInfo info);
+        in ExtendedStartup startup, out ProcessInfo info);
 
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
