@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 using Xunit;
 
@@ -27,41 +26,22 @@ public sealed partial class RecycleContextFacts
         return desktop;
     }
 
-    private enum Launch { AsLimitedCaller, WithToken, AsUser }
-
-    private static uint RunOnDesktop(SafeAccessTokenHandle token, string program, string options,
-        string environment, string target, Launch mode)
+    private static unsafe uint RunOnDesktop(SafeAccessTokenHandle token, string program, char[] command,
+        string environment, string desktopName)
     {
-        Assert.True(target.Contains('\\') && target.EndsWith(DesktopName(Guid.ParseExact(target[^32..], "N")),
-            StringComparison.Ordinal));
-        var command = $"\"{program}\" {options}\0".ToCharArray();
-        var launch = mode == Launch.AsLimitedCaller ? WindowsIdentity.RunImpersonated(token, Start) : Start();
-        var exit = launch.Error != 0 ? unchecked((uint)launch.Error) : WaitForChild(launch.Process);
-        using var other = WindowsIdentity.GetCurrent(ifImpersonating: true);
-        Assert.Null(other);
-        return exit;
-
-        unsafe (ProcessInfo Process, int Error) Start()
+        var target = ObjectName(GetProcessWindowStation()) + @"\" + desktopName;
+        const uint unicode = 0x400, noWindow = 0x08000000;
+        ProcessInfo info;
+        fixed (char* args = command, block = environment, name = target)
         {
-            const uint unicode = 0x400, noWindow = 0x08000000;
-            fixed (char* args = command, block = environment, name = target)
-            {
-                var startup = new Startup { Size = (uint)sizeof(Startup), Desktop = (nint)name };
-                var ok = mode == Launch.WithToken
-                    ? CreateProcessWithTokenW(token, 0, program, args, unicode | noWindow,
-                        block, AppContext.BaseDirectory, in startup, out var info)
-                    : CreateProcessAsUserW(token, program, args, 0, 0, 0, unicode | noWindow,
-                        block, AppContext.BaseDirectory, in startup, out info);
-                var error = Marshal.GetLastPInvokeError();
-                return (info, ok != 0 ? 0 : error == 0 ? -1 : error);
-            }
+            var startup = new Startup { Size = (uint)sizeof(Startup), Desktop = (nint)name };
+            var ok = CreateProcessAsUserW(token, program, args, 0, 0, 0, unicode | noWindow,
+                block, AppContext.BaseDirectory, in startup, out info);
+            var error = Marshal.GetLastPInvokeError();
+            Assert.True(ok != 0, $"Could not start the limited test process ({error}).");
         }
+        return WaitForChild(info);
     }
-
-    [LibraryImport("advapi32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static unsafe partial int CreateProcessWithTokenW(SafeAccessTokenHandle token, uint logon, string app,
-        char* args, uint flags, char* environment, string directory, in Startup startup, out ProcessInfo info);
 
     private static unsafe string ObjectName(nint obj)
     {

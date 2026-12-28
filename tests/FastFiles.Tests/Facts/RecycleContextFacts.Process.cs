@@ -32,9 +32,18 @@ public sealed partial class RecycleContextFacts
             return;
         }
 
-        using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate
+            | TokenAccessLevels.AssignPrimary);
         Assert.True(Elevated(identity.AccessToken));
         Assert.NotNull(identity.User);
+        using var token = Paired(identity) ?? Limited(identity.AccessToken, true);
+        using var user = new WindowsIdentity(token.DangerousGetHandle());
+        var level = Integrity(token);
+        var eligible = user.User == identity.User && !Elevated(token) && level == IntegrityLevel.Medium
+            && !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator);
+        Expect("limited test identity", "same user, medium integrity, not elevated, no administrator role",
+            $"integrity {level}, eligible {eligible}", eligible);
+        Assert.True(eligible, "No eligible identity. No sample disk was created.");
         var disk = Keep(new TestDisk(Box, "ntfs", 512, direct: true));
         Assert.NotNull(disk.Drive);
         var mounted = Hold(disk.Root);
@@ -50,7 +59,8 @@ public sealed partial class RecycleContextFacts
         Assert.False(Path.Exists(sample));
         Expect("fresh disk", "separate fixed NTFS volume, same root through both paths", "checked", true);
 
-        var exit = RunLimited(method, nonce, $"{disk.Drive[0]}|{volume:N}|{id.Volume:X16}|{id.File:X32}|{nonce:N}|{identity.User}");
+        var exit = RunLimited(token, method, nonce,
+            $"{disk.Drive[0]}|{volume:N}|{id.Volume:X16}|{id.File:X32}|{nonce:N}|{identity.User}");
         // Read only names that the parent chose, on the original mount. Never print the ticket or packet.
         Assert.True(Stamp(mounted).Id.IsSameAs(id) && Stamp(direct).Id.IsSameAs(id) && FinalPath(direct) == root);
         var result = exit == uint.MaxValue ? "timed out" : $"exit 0x{exit:X8}";
@@ -72,7 +82,7 @@ public sealed partial class RecycleContextFacts
     {
         using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate);
         Assert.False(Elevated(identity.AccessToken));
-        Assert.True(Medium(identity.AccessToken));
+        Assert.Equal(IntegrityLevel.Medium, Integrity(identity.AccessToken));
         Assert.False(new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator));
         var parts = ticket.Split('|', 7);
         Assert.True(parts.Length == 6 && parts[0] is [>= 'G' and <= 'Z'] && identity.User?.Value == parts[5]);
@@ -119,7 +129,9 @@ public sealed partial class RecycleContextFacts
         return value;
     }
 
-    private static unsafe bool Medium(SafeAccessTokenHandle token)
+    private enum IntegrityLevel { Other, Low, Medium, High, System }
+
+    private static unsafe IntegrityLevel Integrity(SafeAccessTokenHandle token)
     {
         const int integrity = 25, capacity = 128;
         var info = stackalloc byte[capacity];
@@ -127,7 +139,12 @@ public sealed partial class RecycleContextFacts
         Assert.InRange(size, sizeof(nint) + sizeof(uint) + 12, capacity);
         var sid = *(byte**)info;
         Assert.True(sid >= info + sizeof(nint) + sizeof(uint) && sid <= info + size - 12 && sid[1] == 1);
-        return new SecurityIdentifier((nint)sid).IsWellKnown(WellKnownSidType.WinMediumLabelSid);
+        var label = new SecurityIdentifier((nint)sid);
+        if (label.IsWellKnown(WellKnownSidType.WinMediumLabelSid)) return IntegrityLevel.Medium;
+        if (label.IsWellKnown(WellKnownSidType.WinHighLabelSid)) return IntegrityLevel.High;
+        if (label.IsWellKnown(WellKnownSidType.WinLowLabelSid)) return IntegrityLevel.Low;
+        if (label.IsWellKnown(WellKnownSidType.WinSystemLabelSid)) return IntegrityLevel.System;
+        return IntegrityLevel.Other;
     }
 
     private static unsafe SafeAccessTokenHandle? Paired(WindowsIdentity identity)
@@ -160,13 +177,8 @@ public sealed partial class RecycleContextFacts
     private static unsafe partial int ReadTokenInfo(SafeAccessTokenHandle token, int kind, void* value,
         int size, out int needed);
 
-    private uint RunLimited(string method, Guid nonce, string ticket)
+    private static uint RunLimited(SafeAccessTokenHandle token, string method, Guid nonce, string ticket)
     {
-        using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate
-            | TokenAccessLevels.AssignPrimary);
-        Note("parent elevation type", ElevationType(identity.AccessToken).ToString());
-        using var pair = Paired(identity);
-        using var limited = Limited(identity.AccessToken, true);
         var program = Path.Combine(AppContext.BaseDirectory, "FastFiles.Tests.exe");
         Assert.True(File.Exists(program) && method is nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers)
             or nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk)
@@ -176,35 +188,13 @@ public sealed partial class RecycleContextFacts
             "TMP", "TEMP", "DOTNET_ROOT", "DOTNET_ROOT_X64", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "CI"];
         var values = keys.Where(k => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(k)))
             .Select(k => $"{k}={Environment.GetEnvironmentVariable(k)}")
-            .Append("DOTNET_CLI_TELEMETRY_OPTOUT=1").Append($"PATH={Environment.SystemDirectory}").ToArray();
-        static string Block(IEnumerable<string> entries) => string.Join('\0', entries.Order(StringComparer.OrdinalIgnoreCase))
-            + "\0\0";
-
+            .Append("DOTNET_CLI_TELEMETRY_OPTOUT=1").Append($"PATH={Environment.SystemDirectory}")
+            .Append("FASTFILES_SYSTEM_TESTS=1").Append($"{Trial}={ticket}");
+        var environment = string.Join('\0', values.Order(StringComparer.OrdinalIgnoreCase)) + "\0\0";
+        var command = $"\"{program}\" -method {typeof(RecycleContextFacts).FullName}.{method}\0".ToCharArray();
         var desktopName = DesktopName(nonce);
         var desktop = NewDesktop(desktopName);
-        try
-        {
-            var target = ObjectName(GetProcessWindowStation()) + @"\" + desktopName;
-            foreach (var token in new[] { pair, limited })
-            {
-                if (token is null) continue;
-                using var user = new WindowsIdentity(token.DangerousGetHandle());
-                Assert.False(Elevated(token));
-                Assert.True(user.User == identity.User && !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator));
-                var medium = Medium(token);
-                Note(token == pair ? "paired" : "limited", $"type {ElevationType(token)}, medium {medium}");
-                foreach (var mode in Enum.GetValues<Launch>())
-                {
-                    var list = RunOnDesktop(token, program, "-list tests", Block(values), target, mode);
-                    Note(mode.ToString(), $"list tests {Status(list)}");
-                    if (!medium || list != 0) continue;
-                    var environment = Block(values.Append("FASTFILES_SYSTEM_TESTS=1").Append($"{Trial}={ticket}"));
-                    var command = $"-method {typeof(RecycleContextFacts).FullName}.{method}";
-                    return RunOnDesktop(token, program, command, environment, target, mode);
-                }
-            }
-            throw new InvalidOperationException("Limited process startup unavailable.");
-        }
+        try { return RunOnDesktop(token, program, command, environment, desktopName); }
         finally { Assert.NotEqual(0, CloseDesktop(desktop)); }
     }
 

@@ -67,23 +67,6 @@ jobs:
         with:
           global-json-file: global.json
       - run: dotnet restore FastFiles.slnx --locked-mode
-      # Fail early on a manual diagnostic run. The complete suite still runs from a fresh fact log.
-      - name: Check the ZIP list with Windows system colours
-        if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        timeout-minutes: 3
-        run: |
-          dotnet build src/FastFiles.App --no-restore -c Release -p:FastFilesMeasure=true -o artifacts/contrast
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $answer = dotnet artifacts/contrast/FastFiles.Measure.dll --check-zip-contrast
-          if ($LASTEXITCODE -ne 0 -or "$answer" -cne 'CHECKED') { throw 'ZIP list check failed.' }
-          'ZIP list passed for selection, scrolling, warnings and unavailable entries.'
-      - name: Check the isolated recycle test process
-        if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        env:
-          FASTFILES_SYSTEM_TESTS: 1
-        run: dotnet test --no-restore --project tests/FastFiles.Tests -- --filter-class FastFiles.Tests.Facts.RecycleContextFacts
       - name: Test reading, sorting, searching and what Windows does with files
         shell: pwsh
         env:
