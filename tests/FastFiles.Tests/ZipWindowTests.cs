@@ -1,0 +1,297 @@
+using System.Text.RegularExpressions;
+using FastFiles.App;
+using FastFiles.Core.Archives;
+using FastFiles.Core.Operations;
+using FastFiles.Tests.Archives;
+using Xunit;
+
+namespace FastFiles.Tests;
+
+// The tests have no window system, so what the windows promise is read from their source.
+public sealed partial class ZipWindowTests
+{
+    private static readonly string[] Files =
+    [
+        "ZipWindow.cs", "ExtractConfirmWindow.cs", "PackOptionsWindow.cs", "PackConfirmWindow.cs", "ZipResultWindow.cs", "PackResultWindow.cs",
+    ];
+
+    private static string Read(string file) => File.ReadAllText(Path.Combine(Source.App, file)).ReplaceLineEndings("\n");
+
+    [GeneratedRegex("""(?:Label|Press)\("([A-Za-z]+)"|SetAutomationId\(\w+, "([A-Za-z]+)"\)""")]
+    private static partial Regex Ids();
+
+    [Fact]
+    public void EveryControlHasAnIdOfItsOwnKindAndNothingIsReported()
+    {
+        var found = new HashSet<string>();
+        foreach (var file in Files)
+        {
+            var text = Read(file);
+            foreach (Match match in Ids().Matches(text))
+            {
+                var id = match.Groups[1].Value + match.Groups[2].Value;
+                Assert.True(id.StartsWith("Zip", StringComparison.Ordinal) || id.StartsWith("Pack", StringComparison.Ordinal), id);
+                found.Add(id);
+            }
+            // Names of archives must not reach the diagnostic log, and the windows do nothing with files.
+            Assert.DoesNotContain("Reports", text);
+            Assert.DoesNotContain("FileOperations", text);
+        }
+        foreach (var id in (string[])
+        [
+            "ZipWindow", "ZipRows", "ZipFilter", "ZipCoding", "ZipTarget", "ZipUp", "ZipToggle", "ZipCheckShown", "ZipClear",
+            "ZipUnpackAll", "ZipUnpackChecked", "ZipClose", "ZipConfirmWindow", "ZipConfirmProceed", "ZipConfirmCancel",
+            "ZipExpandsWindow", "ZipExpandsProceed", "ZipExpandsCancel", "PackOptionsWindow", "PackName", "PackTarget",
+            "PackHidden", "PackContinue", "PackCancel", "PackConfirmWindow", "PackConfirmHidden", "PackProceed",
+            "PackConfirmCancel", "ZipResultWindow",
+            "ZipResultClose", "PackResultWindow", "PackResultClose",
+        ]) Assert.Contains(id, found);
+    }
+
+    [Theory]
+    [InlineData("ExtractConfirmWindow.cs", 2)]
+    [InlineData("PackConfirmWindow.cs", 1)]
+    public void TheQuestionsDefaultToCancelAndEnterNeverProceeds(string file, int questions)
+    {
+        var text = Read(file);
+        Assert.Equal(questions, Count(text, "cancel.IsDefault = true;"));
+        Assert.Equal(questions, Count(text, "cancel.IsCancel = true;"));
+        Assert.Equal(questions, Count(text, "Actions(cancel, proceed);"));
+        Assert.Equal(questions, Count(text, "else if (e.Key == Key.Enter && proceed.IsKeyboardFocusWithin) e.Handled = true;"));
+        Assert.Equal(questions, Count(text, "if (e.Key == Key.Escape) { e.Handled = true; Close(false); }"));
+
+        static int Count(string text, string part) => text.Split(part).Length - 1;
+    }
+
+    [Fact]
+    public void ProgressOfAnArchiveSaysWhatCancellingDoes()
+    {
+        var text = Read("OperationProgressWindow.cs");
+        Assert.Contains("取消時只清理確認未變動的檔案。若有保留，結果會列出位置。", text);
+        Assert.Contains("取消時會嘗試移除未完成的 ZIP。若有保留，結果會列出位置。", text);
+        Assert.DoesNotContain("取消後會移除已解出的項目。", text);
+        Assert.DoesNotContain("取消後會移除未完成的 ZIP。", text);
+        Assert.Contains("2 * bytes", text);
+    }
+
+    [Fact]
+    public void TheHeldFileOutlivesTheReadAndTheWriteButNotTheResultWindow()
+    {
+        var text = Read("MainWindow.Zip.cs");
+        InOrder(text, "HeldArchive? archive", "try\n", "await ReadZip<", "archive = opened.Archive;",
+            "ZipView.Read(archive.Reader", "await new ZipWindow(", "ZipView.Read(held.Reader",
+            "checking.PrepareExtract(held, view.Contents, request.Selected", "await new ExtractConfirmWindow(",
+            "await RunZip(", "engine.RunExtract(", "finally", "archive.Dispose", "new ZipResultWindow(");
+        Assert.Equal(1, text.Split("archive.Dispose").Length - 1);
+    }
+
+    [Fact]
+    public void OnlyTheTwoConfirmedRunsRetireUndoAndCreateAJournal()
+    {
+        var text = Read("MainWindow.Zip.cs");
+        Assert.Equal(2, text.Split("await RunZip(").Length - 1);
+        Assert.Equal(2, text.Split("new ReadOnlyJournal()").Length - 1);
+        Assert.Equal(1, text.Split("_history.Retire()").Length - 1);
+        Assert.Equal(1, text.Split("submitted();").Length - 1);
+        Assert.Equal(1, text.Split("new FileJournal()").Length - 1);
+        InOrder(text, "await new ExtractConfirmWindow(", "if (!confirmed", "await RunZip(", "engine.RunExtract(",
+            "await new PackConfirmWindow(", "if (!confirmed", "await RunZip(", "engine.RunPack(",
+            "RunZip<T>(", "progress.ShowDialog(this)", "if (!current())", "_history.Retire();", "submitted();",
+            "new FileJournal()", "TaskCreationOptions.LongRunning", "RefreshAfterOperation(_left)", "RefreshAfterOperation(_right)");
+    }
+
+    private static void InOrder(string text, params string[] fragments)
+    {
+        var next = 0;
+        foreach (var fragment in fragments)
+        {
+            var index = text.IndexOf(fragment, next, StringComparison.Ordinal);
+            Assert.True(index >= 0, $"Missing or out of order: {fragment}");
+            next = index + fragment.Length;
+        }
+    }
+
+    [Fact]
+    public void ASecondEngineCanUnpackOnlyTheCheckedItemsFromTheReadOnlyPlan()
+    {
+        var zip = new ZipBytes();
+        zip.Add("chosen", "one");
+        zip.Add("other", "two");
+        var rig = new ExtractRig(zip, "data.bin", ExtractRig.Mark);
+        var reads = new MemoryJournal();
+        var checking = rig.Engine(journal: reads);
+        using (var archive = rig.Open(checking).Archive)
+        {
+            Assert.NotNull(archive);
+            var (view, problem) = ZipView.Read(archive.Reader, ZipNameCoding.Automatic, true, default);
+            Assert.Null(problem);
+            Assert.NotNull(view);
+            Assert.Equal(ZipChecking.Done, view.Toggle(view.Rows.Single(item => item.Name == "chosen")));
+            var plan = checking.PrepareExtract(archive, view.Contents, view.Selected, ExtractRig.Out, default);
+            Assert.Equal(Reason.None, plan.Refused);
+            Assert.Null(rig.Made);
+            Assert.Empty(rig.Journal.Records);
+            var result = rig.Engine().RunExtract(plan, null, default);
+            Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+            Assert.Equal("chosen", Assert.Single(ExtractRig.Below(rig.Made!)).Key);
+        }
+        Assert.Empty(reads.Records);
+        Assert.NotEmpty(rig.Journal.Records);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void UnpackingUsesTheChecksEvenAfterShowingOnlyAnUncheckedFile()
+    {
+        static string Size(long bytes) => $"{bytes} B";
+        var zip = new ZipBytes();
+        zip.Add("garden/ash.txt", "green");
+        zip.Add("garden/oak.txt", "red");
+        zip.Add("garden/pine.bin", "skip");
+        zip.Add("root.txt", "root");
+        zip.Add("../out.txt", "deny");
+        var rig = new ExtractRig(zip, "picked.zip", ExtractRig.Mark);
+        var reads = new MemoryJournal();
+        var checking = rig.Engine(journal: reads);
+        using (var archive = rig.Open(checking).Archive)
+        {
+            Assert.NotNull(archive);
+            var (view, problem) = ZipView.Read(archive.Reader, ZipNameCoding.Automatic, true, default);
+            Assert.Null(problem);
+            Assert.NotNull(view);
+            Assert.Equal("4 個檔案，展開後 16 B，1 個項目不處理", ZipText.Summary(view, Size));
+            Assert.True(view.Enter(view.Rows[0]));
+            Assert.Equal("ZIP 裡的 garden", ZipText.CurrentPath(view.Path));
+            view.Sort(ZipSort.Size, false);
+            view.Filter = "txt";
+            Assert.Equal(["oak.txt", "ash.txt"], view.Rows.Select(n => n.Name));
+            Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+            Assert.Equal((2L, 8L), view.SelectedTotals);
+            ExtractPlan Plan() => checking.PrepareExtract(archive, view.Contents, view.Selected, ExtractRig.Out, default);
+            var first = Plan();
+            Assert.Equal("2 個檔案、0 個資料夾，展開後 8 B", ZipText.Amount(first, Size));
+            Assert.Null(rig.Made);
+            Assert.Empty(rig.Journal.Records);
+
+            view.Filter = "pine";
+            Assert.Equal("pine.bin", Assert.Single(view.Rows).Name);
+            var plan = Plan();
+            Assert.Equal(Reason.None, plan.Refused);
+            Assert.False(plan.Whole);
+            Assert.Equal(ZipText.Amount(first, Size), ZipText.Amount(plan, Size));
+            Assert.Empty(plan.LeftOut);
+            Assert.Empty(reads.Records);
+            var result = rig.Engine().RunExtract(plan, null, default);
+            Assert.Equal("解壓縮完成", ZipText.Title(result));
+            var files = ExtractRig.Below(rig.Made!);
+            Assert.Equal(["ash.txt", "oak.txt"], files.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal("green"u8.ToArray(), files["ash.txt"].Data);
+            Assert.Equal("red"u8.ToArray(), files["oak.txt"].Data);
+            Assert.All(files.Values, file => Assert.Equal(ExtractRig.Mark,
+                System.Text.Encoding.ASCII.GetString(file.Streams[ExtractRig.Stream])));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void AFolderWithNoUsableFilesCanStillBeUnpacked(bool whole, bool encryptedChild)
+    {
+        static string Size(long bytes) => $"{bytes} B";
+        var zip = new ZipBytes();
+        zip.Add("garden/");
+        if (encryptedChild) zip.Add("garden/locked.txt", "x").Flags |= 1;
+        var rig = new ExtractRig(zip, "boxes.zip");
+        var checking = rig.Engine(journal: new MemoryJournal());
+        using (var archive = rig.Open(checking).Archive)
+        {
+            Assert.NotNull(archive);
+            var (view, problem) = ZipView.Read(archive.Reader, ZipNameCoding.Automatic, true, default);
+            Assert.Null(problem);
+            Assert.NotNull(view);
+            Assert.True(view.CanUnpack);
+            Assert.Equal("只有資料夾可以解壓縮" + (encryptedChild ? "，1 個項目不處理" : ""), ZipText.Summary(view, Size));
+            Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+            var plan = checking.PrepareExtract(archive, view.Contents, whole ? null : view.Selected, ExtractRig.Out, default);
+            Assert.Equal(Reason.None, plan.Refused);
+            Assert.Equal(whole ? "garden" : "boxes", plan.Name);
+            Assert.Equal((0L, whole ? 0L : 1L, 0L), (plan.Files, plan.Folders, plan.Bytes));
+            Assert.Equal((whole ? "只建立新資料夾，0 個檔案，展開後 0 B" : "0 個檔案、1 個資料夾，展開後 0 B")
+                + (encryptedChild ? "\n1 個項目不處理。" : ""), ZipText.Amount(plan, Size));
+            Assert.Null(rig.Made);
+            Assert.Empty(rig.Journal.Records);
+            var result = rig.Engine().RunExtract(plan, null, default);
+            Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+            Assert.StartsWith("已建立資料夾，沒有解出檔案。", ZipText.Summary(plan, result, Size));
+            var made = rig.Made!;
+            Assert.Equal(plan.Name, made.Name);
+            var garden = whole ? made : Assert.Single(made.Children);
+            Assert.True(garden.IsFolder);
+            Assert.Equal("garden", garden.Name);
+            Assert.Empty(garden.Children);
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData("a.txt", false)]
+    [InlineData("dir", true)]
+    public void PackingOnlyTheVisibleCheckAlsoReportsTheHiddenOne(string shown, bool containsLink)
+    {
+        const string hidden = "另有 1 個已選取但沒有顯示，這次沒有包含。";
+        var rig = PackRig.Tree();
+        var listing = rig.Disk.List(PackRig.In);
+        var item = listing.Entries.ToArray().Single(entry => entry.Name == shown);
+        var items = Selection.FromChoice(listing, new([item], 1), out var why);
+        Assert.Equal(Reason.None, why);
+        Assert.NotNull(items);
+        Assert.Equal(hidden, items.SaysLeftOut);
+        var reads = new MemoryJournal();
+        var plan = rig.Plan(rig.Engine(journal: reads), items);
+        Assert.Equal(Reason.None, plan.Refused);
+        Assert.Equal(hidden, plan.Items.SaysLeftOut);
+        Assert.Equal(containsLink ? 1 : 0, plan.LeftOut.Count);
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+
+        var result = rig.Engine().RunPack(plan, null, default);
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        var kept = PackRig.TreeEntries.Where(pair => pair.Key == shown || pair.Key.StartsWith(shown + "/", StringComparison.Ordinal));
+        var packed = PackRig.Entries(Assert.Single(rig.Made));
+        Assert.Equal(kept.OrderBy(p => p.Key, StringComparer.Ordinal), packed.OrderBy(p => p.Key, StringComparer.Ordinal));
+        Assert.Equal("已建立 ZIP，有項目未放入", ZipText.Title(plan, result));
+        Assert.True(ZipText.Warns(plan, result));
+        var summary = ZipText.Summary(plan, result, n => $"{n} B");
+        Assert.Equal(1, summary.Split('\n').Count(line => line == hidden));
+        Assert.Equal(containsLink, summary.Contains("1 個項目沒有放進 ZIP。", StringComparison.Ordinal));
+        Assert.DoesNotContain("0 個項目沒有放進 ZIP。", summary);
+        Assert.DoesNotContain("2 個項目沒有放進 ZIP。", summary);
+        Assert.Empty(reads.Records);
+        Assert.NotEmpty(rig.Journal.Records);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void PlanningAndWritingTheNewArchiveUseDifferentJournals()
+    {
+        var rig = PackRig.Tree();
+        var reads = new MemoryJournal();
+        var plan = rig.Plan(rig.Engine(journal: reads));
+        Assert.Equal(Reason.None, plan.Refused);
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+        var result = rig.Engine().RunPack(plan, null, default);
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        Assert.Empty(reads.Records);
+        Assert.NotEmpty(rig.Journal.Records);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+}

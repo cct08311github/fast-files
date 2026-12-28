@@ -1,0 +1,369 @@
+using System.Collections.Immutable;
+using System.Reflection;
+using FastFiles.App;
+using FastFiles.Core;
+using FastFiles.Core.Archives;
+using FastFiles.Core.Operations;
+using FastFiles.Tests.Archives;
+using Xunit;
+
+namespace FastFiles.Tests;
+
+public sealed class ZipTextTests
+{
+    private const string Hostile = "報告\u202Efdp\u0007\n\u2066.exe";
+
+    private static string Size(long bytes) => $"{bytes} B";
+
+    [Fact]
+    public void TheVisibleChoiceDecidesWhatMayBeOpenedOrPacked()
+    {
+        FileEntry file = new("data.bin", 3, 5, FileAttributes.Normal);
+        FileEntry folder = new("folder.zip", 0, 5, FileAttributes.Directory);
+        const string one = "請先選取一個 ZIP 檔案。";
+        Assert.Equal(one, ZipText.ChoiceProblem(new([], 0), opening: true));
+        Assert.Equal(one, ZipText.ChoiceProblem(new([folder], 0), opening: true));
+        Assert.Equal(one, ZipText.ChoiceProblem(new([file, folder], 1), opening: true));
+        Assert.Null(ZipText.ChoiceProblem(new([file], 1), opening: true));
+        Assert.Null(ZipText.ChoiceProblem(new([file, folder], 1), opening: false));
+        Assert.Equal("請先選取項目。", ZipText.ChoiceProblem(new([], 0), opening: false));
+        var hidden = new Choice([], 2);
+        Assert.Equal(hidden.SaysLeftOut, ZipText.ChoiceProblem(hidden, opening: true));
+        Assert.Equal(hidden.SaysLeftOut, ZipText.ChoiceProblem(hidden, opening: false));
+    }
+
+    [Theory]
+    [InlineData(0, "已找到 0 個項目")]
+    [InlineData(200000, "已找到 200,000 個項目")]
+    public void TheScanReportsItemsWithoutAPath(int found, string text) => Assert.Equal(text, ZipText.Found(found));
+
+    [Fact]
+    public void TheCountSaysWhenAnUnseenChoiceWillAlsoBeUnpacked()
+    {
+        var zip = new ZipBytes();
+        zip.Add("ash.txt", "green");
+        zip.Add("oak.txt", "red");
+        var view = new ZipView(ZipViewTests.Contents(zip));
+        Assert.Empty(ZipText.Checked(view, Size));
+        Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+        Assert.Equal("已勾選 2 個檔案，8 B", ZipText.Checked(view, Size));
+        view.Filter = "ash";
+        Assert.Equal("已勾選 2 個檔案，8 B，也會解壓縮目前未顯示的勾選項目。", ZipText.Checked(view, Size));
+        view.Filter = "TXT";
+        Assert.Equal("已勾選 2 個檔案，8 B", ZipText.Checked(view, Size));
+        view.ClearChecks();
+        Assert.Empty(ZipText.Checked(view, Size));
+    }
+
+    [Fact]
+    public void ChecksOfFoldersWithoutUsableFilesCountOnlyTheChecks()
+    {
+        var zip = new ZipBytes();
+        zip.Add("tree/branch/");
+        zip.Add("locked/secret.txt", "x").Flags |= 1;
+        zip.Add("blank.txt");
+        var view = new ZipView(ZipViewTests.Contents(zip));
+        Assert.Equal(ZipChecking.Done, view.Toggle(view.Rows.Single(node => node.Name == "tree")));
+        Assert.Equal("已勾選 1 個資料夾，沒有可解出的檔案", ZipText.Checked(view, Size));
+        Assert.Equal(ZipChecking.Done, view.Toggle(view.Rows.Single(node => node.Name == "locked")));
+        view.Filter = "tree";
+        Assert.Equal("已勾選 2 個資料夾，沒有可解出的檔案，也會解壓縮目前未顯示的勾選項目。", ZipText.Checked(view, Size));
+        view.ClearChecks();
+        view.Filter = "txt";
+        Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+        Assert.Equal("已勾選 1 個檔案，0 B", ZipText.Checked(view, Size));
+    }
+
+    [Fact]
+    public void ARefusedFileAloneDoesNotSuggestThatFoldersCanBeUnpacked()
+    {
+        var zip = new ZipBytes();
+        zip.Add("locked.txt", "x").Flags |= 1;
+        var view = new ZipView(ZipViewTests.Contents(zip));
+        Assert.False(view.CanUnpack);
+        Assert.Equal("0 個檔案，展開後 0 B，1 個項目不處理", ZipText.Summary(view, Size));
+        Assert.Equal(ZipChecking.NotAllowed, view.CheckAllShown());
+        Assert.Empty(ZipText.Checked(view, Size));
+    }
+
+    [Fact]
+    public void ARefusalOrAnUncertainResultDoesNotPromiseANewFolder()
+    {
+        var plan = Plan(Reason.NothingSelected) with { Files = 0, Folders = 0, Bytes = 0 };
+        Assert.DoesNotContain("只建立新資料夾", ZipText.Amount(plan, Size));
+        plan = plan with { Refused = Reason.None };
+        foreach (var outcome in Enum.GetValues<ExtractOutcome>())
+            Assert.DoesNotContain("已建立資料夾", ZipText.Summary(plan, Result(outcome), Size));
+        var incomplete = Result(ExtractOutcome.Complete, failed: true) with { Location = "new" };
+        Assert.DoesNotContain("已建立資料夾", ZipText.Summary(plan, incomplete, Size));
+    }
+
+    private static void EveryValue<T>(Func<T, string> words) where T : struct, Enum
+    {
+        var all = Enum.GetValues<T>();
+        var said = all.Select(words).ToArray();
+        Assert.All(said, text => Assert.False(string.IsNullOrWhiteSpace(text)));
+        Assert.Equal(said.Length, said.Distinct().Count());
+        Assert.Throws<ArgumentOutOfRangeException>(() => words((T)Enum.ToObject(typeof(T), 999)));
+    }
+
+    // What no control may be given.
+    private static void Harmless(string text) =>
+        Assert.DoesNotContain(text, c => c != '\n' && (char.IsControl(c) || FastFiles.Core.SafeNames.TurnsText(c)));
+
+    [Fact]
+    public void EveryProblemRefusalFaultCodingAndOrderHasItsOwnWords()
+    {
+        EveryValue<ZipProblem>(ZipText.Problem);
+        EveryValue<ZipRefusal>(ZipText.Refusal);
+        EveryValue<ZipFault>(ZipText.Fault);
+        EveryValue<ZipNameCoding>(ZipText.Coding);
+        EveryValue<ZipSort>(ZipText.Sort);
+        foreach (var mark in Enum.GetValues<ZipMark>()) Assert.NotNull(ZipText.Mark(mark));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ZipText.Mark((ZipMark)999));
+        Assert.Equal("有密碼，目前不支援，請用已安裝的壓縮軟體。", ZipText.Refusal(ZipRefusal.Encrypted));
+        Assert.Equal("壓縮方法不支援。", ZipText.Refusal(ZipRefusal.Method));
+        Assert.Equal("自動（系統預設（OEM））", ZipText.Choice(ZipNameCoding.Automatic, ZipNameCoding.Automatic, ZipNameCoding.Oem));
+        Assert.Equal("自動", ZipText.Choice(ZipNameCoding.Automatic, ZipNameCoding.Big5, ZipNameCoding.Big5));
+        Assert.Equal(ZipText.Problem(ZipProblem.Split), ZipText.OpenFailed(new(null, Reason.None, 0, ZipProblem.Split)));
+        Assert.Equal("無法開啟 ZIP。項目正在使用。（代碼 0x00000020）", ZipText.OpenFailed(new(null, Reason.InUse, 32, ZipProblem.None)));
+    }
+
+    private static ExtractResult Result(ExtractOutcome outcome, bool failed = false, bool leftOut = false) =>
+        new(outcome, Reason.None, 0)
+        {
+            Failures = failed ? [new("a.txt", false, ZipFault.Crc, Reason.None, 0)] : [],
+            LeftOut = leftOut ? [new(null!, "b", ZipRefusal.Encrypted)] : [],
+        };
+
+    [Fact]
+    public void AnIncompleteUnpackingIsNeverCalledComplete()
+    {
+        foreach (var outcome in Enum.GetValues<ExtractOutcome>())
+        {
+            Assert.NotEmpty(ZipText.Title(Result(outcome)));
+            Assert.DoesNotContain("成功", ZipText.Title(Result(outcome)));
+        }
+        Assert.Throws<ArgumentOutOfRangeException>(() => ZipText.Title(Result((ExtractOutcome)999)));
+        Assert.Equal("解壓縮完成", ZipText.Title(Result(ExtractOutcome.Complete)));
+        Assert.False(ZipText.Warns(Result(ExtractOutcome.Complete)));
+        Assert.Equal("解壓縮完成，有項目未處理", ZipText.Title(Result(ExtractOutcome.Complete, leftOut: true)));
+        Assert.True(ZipText.Warns(Result(ExtractOutcome.Complete, leftOut: true)));
+        Assert.Equal("解壓縮未完成", ZipText.Title(Result(ExtractOutcome.Complete, failed: true)));
+        Assert.Equal("解壓縮未完成", ZipText.Title(Result(ExtractOutcome.Partial, failed: true)));
+        Assert.Equal("已解壓縮，但無法改名", ZipText.Title(Result(ExtractOutcome.NotRenamed)));
+        Assert.Equal("解壓縮未完成，也無法改名", ZipText.Title(Result(ExtractOutcome.NotRenamed, failed: true)));
+        Assert.Equal("已取消解壓縮", ZipText.Title(Result(ExtractOutcome.Cancelled)));
+        Assert.Equal("未解壓縮", ZipText.Title(Result(ExtractOutcome.Refused)));
+        Assert.Equal("未解壓縮", ZipText.Title(Result(ExtractOutcome.Failed)));
+        Assert.Equal("結果無法確認", ZipText.Title(Result(ExtractOutcome.Unknown)));
+    }
+
+    private static HeldArchive Archive(ZoneState zone = ZoneState.None)
+    {
+        var zip = new ZipBytes();
+        zip.Add("a.txt", "x");
+        var reader = ZipReader.Open(new MemoryStream(zip.Build()), TimeZoneInfo.Utc, default);
+        return new(new(@"C:\in", default), Hostile, new(default, 0, 0, 0, FileAttributes.Archive, 0, 1), reader, zone, 0,
+            null!, new MemoryStream());
+    }
+
+    private static ExtractPlan Plan(Reason refused = Reason.None) => new()
+    {
+        Archive = Archive(), Contents = null!, Root = new ExtractFolder("", null), TargetPath = @"C:\out", Name = "new",
+        Files = 1234, Folders = 2, Bytes = 5000, Free = 10, Refused = refused,
+        LeftOut = [new(null!, Hostile, ZipRefusal.Name)],
+    };
+
+    [Fact]
+    public void TheUnpackingTextsSayWhereAndHowMuch()
+    {
+        var plan = Plan();
+        Assert.StartsWith(@"來源　C:\in\", ZipText.Source(plan));
+        Assert.Equal(@"新資料夾　C:\out\new", ZipText.NewFolder(plan));
+        Assert.Equal("1,234 個檔案、2 個資料夾，展開後 5000 B\n1 個項目不處理。", ZipText.Amount(plan, Size));
+        Assert.Contains("需要 5000 B，可用 10 B", ZipText.Refused(Plan(Reason.DiskFull), Size));
+        Assert.Contains("NTFS", ZipText.Refused(Plan(Reason.NotSupported), Size));
+        Assert.Contains("沒有可處理的項目", ZipText.Refused(Plan(Reason.NothingSelected), Size));
+        foreach (var reason in Enum.GetValues<Reason>().Where(r => r != Reason.None))
+            Assert.True(ZipText.Refused(Plan(reason), Size).Length > "無法解壓縮。".Length, reason.ToString());
+
+        var done = Result(ExtractOutcome.Complete) with { Location = @"C:\out\new", Files = 3, NotRecorded = true };
+        var text = ZipText.Summary(plan, done, Size);
+        Assert.Contains(@"位置　「C:\out\new」", text);
+        Assert.Contains("操作紀錄寫入失敗", text);
+        var left = ZipText.Summary(plan, Result(ExtractOutcome.Cancelled) with { Left = @"C:\out\~ff-1.tmp" }, Size);
+        Assert.Contains(@"暫存資料夾留在「C:\out\~ff-1.tmp」", left);
+        Assert.DoesNotContain("已解出", left);
+        Assert.Contains("沒有留下新資料夾", ZipText.Summary(plan, Result(ExtractOutcome.Failed) with { Reason = Reason.DiskFull }, Size));
+        var unknown = ZipText.Summary(plan, Result(ExtractOutcome.Unknown), Size);
+        Assert.Contains(@"「C:\out」", unknown);
+        Assert.Contains("勿直接重做", unknown);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void VerificationFailureDoesNotSayThatNothingWasWritten(bool kept, bool directory)
+    {
+        var item = new ExtractFailure(@"dir\name", directory, ZipFault.None, Reason.CannotKeepStreams, 5)
+            { Verification = true };
+        var failed = Result(ExtractOutcome.Failed) with
+        {
+            Reason = item.Reason, Failures = [item], Left = kept ? @"C:\out\~ff-1.tmp" : null,
+        };
+        var text = ZipText.Summary(Plan(), failed, Size);
+        Assert.Contains("1 個項目無法核對。", text);
+        Assert.DoesNotContain("沒有解出", text);
+        Assert.Contains(kept ? @"暫存資料夾留在「C:\out\~ff-1.tmp」" : "沒有留下新資料夾", text);
+        var detail = ZipText.Failure(item);
+        Assert.StartsWith(directory ? "無法核對資料夾" : "無法核對檔案", detail);
+        Assert.Contains(@"「dir\name」", detail);
+        Assert.Contains(OperationText.ReasonText(item.Reason), detail);
+        var mixed = failed with { Failures = [item, new("other", false, ZipFault.Data, Reason.None, 0)] };
+        var summary = ZipText.Summary(Plan(), mixed, Size);
+        Assert.Contains("1 個項目沒有解出。", summary);
+        Assert.Contains("1 個項目無法核對。", summary);
+    }
+
+    [Theory]
+    [InlineData(true, "已取消解壓縮")]
+    [InlineData(false, "解壓縮未完成")]
+    public void UnpackingThatLeavesFilesCallsAttentionToTheirLocation(bool cancelled, string heading)
+    {
+        const string folder = @"C:\out\~ff-1.tmp";
+        var result = Result(cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed) with { Left = folder };
+        Assert.Equal(heading + "，請核對暫存資料夾", ZipText.Title(result));
+        Assert.True(ZipText.Warns(result));
+        var text = ZipText.Summary(Plan(), result, Size);
+        Assert.Contains($"暫存資料夾留在「{folder}」", text);
+        Assert.DoesNotContain("沒有留下", text);
+    }
+
+    [Theory]
+    [InlineData(true, "已取消建立 ZIP")]
+    [InlineData(false, "建立 ZIP 失敗")]
+    public void PackingThatLeavesAFileDoesNotPromiseItsRemoval(bool cancelled, string heading)
+    {
+        const string file = @"C:\out\~ff-2.tmp";
+        var plan = Pack();
+        var result = new PackResult(cancelled ? PackOutcome.Cancelled : PackOutcome.Failed,
+            cancelled ? Reason.Cancelled : Reason.DiskFull, 0)
+        {
+            Left = file,
+        };
+        Assert.Equal(heading + "，請核對暫存檔", ZipText.Title(plan, result));
+        Assert.True(ZipText.Warns(plan, result));
+        Assert.Contains($"暫存檔留在「{file}」", ZipText.Summary(plan, result, Size));
+    }
+
+    private static Selection Chosen(string folder, params SelectedItem[] items) =>
+        (Selection)typeof(Selection).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)[0]
+            .Invoke([folder, items.ToImmutableArray()]);
+
+    private static SelectedItem Item(string name, bool folder = false) =>
+        new(name, 0, 0, folder ? FileAttributes.Directory : FileAttributes.Archive, false);
+
+    private static PackPlan Pack(params PackLeftOut[] leftOut) => new()
+    {
+        Items = Chosen(@"C:\in", Item("a")), TargetPath = @"C:\out", Name = "a.zip", Files = 1, Bytes = 10, LeftOut = leftOut,
+    };
+
+    [Fact]
+    public void AnArchiveWithItemsLeftOutIsNotCalledWhole()
+    {
+        foreach (var outcome in Enum.GetValues<PackOutcome>()) Assert.NotEmpty(ZipText.Title(Pack(), new(outcome, Reason.None, 0)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ZipText.Title(Pack(), new((PackOutcome)999, Reason.None, 0)));
+        var complete = new PackResult(PackOutcome.Complete, Reason.None, 0) { Location = @"C:\out\a.zip" };
+        Assert.Equal("已建立 ZIP", ZipText.Title(Pack(), complete));
+        Assert.Equal("已建立 ZIP，有項目未放入", ZipText.Title(Pack(new PackLeftOut("x", Reason.UnsupportedLink)), complete));
+        Assert.True(ZipText.Warns(Pack(new PackLeftOut("x", Reason.UnsupportedLink)), complete));
+        Assert.False(ZipText.Warns(Pack(), complete));
+        Assert.Equal("已建立，但無法改名", ZipText.Title(Pack(), new(PackOutcome.NotRenamed, Reason.InUse, 0)));
+        Assert.Equal("已取消，沒有建立 ZIP", ZipText.Title(Pack(), new(PackOutcome.Cancelled, Reason.Cancelled, 0)));
+        Assert.Equal("未建立 ZIP", ZipText.Title(Pack(), new(PackOutcome.Refused, Reason.NameTaken, 0)));
+        Assert.Equal("未建立 ZIP", ZipText.Title(Pack(), new(PackOutcome.Failed, Reason.SourceChanged, 0)));
+        Assert.Equal("結果無法確認", ZipText.Title(Pack(), new(PackOutcome.Unknown, Reason.None, 0)));
+
+        var failed = ZipText.Summary(Pack(), new(PackOutcome.Failed, Reason.SourceChanged, 0)
+        {
+            Item = @"a\b.txt", Left = @"C:\out\~ff-2.tmp",
+        }, Size);
+        Assert.Contains(@"出問題的項目　「a\b.txt」", failed);
+        Assert.Contains(@"暫存檔留在「C:\out\~ff-2.tmp」", failed);
+        Assert.Contains("完整的 ZIP 目前名稱是", ZipText.Summary(Pack(), new(PackOutcome.NotRenamed, Reason.InUse, 0) { Left = @"C:\out\t" }, Size));
+        Assert.Contains("EFS", ZipText.NotPackedItem(new("a.txt", Reason.NotSupported)));
+        Assert.Contains("上限", ZipText.Refused(Pack() with { Refused = Reason.NotSupported, Problem = @"deep\x" }));
+        Assert.Contains("NTFS", ZipText.Refused(Pack() with { Refused = Reason.NotSupported }));
+        Assert.Contains("換一個名稱", ZipText.Refused(Pack() with { Refused = Reason.NameTaken }));
+        Assert.Equal("有 2 個項目不會放進 ZIP", ZipText.NotPacked(2));
+    }
+
+    [Fact]
+    public void NoTextCarriesAHostileCharacterAndADisguisedProgramIsMarked()
+    {
+        var zip = new ZipBytes();
+        // The name is refused for its hidden characters and is told among the items left out.
+        zip.Add(Hostile, "x");
+        zip.Add("說明.pdf.exe", "x");
+        var contents = ZipViewTests.Contents(zip);
+        var program = contents.Root.Children.Single();
+        Assert.Contains(FastFiles.Core.SafeNames.DisguisedNote, ZipText.Row(program, ZipMark.None, Size));
+        Assert.Contains(FastFiles.Core.SafeNames.DisguisedNote, ZipText.Detail(program));
+        var failure = new ExtractFailure(Hostile, false, ZipFault.Data, Reason.None, 0);
+        foreach (var text in (string[])
+        [
+            ZipText.Name(Hostile), ZipText.LeftOutItem(contents.LeftOut.Single()), ZipText.Failure(failure),
+            ZipText.Source(Plan()), ZipText.CurrentPath(Hostile), ZipText.Destination(true, false, Hostile),
+            ZipText.NotPackedItem(new(Hostile, Reason.InvalidName)), ZipText.Refused(Pack() with { Refused = Reason.NotSupported, Problem = Hostile }),
+            ZipText.Summary(Plan(), Result(ExtractOutcome.Failed) with { Left = Hostile }, Size),
+            ZipText.Summary(Pack(), new(PackOutcome.Failed, Reason.SystemError, 5) { Item = Hostile }, Size),
+        ]) Harmless(text);
+        Assert.Contains(ZipText.Replaced, ZipText.Failure(failure));
+    }
+
+    [Fact]
+    public void AVeryLongNameKeepsItsEnding()
+    {
+        var name = new string('長', 5000) + "\U00020000.pdf.exe";
+        var shown = ZipText.Name(name);
+        Assert.True(shown.Length <= 600);
+        Assert.EndsWith(".pdf.exe", shown);
+        Assert.True(FastFiles.Core.SafeNames.IsWellFormedUtf16(shown));
+    }
+
+    [Fact]
+    public void TheOfferedNameIsOfTheItemOrTheFolder()
+    {
+        Assert.Equal("月結.zip", ZipText.DefaultName(@"C:\work", [Item("月結.docx")]));
+        Assert.Equal("v1.2.zip", ZipText.DefaultName(@"C:\work", [Item("v1.2", folder: true)]));
+        Assert.Equal(".gitignore.zip", ZipText.DefaultName(@"C:\work", [Item(".gitignore")]));
+        Assert.Equal("work.zip", ZipText.DefaultName(@"C:\data\work\", [Item("a"), Item("b")]));
+        Assert.Equal("壓縮檔.zip", ZipText.DefaultName(@"C:\", [Item("a"), Item("b")]));
+        Assert.Equal("壓縮檔.zip", ZipText.DefaultName(@"C:\work", [Item(Hostile)]));
+    }
+
+    [Theory]
+    [InlineData("a", "a.zip")]
+    [InlineData("a.ZIP", "a.ZIP")]
+    [InlineData("v1.2", "v1.2.zip")]
+    public void TheEndingIsAddedWhereItIsMissing(string typed, string name)
+    {
+        Assert.Equal(name, ZipText.ArchiveName(typed));
+        Assert.Null(ZipText.NameProblem(typed));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".zip")]
+    [InlineData("a:b")]
+    [InlineData(@"a\b")]
+    [InlineData("a/b")]
+    [InlineData("CON")]
+    [InlineData("a\u202Eb")]
+    [InlineData("a\tb")]
+    public void ABadNameIsExplained(string typed) => Assert.False(string.IsNullOrEmpty(ZipText.NameProblem(typed)));
+
+    [Fact]
+    public void ATooLongNameIsRefused() => Assert.Equal("名稱太長。", ZipText.NameProblem(new string('a', 252)));
+}

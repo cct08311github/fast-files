@@ -13,12 +13,18 @@
     <Compile Include="../../src/FastFiles.App/ExplorerTarget.cs" Link="ExplorerTarget.cs" />
     <Compile Include="../../src/FastFiles.App/DropRegistration.cs" Link="DropRegistration.cs" />
     <Compile Include="../../src/FastFiles.App/OperationText.cs" Link="OperationText.cs" />
+    <Compile Include="../../src/FastFiles.App/RowPress.cs" Link="RowPress.cs" />
+    <Compile Include="../../src/FastFiles.App/PaneNotes.cs" Link="PaneNotes.cs" />
+    <Compile Include="../../src/FastFiles.App/OutgoingDrag.cs" Link="OutgoingDrag.cs" />
+    <Compile Include="../../src/FastFiles.App/PaneReading.cs" Link="PaneReading.cs" />
     <Compile Include="../../src/FastFiles.App/BatchNames.cs" Link="BatchNames.cs" />
     <Compile Include="../../src/FastFiles.App/BatchRenameRun.cs" Link="BatchRenameRun.cs" />
     <Compile Include="../../src/FastFiles.App/ComparisonText.cs" Link="ComparisonText.cs" />
     <Compile Include="../../src/FastFiles.App/FolderDifferences.cs" Link="FolderDifferences.cs" />
     <Compile Include="../../src/FastFiles.App/SyncText.cs" Link="SyncText.cs" />
     <Compile Include="../../src/FastFiles.App/SyncChoices.cs" Link="SyncChoices.cs" />
+    <Compile Include="../../src/FastFiles.App/ZipView.cs" Link="ZipView.cs" />
+    <Compile Include="../../src/FastFiles.App/ZipText.cs" Link="ZipText.cs" />
     <Compile Include="../../src/FastFiles.App/FindText.cs" Link="FindText.cs" />
     <Compile Include="../../src/FastFiles.App/DuplicatesText.cs" Link="DuplicatesText.cs" />
     <Compile Include="../../src/FastFiles.App/UndoText.cs" Link="UndoText.cs" />

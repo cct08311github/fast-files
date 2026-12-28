@@ -34,9 +34,7 @@ internal sealed partial class MainWindow : Window
     private PaneView _active;
     private int _placeClicks;
     private readonly PressTracker<(PointerPressedEventArgs Args, PaneView Pane, int Visit)> _press = new();
-    private PointerPressedEventArgs? _dragging;
-    private bool _draggingOut;
-    private int _drags; // Tells a drag from those that were started after it.
+    private readonly OutgoingDrag<IStorageItem> _outgoing = new(() => Program.Reports?.Report(DiagnosticStage.Interface));
 
     /// <summary>
     /// Every window, box and menu sees this first: a held Enter is one press wherever it goes, also into what opens or
@@ -128,7 +126,11 @@ internal sealed partial class MainWindow : Window
             void Changed() { if (pane == _active) _preview?.Update(); }
             pane.List.CurrentChanged += Changed;
             pane.List.ViewportChanged += Changed;
-            pane.PreviewInvalidated += Changed;
+            pane.ListingInvalidated += () =>
+            {
+                if (pane == _active) CancelPress();
+                Changed();
+            };
             pane.List.PointerPressed += (_, e) => Pressed(pane, e);
             pane.List.PointerMoved += (_, e) => Moved(pane, e);
             pane.List.PointerReleased += (_, e) => Released(pane, e);
@@ -450,11 +452,12 @@ internal sealed partial class MainWindow : Window
     /// <summary>What the press is about is taken down now: the list can be sorted or left before the pointer moves.</summary>
     private void Pressed(PaneView pane, PointerPressedEventArgs e)
     {
-        _dragging = null;
+        _outgoing.Cancel();
+        if (_outgoing.Busy) { e.Handled = true; return; }
         var at = e.GetPosition(pane.List);
         var button = e.GetCurrentPoint(pane.List).Properties;
         var right = button.IsRightButtonPressed;
-        var press = pane.List.RowAt(at) is var row and >= 0 && (right || button.IsLeftButtonPressed)
+        var press = !pane.ReadFailed && pane.List.RowAt(at) is var row and >= 0 && (right || button.IsLeftButtonPressed)
             ? new Press<(PointerPressedEventArgs, PaneView, int)>((e, pane, pane.Visit), pane.Folder, pane.List.ChooseLater(row), right) : null;
         _press.Down(press, at.X, at.Y, e.ClickCount, marking: (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0);
         e.Handled = true;
@@ -462,8 +465,8 @@ internal sealed partial class MainWindow : Window
 
     private void CancelPress()
     {
-        _dragging = null;
         _press.Cancel();
+        _outgoing.Cancel();
     }
 
     private async void Moved(PaneView pane, PointerEventArgs e)
@@ -471,21 +474,18 @@ internal sealed partial class MainWindow : Window
         var at = e.GetPosition(pane.List);
         if (_press.Pressed?.Source.Pane != pane
             || _press.Move(at.X, at.Y, e.GetCurrentPoint(pane.List).Properties.IsLeftButtonPressed, pane.Folder) is not { } drag) return;
-        if (drag.Source.Visit != pane.Visit) return;
+        if (drag.Source.Visit != pane.Visit || _hidden || _closed || pane.ReadFailed) return;
+        using var data = _outgoing.Begin(drag.Source.Visit);
+        if (data is null) return;
         var (folder, choice) = (drag.Folder, drag.Chosen.Value);
+        var note = pane.Describe(choice);
         if (!Launching.CanSendFolder(folder))
         {
-            pane.Note = "無法原樣傳送資料夾路徑，已取消拖曳。";
+            note.Finish("無法原樣傳送資料夾路徑，已取消拖曳。");
             return;
         }
-        // Only the drag that said so takes it back.
-        var mine = false;
-        var number = ++_drags;
         try
         {
-            _dragging = drag.Source.Args;
-            SayHidden(pane, choice);
-            var data = new DataTransfer();
             foreach (var entry in choice.Items)
             {
                 // Windows would give the other program a different file.
@@ -493,39 +493,35 @@ internal sealed partial class MainWindow : Window
                 var path = Path.Combine(folder, entry.Name);
                 IStorageItem? item = entry.IsFolder ? await StorageProvider.TryGetFolderFromPathAsync(path)
                     : await StorageProvider.TryGetFileFromPathAsync(path);
-                if (_dragging != drag.Source.Args || pane.Visit != drag.Source.Visit || _closed) return;
-                if (item is not null) data.Add(DataTransferItem.CreateFile(item));
+                if (!data.Received(item) || !data.CurrentAt(pane.Visit, _hidden, _closed) || pane.ReadFailed) return;
             }
-            _dragging = null;
-            if (choice.Items.Length - data.Items.Count is var lost and > 0)
-                pane.Note = $"{choice.SaysLeftOut}有 {lost:N0} 個項目的名稱不能交給其他程式，沒有放進拖曳。";
-            // Only copying is offered, so that no other program can move files away.
-            if (data.Items.Count == 0) return;
-            // Also seen by the other pane, which takes drops from other programs only.
-            _draggingOut = mine = true;
-            await DragDrop.DoDragDropAsync(drag.Source.Args, data, DragDropEffects.Copy);
+            note.Drag(data.Items.Count);
+            if (!data.CurrentAt(pane.Visit, _hidden, _closed) || pane.ReadFailed || !data.Start()) return;
+            // Avalonia owns the transfer once called. The storage items stay with this attempt until it ends.
+            var transfer = new DataTransfer();
+            try
+            {
+                foreach (var item in data.Items) transfer.Add(DataTransferItem.CreateFile(item));
+            }
+            catch
+            {
+                ((IDisposable)transfer).Dispose();
+                throw;
+            }
+            await DragDrop.DoDragDropAsync(drag.Source.Args, transfer, DragDropEffects.Copy);
         }
         // Nothing may end the program from here: the storage of other companies takes part.
         catch (Exception error)
         {
             Program.Reports?.Report(DiagnosticStage.Interface, error);
-            if (number == _drags && pane.Visit == drag.Source.Visit && !_closed) pane.Note = "無法拖曳這些項目。";
+            if (data.CurrentAt(pane.Visit, _hidden, _closed))
+                note.Finish("無法拖曳這些項目。");
         }
-        finally
-        {
-            if (_dragging == drag.Source.Args) _dragging = null;
-            if (mine) _draggingOut = false;
-        }
-    }
-
-    private static void SayHidden(PaneView pane, Choice choice)
-    {
-        if (choice.SaysLeftOut is { } said) pane.Note = said;
     }
 
     private void Released(PaneView pane, PointerReleasedEventArgs e)
     {
-        _dragging = null;
+        _outgoing.Cancel();
         var at = e.GetPosition(pane.List);
         if (_press.Release(e.InitialPressMouseButton == MouseButton.Right, pane.Folder) is { } press
             && press.Source.Pane == pane && press.Source.Visit == pane.Visit)
@@ -534,27 +530,26 @@ internal sealed partial class MainWindow : Window
 
     private async Task ShowMenu(PaneView pane, Choice choice, Point at)
     {
-        SayHidden(pane, choice);
+        if (pane.ReadFailed) return;
+        var note = pane.Describe(choice);
         if (choice.Items.Length == 0) return;
         if (Launching.Refusal(Program.Raised, "file.menu", false) is { } reason)
         {
-            pane.Note = reason;
+            note.Finish(reason);
             return;
         }
         if (!Launching.CanSendFolder(pane.Folder))
         {
-            pane.Note = "無法原樣傳送資料夾路徑，沒有開啟右鍵選單。";
+            note.Finish("無法原樣傳送資料夾路徑，沒有開啟右鍵選單。");
             return;
         }
         // As with opening: Windows would take another file for these names, and the menu could delete it.
         var names = SafeNames.Reachable(choice.Items.Select(i => i.Name));
-        var left = choice.Items.Length - names.Length;
-        var said = choice.SaysLeftOut + (left > 0 ? $"有 {left:N0} 個項目的名稱會被 Windows 當成另一個檔案，沒有放進右鍵選單。" : "") is { Length: > 0 } text ? text : null;
-        pane.Note = said;
+        note.Menu(names.Length);
         if (names.Length == 0) return;
         var screen = pane.List.PointToScreen(at);
         var visit = pane.Visit;
         var result = await Helper.ShowMenu(pane.Folder, names, screen.X, screen.Y);
-        if (visit == pane.Visit && !_hidden && !_closed) pane.Note = result ?? said;
+        if (visit == pane.Visit && !_hidden && !_closed && !pane.ReadFailed) note.Finish(result);
     }
 }

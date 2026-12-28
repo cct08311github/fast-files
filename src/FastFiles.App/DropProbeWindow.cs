@@ -2,6 +2,7 @@
 using System.Runtime.Versioning;
 using System.Text;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Threading;
 using FastFiles.Core;
@@ -64,9 +65,39 @@ internal sealed class DropProbeWindow : Window
 
     private async Task CheckThenClose()
     {
-        try { _lifetimeChecked = Content is Grid grid && await _left.CheckLifetime(grid, _right); }
+        try { _lifetimeChecked = Content is Grid grid && await _left.CheckLifetime(grid, _right) && CheckNotices(); }
         catch (Exception) { _failed = true; }
         if (IsVisible) Close();
+    }
+
+    // The actual pane and the text exposed to a screen reader. No provider, clipboard or menu is opened.
+    private static bool CheckNotices()
+    {
+        var pane = new PaneView(new ListStyle());
+        if (pane.Child is not DockPanel body) return false;
+        var label = body.Children.OfType<TextBlock>().Single(t => AutomationProperties.GetAutomationId(t) == "PaneNotice");
+        var choice = new Choice([new("leaf", 1, 0, default)], 2);
+        var menu = pane.Describe(choice);
+        if (!Says(choice.SaysLeftOut)) return false;
+        menu.Menu(0);
+        var omitted = choice.SaysLeftOut + "有 1 個項目的名稱會被 Windows 當成另一個檔案，沒有放進右鍵選單。";
+        if (!Says(omitted)) return false;
+        menu.Finish("未完成。");
+        if (!Says("未完成。" + omitted)) return false;
+        var drag = pane.Describe(choice);
+        var copy = pane.Describe(choice);
+        drag.Drag(0);
+        drag.Finish("無法拖曳這些項目。");
+        if (!Says(choice.SaysLeftOut)) return false;
+        copy.Copied();
+        if (!Says("已複製 1 個名稱到剪貼簿。" + choice.SaysLeftOut)) return false;
+        var late = pane.Describe(choice);
+        pane.Note = null;
+        late.Copied();
+        return !label.IsVisible && pane.Note is null && string.IsNullOrEmpty(AutomationProperties.GetName(label))
+            && pane.CheckReading(Says) && !label.IsVisible && string.IsNullOrEmpty(AutomationProperties.GetName(label));
+
+        bool Says(string? text) => label.IsVisible && label.Text == text && AutomationProperties.GetName(label) == text;
     }
 
     // Compare the fixed fixture verbatim. Never print provider input, even on failure.
@@ -78,6 +109,34 @@ internal sealed class DropProbeWindow : Window
         var names = several ? "C:\\Orchard\\梨.bin\0C:\\Orchard\\青松𠮷.txt\0\0" : "C:\\Orchard\\elm.bin\0\0";
         Encoding.Unicode.GetBytes(names, expected.AsSpan(20));
         return bytes.AsSpan().SequenceEqual(expected);
+    }
+}
+
+internal sealed partial class PaneView
+{
+    // Use the same failure path as the reader, with a previously successful listing still visible.
+    internal bool CheckReading(Func<string, bool> says)
+    {
+        Folder = @"C:\Grove";
+        var previous = Listing.Create([new("leaf", 1, 0, default)], _order, true, folder: Folder);
+        Accept(previous, "leaf", true);
+        if (!ReadyForFiles || ReadFailed) return false;
+        var changes = 0;
+        ListingInvalidated += () => changes++;
+        _reading.Begin(false);
+        ReadingFailed();
+        const string warning = "讀取這個資料夾時發生錯誤。目前顯示的是上次的內容。";
+        if (changes != 1 || !says(warning) || ReadyForFiles || !ReadFailed || Preview().Problem != PreviewFile.Changed
+            || !ReferenceEquals(previous, List.Listing)) return false;
+        Note = "已複製。";
+        if (!says(warning + "　已複製。")) return false;
+        Note = null;
+        if (!says(warning) || !ReadFailed || ReadyForFiles) return false;
+        _reading.Begin(false);
+        var empty = Listing.Create([], _order, true, folder: Folder);
+        if (!_reading.Finish(previous, empty)) return false;
+        Accept(empty, null, false);
+        return ReadyForFiles && !ReadFailed && List.Listing.Count == 0;
     }
 }
 #endif

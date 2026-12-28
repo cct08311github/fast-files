@@ -28,6 +28,17 @@ name is taken or that a name is safe.
 - Left out: what needs two units (half width kana with a voiced mark, "½", "ﬁ"), accents written as separate marks, and
   words that differ between Taiwan and the mainland ("軟體", "软件").
 - All characters that one Simplified character stands for are one ("乾", "幹", "干"), so more is found than is meant.
+- Six one-unit aliases cover ß and ẞ, İ and i, 衛 and 衞, 麵 and 麪, 値 and 值, 查 and 査. They take part in the
+  same classes as the existing forms, including 卫 and 面. Preserve the original text and offsets in the results.
+  Keep ß distinct from ss, and İ distinct from an i followed by a combining dot. Exact content search is unchanged.
+  A match alone must never hide either file in a version stack.
+
+Maintain the aliases in `tools/make-folding.py`. Run `python3 tools/make-folding.py <FoldingTable.cs of FastPdf>`
+on macOS with the source pinned by the script, then run it again with `--check`. A wrong source must stop the
+generator before it writes either file. Check the data in `folding.txt` and `src/FastFiles.Core/FoldingTable.cs`
+against each other and compare every UTF-16 unit with the previous data. Only the six additional mappings may
+change. Run `dotnet test --project tests/FastFiles.Tests` for `folding-cases.json`, filters, the name index,
+exact and folded content search, and version grouping.
 
 `folding-cases.json`: `{"version":1,"equal":[["發","发"]],"unequal":[["甲","乙"]]}`; fold both, then compare.
 

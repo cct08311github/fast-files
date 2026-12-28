@@ -32,12 +32,13 @@ internal sealed partial class PaneView : Border
     private SortOrder _order = NewOrder;
     private int _visit;
     private Task _settled = Task.CompletedTask;
-    private bool _reading, _paused;
+    private readonly PaneReading _reading = new();
+    private bool _paused;
     private string _applied = "";
     private ShowOnly _only;
     private Pattern _custom = new("");
     private string? _confirming;
-    private string? _stale;
+    private readonly PaneNotes _notes;
     // Where the cursor of a tab was, until its folder has arrived.
     private (string? Current, bool? IsFolder, double Offset, int Moves)? _restoring;
     private Look _look = Look.For(null);
@@ -47,6 +48,7 @@ internal sealed partial class PaneView : Border
 
     public PaneView(ListStyle style)
     {
+        _notes = new(() => { _confirming = null; ShowState(); });
         var bar = new ScrollBar { Orientation = Orientation.Vertical, AllowAutoHide = false };
         List = new FileList(bar, style);
         Filter = new TextBox
@@ -104,8 +106,9 @@ internal sealed partial class PaneView : Border
     public TabSet Tabs { get; private set; }
     public string Folder { get; private set; } = "";
     public int Visit => _visit;
-    public bool ReadyForFiles => !_reading && !_paused && _stale is null && List.Listing.Complete
-        && List.Listing.Folder == Folder && Folder.Length > 0 && !List.Marks.HasAmbiguousNames;
+    private bool Ready => !_paused && _reading.Ready(List.Listing, Folder);
+    public bool ReadyForFiles => Ready && !List.Marks.HasAmbiguousNames;
+    internal bool ReadFailed => _reading.Failed(List.Listing);
     public SortOrder Order => _order;
     public Control DriveButton => _drive;
 
@@ -113,15 +116,17 @@ internal sealed partial class PaneView : Border
     public event Action<PaneView>? TabMenuAsked;
     /// <summary>The folder, the tabs or their order changed: what is remembered is no longer current.</summary>
     public event Action? TabsChanged;
-    public event Action? PreviewInvalidated;
+    public event Action? ListingInvalidated;
 
     public PreviewTarget Preview(bool comparing = false) =>
-        _reading || _paused || List.Listing.Folder != Folder
-            ? new PreviewTarget(List.Listing, null, _reading ? "正在更新清單…" : PreviewFile.Changed)
+        !Ready
+            ? new PreviewTarget(List.Listing, null, _reading.Busy ? "正在更新清單…" : PreviewFile.Changed)
             : List.Preview(comparing);
 
     /// <summary>Text for the user that is not about the folder, until the next key.</summary>
-    public string? Note { get; set { field = value; _confirming = null; ShowState(); } }
+    public string? Note { get => _notes.Text; set => _notes.Set(value); }
+
+    internal PaneNotes.Selection Describe(Choice choice) => _notes.Begin(choice);
 
     public bool Active
     {
@@ -228,8 +233,7 @@ internal sealed partial class PaneView : Border
             {
                 ++_visit;
                 _stop.Cancel();
-                _reading = false;
-                _stale = null;
+                _reading.Reset();
                 _space.Text = _path.Text = "";
                 Accept(Listing.Create([], _order), null, true);
             }
@@ -251,12 +255,13 @@ internal sealed partial class PaneView : Border
         _stop.Cancel();
         _stop = new CancellationTokenSource();
         var stop = _stop.Token;
+        bool Current() => PaneReading.Current(visit, _visit, _paused, stop);
         Folder = folder;
         Tabs.Current.Folder = folder;
         _path.FontFamily = Look.FaceOf(folder).FontFamily;
         _path.Text = SafeNames.Shown(folder);
-        _reading = true;
-        PreviewInvalidated?.Invoke();
+        _reading.Begin(newFolder);
+        ListingInvalidated?.Invoke();
         if (newFolder || search)
         {
             _only = ShowOnly.All;
@@ -267,7 +272,6 @@ internal sealed partial class PaneView : Border
         }
         if (newFolder)
         {
-            _stale = null;
             _space.Text = "";
             _strip.Show(Tabs);
             TabsChanged?.Invoke();
@@ -282,10 +286,10 @@ internal sealed partial class PaneView : Border
             var earlier = fresh || search ? null : Memory.Find(folder);
             // Nothing of the folder that was left stays while this one is read or sorted.
             Accept(Listing.Create([], _order), null, true, requireCurrent: search || current is not null);
-            if (earlier is not null)
+            if (earlier is not null && !_paused)
             {
                 var ordered = await Ordered(earlier);
-                if (visit != _visit) return;
+                if (!Current()) return;
                 Accept(ordered.Listing, current, false, fromTop: current is null, index: ordered, expectedFolder: expectedFolder);
                 Restore(ordered.Listing);
                 first.SetResult();
@@ -300,7 +304,7 @@ internal sealed partial class PaneView : Border
         if (_paused)
         {
             // Nothing is read while the window is hidden; Resume reads this folder.
-            _reading = false;
+            _reading.Cancel();
             ShowState();
             return;
         }
@@ -308,7 +312,7 @@ internal sealed partial class PaneView : Border
         {
             // Draws what was there before, and only then uses the processor for reading.
             await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
-            if (visit != _visit || _paused) return;
+            if (!Current()) return;
         }
         var order = _order;
         _settled = ReadAll();
@@ -325,7 +329,7 @@ internal sealed partial class PaneView : Border
                 // Changed once more since: the next part, or the whole, comes in the new order.
                 if (wanted != _order) return;
                 // Content from an earlier visit is more complete than the first part of the new one.
-                if (stop.IsCancellationRequested || !_reading || first.Task.IsCompleted && _listing.Count > soFar.Count) return;
+                if (!Current() || !_reading.TakesPart(first.Task.IsCompleted, _listing.Count, soFar.Count)) return;
                 Accept(sorted, List.Moves == moves ? current : null, false, fromTop: List.Moves == moves && current is null,
                     index: index, expectedFolder: expectedFolder);
                 Restore(sorted);
@@ -340,18 +344,16 @@ internal sealed partial class PaneView : Border
                 // A thread of its own, because a server that is gone can hold it for a minute.
                 var index = await Task.Factory.StartNew(() => new RowIndex(FolderReader.Read(folder, order,
                     newFolder && !search ? Partial : null, stop, Program.Reports)), stop, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-                if (stop.IsCancellationRequested) return;
+                if (!Current()) return;
                 if (index.Listing.Order != _order) index = await Ordered(index.Listing);
-                if (stop.IsCancellationRequested) return;
+                if (!Current()) return;
                 var listing = index.Listing;
-                _reading = false;
                 if (listing.Problem is null) Memory.Keep(folder, listing);
                 // The cursor goes where it was asked to be, unless the user has moved it while the folder was read.
                 var untouched = List.Moves == moves;
                 // When a server cannot be reached, what was there before stays, marked as old.
-                if (listing.Problem is null || listing.Count > 0 || _listing.Count == 0)
+                if (_reading.Finish(_listing, listing))
                 {
-                    _stale = null;
                     Accept(listing, untouched ? current : null, false, fromTop: CursorGuard.StartsAtTop(untouched, current, newFolder),
                         requireCurrent: search && untouched, index: index, expectedFolder: expectedFolder);
                     if (search && untouched && List.Current < 0 && current is not null && listing.Problem is null)
@@ -360,22 +362,27 @@ internal sealed partial class PaneView : Border
                 }
                 else
                 {
-                    _stale = $"{listing.Problem}目前顯示的是上次的內容。";
                     Accept(_listing.AsEarlier(), null, false);
                 }
                 if (listing.Problem is null) _ = ShowSpace(folder, visit);
+                else ListingInvalidated?.Invoke();
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
-            catch (Exception e) when (e is not OperationCanceledException)
+            catch (Exception e)
             {
+                if (!Current()) return;
                 Program.Reports?.Report(DiagnosticStage.Interface, e);
-                if (visit != _visit) return;
-                _reading = false;
-                Note = "讀取這個資料夾時發生錯誤。";
-                ShowState();
+                ReadingFailed();
             }
             finally { first.TrySetResult(); }
         }
+    }
+
+    private void ReadingFailed()
+    {
+        _reading.Fail("讀取這個資料夾時發生錯誤。", _listing.Count);
+        ListingInvalidated?.Invoke();
+        Note = null;
     }
 
     /// <summary>Puts a tab's list back where it was, once what was under the cursor is there.</summary>
@@ -406,7 +413,7 @@ internal sealed partial class PaneView : Border
     private async Task ShowSpace(string folder, int visit)
     {
         var space = await Drives.SpaceOf(folder);
-        if (visit == _visit) _space.Text = space;
+        if (visit == _visit && !_paused) _space.Text = space;
     }
 
     /// <summary>Ends when everything in the folder is shown.</summary>
@@ -417,8 +424,7 @@ internal sealed partial class PaneView : Border
     {
         ++_visit;
         _stop.Cancel();
-        _reading = false;
-        _stale = null;
+        _reading.Reset();
         Filter.Text = "";
         (Folder, _path.Text) = ("", "測量中");
         Accept(listing.SortBy(_order), null, true);
@@ -428,9 +434,9 @@ internal sealed partial class PaneView : Border
     public void Pause()
     {
         _paused = true;
-        PreviewInvalidated?.Invoke();
+        ListingInvalidated?.Invoke();
         _stop.Cancel();
-        _reading = false;
+        _reading.Cancel();
         Note = null;
     }
 
@@ -490,6 +496,7 @@ internal sealed partial class PaneView : Border
             return;
         }
         // Also a double click comes here, not only the command.
+        if (ReadFailed) return;
         if (Launching.Refusal(Program.Raised, "file.open", true) is { } reason)
         {
             Note = reason;
@@ -529,7 +536,8 @@ internal sealed partial class PaneView : Border
         var (listing, visit) = (_listing, _visit);
         // Large folders take longer than one picture on the screen.
         var sorted = await Ordered(listing);
-        if (visit == _visit && ReferenceEquals(listing, _listing) && wanted == _order) Accept(sorted.Listing, null, false, index: sorted);
+        if (visit == _visit && !_paused && ReferenceEquals(listing, _listing) && wanted == _order)
+            Accept(sorted.Listing, null, false, index: sorted);
     }
 
     public bool ShowsAll => _only == ShowOnly.All;
@@ -576,7 +584,7 @@ internal sealed partial class PaneView : Border
     private void ShowState()
     {
         var (files, folders, size, allFiles, allFolders, allSize) = List.Totals();
-        var problem = _stale ?? _listing.Problem;
+        var problem = _reading.Stale ?? _listing.Problem;
         _note.Text = Note is not null && problem is not null ? $"{problem}　{Note}" : Note ?? problem;
         Avalonia.Automation.AutomationProperties.SetName(_note, _note.Text ?? "");
         _note.IsVisible = _note.Text is not null;
@@ -585,7 +593,7 @@ internal sealed partial class PaneView : Border
         // First, where a narrow pane cannot cut it off.
         if (List.Marks.Count - selected is var hidden and > 0)
             text = $"另有 {hidden:N0} 個已選取但被篩掉{(List.HasStacks ? "或收在版本疊裡" : "")}　{text}";
-        if (_reading) text += _listing.Count == 0 ? "　讀取中" : "　更新中，內容可能是舊的";
+        if (_reading.Busy) text += _listing.Count == 0 ? "　讀取中" : "　更新中，內容可能是舊的";
         if (List.Marks.HasAmbiguousNames) text += "　同名項目重複，請重新讀取資料夾";
         if (List.Doubt is { } doubt) text += $"　{doubt}";
         if (List.Suggested is var (other, count)) text += $"　「{SafeNames.Shown(other)}」{(count > 1 ? $"等 {count:N0} 個" : "")}可能是同一份文件";

@@ -12,6 +12,8 @@ Windows 用的雙窗格檔案管理程式。.NET 10、Avalonia、Native AOT；�
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 
+**工作方式：** [docs/workflow.md](docs/workflow.md)（分工、規格、審查與推送檢查，開工前先讀）
+
 ## 建置與測試
 
 - 測試：`dotnet test --project tests/FastFiles.Tests`（需要 .NET SDK 10.0.1xx）。

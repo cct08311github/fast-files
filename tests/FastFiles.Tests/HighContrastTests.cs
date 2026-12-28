@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using FastFiles.App;
 using FastFiles.Core;
 using Xunit;
 using W = FastFiles.Core.WindowsColors;
@@ -89,13 +90,23 @@ public class DragTests
     [Fact]
     public void A_drag_that_failed_writes_only_to_the_view_it_started_from()
     {
+        var window = new OutgoingDrag<MemoryStream>(() => Assert.Fail("Unexpected release error"));
+        using var first = Assert.IsType<OutgoingDrag<MemoryStream>.Attempt>(window.Begin(3));
+        Assert.True(first.CurrentAt(3, false, false));
+        Assert.False(first.CurrentAt(4, false, false));
+        Assert.False(first.CurrentAt(3, true, false));
+        Assert.False(first.CurrentAt(3, false, true));
+        window.Cancel();
+        using var next = Assert.IsType<OutgoingDrag<MemoryStream>.Attempt>(window.Begin(3));
+        Assert.False(first.CurrentAt(3, false, false));
+        Assert.True(next.CurrentAt(3, false, false));
+
         var text = File.ReadAllText(Path.Combine(Source.App, "MainWindow.cs"));
         var said = text.IndexOf("無法拖曳這些項目", StringComparison.Ordinal);
         var from = text.LastIndexOf("catch", said, StringComparison.Ordinal);
         var block = text[from..said];
-        Assert.Contains("!_closed", block);
-        Assert.Contains("pane.Visit == drag.Source.Visit", block);
-        Assert.Contains("== _drags", block);
+        Assert.Contains("_outgoing.Begin(drag.Source.Visit)", text);
+        Assert.Contains("if (data.CurrentAt(pane.Visit, _hidden, _closed))", block);
     }
 }
 

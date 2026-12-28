@@ -14,10 +14,11 @@ public sealed partial class FileOperations
 
     internal SyncScan ScanFolders(string left, string right, SyncOptions options, IProgress<SyncProgress>? progress,
         CancellationToken stop, Func<string, bool> plain, Func<string, CancellationToken, Listing> list,
-        Func<string, string, FileComparison.IInput?>? open, SyncLimits? limits = null)
+        Func<string, string, FileComparison.IInput?>? open, SyncLimits? limits = null, Func<sbyte, sbyte>? mode = null)
     {
         (left, right) = (TrimFolder(left), TrimFolder(right));
-        var scanner = new Scanner(this, left, right, options, progress, list, open, limits ?? new(), stop);
+        var inputs = new FileComparison.ReadSession(open, mode);
+        var scanner = new Scanner(this, left, right, options, progress, list, inputs, limits ?? new(), stop);
         try
         {
             stop.ThrowIfCancellationRequested();
@@ -30,6 +31,12 @@ public sealed partial class FileOperations
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
             return new(SyncState.Cancelled, SyncRefusal.None, left, right, [], [], options.Direction);
+        }
+        catch (Exception error) when (FileComparison.Unreadable(error))
+        {
+            // Exception filters run before the finally that records a failed restore.
+            if (!inputs.RestoreFailed) throw;
+            return scanner.Unavailable(SyncRefusal.RestoreFailed);
         }
     }
 
@@ -96,7 +103,7 @@ public sealed partial class FileOperations
 
     private sealed class Scanner(FileOperations engine, string leftRoot, string rightRoot, SyncOptions options,
         IProgress<SyncProgress>? progress, Func<string, CancellationToken, Listing> list,
-        Func<string, string, FileComparison.IInput?>? open, SyncLimits limits, CancellationToken stop)
+        FileComparison.ReadSession inputs, SyncLimits limits, CancellationToken stop)
     {
         private readonly List<SyncFolder> _folders = [];
         private readonly List<SyncRow> _rows = [];
@@ -124,6 +131,7 @@ public sealed partial class FileOperations
                 _read++;
                 last = number;
                 if (!Pair(number) && number == 0) return Unavailable(SyncRefusal.Unreadable);
+                if (inputs.RestoreFailed) return Unavailable(SyncRefusal.RestoreFailed);
                 // A listener that fails decides nothing about the scan.
                 try { progress?.Report(new(_read, _visited)); }
                 catch (Exception) { }
@@ -373,6 +381,7 @@ public sealed partial class FileOperations
                 else entries.Add(Child(number, one.Name, toRight, toRight));
             }
             if (compare.Count > 0) Compare(number, left!, right!, compare, entries);
+            if (inputs.RestoreFailed) return;
             Keep(number, left, right, entries);
         }
 
@@ -475,7 +484,8 @@ public sealed partial class FileOperations
                 return true;
             }
 
-            var ran = open is null ? FileComparison.WithLocalInputs(Inspect) : Inspect(open);
+            var ran = inputs.Inspect(Inspect);
+            if (inputs.RestoreFailed) return;
             for (var n = 0; n < compare.Count; n++)
             {
                 var (place, i, _) = compare[n];

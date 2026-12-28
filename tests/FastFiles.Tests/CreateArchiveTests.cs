@@ -1,0 +1,1248 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using FastFiles.Core;
+using FastFiles.Core.Archives;
+using FastFiles.Core.Operations;
+using FastFiles.Tests.Fakes;
+using Xunit;
+
+namespace FastFiles.Tests;
+
+/// <summary>A source folder, a target folder with things that must stay, and what every run of packing has to keep.</summary>
+internal sealed class PackRig
+{
+    public const string In = @"C:\src", Out = @"C:\out", Stream = ":Zone.Identifier:$DATA", Name = "a.zip";
+
+    public readonly FakeFiles Disk = new();
+    public readonly MemoryJournal Journal = new();
+    public readonly List<TimeSpan> Waits = [];
+    public Func<string, CancellationToken, Listing> List;
+    private SortedDictionary<string, string> _before = [];
+
+    public PackRig()
+    {
+        Disk.AddFolder(@"C:\", "src");
+        Disk.AddFolder(@"C:\", "out");
+        Disk.AddFile(Out, "kept.txt", "kept");
+        Disk.AddFolder(Out, "kept");
+        List = (path, _) => Disk.List(path);
+    }
+
+    /// <summary>A small tree with a folder of content, an empty one and one with only what is left out.</summary>
+    public static PackRig Tree()
+    {
+        var rig = new PackRig();
+        rig.Disk.AddFile(In, "a.txt", "first content");
+        rig.Disk.AddFolder(In, "dir");
+        rig.Disk.AddFile(In + @"\dir", "b.txt", "second content, longer");
+        rig.Disk.AddFolder(In + @"\dir", "deep");
+        rig.Disk.AddFile(In + @"\dir\deep", "c.txt", "third");
+        rig.Disk.AddFolder(In + @"\dir", "empty");
+        rig.Disk.AddFolder(In + @"\dir", "links");
+        rig.Disk.AddFile(In + @"\dir\links", "link", "x").Attributes |= FileAttributes.ReparsePoint;
+        rig.Remember();
+        return rig;
+    }
+
+    public static readonly Dictionary<string, string> TreeEntries = new()
+    {
+        ["a.txt"] = "first content",
+        ["dir/b.txt"] = "second content, longer",
+        ["dir/deep/c.txt"] = "third",
+        ["dir/empty/"] = "",
+        ["dir/links/"] = "",
+    };
+
+    public void Remember() => _before = Disk.Snapshot();
+
+    public FileOperations Engine(IFileSystem? files = null, IOperationJournal? journal = null) =>
+        new(files ?? Disk, journal ?? Journal) { Pause = Waits.Add };
+
+    public Selection Choose(params string[] names) =>
+        Disk.Choose(In, names.Length > 0 ? names : [.. Disk.Find(In)!.Children.Select(c => c.Name)]);
+
+    public PackPlan Plan(FileOperations engine, Selection? items = null, string name = Name, CancellationToken stop = default) =>
+        engine.PreparePack(items ?? Choose(), Out, name, null, stop, List);
+
+    /// <summary>Prepare and run; null where it did not come to a run.</summary>
+    public (PackPlan Plan, PackResult? Result) Pack(FileOperations engine, CancellationToken stop = default,
+        Selection? items = null, IProgress<OperationProgress>? progress = null)
+    {
+        var plan = Plan(engine, items, stop: stop);
+        return (plan, plan.Refused != Reason.None ? null : engine.RunPack(plan, progress, stop));
+    }
+
+    public PackResult Pack()
+    {
+        var result = Pack(Engine()).Result;
+        Assert.NotNull(result);
+        Kept();
+        Assert.Equal(0, Disk.OpenHandles);
+        return result;
+    }
+
+    /// <summary>What is new anywhere.</summary>
+    public List<FakeFiles.Node> Made => [.. Disk.Snapshot().Keys.Where(p => !_before.ContainsKey(p)).Select(p => Disk.Find(p)!)];
+
+    /// <summary>Nothing that was there is gone or different.</summary>
+    public void Kept()
+    {
+        var after = Disk.Snapshot();
+        foreach (var (path, was) in _before)
+        {
+            Assert.True(after.TryGetValue(path, out var now), "gone: " + path);
+            Assert.Equal((path, was), (path, now));
+        }
+    }
+
+    public static Dictionary<string, string> Entries(FakeFiles.Node zip)
+    {
+        using var archive = new ZipArchive(new MemoryStream(zip.Data), ZipArchiveMode.Read);
+        return archive.Entries.ToDictionary(e => e.FullName, e =>
+        {
+            using var content = new StreamReader(e.Open(), Encoding.UTF8);
+            return content.ReadToEnd();
+        }, StringComparer.Ordinal);
+    }
+}
+
+public sealed class CreateArchiveTests
+{
+    private const string In = PackRig.In, Out = PackRig.Out, Stream = PackRig.Stream;
+
+    private static void Same(Dictionary<string, string> expected, Dictionary<string, string> actual) =>
+        Assert.Equal(expected.OrderBy(e => e.Key, StringComparer.Ordinal), actual.OrderBy(e => e.Key, StringComparer.Ordinal));
+
+    [Fact]
+    public void WhatIsChosenIsPackedAndTheJournalTellsIt()
+    {
+        var rig = PackRig.Tree();
+        var engine = rig.Engine();
+        var (plan, result) = rig.Pack(engine);
+        Assert.Equal((3L, 4L, (long)"first contentsecond content, longerthird".Length),
+            (plan.Files, plan.Folders, plan.Bytes));
+        Assert.Equal([new PackLeftOut(@"dir\links\link", Reason.UnsupportedLink)], plan.LeftOut);
+        Assert.Equal(PackOutcome.Complete, result!.Outcome);
+        Assert.Equal(Out + @"\a.zip", result.Location);
+        var zip = Assert.Single(rig.Made);
+        Assert.Equal(result.Location, zip.Path);
+        Same(PackRig.TreeEntries, PackRig.Entries(zip));
+        Assert.Equal((3L, plan.Bytes, (long)zip.Data.Length), (result.Files, result.Bytes, result.Size));
+        Assert.Empty(zip.Streams);
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+
+        Assert.Equal([JournalStep.Intended, JournalStep.Finished], rig.Journal.Records.Select(r => r.Step));
+        var first = rig.Journal.Records[0];
+        Assert.Equal((In, "", "a.zip"), (first.SourceFolder.FinalPath, first.SourceName, first.TargetName));
+        Assert.Matches("^~ff-[0-9a-f]{32}\\.tmp$", first.TempName!);
+        Assert.True(first.Source.IsFolder);
+        Assert.Equal(rig.Disk.Find(In)!.Id, (ulong)first.Source.Id.File);
+        Assert.Equal((ulong)rig.Journal.Records[1].Result!.Id.File, zip.Id);
+    }
+
+    [Fact]
+    public void OneChosenItemIsNamedInTheJournalAndAPlanRunsOnce()
+    {
+        var rig = PackRig.Tree();
+        var engine = rig.Engine();
+        var plan = rig.Plan(engine, rig.Choose("dir"));
+        Assert.Equal(PackOutcome.Complete, engine.RunPack(plan, null, default).Outcome);
+        Assert.Equal("dir", rig.Journal.Records[0].SourceName);
+        Assert.Throws<InvalidOperationException>(() => engine.RunPack(plan, null, default));
+        Assert.Throws<InvalidOperationException>(() => engine.RunPack(plan with { Name = "b.zip" }, null, default));
+        Assert.Single(rig.Made);
+    }
+
+    [Theory]
+    [InlineData("additional")]
+    [InlineData("changed")]
+    [InlineData("missing")]
+    [InlineData("unknown")]
+    [InlineData("busy")]
+    [InlineData("unmarked")]
+    [InlineData("marked")]
+    public void CancellingDuringPackingChecksDataOnTheOpenOutput(string scenario)
+    {
+        var rig = PackRig.Tree();
+        if (scenario != "unmarked")
+            rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Encoding.ASCII.GetBytes(ExtractRig.Mark);
+        rig.Remember();
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        using var stop = new CancellationTokenSource();
+        FakeFiles.Node? temp = null;
+        var result = rig.Pack(rig.Engine(faulty, faulty), stop.Token, progress: new Listener<OperationProgress>(value =>
+        {
+            if (temp is not null || value.Phase != OperationPhase.Copying || value.Files != 1) return;
+            temp = rig.Made.Single();
+            switch (scenario)
+            {
+                case "additional": temp.Streams.Add(":note:$DATA", [5]); break;
+                case "changed": temp.Streams[Stream][^3] = (byte)'4'; break;
+                case "missing": temp.Streams.Clear(); break;
+                case "unknown": faulty.Busy = call => call == "Streams"; break;
+                case "busy": faulty.Busy = call => call == "OpenContent"; break;
+            }
+            stop.Cancel();
+        })).Result;
+        Assert.NotNull(temp);
+        Assert.NotNull(result);
+        Assert.Equal((PackOutcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+        Assert.Null(result.Location);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        if (scenario is "marked" or "unmarked")
+        {
+            Assert.Empty(rig.Made);
+            Assert.Null(result.Left);
+            return;
+        }
+        Assert.Same(temp, Assert.Single(rig.Made));
+        Assert.Equal(temp.Path, result.Left);
+        Assert.StartsWith("~ff-", temp.Name);
+        if (scenario == "additional") Assert.Equal((byte)5, Assert.Single(temp.Streams[":note:$DATA"]));
+        if (scenario == "changed") Assert.Equal((byte)'4', temp.Streams[Stream][^3]);
+        if (scenario == "missing") Assert.Empty(temp.Streams);
+    }
+
+    [Fact]
+    public void CancellationAfterTheLastReadBackStillPrecedesPlacement()
+    {
+        var rig = PackRig.Tree();
+        using var stop = new CancellationTokenSource();
+        var engine = rig.Engine();
+        var plan = rig.Plan(engine);
+        var result = engine.RunPack(plan, new Listener<OperationProgress>(value =>
+        {
+            if (value.Phase == OperationPhase.Comparing && value.Bytes == 2 * plan.Bytes) stop.Cancel();
+        }), stop.Token);
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal(PackOutcome.Cancelled, result.Outcome);
+        Assert.Null(result.Location);
+        Assert.Null(result.Left);
+        Assert.Empty(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void CancelAtTheLastProgressReportDoesNotReturnAPackingPlan(bool emptyFolder, bool brokenListener)
+    {
+        var rig = new PackRig();
+        if (emptyFolder) rig.Disk.AddFolder(In, "one");
+        else rig.Disk.AddFile(In, "one", "content");
+        rig.Remember();
+        var selection = rig.Choose();
+        var engine = rig.Engine();
+        using var stop = new CancellationTokenSource();
+        var heard = new List<int>();
+        var found = new Listener<int>(count =>
+        {
+            heard.Add(count);
+            stop.Cancel();
+            if (brokenListener) throw new IOException();
+        });
+        var error = Assert.Throws<OperationCanceledException>(() =>
+            engine.PreparePack(selection, Out, PackRig.Name, found, stop.Token, rig.List));
+        Assert.Equal(stop.Token, error.CancellationToken);
+        Assert.Equal([1], heard);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        var retry = engine.PreparePack(selection, Out, PackRig.Name,
+            new Listener<int>(_ => throw new IOException()), default, rig.List);
+        Assert.Equal(Reason.None, retry.Refused);
+        Assert.Equal((emptyFolder ? 0L : 1L, emptyFolder ? 1L : 0L), (retry.Files, retry.Folders));
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData("FinalPath", 1, false)]
+    [InlineData("KeepsStreams", 1, false)]
+    [InlineData("FinalPath", 2, false)]
+    [InlineData("KeepsStreams", 2, false)]
+    [InlineData("KeepsStreams", 2, true)]
+    [InlineData("FinalPath", 3, false)]
+    [InlineData("Close", 1, false)]
+    public void CancelPreparingADirectoryDoesNotContinueToReadIt(string when, int occurrence, bool fail)
+    {
+        var rig = PackRig.Tree();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        using var stop = new CancellationTokenSource();
+        calls.Meanwhile = _ =>
+        {
+            var call = calls.Names[^1];
+            if (call == when && --occurrence == 0) stop.Cancel();
+            if (when == "Close" && call == "Open Look")
+                rig.Disk.Find(In)!.Open.Single().OnClose += stop.Cancel;
+        };
+        calls.Busy = name => fail && name == when && stop.IsCancellationRequested;
+        var reads = 0;
+        var reports = 0;
+        var engine = rig.Engine(calls);
+        var error = Assert.Throws<OperationCanceledException>(() => engine.PreparePack(
+            rig.Choose("dir"), Out, PackRig.Name, new Listener<int>(_ => reports++), stop.Token,
+            (path, cancel) => { reads++; return rig.List(path, cancel); }));
+        Assert.Equal(stop.Token, error.CancellationToken);
+        if (when != "Close")
+        {
+            Assert.Equal(when, calls.Names[^1]);
+            Assert.Equal(0, reads);
+            Assert.Equal(0, reports);
+        }
+        else Assert.True(reads > 0 && reports > 0);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CancelJustAfterTheListingDoesNotReportTheFolder(bool failedRead)
+    {
+        var rig = PackRig.Tree();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        using var stop = new CancellationTokenSource();
+        var reports = 0;
+        var engine = rig.Engine(calls);
+        var error = Assert.Throws<OperationCanceledException>(() => engine.PreparePack(
+            rig.Choose("dir"), Out, PackRig.Name, new Listener<int>(_ => reports++), stop.Token,
+            (path, cancel) =>
+            {
+                if (failedRead)
+                {
+                    stop.Cancel();
+                    throw new IOException();
+                }
+                var listing = rig.List(path, cancel);
+                calls.Meanwhile = _ => { if (calls.Names[^1] == "FinalPath") stop.Cancel(); };
+                return listing;
+            }));
+        Assert.Equal(stop.Token, error.CancellationToken);
+        Assert.Equal(0, reports);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void ProgressRunsOverTheSourcesAndThenOverTheReadingBack()
+    {
+        var rig = new PackRig();
+        rig.Disk.AddFile(In, "big.bin", "").Data = new byte[1_000_000];
+        rig.Remember();
+        var seen = new List<OperationProgress>();
+        var found = new List<int>();
+        var engine = rig.Engine();
+        var plan = engine.PreparePack(rig.Choose(), Out, "a.zip", new Listener<int>(found.Add), default, rig.List);
+        engine.RunPack(plan, new Listener<OperationProgress>(seen.Add), default);
+        Assert.Equal([1], found);
+        Assert.Equal(seen.Select(p => p.Bytes).Order(), seen.Select(p => p.Bytes));
+        Assert.Equal(2 * plan.Bytes, seen[^1].Bytes);
+        Assert.Equal([OperationPhase.Copying, OperationPhase.Comparing], seen.Select(p => p.Phase).Distinct());
+        Assert.All(seen.Where(p => p.Phase == OperationPhase.Copying), p => Assert.True(p.Bytes <= plan.Bytes));
+    }
+
+    private sealed class Listener<T>(Action<T> heard) : IProgress<T>
+    {
+        public void Report(T value) => heard(value);
+    }
+
+    [Fact]
+    public void WhatIsPackedComesBackByOurOwnUnpackingAndByOthers()
+    {
+        var rig = new PackRig();
+        var expected = new Dictionary<string, string>
+        {
+            ["中文檔名.txt"] = "內容",
+            ["🎉.txt"] = "party",
+            ["nothing.txt"] = "",
+            ["many/"] = "",
+            ["空資料夾/"] = "",
+            ["only/"] = "",
+            ["早.txt"] = "1970",
+            ["晚.txt"] = "2200",
+        };
+        rig.Disk.AddFile(In, "中文檔名.txt", "內容");
+        rig.Disk.AddFile(In, "🎉.txt", "party");
+        rig.Disk.AddFile(In, "nothing.txt", "");
+        rig.Disk.AddFolder(In, "many");
+        for (var i = 0; i < 300; i++)
+        {
+            rig.Disk.AddFile(In + @"\many", $"{i}.txt", new string('x', i));
+            expected[$"many/{i}.txt"] = new string('x', i);
+        }
+        expected.Remove("many/");
+        rig.Disk.AddFolder(In, "空資料夾");
+        rig.Disk.AddFolder(In, "only");
+        rig.Disk.AddFile(In + @"\only", "cloud.txt", "x").Attributes |= FileAttributes.Offline;
+        var early = new DateTime(1970, 5, 6, 7, 8, 9, DateTimeKind.Utc);
+        rig.Disk.AddFile(In, "早.txt", "1970").Modified = early.Ticks;
+        rig.Disk.AddFile(In, "晚.txt", "2200").Modified = new DateTime(2200, 1, 2, 3, 4, 5, DateTimeKind.Utc).Ticks;
+        rig.Remember();
+
+        var result = rig.Pack();
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        var zip = Assert.Single(rig.Made);
+        Same(expected, PackRig.Entries(zip));
+        using (var archive = new ZipArchive(new MemoryStream(zip.Data), ZipArchiveMode.Read))
+        {
+            Assert.All(archive.Entries, e => Assert.Equal(0, e.ExternalAttributes));
+            foreach (var name in (string[])["早.txt", "晚.txt"])
+                Assert.Equal(new DateTime(1980, 1, 1), archive.GetEntry(name)!.LastWriteTime.DateTime);
+        }
+        ReadByPython(zip.Data, expected);
+
+        var engine = rig.Engine();
+        var opening = engine.OpenArchive(rig.Disk.Choose(Out, "a.zip"), default);
+        using var held = opening.Archive!;
+        var contents = ExtractRig.Contents(held);
+        Assert.Empty(contents.LeftOut);
+        var unpack = engine.PrepareExtract(held, contents, null, Out, default);
+        var unpacked = engine.RunExtract(unpack, null, default);
+        Assert.Equal(ExtractOutcome.Complete, unpacked.Outcome);
+        var made = rig.Disk.Find(unpacked.Location!)!;
+        var back = new Dictionary<string, string>(StringComparer.Ordinal);
+        Walk(made, "");
+        Same(expected, back);
+        foreach (var (name, file) in ExtractRig.Below(made))
+        {
+            var source = rig.Disk.Find(In + '\\' + name)!;
+            var was = source.Name is "早.txt" or "晚.txt"
+                ? TimeZoneInfo.ConvertTimeToUtc(new DateTime(1980, 1, 1), TimeZoneInfo.Local).Ticks : source.Modified;
+            Assert.True(Math.Abs(file.Modified - was) <= 2 * TimeSpan.TicksPerSecond, name);
+        }
+
+        void Walk(FakeFiles.Node at, string path)
+        {
+            foreach (var child in at.Children)
+                if (!child.IsFolder) back.Add(path + child.Name, rig.Disk.Text(child));
+                else if (child.Children.Count == 0) back.Add(path + child.Name + '/', "");
+                else Walk(child, path + child.Name + '/');
+        }
+    }
+
+    // Only where there is a python3; another reader of the format than the two of .NET and ours.
+    private static void ReadByPython(byte[] zip, Dictionary<string, string> expected)
+    {
+        const string script = "import sys,io,zipfile,json\nz=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))\n"
+            + "assert z.testzip() is None\nprint(json.dumps({n:z.read(n).decode('utf-8') for n in z.namelist()}))";
+        Process python;
+        try
+        {
+            python = Process.Start(new ProcessStartInfo("python3", ["-I", "-c", script])
+            { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+        }
+        catch (System.ComponentModel.Win32Exception) { return; }
+        using (python)
+        {
+            // The store of Windows puts a python3 there that only says where to get one.
+            try
+            {
+                python.StandardInput.BaseStream.Write(zip);
+                python.StandardInput.Close();
+            }
+            catch (IOException) { }
+            var output = python.StandardOutput.ReadToEnd();
+            python.WaitForExit();
+            if (python.ExitCode == 9009 || OperatingSystem.IsWindows() && output.Length == 0) return;
+            Assert.Equal(0, python.ExitCode);
+            Same(expected, JsonSerializer.Deserialize<Dictionary<string, string>>(output)!);
+        }
+    }
+
+    [Fact]
+    public void WhatCannotBeTakenSurelyIsLeftOutAndListed()
+    {
+        var rig = new PackRig();
+        var d = In + @"\d";
+        rig.Disk.AddFolder(In, "d");
+        rig.Disk.AddFile(d, "ok.txt", "ok");
+        rig.Disk.AddFile(d, "junction", "x").Attributes |= FileAttributes.ReparsePoint;
+        rig.Disk.AddFile(d, "cloud", "x").Attributes |= (FileAttributes)0x0040_0000;
+        foreach (var name in (string[])["dot.", "NUL", "a*b", "half\uD800", "Twin", "twin", "TWIN"])
+            rig.Disk.AddFile(d, name, "x");
+        rig.Disk.AddFile(d, "secret", "x").Attributes |= FileAttributes.Encrypted;
+        rig.Disk.AddFile(d, "odd\u202Egpj.txt", "odd");
+        rig.Disk.AddFolder(d, "unread");
+        rig.Disk.AddFile(d + @"\unread", "in.txt", "x");
+        rig.Disk.AddFolder(d, "half");
+        rig.Disk.AddFile(d + @"\half", "in.txt", "x");
+        var elsewhere = rig.Disk.AddFolder(@"C:\", "elsewhere");
+        rig.Disk.AddFile(@"C:\elsewhere", "theirs.txt", "theirs");
+        // Listed as a folder, and a junction by the time it is read.
+        var swapped = rig.Disk.AddFolder(d, "swapped");
+        rig.List = (path, _) =>
+        {
+            var listing = rig.Disk.List(path);
+            if (path == d + @"\half") return Listing.Create(listing.Entries, listing.Order, false, "gone", path);
+            if (path == d + @"\unread") throw new UnauthorizedAccessException();
+            if (path == d && swapped.Tag == 0) rig.Disk.MakeJunction(swapped, elsewhere);
+            return listing;
+        };
+
+        var engine = rig.Engine();
+        var plan = rig.Plan(engine);
+        Assert.Equal(Reason.None, plan.Refused);
+        Assert.Equal(new (string, Reason)[]
+        {
+            (@"d\NUL", Reason.InvalidName), (@"d\TWIN", Reason.CaseTwin), (@"d\Twin", Reason.CaseTwin),
+            (@"d\a*b", Reason.InvalidName), (@"d\cloud", Reason.OnlineOnly), (@"d\dot.", Reason.InvalidName),
+            (@"d\half", Reason.SystemError), ("d\\half\uD800", Reason.InvalidName),
+            (@"d\junction", Reason.UnsupportedLink), (@"d\secret", Reason.NotSupported),
+            (@"d\swapped", Reason.SystemError), (@"d\twin", Reason.CaseTwin), (@"d\unread", Reason.SystemError),
+        }.OrderBy(e => e.Item1, StringComparer.Ordinal),
+            plan.LeftOut.Select(l => (l.Path, l.Why)).OrderBy(e => e.Path, StringComparer.Ordinal));
+        Assert.Equal(1, plan.Unextractable);
+        Assert.Equal((2L, 1L), (plan.Files, plan.Folders));
+
+        rig.Remember();
+        Assert.Equal(PackOutcome.Complete, engine.RunPack(plan, null, default).Outcome);
+        Same(new() { ["d/ok.txt"] = "ok", ["d/odd\u202Egpj.txt"] = "odd" }, PackRig.Entries(Assert.Single(rig.Made)));
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void RefusedBeforeAnythingIsMade()
+    {
+        Refused(Reason.InvalidName, rig => rig.Plan(rig.Engine(), name: "a:b.zip"));
+        Refused(Reason.NameTaken, rig => rig.Plan(rig.Engine(), name: "kept.txt"));
+        Refused(Reason.NameTaken, rig => rig.Plan(rig.Engine(), name: "Kept"));
+        Refused(Reason.NotSupported, rig =>
+        {
+            rig.Disk.Find(Out)!.Volume.FileSystem = "exFAT";
+            return rig.Plan(rig.Engine());
+        });
+        Refused(Reason.NotSupported, rig =>
+        {
+            var items = rig.Choose();
+            rig.Disk.MakeServer(In);
+            return rig.Plan(rig.Engine(), items);
+        });
+        Refused(Reason.NothingSelected, rig =>
+        {
+            rig.Disk.Find(In + @"\a.txt")!.Attributes |= FileAttributes.Offline;
+            return rig.Plan(rig.Engine(), rig.Choose("a.txt"));
+        });
+
+        static void Refused(Reason why, Func<PackRig, PackPlan> prepare)
+        {
+            var rig = PackRig.Tree();
+            var plan = prepare(rig);
+            rig.Remember();
+            Assert.Equal(why, plan.Refused);
+            var result = rig.Engine().RunPack(plan, null, default);
+            Assert.Equal((PackOutcome.Refused, why), (result.Outcome, result.Reason));
+            Assert.Empty(rig.Made);
+            Assert.Empty(rig.Journal.Records);
+            Assert.Equal(0, rig.Disk.OpenHandles);
+        }
+    }
+
+    private static Listing Files(string folder, IEnumerable<string> names) => Listing.Create(
+        [.. names.Select(n => new FileEntry(n, 1, 638_000_000_000_000_000, FileAttributes.Archive))],
+        new SortOrder(SortColumn.Unsorted, false), true, folder: folder);
+
+    private static PackPlan Listed(IEnumerable<string> names)
+    {
+        var rig = new PackRig();
+        rig.Disk.AddFolder(In, "d");
+        rig.List = (path, _) => Files(path, names);
+        var plan = rig.Plan(rig.Engine());
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        return plan;
+    }
+
+    [Fact]
+    public void WhatOurOwnReaderWouldNotTakeIsNotBegun()
+    {
+        var most = Listed(Enumerable.Range(0, ZipReader.MostEntries).Select(i => $"{i}"));
+        Assert.Equal((Reason.None, (long)ZipReader.MostEntries), (most.Refused, most.Files));
+
+        var entries = Listed(Enumerable.Range(0, ZipReader.MostEntries + 1).Select(i => $"{i}"));
+        Assert.Equal((Reason.NotSupported, $@"d\{ZipReader.MostEntries}"), (entries.Refused, entries.Problem));
+
+        // 65,535 bytes with the folder before it, and one more.
+        var fits = new string('中', 21_844) + "a";
+        Assert.Equal(Reason.None, Listed([fits]).Refused);
+        var longer = Listed([fits + "a"]);
+        Assert.Equal((Reason.NotSupported, @"d\" + fits + "a"), (longer.Refused, longer.Problem));
+
+        var directory = Listed(Enumerable.Range(0, 70_000).Select(i => $"{i:D1000}"));
+        Assert.Equal(Reason.NotSupported, directory.Refused);
+        Assert.NotNull(directory.Problem);
+    }
+
+    [Fact]
+    public void FoldersDeeperThanTheReaderTakesAreNotBegun()
+    {
+        var rig = new PackRig();
+        var path = In;
+        for (var i = 1; i <= ZipContents.MostDepth; i++)
+        {
+            rig.Disk.AddFolder(path, "d");
+            path += @"\d";
+        }
+        var engine = rig.Engine();
+        Assert.Equal(Reason.None, rig.Plan(engine).Refused);
+        rig.Disk.AddFile(path, "f", "x");
+        var plan = rig.Plan(engine);
+        Assert.Equal((Reason.NotSupported, path[(In.Length + 1)..] + @"\f"), (plan.Refused, plan.Problem));
+    }
+
+    [Theory]
+    [InlineData(1), InlineData(3), InlineData(4)]
+    public void TheInternetMarkOfASourceIsThatOfTheArchive(int zone)
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\dir\b.txt")!.Streams[Stream] = Encoding.ASCII.GetBytes($"[ZoneTransfer]\r\nZoneId={zone}\r\n");
+        rig.Remember();
+        Assert.Equal(PackOutcome.Complete, rig.Pack().Outcome);
+        var zip = Assert.Single(rig.Made);
+        if (zone < 3) Assert.Empty(zip.Streams);
+        else Assert.Equal($"[ZoneTransfer]\r\nZoneId={zone}\r\n", Encoding.ASCII.GetString(zip.Streams[Stream]));
+    }
+
+    [Fact]
+    public void TheStrongestSourceMarkIsIndependentOfOrderAndFolder()
+    {
+        foreach (var nested in new[] { true, false })
+        foreach (var (first, next) in new[] { (3, 4), (4, 3), (3, 3), (4, 4), (2, 4), (3, 2) })
+        {
+            var rig = PackRig.Tree();
+            var second = nested ? rig.Disk.Find(In + @"\dir\deep\c.txt")! : rig.Disk.AddFile(In, "z.txt");
+            rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(first);
+            second.Streams[Stream] = Mark(next);
+            rig.Remember();
+            var calls = new Faulty(rig.Disk, rig.Journal);
+            var result = rig.Pack(rig.Engine(calls, calls)).Result!;
+            Assert.Equal(PackOutcome.Complete, result.Outcome);
+            var made = Assert.Single(rig.Made);
+            Assert.Equal(Mark(Math.Max(first, next)), made.Streams[Stream]);
+            Assert.Equal(1, calls.Names.Count(n => n == "WriteStream"));
+            Assert.Equal(0, rig.Disk.OpenHandles);
+            rig.Kept();
+        }
+    }
+
+    private static byte[] Mark(int zone) => Encoding.ASCII.GetBytes($"[ZoneTransfer]\r\nZoneId={zone}\r\n");
+
+    [Fact]
+    public void TheFirstMarkIsRecheckedAfterLookingAheadAndProtectedThroughRename()
+    {
+        var rig = PackRig.Tree();
+        var first = rig.Disk.Find(In + @"\a.txt")!;
+        first.Streams[Stream] = Mark(3);
+        var second = rig.Disk.Find(In + @"\dir\b.txt")!;
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var changed = false;
+        var protectedAtRename = false;
+        calls.Meanwhile = n =>
+        {
+            if (!changed && calls.Names[n - 1] == "Streams" && second.Open.Any(h => h.Use == Use.Read))
+            {
+                first.Streams[Stream] = Mark(4);
+                changed = true;
+            }
+            if (calls.Names[n - 1] == "Rename")
+                protectedAtRename = rig.Made.Single().Open.Any(h => h.Stream == Stream && h.Alive
+                    && !h.Share.HasFlag(FakeFiles.Right.Write));
+        };
+        var result = rig.Pack(rig.Engine(calls, calls)).Result!;
+        Assert.True(changed);
+        Assert.True(protectedAtRename);
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        Assert.Equal(Mark(4), Assert.Single(rig.Made).Streams[Stream]);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CancellingOrLosingAccessDuringLookAheadNeverStartsTheMarkedEntry(bool cancel)
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(3);
+        var second = rig.Disk.Find(In + @"\dir\b.txt")!;
+        rig.Remember();
+        using var stop = new CancellationTokenSource();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var checkedLater = false;
+        calls.Busy = name =>
+        {
+            if (name != "Streams" || !second.Open.Any(h => h.Use == Use.Read)) return false;
+            checkedLater = true;
+            if (cancel) stop.Cancel();
+            return !cancel;
+        };
+        var result = rig.Pack(rig.Engine(calls, calls), stop.Token).Result!;
+        Assert.True(checkedLater);
+        Assert.Equal(cancel ? PackOutcome.Cancelled : PackOutcome.Refused, result.Outcome);
+        if (!cancel) Assert.Equal(@"dir\b.txt", result.Item);
+        Assert.DoesNotContain("WriteStream", calls.Names);
+        Assert.DoesNotContain("Write", calls.Names);
+        Assert.Null(result.Location);
+        Assert.Empty(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void NeitherExcludedNorUnselectedFilesDecideTheMark()
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(4);
+        rig.Disk.Find(In + @"\dir\links\link")!.Streams[Stream] = Mark(4);
+        rig.Disk.Find(In + @"\dir\b.txt")!.Streams[Stream] = Mark(3);
+        rig.Remember();
+        var result = rig.Pack(rig.Engine(), items: rig.Choose("dir")).Result!;
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        Assert.Equal(Mark(3), Assert.Single(rig.Made).Streams[Stream]);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void ANewRestrictionBeforeReadingALaterSourceStopsTheArchive()
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(3);
+        var second = rig.Disk.Find(In + @"\dir\b.txt")!;
+        var changed = false;
+        var result = rig.Pack(rig.Engine(), progress: new Listener<OperationProgress>(value =>
+        {
+            if (changed || value.Phase != OperationPhase.Copying || value.Files != 1) return;
+            second.Streams[Stream] = Mark(4);
+            changed = true;
+        })).Result!;
+        Assert.True(changed);
+        Assert.Equal((PackOutcome.Failed, Reason.SourceChanged, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
+        Assert.Equal(Mark(4), second.Streams[Stream]);
+        Assert.Null(result.Location);
+        Assert.Null(result.Left);
+        Assert.Empty(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData("additional")]
+    [InlineData("changed")]
+    [InlineData("missing")]
+    [InlineData("unknown")]
+    [InlineData("unmarked")]
+    [InlineData("corrupt read")]
+    public void DoNotRenameAnArchiveWithUnconfirmedStreamContents(string scenario)
+    {
+        var rig = PackRig.Tree();
+        if (scenario != "unmarked") rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(4);
+        rig.Remember();
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? temp = null;
+        var result = rig.Pack(rig.Engine(faulty, faulty), progress: new Listener<OperationProgress>(value =>
+        {
+            if (temp is not null || value.Phase != OperationPhase.Comparing) return;
+            temp = rig.Made.Single();
+            switch (scenario)
+            {
+                case "additional": temp.Streams.Add(":origin:$DATA", [7]); break;
+                case "changed": temp.Streams[Stream] = Mark(3); break;
+                case "missing": temp.Streams.Clear(); break;
+                case "unmarked": temp.Streams.Add(Stream, Mark(1)); break;
+                case "unknown": faulty.Busy = call => call == "Streams"; break;
+                case "corrupt read": faulty.WrongFirstBit = (_, stream) => stream == Stream; break;
+            }
+        })).Result!;
+        Assert.NotNull(temp);
+        Assert.Equal(PackOutcome.Failed, result.Outcome);
+        Assert.Equal(Reason.CannotKeepStreams, result.Reason);
+        Assert.Null(result.Location);
+        Assert.Same(temp, Assert.Single(rig.Made));
+        Assert.Equal(temp.Path, result.Left);
+        Assert.StartsWith("~ff-", temp.Name);
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        if (scenario == "additional") Assert.Equal((byte)7, Assert.Single(temp.Streams[":origin:$DATA"]));
+        if (scenario == "changed") Assert.Equal(Mark(3), temp.Streams[Stream]);
+        if (scenario == "missing") Assert.Empty(temp.Streams);
+        if (scenario == "unmarked") Assert.Equal(Mark(1), temp.Streams[Stream]);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void AMarkThatCannotBeWrittenLeavesNoArchive()
+    {
+        foreach (var fault in (Fault[])[Fault.Refused, Fault.DiskFull])
+        {
+            var probe = Marked();
+            var counting = new Faulty(probe.Disk, probe.Journal);
+            probe.Pack(probe.Engine(counting, counting));
+            var rig = Marked();
+            var faulty = new Faulty(rig.Disk, rig.Journal, counting.Names.IndexOf("WriteStream") + 1, fault);
+            var result = rig.Pack(rig.Engine(faulty, faulty)).Result!;
+            Assert.Equal((PackOutcome.Failed, fault == Fault.DiskFull ? Reason.DiskFull : Reason.CannotKeepStreams,
+                @"a.txt"), (result.Outcome, result.Reason, result.Item));
+            Assert.Empty(rig.Made);
+            rig.Kept();
+        }
+
+        static PackRig Marked()
+        {
+            var rig = PackRig.Tree();
+            rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = "[ZoneTransfer]\r\nZoneId=3\r\n"u8.ToArray();
+            rig.Remember();
+            return rig;
+        }
+    }
+
+    [Fact]
+    public void AnArchiveThatIsNotReadBackAsWrittenIsRemoved()
+    {
+        // As read, and as it is on the disk: a byte of content, of a name, of the directory and of its end.
+        var rig = PackRig.Tree();
+        var faulty = new Faulty(rig.Disk, rig.Journal)
+        {
+            WrongFirstBit = (file, stream) => stream.Length == 0 && ((FakeFiles.Handle)file).Node.Name.StartsWith("~ff-"),
+        };
+        Differs(rig, faulty);
+
+        var probe = PackRig.Tree();
+        probe.Pack();
+        var zip = probe.Made[0].Data;
+        var name = zip.AsSpan().LastIndexOf("dir/b.txt"u8);
+        // The very first bit of packed data only says whether a block is the last, which changes no content.
+        foreach (var at in (int[])[30 + "a.txt".Length + 2, 30, name, name - 46 + 16, zip.Length - 22])
+        {
+            var other = PackRig.Tree();
+            var meddled = new Faulty(other.Disk, other.Journal);
+            meddled.Meanwhile = n =>
+            {
+                // The first open after the flush is the one that reads the archive back.
+                if (meddled.Names[n - 1] != "OpenContent" || meddled.Names[n - 2] != "Stamp"
+                    || !meddled.Names.Contains("Flush") || other.Made is not [var temp]) return;
+                temp.Data = [.. temp.Data];
+                temp.Data[at] ^= 1;
+            };
+            try { Differs(other, meddled); }
+            catch (Exception e) { throw new Xunit.Sdk.XunitException($"byte {at}: {e.Message}", e); }
+        }
+
+        static void Differs(PackRig rig, Faulty faulty)
+        {
+            var result = rig.Pack(rig.Engine(faulty, faulty)).Result!;
+            Assert.Equal((PackOutcome.Failed, Reason.ContentsDiffer), (result.Outcome, result.Reason));
+            Assert.Null(result.Left);
+            Assert.Empty(rig.Made);
+            rig.Kept();
+            Assert.Equal(0, rig.Disk.OpenHandles);
+            Assert.Equal(JournalStep.Failed, rig.Journal.Records[^1].Step);
+        }
+    }
+
+    [Theory]
+    [InlineData("new")]
+    [InlineData("stronger")]
+    [InlineData("missing")]
+    [InlineData("unreadable")]
+    [InlineData("cancelled")]
+    [InlineData("unchanged")]
+    public void CheckTheSourceZoneThroughReadingTheMainStream(string scenario)
+    {
+        var rig = PackRig.Tree();
+        var source = rig.Disk.Find(In + @"\a.txt")!;
+        if (scenario != "new") source.Streams[Stream] = Mark(3);
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        using var stop = new CancellationTokenSource();
+        var reached = false;
+        var blocked = false;
+        faulty.Meanwhile = n =>
+        {
+            if (faulty.Names[n - 1] != "Read" || !source.Open.Any(h => h.ReaderOf is not null && h.Stream == "")) return;
+            faulty.Meanwhile = null;
+            reached = true;
+            blocked = !rig.Disk.MayWrite(source.Path, Stream);
+            switch (scenario)
+            {
+                case "new" or "stronger": source.Streams[Stream] = Mark(4); break;
+                case "missing": source.Streams.Clear(); break;
+                case "unreadable": faulty.Busy = call => call == "Streams" && source.Open.Count > 0; break;
+                case "cancelled": stop.Cancel(); break;
+            }
+        };
+        var result = rig.Pack(rig.Engine(faulty, faulty), stop.Token, items: rig.Choose("a.txt")).Result!;
+        Assert.True(reached);
+        Assert.Equal(scenario != "new", blocked);
+        Assert.True(rig.Disk.MayWrite(source.Path, Stream));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.Equal("first content", rig.Disk.Text(source));
+        if (scenario == "missing") Assert.Empty(source.Streams);
+        else Assert.Equal(Mark(scenario is "new" or "stronger" ? 4 : 3), source.Streams[Stream]);
+        if (scenario == "unchanged")
+        {
+            Assert.Equal(PackOutcome.Complete, result.Outcome);
+            Assert.Equal(Mark(3), Assert.Single(rig.Made).Streams[Stream]);
+            return;
+        }
+        var expected = scenario switch
+        {
+            "cancelled" => (PackOutcome.Cancelled, Reason.Cancelled),
+            "unreadable" => (PackOutcome.Refused, Reason.InUse),
+            _ => (PackOutcome.Failed, Reason.SourceChanged),
+        };
+        Assert.Equal(expected, (result.Outcome, result.Reason));
+        Assert.Null(result.Left);
+        Assert.Null(result.Location);
+        Assert.Empty(rig.Made);
+        Assert.DoesNotContain("Rename", faulty.Names);
+    }
+
+    [Fact]
+    public void ASourceThatChangesWhileItIsReadStopsTheRun()
+    {
+        var rig = PackRig.Tree();
+        var source = rig.Disk.Find(In + @"\dir\b.txt")!;
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        var changed = false;
+        faulty.Meanwhile = n =>
+        {
+            // As a writer through a mapping would, whom sharing does not stop.
+            if (changed || faulty.Names[n - 1] != "Read" || !source.Open.Any(h => h.ReaderOf is not null)) return;
+            changed = true;
+            source.Changed = rig.Disk.Now();
+        };
+        var result = rig.Pack(rig.Engine(faulty, faulty)).Result!;
+        Assert.True(changed);
+        Assert.Equal((PackOutcome.Failed, Reason.SourceChanged, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
+        Assert.Empty(rig.Made);
+    }
+
+    [Fact]
+    public void ASourceThatIsNotAsListedOrIsBeingWrittenStopsTheRun()
+    {
+        Stops(Reason.SourceChanged, PackOutcome.Refused, (rig, file) => file.Modified = rig.Disk.Now());
+        Stops(Reason.SourceChanged, PackOutcome.Failed, (_, file) => FakeFiles.Remove(file));
+        Stops(Reason.OnlineOnly, PackOutcome.Refused, (_, file) => file.Attributes |= FileAttributes.Offline);
+        Stops(Reason.InUse, PackOutcome.Refused,
+            (_, file) => new FakeFiles.Handle(file, FakeFiles.Right.Write, FakeFiles.Right.All));
+
+        static void Stops(Reason why, PackOutcome outcome, Action<PackRig, FakeFiles.Node> meddle)
+        {
+            var rig = PackRig.Tree();
+            var engine = rig.Engine();
+            var plan = rig.Plan(engine);
+            var file = rig.Disk.Find(In + @"\dir\b.txt")!;
+            meddle(rig, file);
+            var open = file.Open.ToArray();
+            rig.Remember();
+            var result = engine.RunPack(plan, null, default);
+            Assert.Equal((outcome, why, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
+            Assert.Empty(rig.Made);
+            rig.Kept();
+            foreach (var handle in open) handle.Dispose();
+            Assert.Equal(0, rig.Disk.OpenHandles);
+        }
+    }
+
+    [Fact]
+    public void ANameTakenMeanwhileIsNumberedBeforeTheEnding()
+    {
+        var rig = PackRig.Tree();
+        var engine = rig.Engine();
+        var plan = rig.Plan(engine);
+        rig.Disk.AddFile(Out, "a.zip", "theirs");
+        rig.Disk.AddFile(Out, "a (2).zip", "theirs too");
+        rig.Remember();
+        var result = engine.RunPack(plan, null, default);
+        Assert.Equal((PackOutcome.Complete, Out + @"\a (3).zip"), (result.Outcome, result.Location));
+        Assert.Equal("a (3).zip", rig.Journal.Records[^1].TargetName);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void AnArchiveThatCannotBeRenamedIsKept()
+    {
+        var rig = PackRig.Tree();
+        var faulty = new Faulty(rig.Disk, rig.Journal) { Busy = name => name == "Rename" };
+        var result = rig.Pack(rig.Engine(faulty, faulty)).Result!;
+        Assert.Equal((PackOutcome.NotRenamed, Reason.InUse), (result.Outcome, result.Reason));
+        Assert.Null(result.Location);
+        var temp = Assert.Single(rig.Made);
+        Assert.Equal(result.Left, temp.Path);
+        Same(PackRig.TreeEntries, PackRig.Entries(temp));
+        Assert.Equal(5, rig.Waits.Count);
+        Assert.Equal(JournalStep.Failed, rig.Journal.Records[^1].Step);
+    }
+
+    [Theory]
+    [InlineData("stream", 1, Reason.CannotKeepStreams)]
+    [InlineData("unreadable", 2, Reason.CannotKeepStreams)]
+    [InlineData("identity", 3, Reason.TargetChanged)]
+    [InlineData("link", 4, Reason.TargetChanged)]
+    [InlineData("cancel", 5, Reason.Cancelled)]
+    public void AStoppedRetryKeepsTheArchiveAndAnyAdditionalData(string change, int at, Reason reason)
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams.Add(Stream, Encoding.ASCII.GetBytes(ExtractRig.Mark));
+        rig.Remember();
+        using var stop = new CancellationTokenSource();
+        var tries = 0;
+        var faulty = new Faulty(rig.Disk, rig.Journal) { Busy = call => call == "Rename" && ++tries <= at };
+        var engine = new FileOperations(faulty, faulty)
+        {
+            Pause = delay =>
+            {
+                rig.Waits.Add(delay);
+                if (rig.Waits.Count != at) return;
+                var zip = rig.Made.Single();
+                switch (change)
+                {
+                    case "stream": zip.Streams.Add(":note:$DATA", [7]); break;
+                    case "unreadable": faulty.Busy = call => call == "Streams"; break;
+                    case "identity": zip.Id++; break;
+                    case "link": zip.Body.Links++; break;
+                    case "cancel": stop.Cancel(); break;
+                }
+            },
+        };
+        var result = rig.Pack(engine, stop.Token).Result!;
+        Assert.Equal(change == "cancel" ? PackOutcome.Cancelled : PackOutcome.Failed, result.Outcome);
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(at, rig.Waits.Count);
+        Assert.Equal(at, faulty.Names.Count(name => name == "Rename"));
+        Assert.Null(result.Location);
+        var temp = Assert.Single(rig.Made);
+        Assert.Equal(temp.Path, result.Left);
+        Assert.StartsWith("~ff-", temp.Name);
+        Same(PackRig.TreeEntries, PackRig.Entries(temp));
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(temp.Streams[Stream]));
+        if (change == "stream") Assert.Equal((byte)7, Assert.Single(temp.Streams[":note:$DATA"]));
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    // The other two are answers of a server, and a server is never packed to.
+    private static readonly Fault[] Faults =
+        [.. Enum.GetValues<Fault>().Where(f => f is not (Fault.OtherAfter or Fault.TakenAfter))];
+
+    private static void Check(PackRig rig, PackPlan plan, PackResult? result)
+    {
+        rig.Kept();
+        var made = rig.Made;
+        if (!rig.Journal.Records.Any(r => r.Step == JournalStep.Intended)) Assert.Empty(made);
+        Assert.True(made.Count <= 1, "more than one new item");
+        var expected = PackRig.TreeEntries.Where(e => !plan.LeftOut.Any(l =>
+            (e.Key.Replace('/', '\\') + '\\').StartsWith(l.Path + '\\', StringComparison.Ordinal))).ToDictionary();
+        // Whatever stands under the final name is whole.
+        foreach (var item in made)
+            if (!item.Name.StartsWith("~ff-"))
+            {
+                // A name that could not be looked at counts as taken.
+                Assert.Matches(@"^a( \(2\))?\.zip$", item.Name);
+                var actual = PackRig.Entries(item);
+                // A folder of which everything was left out has its own entry.
+                Assert.Superset(expected.Keys.Where(k => !k.EndsWith('/')).ToHashSet(), actual.Keys.ToHashSet());
+                foreach (var (name, content) in actual) Assert.Equal(PackRig.TreeEntries.GetValueOrDefault(name, ""), content);
+            }
+        if (result is null) return;
+        foreach (var item in made) Assert.Contains(item.Path, new[] { result.Left, result.Location });
+        if (result.Outcome == PackOutcome.Complete) Assert.Equal(result.Location, Assert.Single(made).Path);
+        else Assert.Null(result.Location);
+    }
+
+    private static int Count()
+    {
+        var rig = PackRig.Tree();
+        var counting = new Faulty(rig.Disk, rig.Journal);
+        var (plan, result) = rig.Pack(rig.Engine(counting, counting));
+        Assert.Equal(PackOutcome.Complete, result!.Outcome);
+        Check(rig, plan, result);
+        return counting.Calls;
+    }
+
+    [Fact]
+    public void EveryCallThatFailsInEveryWayLeavesOnlyWhatIsTold()
+    {
+        var calls = Count();
+        var outcomes = new HashSet<PackOutcome>();
+        foreach (var fault in Faults)
+            for (var at = 1; at <= calls; at++)
+            {
+                var rig = PackRig.Tree();
+                var faulty = new Faulty(rig.Disk, rig.Journal, at, fault);
+                var engine = rig.Engine(faulty, faulty);
+                PackPlan? plan = null;
+                PackResult? result = null;
+                try
+                {
+                    plan = rig.Plan(engine);
+                    if (plan.Refused == Reason.None) result = engine.RunPack(plan, null, default);
+                }
+                catch (Crash) { }
+                if (faulty.Crashed) result = null;
+                try
+                {
+                    if (!faulty.Crashed) Assert.Equal(0, rig.Disk.OpenHandles);
+                    if (plan is null) rig.Kept();
+                    else Check(rig, plan, result);
+                    if (plan?.Refused != Reason.None) Assert.Empty(rig.Made);
+                    // One failed call, with the connection still there, leaves nothing that is not told.
+                    if (result is { Outcome: PackOutcome.Failed or PackOutcome.Refused } && fault is Fault.Refused
+                        or Fault.InUse or Fault.DiskFull or Fault.Lost && faulty.Names[at - 1] != "Delete")
+                        Assert.Empty(rig.Made);
+                }
+                catch (Exception e)
+                {
+                    throw new Xunit.Sdk.XunitException($"{fault} at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+                }
+                if (result is not null) outcomes.Add(result.Outcome);
+            }
+        Assert.Superset(new HashSet<PackOutcome>
+            { PackOutcome.Complete, PackOutcome.Failed, PackOutcome.NotRenamed, PackOutcome.Unknown }, outcomes);
+    }
+
+    [Fact]
+    public void AJournalThatCannotBeWrittenFirstMakesNothing()
+    {
+        var rig = PackRig.Tree();
+        var probe = new Faulty(rig.Disk, rig.Journal);
+        rig.Pack(rig.Engine(probe, probe));
+        var at = probe.Names.IndexOf("Journal Intended") + 1;
+        var other = PackRig.Tree();
+        var added = new List<string>();
+        other.Disk.Added = node => added.Add(node.Name);
+        var faulty = new Faulty(other.Disk, other.Journal, at, Fault.Refused);
+        var result = other.Pack(other.Engine(faulty, faulty)).Result!;
+        Assert.Equal((PackOutcome.Failed, Reason.JournalFailed, true), (result.Outcome, result.Reason, result.NotRecorded));
+        Assert.Empty(added);
+    }
+
+    [Fact]
+    public void CancellingAtEveryCallRemovesEverythingOrFinishes()
+    {
+        var calls = Count();
+        var cancelled = 0;
+        for (var at = 1; at <= calls; at++)
+        {
+            var rig = PackRig.Tree();
+            using var stop = new CancellationTokenSource();
+            var faulty = new Faulty(rig.Disk, rig.Journal) { Meanwhile = n => { if (n == at) stop.Cancel(); } };
+            var engine = rig.Engine(faulty, faulty);
+            PackPlan? plan = null;
+            PackResult? result = null;
+            try
+            {
+                plan = rig.Plan(engine, stop: stop.Token);
+                if (plan.Refused == Reason.None) result = engine.RunPack(plan, null, stop.Token);
+            }
+            catch (OperationCanceledException) { }
+            try
+            {
+                Assert.Equal(0, rig.Disk.OpenHandles);
+                if (plan is null) rig.Kept();
+                else Check(rig, plan, result);
+                if (result is null or { Outcome: PackOutcome.Cancelled })
+                {
+                    cancelled++;
+                    Assert.Null(result?.Left);
+                    Assert.Empty(rig.Made);
+                }
+                else Assert.Equal(PackOutcome.Complete, result.Outcome);
+            }
+            catch (Exception e)
+            {
+                throw new Xunit.Sdk.XunitException($"cancel at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+            }
+        }
+        Assert.True(cancelled > 10);
+    }
+
+    public enum Meddling { AddFile, Change, ChangeSameSize, Delete, TakeName }
+
+    [Theory]
+    [InlineData(Meddling.AddFile), InlineData(Meddling.Change), InlineData(Meddling.ChangeSameSize)]
+    [InlineData(Meddling.Delete), InlineData(Meddling.TakeName)]
+    public void WhatAnotherProgramDidAtAnyCallNeverMakesAWrongArchive(Meddling what)
+    {
+        var calls = Count();
+        var met = 0;
+        for (var at = 1; at <= calls; at++)
+        {
+            var rig = PackRig.Tree();
+            var faulty = new Faulty(rig.Disk, rig.Journal);
+            var theirs = new List<(FakeFiles.Node Node, string Content)>();
+            var did = false;
+            faulty.Meanwhile = n =>
+            {
+                if (n != at) return;
+                var file = rig.Disk.Find(In + @"\dir\b.txt")!;
+                if (what == Meddling.TakeName)
+                {
+                    if (rig.Disk.Find(Out + @"\a.zip") is not null) return;
+                    theirs.Add((rig.Disk.AddFile(Out, "a.zip", "theirs"), "theirs"));
+                }
+                else if (what == Meddling.AddFile)
+                {
+                    // Also into the target folder, and into a source folder.
+                    theirs.Add((rig.Disk.AddFile(Out, "theirs.txt", "theirs"), "theirs"));
+                    theirs.Add((rig.Disk.AddFile(In + @"\dir", "theirs.txt", "theirs"), "theirs"));
+                }
+                else if (!FakeFiles.Allows(file, what == Meddling.Delete ? FakeFiles.Right.Delete : FakeFiles.Right.Write)) return;
+                else if (what == Meddling.Delete) FakeFiles.Remove(file);
+                else
+                {
+                    file.Data = Encoding.UTF8.GetBytes(what == Meddling.Change ? "changed" : new string('x', file.Data.Length));
+                    file.Modified = file.Changed = rig.Disk.Now();
+                }
+                did = true;
+                met++;
+            };
+            var engine = rig.Engine(faulty, faulty);
+            var (plan, result) = rig.Pack(engine);
+            try
+            {
+                Assert.Equal(0, rig.Disk.OpenHandles);
+                foreach (var (node, content) in theirs)
+                {
+                    Assert.Same(node, rig.Disk.Find(node.Path));
+                    Assert.Equal(content, rig.Disk.Text(node));
+                }
+                if (result?.Location is { } location)
+                {
+                    var entries = PackRig.Entries(rig.Disk.Find(location)!);
+                    // The list was fixed before, so what was added after it is not in; before it, it is.
+                    // A change before the listing is what is packed; a file is never half of one and half of another.
+                    foreach (var (name, content) in entries)
+                        if (name == "dir/b.txt" && did && what is Meddling.Change or Meddling.ChangeSameSize)
+                            Assert.Contains(content, new[]
+                            {
+                                PackRig.TreeEntries[name],
+                                what == Meddling.Change ? "changed" : new string('x', PackRig.TreeEntries[name].Length),
+                            });
+                        else Assert.Equal(name == "dir/theirs.txt" ? "theirs" : PackRig.TreeEntries[name], content);
+                    var missing = PackRig.TreeEntries.Keys.Except(entries.Keys).ToArray();
+                    // Only what was gone before it was listed is not in the archive.
+                    if (what == Meddling.Delete && did)
+                        Assert.All(missing, name => Assert.Equal("dir/b.txt", name));
+                    else Assert.Empty(missing);
+                }
+                else Assert.DoesNotContain(rig.Made, m => !theirs.Any(t => t.Node == m));
+            }
+            catch (Exception e)
+            {
+                throw new Xunit.Sdk.XunitException($"{what} at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+            }
+        }
+        Assert.True(met > 0);
+    }
+}

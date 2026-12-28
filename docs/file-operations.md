@@ -71,6 +71,13 @@ sealed class FileOperations(IFileSystem files, IRecycler recycler, IOperationJou
 - **A doubtful copy** (`CopiedWhileOpen`) is told apart from one that is simply done, and never replaces a file: overwrite becomes keep both, judged right before the replacing rename. A copy from a server replaces a file only after the comparison in 3.1. For plain copies from a server the result carries one note for the whole batch. `ItemResult.NotRecorded` says that the journal failed; `TempLeft` names what was left, with its full path when it is not in the target folder.
 - For a folder the listing's time of creation must agree with the folder that is opened.
 
+**Selection in a large folder**
+
+- In `Operations/Types.cs`, keep the spelling index in `Selection.Capture` proportional to the chosen rows. Inspect every listing row, including filtered or unmarked entries, for names equal under `OrdinalIgnoreCase`. A second position is ambiguous even if both spellings are identical. Repeating one index does not add a second position.
+- Keep the order, exact metadata checks and hidden count from `Selection.FromChoice`. The choice cannot supply a folder or substitute for a fresh check of the files. Keep the existing refusal for a duplicate exact name, incomplete listing or changed row. Keep both public entry points and their refusal reasons. This step uses only the immutable listing and performs no file operations.
+- In `FileCommandTests`, map one selected row in a 50,001-row listing through each entry point. After warming up, each call should allocate less than 64 KiB on the calling thread, excluding construction of the listing. Check for a twin before and after a selected row and two selected spellings of the same name. Run `dotnet test --project tests/FastFiles.Tests` and the Windows package checks for visible and hidden choices.
+- On macOS ARM64 with .NET 10.0.16 (Debug), the same warmed test before and after `d07d16e` measured 1,467,400 then 1,376 bytes for `FromChoice` and 1,467,136 then 1,112 bytes for `From`. These counts cover a single selection and exclude the listing itself.
+
 **Journal**
 - `IOperationJournal.Write(JournalRecord)` must return only when the record is safe. Any exception, even while recording a failure, stops the batch before another item can start. Preserve the original cause and set `NotRecorded`. After writing intent, check cancellation again before changing a name or creating or removing a folder.
 - `FileJournal` creates a new `operations-<id>.ffj` beside the local settings. Never truncate or resume a previous file. Check the held private file before every write and flush it to disk before returning. These records contain exact paths and must stay private. They are separate from the diagnostic reports, which omit paths and free text.
@@ -311,6 +318,8 @@ F79 exercises this internal path on disposable files in both directions, includi
 F65 exercises both directions between a second NTFS volume and a local folder or a share on the same computer. Set creation and last-write times, flush, rename without replacing, flush again and close. Reopen the final name and check the same ID, exact times, contents and byte count including the named stream. Test moving the held source aside and restoring it, leaving both files. An open source and a successful byte comparison by themselves do not authorise automatic cleanup.
 
 ## 4. Recycle bin
+
+The [separate Windows trial](https://github.com/cct08311github/fast-files/blob/01502be192b96b88c8c53d8a8bf6975096ee9c48/docs/recycle.md) records the verification steps and is still pending. Until the checks and independent review pass, the application permits neither recycling nor permanent deletion. A failed recycle request must never turn into a permanent deletion.
 
 **Read-only preflight.** F84 inspects one ordinary local file and its parent twice. It tests refusal of stale input, links and redirection. Unit tests also cover ambiguous names. The bounded UTF-8 message describes only a candidate. It includes the volume GUID, full identities, times and attributes. Keep the message in memory. Never log its values or include them in public results. Missing evidence, elevation or a policy veto rules out a candidate. Record when the host cannot exercise the eligible round trip. No shell action is enabled by this preflight. Per-volume settings, the warning for large files and the final held-object checks remain to be proved.
 

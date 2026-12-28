@@ -110,6 +110,49 @@ public sealed class PreviewFacts : WindowsFacts
         CheckLeaf("share target", folder, name);
         Refused("leaf replaced by a link to a share", listing, item);
         Expect("unchanged target", "unchanged", "read back", File.ReadAllText(destination) == "mist");
+
+        // Search may list names beneath these explicitly selected roots. It must not use them for content.
+        foreach (var (route, root) in new[] { ("share", share.Unc), ("mapped", mapped.Drive + @"\"),
+            ("substituted", subst.Drive + @"\") })
+        {
+            var stop = TestContext.Current.CancellationToken;
+            Assert.True(PreviewFile.InReadMode(Native.RtlSetThreadPlaceholderCompatibilityMode, () =>
+            {
+                using var local = WindowsFiles.OpenSearchRoot(root, localOnly: true);
+                Expect(route + " content search", "no handle", local is null ? "none" : "opened", local is null);
+                using var start = WindowsFiles.OpenSearchRoot(root, localOnly: false);
+                Expect(route + " name root", "held", start is null ? "none" : "held", start is not null);
+                if (start is null) return true;
+                using var below = WindowsFiles.OpenSearchChild(start, "other", localOnly: false);
+                Expect(route + " name child", "held", below is null ? "none" : "held", below is not null);
+                if (below is null) return true;
+                var rows = SearchListing.Read(below, new long[4096 / sizeof(long)], Path.Join(root, "other"), default, stop);
+                Expect(route + " name search", "one entry", $"{rows.Count} rows",
+                    rows.Complete && rows.Count == 1 && rows[0].Name == name);
+                return true;
+            }, false));
+            var selected = Path.Join(root, "other");
+            var matches = new Matches();
+            var names = FileFinder.Find(selected, new(name, null, true), default, matches, null, stop);
+            Expect(route + " names", "one ordinary file", names.Counts.ToString(),
+                names.Status == FileFinder.State.Complete && names.Counts == new FileFinder.Counts(1, 1, 0, 0, 0, 0)
+                && matches.Items is [var hit] && hit.Folder == selected && hit.Entry.Name == name && hit.Hit is null);
+            var content = FileFinder.Find(selected, new(null, TextQuery.Create("mist", false), true), default, null, null, stop);
+            var duplicates = DuplicateFiles.Find(selected, true, null, stop);
+            var unc = route == "share";
+            Expect(route + " no contents", "refused before listing", content.Status.ToString(),
+                content.Status == (unc ? FileFinder.State.LocalOnly : FileFinder.State.Unavailable)
+                && content.Counts.Folders == 0 && content.Counts.Files == 0);
+            Expect(route + " no duplicates", "refused before listing", duplicates.Status.ToString(),
+                duplicates.Status == (unc ? DuplicateFiles.State.LocalOnly : DuplicateFiles.State.Unavailable)
+                && duplicates.Counts.Folders == 0 && duplicates.Groups.IsEmpty);
+        }
+    }
+
+    private sealed class Matches : IProgress<FileFinder.Found[]>
+    {
+        internal readonly List<FileFinder.Found> Items = [];
+        public void Report(FileFinder.Found[] value) => Items.AddRange(value);
     }
 
     private void CheckLeaf(string label, string folder, string name)

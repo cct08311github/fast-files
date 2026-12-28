@@ -7,7 +7,7 @@ internal enum MeasurementMode
 {
     None, Invalid, Frames,
 #if FASTFILES_MEASURE
-    Bench, Startup, StartupBare, Compare, Drop, ComparisonCheck,
+    Bench, Startup, StartupBare, Compare, Drop, ComparisonCheck, ZipContrastCheck,
 #endif
 }
 
@@ -31,6 +31,7 @@ internal static class Measurement
             ["--compare"] => MeasurementMode.Compare,
             ["--check-drop"] => MeasurementMode.Drop,
             ["--check-comparison"] => MeasurementMode.ComparisonCheck,
+            ["--check-zip-contrast"] => MeasurementMode.ZipContrastCheck,
 #endif
             _ => MeasurementMode.Invalid,
         };

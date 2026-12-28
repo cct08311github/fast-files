@@ -42,6 +42,25 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
     public OperationProgressWindow(int items, long bytes, Action cancel)
         : this("同步進度", "正在同步", items, bytes, cancel, "取消可能需要一點時間，已完成的變更不會自動復原。") => _many = true;
 
+    // Of an archive, which has one total of files and words of its own.
+    private string? _copying, _comparing;
+    private long _files;
+
+    /// <summary>Unpacking: the reports count the bytes written.</summary>
+    internal static OperationProgressWindow ForUnpack(long files, long bytes, Action cancel) =>
+        new("解壓縮進度", "正在解壓縮", 0, bytes, cancel, "取消時只清理確認未變動的檔案。若有保留，結果會列出位置。")
+        {
+            _copying = "正在解壓縮", _files = files, _counts = { Text = $"共 {files:N0} 個檔案" },
+        };
+
+    /// <summary>Packing: what goes in is read once and then read back, so the reports count twice the bytes.</summary>
+    internal static OperationProgressWindow ForPack(long files, long bytes, Action cancel) =>
+        new("建立 ZIP 進度", "正在壓縮", 0, bytes > long.MaxValue / 2 ? 0 : 2 * bytes, cancel,
+            "取消時會嘗試移除未完成的 ZIP。若有保留，結果會列出位置。")
+        {
+            _copying = "正在壓縮", _comparing = "正在核對", _files = files, _counts = { Text = $"共 {files:N0} 個檔案" },
+        };
+
     private OperationProgressWindow(OperationKind kind, OperationPlan? plan, Action cancel, bool undo = false)
         : this(undo ? "復原進度" : OperationText.Verb(kind) + "進度",
             undo ? "正在復原" : (plan is null ? "正在準備" : "正在") + OperationText.Verb(kind),
@@ -126,8 +145,8 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
         _quiet = quiet;
         var phase = snapshot?.Phase switch
         {
-            OperationPhase.Copying => "正在複製",
-            OperationPhase.Comparing => "正在核對",
+            OperationPhase.Copying => _copying ?? "正在複製",
+            OperationPhase.Comparing => _comparing ?? "正在核對",
             OperationPhase.RemovingSource => "正在移除來源",
             _ => _working,
         };
@@ -136,7 +155,8 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
         // In a synchronisation the report after an item has ended counts what has ended, not the item at work.
         var count = _many && p.Phase == OperationPhase.Working ? $"已處理 {Math.Min(p.Number, _items):N0} 項，共 {_items:N0} 項"
             : (uint)p.Number < (uint)_items ? $"第 {p.Number + 1:N0} 項，共 {_items:N0} 項" : "";
-        if (p.Files > 0) count += $"　已處理 {p.Files:N0} 個檔案";
+        if (_copying is not null) count = $"已處理 {Math.Min(p.Files, _files):N0} 個檔案，共 {_files:N0} 個";
+        else if (p.Files > 0) count += $"　已處理 {p.Files:N0} 個檔案";
         if (p.Bytes > 0 || p.Phase is OperationPhase.Copying or OperationPhase.Comparing)
         {
             count += $"　{FileList.ShowSize(Math.Max(0, p.Bytes))}";

@@ -1,0 +1,564 @@
+using System.Text;
+using FastFiles.Core.Operations;
+using FastFiles.Tests.Archives;
+using FastFiles.Tests.Fakes;
+using Xunit;
+
+namespace FastFiles.Tests;
+
+/// <summary>Unpacking with every call failing, being cancelled or met by another program.</summary>
+public sealed class ExtractFaultTests
+{
+    private static readonly Dictionary<string, string> Expected = new()
+    {
+        ["a.txt"] = "first content",
+        [@"dir\b.txt"] = "second content, longer",
+        [@"dir\deep\c.txt"] = "third",
+    };
+
+    private static ExtractRig Rig()
+    {
+        var zip = new ZipBytes();
+        var first = zip.Add("a.txt", "first content");
+        (first.DosDate, first.DosTime) = (0x5821, 0x6000);
+        zip.Add("dir/");
+        zip.Add("dir/b.txt", "second content, longer", method: 8).Descriptor = true;
+        zip.Add("dir/deep/c.txt", "third");
+        return new ExtractRig(zip, mark: ExtractRig.Mark);
+    }
+
+    private static readonly Fault[] Faults =
+        [.. Enum.GetValues<Fault>().Where(f => f is not (Fault.OtherAfter or Fault.TakenAfter))];
+
+    private static void Whole(FakeFiles disk, FakeFiles.Node file, string path)
+    {
+        Assert.True(Expected.TryGetValue(path, out var content), "not of the archive: " + path);
+        Assert.Equal(content, disk.Text(file));
+        Assert.Equal(ExtractRig.Mark, Encoding.UTF8.GetString(file.Streams[ExtractRig.Stream]));
+    }
+
+    // Holds at every moment, also when the program ended or the connection was lost.
+    private static void NoContentWithoutMark(ExtractRig rig, IReadOnlyList<FakeFiles.Node>? theirs = null)
+    {
+        foreach (var made in rig.Disk.Find(ExtractRig.Out)!.Children.Where(c => c.IsFolder && c.Name != "kept"))
+            foreach (var file in ExtractRig.Below(made).Values)
+                if (file.Data.Length > 0 && theirs?.Contains(file) != true)
+                    Assert.True(file.Streams.ContainsKey(ExtractRig.Stream), "content without the mark: " + file.Path);
+    }
+
+    private static void Check(ExtractRig rig, ExtractResult? result, bool interrupted)
+    {
+        rig.Kept();
+        // Single() in Made fails when there is more than one new item.
+        var made = rig.Made;
+        if (!rig.Journal.Records.Any(r => r.Step == JournalStep.Intended)) Assert.Null(made);
+        if (result is null)
+        {
+            if (!interrupted) Assert.Null(made);
+            return;
+        }
+        if (made is not null) Assert.Contains(made.Path, new[] { result.Left, result.Location });
+        var below = made is null ? [] : ExtractRig.Below(made);
+        switch (result.Outcome)
+        {
+            case ExtractOutcome.Complete:
+                Assert.Equal(result.Location, made!.Path);
+                Assert.Equal(Expected.Keys.Order(), below.Keys.Order());
+                foreach (var (path, file) in below) Whole(rig.Disk, file, path);
+                break;
+            case ExtractOutcome.Partial:
+                Assert.Equal(result.Location, made!.Path);
+                Assert.EndsWith("（解壓縮未完成）", made.Name);
+                foreach (var (path, file) in below) Whole(rig.Disk, file, path);
+                Assert.Equal(Expected.Keys.Order(),
+                    below.Keys.Concat(result.Failures.Where(f => !f.IsFolder).Select(f => f.Path)).Order());
+                break;
+            case ExtractOutcome.NotRenamed:
+                Assert.Equal(result.Left, made!.Path);
+                foreach (var (path, file) in below) Whole(rig.Disk, file, path);
+                break;
+            default:
+                Assert.Null(result.Location);
+                break;
+        }
+    }
+
+    private static int Count()
+    {
+        var rig = Rig();
+        var counting = new Faulty(rig.Disk, rig.Journal);
+        var result = rig.Extract(rig.Engine(counting, counting));
+        Assert.Equal(ExtractOutcome.Complete, result!.Outcome);
+        Check(rig, result, false);
+        return counting.Calls;
+    }
+
+    [Fact]
+    public void EveryCallThatFailsInEveryWayLeavesOnlyWhatIsTold()
+    {
+        var calls = Count();
+        var outcomes = new HashSet<ExtractOutcome>();
+        foreach (var fault in Faults)
+            for (var at = 1; at <= calls; at++)
+            {
+                var rig = Rig();
+                var faulty = new Faulty(rig.Disk, rig.Journal, at, fault);
+                var unmarked = new List<string>();
+                faulty.Meanwhile = n =>
+                {
+                    try { NoContentWithoutMark(rig); }
+                    catch (Exception e) { unmarked.Add($"before call {n}: {e.Message}"); }
+                };
+                ExtractResult? result = null;
+                try { result = rig.Extract(rig.Engine(faulty, faulty)); }
+                catch (Crash) { }
+                if (faulty.Crashed) result = null;
+                try
+                {
+                    Assert.Empty(unmarked);
+                    NoContentWithoutMark(rig);
+                    if (!faulty.Crashed) Assert.Equal(0, rig.Disk.OpenHandles);
+                    Check(rig, result, faulty.Crashed);
+                    // One failed call, with the connection still there, never leaves an unmarked or half file.
+                    if (!faulty.Crashed && fault is not (Fault.LostFrom or Fault.FilesLostFrom) && rig.Made is { } made)
+                        foreach (var (path, file) in ExtractRig.Below(made))
+                        {
+                            // A file made by a call whose answer was lost has no handle: it stays, empty, and is told.
+                            if (fault == Fault.LostAfter && faulty.Names[at - 1] == "CreateFile" && file.Data.Length == 0)
+                                Assert.Equal(made.Path, result!.Left);
+                            else Whole(rig.Disk, file, path);
+                        }
+                }
+                catch (Exception e)
+                {
+                    throw new Xunit.Sdk.XunitException($"{fault} at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+                }
+                if (result is not null) outcomes.Add(result.Outcome);
+            }
+        Assert.Superset(new HashSet<ExtractOutcome> { ExtractOutcome.Complete, ExtractOutcome.Partial, ExtractOutcome.Failed }, outcomes);
+    }
+
+    [Theory]
+    [InlineData("replaced")]
+    [InlineData("size")]
+    [InlineData("time")]
+    [InlineData("reparse")]
+    [InlineData("unavailable")]
+    public void AFileWithoutAConfirmedRecordCannotBePlaced(string scenario)
+    {
+        var zip = new ZipBytes();
+        var entry = zip.Add("first.txt", "one");
+        (entry.DosDate, entry.DosTime) = (0x5821, 0x6000);
+        zip.Add("next.txt", "two");
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? file = null;
+        faulty.Meanwhile = _ =>
+        {
+            if (faulty.Names[^1] != "Open Look" || rig.Made?.Children.SingleOrDefault() is not { } leaf) return;
+            faulty.Meanwhile = null;
+            file = leaf;
+            switch (scenario)
+            {
+                case "replaced": leaf.Id++; break;
+                case "size": leaf.Data = "longer"u8.ToArray(); break;
+                case "time": leaf.Modified++; break;
+                case "reparse": leaf.Tag = 0xA000000C; break;
+                case "unavailable": faulty.Busy = call => call == "Open Look"; break;
+            }
+        };
+
+        var result = rig.Extract(rig.Engine(faulty, faulty));
+        Assert.NotNull(file);
+        Assert.NotNull(result);
+        Assert.Equal((ExtractOutcome.Failed, Reason.TargetChanged, 0L), (result.Outcome, result.Reason, result.Files));
+        var failure = Assert.Single(result.Failures);
+        Assert.True(failure.Verification);
+        Assert.Equal("first.txt", failure.Path);
+        Assert.Null(result.Location);
+        Assert.Equal(rig.Made!.Path, result.Left);
+        Assert.Same(file, Assert.Single(rig.Made.Children));
+        Assert.Equal(scenario == "size" ? "longer" : "one", rig.Disk.Text(file));
+        Assert.DoesNotContain("Rename", faulty.Names);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData("same-size")]
+    [InlineData("same-size-with-time")]
+    [InlineData("extra-stream")]
+    [InlineData("late-stream")]
+    [InlineData("mark-changed")]
+    [InlineData("mark-missing")]
+    [InlineData("unreadable")]
+    [InlineData("wrong-size")]
+    [InlineData("mark-busy")]
+    [InlineData("changed-tail")]
+    [InlineData("streams-unknown")]
+    [InlineData("short-reads")]
+    [InlineData("untouched")]
+    public void CleanupChecksTheWrittenContentEvenWhenTheRowAndTimesMatch(string scenario)
+    {
+        var zip = new ZipBytes();
+        var first = zip.Add("one.txt", "original");
+        if (scenario == "same-size-with-time") (first.DosDate, first.DosTime) = (0x5821, 0x6000);
+        zip.Add("two.txt", "second");
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        using var stop = new CancellationTokenSource();
+        FakeFiles.Node? found = null;
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        faulty.Meanwhile = _ =>
+        {
+            if (found is not null || rig.Made is not { } made) return;
+            var leaf = made.Children.SingleOrDefault(f => f.Name == "one.txt");
+            if (leaf is null || leaf.Data.Length != 8 || !FakeFiles.Allows(leaf, FakeFiles.Right.Write)) return;
+            // First opportunity after the writer closes, before the final times have been sampled.
+            found = leaf;
+            switch (scenario)
+            {
+                case "same-size":
+                case "same-size-with-time": leaf.Data = "modified"u8.ToArray(); break;
+                case "extra-stream": leaf.Streams.Add(":notes:$DATA", "added"u8.ToArray()); break;
+                case "late-stream":
+                    faulty.Meanwhile = _ =>
+                    {
+                        if (faulty.Names[^1] != "CheckHandle") return;
+                        faulty.Meanwhile = null;
+                        leaf.Streams.Add(":notes:$DATA", "added"u8.ToArray());
+                    };
+                    break;
+                case "mark-changed": leaf.Streams[ExtractRig.Stream][^3] = (byte)'4'; break;
+                case "mark-missing": leaf.Streams.Clear(); break;
+                case "unreadable": faulty.Busy = call => call == "OpenContent"; break;
+                case "wrong-size": faulty.HandleSizeDifference = 1; break;
+                case "mark-busy":
+                    var opened = 0;
+                    faulty.Busy = call => call == "OpenContent" && ++opened == 2;
+                    break;
+                case "changed-tail": faulty.WrongAtEnd = (_, stream, _, _) => stream.Length == 0; break;
+                case "streams-unknown": faulty.Busy = call => call == "Streams"; break;
+                case "short-reads": rig.Disk.ReadsAtMost = 2; break;
+            }
+            stop.Cancel();
+        };
+
+        var result = rig.Extract(rig.Engine(faulty, faulty), stop.Token);
+        Assert.NotNull(found);
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Cancelled, result.Outcome);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        if (scenario is "untouched" or "short-reads")
+        {
+            Assert.Null(rig.Made);
+            Assert.Null(result.Left);
+            return;
+        }
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        Assert.Same(found, Assert.Single(rig.Made.Children));
+        Assert.Equal(scenario.StartsWith("same-size", StringComparison.Ordinal) ? "modified" : "original", rig.Disk.Text(found));
+        if (scenario is "extra-stream" or "late-stream") Assert.Equal("added"u8.ToArray(), found.Streams[":notes:$DATA"]);
+        if (scenario == "mark-missing") Assert.Empty(found.Streams);
+        if (scenario == "mark-changed") Assert.Equal((byte)'4', found.Streams[ExtractRig.Stream][^3]);
+    }
+
+    [Theory]
+    [InlineData("additional")]
+    [InlineData("changed")]
+    [InlineData("missing")]
+    [InlineData("unknown")]
+    [InlineData("busy")]
+    [InlineData("link")]
+    [InlineData("unmarked")]
+    [InlineData("marked")]
+    public void CancellationDuringTheWriteChecksTheStillOpenFile(string scenario)
+    {
+        var zip = new ZipBytes();
+        zip.Add("leaf.txt", new string('a', 260_000));
+        var rig = new ExtractRig(zip, mark: scenario == "unmarked" ? null : ExtractRig.Mark);
+        using var stop = new CancellationTokenSource();
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? file = null;
+        faulty.Meanwhile = _ =>
+        {
+            if (faulty.Names[^1] != "Write" || rig.Made?.Children.SingleOrDefault() is not { Data.Length: > 0 } leaf) return;
+            faulty.Meanwhile = null;
+            file = leaf;
+            switch (scenario)
+            {
+                case "additional": leaf.Streams.Add(":note:$DATA", [5]); break;
+                case "changed": leaf.Streams[ExtractRig.Stream][^3] = (byte)'4'; break;
+                case "missing": leaf.Streams.Clear(); break;
+                case "unknown": faulty.Busy = call => call == "Streams"; break;
+                case "busy": faulty.Busy = call => call == "OpenContent"; break;
+                case "link": leaf.Attributes |= FileAttributes.ReparsePoint; break;
+            }
+            stop.Cancel();
+        };
+        var result = rig.Extract(rig.Engine(faulty, faulty), stop.Token);
+        Assert.NotNull(file);
+        Assert.InRange(file.Data.Length, 1, 259_999);
+        Assert.NotNull(result);
+        Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+        Assert.Null(result.Location);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        if (scenario is "marked" or "unmarked")
+        {
+            Assert.Null(rig.Made);
+            Assert.Null(result.Left);
+            return;
+        }
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        Assert.Same(file, Assert.Single(rig.Made.Children));
+        if (scenario == "additional") Assert.Equal((byte)5, Assert.Single(file.Streams[":note:$DATA"]));
+        if (scenario == "changed") Assert.Equal((byte)'4', file.Streams[ExtractRig.Stream][^3]);
+        if (scenario == "missing") Assert.Empty(file.Streams);
+    }
+
+    [Fact]
+    public void AZoneStreamAlreadyPresentBeforeMarkingCannotBeDiscarded()
+    {
+        var zip = new ZipBytes();
+        zip.Add("leaf.txt", "example");
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        faulty.Meanwhile = _ =>
+        {
+            if (faulty.Names[^1] == "WriteStream")
+                rig.Made!.Children.Single().Streams.Add(ExtractRig.Stream, Encoding.ASCII.GetBytes(ExtractRig.Mark));
+        };
+
+        var result = rig.Extract(rig.Engine(faulty, faulty));
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Failed, result.Outcome);
+        Assert.Null(result.Location);
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        var leaf = Assert.Single(rig.Made.Children);
+        Assert.Empty(leaf.Data);
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(leaf.Streams[ExtractRig.Stream]));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData("root-stream")]
+    [InlineData("child-stream")]
+    [InlineData("empty-stream")]
+    [InlineData("streams-unknown")]
+    [InlineData("other-creation")]
+    [InlineData("reparse-attribute")]
+    [InlineData("reparse-tag")]
+    [InlineData("root-changed")]
+    [InlineData("untouched")]
+    public void CleanupChecksTheDirectoryItselfBeforeRemovingIt(string scenario)
+    {
+        var zip = new ZipBytes();
+        zip.Add("one/");
+        zip.Add("two/");
+        zip.Add("z/");
+        var rig = new ExtractRig(zip);
+        using var stop = new CancellationTokenSource();
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? first = null;
+        faulty.Meanwhile = _ =>
+        {
+            // The first subfolder has closed. Let one more be made, then cancel before the last.
+            if (faulty.Names[^1] != "CreateFolder" || rig.Made is not { Children.Count: 1 } root) return;
+            first = root.Children[0];
+            faulty.Meanwhile = null;
+            switch (scenario)
+            {
+                case "root-stream": root.Streams.Add(":note:$DATA", "root"u8.ToArray()); break;
+                case "child-stream": first.Streams.Add(":note:$DATA", "inside"u8.ToArray()); break;
+                case "empty-stream": first.Streams.Add(":note:$DATA", []); break;
+                case "streams-unknown": faulty.Busy = call => call == "Streams"; break;
+                case "other-creation": first.Created++; break;
+                case "reparse-attribute": first.Attributes |= FileAttributes.ReparsePoint; break;
+                case "reparse-tag": first.Tag = 0xa0000003; break;
+                case "root-changed": root.Created++; break;
+            }
+            stop.Cancel();
+        };
+
+        var result = rig.Extract(rig.Engine(faulty, faulty), stop.Token);
+        Assert.NotNull(first);
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Cancelled, result.Outcome);
+        Assert.Null(result.Location);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        if (scenario == "untouched")
+        {
+            Assert.Null(result.Left);
+            Assert.Null(rig.Made);
+            return;
+        }
+        var left = rig.Made;
+        Assert.NotNull(left);
+        Assert.Equal(left.Path, result.Left);
+        if (scenario == "root-stream")
+        {
+            Assert.Empty(left.Children);
+            Assert.Equal("root"u8.ToArray(), left.Streams[":note:$DATA"]);
+            return;
+        }
+        Assert.Same(first, left.Children[0]);
+        if (scenario is "root-changed" or "streams-unknown") Assert.Equal(2, left.Children.Count);
+        else Assert.Single(left.Children);
+        if (scenario == "child-stream") Assert.Equal("inside"u8.ToArray(), first.Streams[":note:$DATA"]);
+        if (scenario == "empty-stream") Assert.Empty(first.Streams[":note:$DATA"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedInitialDirectoryCheckLeavesThatDirectoryAlone(bool child)
+    {
+        var rig = Rig();
+        var faulty = new Faulty(rig.Disk, rig.Journal) { RefuseCreatedCheck = !child };
+        if (child)
+            faulty.Meanwhile = _ =>
+            {
+                if (rig.Made is { } root && root.Children.Any(f => f.IsFolder)) faulty.RefuseCreatedCheck = true;
+            };
+        var result = rig.Extract(rig.Engine(faulty, faulty));
+        Assert.True(faulty.RefusedCreatedCheck);
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Failed, result.Outcome);
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        if (child) Assert.Equal("dir", Assert.Single(rig.Made.Children).Name);
+        else Assert.Empty(rig.Made.Children);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void CancellingAtEveryCallRemovesEverythingOrFinishes()
+    {
+        var calls = Count();
+        var cancelled = 0;
+        for (var at = 1; at <= calls; at++)
+        {
+            var rig = Rig();
+            using var stop = new CancellationTokenSource();
+            var faulty = new Faulty(rig.Disk, rig.Journal)
+            {
+                Meanwhile = n =>
+                {
+                    NoContentWithoutMark(rig);
+                    if (n == at) stop.Cancel();
+                },
+            };
+            ExtractResult? result = null;
+            try { result = rig.Extract(rig.Engine(faulty, faulty), stop.Token); }
+            catch (OperationCanceledException) { }
+            try
+            {
+                Assert.Equal(0, rig.Disk.OpenHandles);
+                NoContentWithoutMark(rig);
+                Check(rig, result, false);
+                if (result is { Outcome: ExtractOutcome.Cancelled })
+                {
+                    cancelled++;
+                    Assert.Null(result.Left);
+                    Assert.Null(rig.Made);
+                }
+                else if (result is not null) Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+            }
+            catch (Exception e)
+            {
+                throw new Xunit.Sdk.XunitException($"cancel at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+            }
+        }
+        Assert.True(cancelled > 10);
+    }
+
+    public enum Meddling { AddFile, Change, ChangeSameSize, HoldOpen, TakeName }
+
+    [Theory]
+    [InlineData(Meddling.AddFile, false), InlineData(Meddling.AddFile, true)]
+    [InlineData(Meddling.Change, false), InlineData(Meddling.Change, true)]
+    [InlineData(Meddling.ChangeSameSize, false), InlineData(Meddling.ChangeSameSize, true)]
+    [InlineData(Meddling.HoldOpen, false), InlineData(Meddling.HoldOpen, true)]
+    [InlineData(Meddling.TakeName, false), InlineData(Meddling.TakeName, true)]
+    public void WhatAnotherProgramDidAtAnyCallStays(Meddling what, bool thenCancel)
+    {
+        var calls = Count();
+        var met = 0;
+        // With cancelling, every later call at which the run can be stopped, so that the clean-up meets it.
+        for (var at = 1; at <= calls; at++)
+            for (var cancelAt = at; cancelAt <= (thenCancel ? calls : at); cancelAt++)
+            {
+                var rig = Rig();
+                using var stop = new CancellationTokenSource();
+                var theirs = new List<(FakeFiles.Node Node, string Content)>();
+                FakeFiles.Handle? open = null;
+                var faulty = new Faulty(rig.Disk, rig.Journal);
+                faulty.Meanwhile = n =>
+                {
+                    if (n == at) Meddle();
+                    if (thenCancel && n == cancelAt) stop.Cancel();
+                };
+                ExtractResult? result = null;
+                try { result = rig.Extract(rig.Engine(faulty, faulty), stop.Token); }
+                catch (OperationCanceledException) { }
+                open?.Dispose();
+                try
+                {
+                    Assert.Equal(0, rig.Disk.OpenHandles);
+                    NoContentWithoutMark(rig, [.. theirs.Select(t => t.Node)]);
+                    rig.Kept();
+                    foreach (var (node, content) in theirs)
+                    {
+                        Assert.Contains(node, node.Parent!.Children);
+                        Assert.Same(node, rig.Disk.Find(node.Path));
+                        Assert.Equal(content, rig.Disk.Text(node));
+                    }
+                }
+                catch (Exception e)
+                {
+                    throw new Xunit.Sdk.XunitException(
+                        $"{what} at {at} ({faulty.Names[at - 1]}), cancel at {cancelAt}, {result?.Outcome}: {e.Message}", e);
+                }
+
+                void Meddle()
+                {
+                    var made = rig.Made;
+                    if (what == Meddling.TakeName)
+                    {
+                        if (rig.Disk.Find(ExtractRig.Out + @"\a") is null)
+                            theirs.Add((rig.Disk.AddFile(ExtractRig.Out, "a", "theirs"), "theirs"));
+                    }
+                    else if (made is null) return;
+                    else if (what == Meddling.AddFile)
+                        theirs.Add((rig.Disk.AddFile(made.Path, "theirs.txt", "theirs"), "theirs"));
+                    else if (ExtractRig.Below(made).Values.FirstOrDefault(f => FakeFiles.Allows(f, FakeFiles.Right.Write)
+                        && f.Data.Length > 0) is { } file)
+                    {
+                        if (what == Meddling.HoldOpen)
+                        {
+                            open = new FakeFiles.Handle(file, FakeFiles.Right.Read, FakeFiles.Right.Read);
+                            // Only a cancelled run has any reason to remove it.
+                            if (thenCancel) theirs.Add((file, rig.Disk.Text(file)));
+                        }
+                        else
+                        {
+                            var content = what == Meddling.Change ? "changed by somebody" : new string('x', file.Data.Length);
+                            file.Data = Encoding.UTF8.GetBytes(content);
+                            file.Modified = file.Changed = rig.Disk.Now();
+                            theirs.Add((file, content));
+                        }
+                    }
+                    else return;
+                    met++;
+                }
+            }
+        Assert.True(met > 0);
+    }
+}

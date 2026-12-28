@@ -22,6 +22,7 @@ internal static class SyncText
         SyncRefusal.SameFolder => "兩側是同一個資料夾。",
         SyncRefusal.Nested => "其中一個資料夾在另一個裡面。",
         SyncRefusal.ClonedVolumes => "兩個磁碟編號相同，無法分辨。",
+        SyncRefusal.RestoreFailed => "無法確認已還原檔案讀取設定，掃描已停止。沒有變更任何檔案。",
         _ => throw new ArgumentOutOfRangeException(nameof(refusal)),
     };
 

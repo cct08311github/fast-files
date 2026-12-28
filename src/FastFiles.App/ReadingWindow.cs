@@ -10,7 +10,7 @@ namespace FastFiles.App;
 
 /// <summary>Progress of read-only work. Only the worker's return, never a counter or a click, ends the dialog.</summary>
 internal sealed class ReadingWindow : OperationWindow, IProgress<FolderComparison.Progress>,
-    IProgress<SyncProgress>
+    IProgress<SyncProgress>, IProgress<int>
 {
     private readonly Lock _gate = new();
     private (int Done, int Total) _latest;
@@ -65,6 +65,8 @@ internal sealed class ReadingWindow : OperationWindow, IProgress<FolderCompariso
 
     void IProgress<SyncProgress>.Report(SyncProgress value) =>
         Report($"已掃描 {value.Folders:N0} 個資料夾，看過 {value.Visited:N0} 個項目");
+
+    void IProgress<int>.Report(int found) => Report(ZipText.Found(found));
 
     private void RequestStop()
     {

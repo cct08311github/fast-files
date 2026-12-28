@@ -57,6 +57,10 @@ namespace FastFilesCheck
         [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
         [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+        [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
+        [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
+        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+        [DllImport("user32.dll")] static extern uint SendInput(uint count, MouseInput[] inputs, int size);
         [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
         [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
@@ -92,9 +96,10 @@ namespace FastFilesCheck
         bool Here(Point at) => GetForegroundWindow() == root && Belongs(root, process) && Belongs(pad, process)
             && GetAncestor(pad, 2) == root && IsWindowVisible(pad) && IsWindowEnabled(pad) && WindowFromPoint(at) == pad;
 
-        static bool Idle()
+        static bool Idle(bool holdingLeft = false)
         {
-            foreach (var key in new[] { 1, 2, 4, 5, 6, 16, 17, 18, 27 })
+            if ((GetAsyncKeyState(1) < 0) != holdingLeft) return false;
+            foreach (var key in new[] { 2, 4, 5, 6, 16, 17, 18, 27, 91, 92 })
                 if (GetAsyncKeyState(key) < 0) return false;
             return true;
         }
@@ -276,6 +281,8 @@ namespace FastFilesCheck
 
         internal static void CheckFormats()
         {
+            if (Marshal.SizeOf<MouseInput>() != (IntPtr.Size == 8 ? 40 : 28))
+                throw new InvalidOperationException("Unexpected mouse input size.");
             if (!TimedOut("pair starting OLE").Message.Contains("pair starting OLE"))
                 throw new InvalidOperationException("Timeout lost its stage.");
             foreach (var x in new[] { -32768, -1, 0, 32767 })
@@ -422,6 +429,114 @@ namespace FastFilesCheck
                 return colour;
             }
             finally { ReleaseDC(IntPtr.Zero, screen); }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct Mouse { public int X, Y, Data, Flags, Time; public UIntPtr Extra; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct MouseInput { public uint Type; public Mouse Mouse; }
+
+        static void Button(int flags)
+        {
+            var input = new MouseInput[1];
+            input[0].Mouse.Flags = flags;
+            if (SendInput(1, input, Marshal.SizeOf<MouseInput>()) != 1)
+                throw new InvalidOperationException("Could not send a mouse button transition.");
+        }
+
+        // The receiver belongs to this check. It covers part of the other pane, never the row being dragged.
+        public static void DragOut(IntPtr root, uint process, IntPtr receiver, Func<int> pump, bool leave)
+        {
+            var self = (uint)Environment.ProcessId;
+            bool Ready() => GetForegroundWindow() == root && Belongs(root, process) && Belongs(receiver, self)
+                && IsWindowVisible(root) && IsWindowEnabled(root) && IsWindowVisible(receiver) && IsWindowEnabled(receiver);
+            if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+                Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
+                Environment.GetEnvironmentVariable("CI") != "true" || self == process || !Ready() || !Idle()
+                || !GetClientRect(root, out var pane) || !GetWindowRect(receiver, out var box)
+                || !GetCursorPos(out var saved))
+                throw new InvalidOperationException("Outgoing drag needs the hosted desktop and both windows.");
+
+            // Below the top bar, pane bar, tabs, column headings and parent row, in the first marked file.
+            var dpi = GetDpiForWindow(root);
+            if (dpi == 0) throw new InvalidOperationException("Cannot measure the row.");
+            var from = new Point { X = pane.Right * 3 / 4, Y = (int)Math.Round(132 * dpi / 96.0) };
+            if (!ClientToScreen(root, ref from)) throw new InvalidOperationException("Cannot locate the row.");
+            string Surface(IntPtr hit) => hit == root ? "source" : hit == receiver ? "receiver" :
+                Belongs(hit, process) ? "source child" : Belongs(hit, self) ? "test child" : "other";
+            // Allow the nonactivating form to process its initial layout and become hit-testable.
+            var showing = Stopwatch.StartNew();
+            Point to;
+            while (true)
+            {
+                if (pump() != 0 || !Ready() || !Idle() || !GetWindowRect(receiver, out box))
+                    throw new InvalidOperationException("The desktop changed while showing the receiver.");
+                to = new Point { X = (box.Left + box.Right) / 2, Y = (box.Top + box.Bottom) / 2 };
+                var start = WindowFromPoint(from);
+                var end = WindowFromPoint(to);
+                if (start == root && end == receiver) break;
+                if (showing.ElapsedMilliseconds >= 2000)
+                    throw new InvalidOperationException($"Drag hits: row {Surface(start)}, destination {Surface(end)}.");
+                Thread.Sleep(20);
+            }
+            var near = new Point { X = from.X - 32, Y = from.Y };
+            bool At(IntPtr window, Point point, bool held) => Ready() && Idle(held) &&
+                GetCursorPos(out var at) && at.X == point.X && at.Y == point.Y && WindowFromPoint(at) == window;
+            void Move(IntPtr window, Point point, bool held)
+            {
+                if (!Ready() || WindowFromPoint(point) != window || !SetCursorPos(point.X, point.Y)
+                    || !At(window, point, held)) throw new InvalidOperationException("The drag destination changed.");
+            }
+
+            var sequence = GetClipboardSequenceNumber();
+            try
+            {
+                Move(root, from, false);
+                Thread.Sleep(100);
+                if (!At(root, from, false) || WindowFromPoint(to) != receiver || sequence == 0)
+                    throw new InvalidOperationException("The drag source, receiver or clipboard is unavailable.");
+                Button(2);
+                var release = false;
+                try
+                {
+                    Thread.Sleep(100);
+                    Move(root, near, true);
+                    Thread.Sleep(200);
+                    Move(receiver, to, true);
+                    var clock = Stopwatch.StartNew();
+                    while (pump() == 0)
+                    {
+                        if (clock.ElapsedMilliseconds > 4000 || !At(receiver, to, true))
+                            throw new InvalidOperationException("No outgoing drag reached the test receiver.");
+                        Thread.Sleep(20);
+                    }
+                    if (leave) Move(root, near, true);
+                    if (!(leave ? At(root, near, true) : At(receiver, to, true)))
+                        throw new InvalidOperationException("The drag target changed before release.");
+                    release = true;
+                }
+                finally
+                {
+                    // If a check failed mid-drag, return to the original row when still available.
+                    if (!release && Belongs(root, process) && WindowFromPoint(from) == root)
+                        SetCursorPos(from.X, from.Y);
+                    Button(4);
+                }
+                // Keep pumping this STA while the source calls the receiver synchronously.
+                var finish = Stopwatch.StartNew();
+                while (pump() < 2 || finish.ElapsedMilliseconds < 700)
+                {
+                    if (finish.ElapsedMilliseconds > 4000)
+                        throw new InvalidOperationException("The drag did not end on the receiver.");
+                    Thread.Sleep(20);
+                }
+            }
+            finally
+            {
+                if (!SetCursorPos(saved.X, saved.Y)) throw new InvalidOperationException("Cannot restore cursor.");
+            }
+            if (!Ready() || !Idle() || sequence != GetClipboardSequenceNumber())
+                throw new InvalidOperationException("The foreground, input or clipboard changed during the drag.");
         }
 
         // Drags real files from a point outside the window onto a list, then drops them, or moves out again and

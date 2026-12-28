@@ -121,7 +121,8 @@ function Wait-Panes([string]$Active, [int]$Generation, [bool]$Selected = $false,
 }
 
 function Wait-Views([string]$Active, [string]$Left, [string]$Right, [string]$SelectedText = '',
-                    [string]$Note = '', [bool]$SelectedRight = ($Active -eq $destination), [bool]$NoteRight = $false) {
+                    [string]$Note = '', [bool]$SelectedRight = ($Active -eq $destination), [bool]$NoteRight = $false,
+                    [string]$ExpectedFilter = '') {
     Wait-Until {
         $app.Refresh()
         if ($app.HasExited) { throw 'The file operation test program exited early.' }
@@ -138,7 +139,8 @@ function Wait-Views([string]$Active, [string]$Left, [string]$Right, [string]$Sel
         $bounds = $root.Current.BoundingRectangle
         $edit -and $edit.Current.ProcessId -eq $app.Id -and $edit.Current.Name -ceq '篩選目前的資料夾' -and
             ($edit.Current.BoundingRectangle.Left -ge $bounds.Left + $bounds.Width / 2) -eq ($Active -eq $destination) -and
-            [string]::IsNullOrEmpty($edit.GetCurrentPattern([ValuePattern]::Pattern).Current.Value) -and $edit.Current.HasKeyboardFocus
+            [string]::Equals([string]($edit.GetCurrentPattern([ValuePattern]::Pattern).Current.Value),
+                $ExpectedFilter, [StringComparison]::Ordinal) -and $edit.Current.HasKeyboardFocus
     } 'The active pane, paths, selected files, totals or status did not match.'
 }
 
@@ -495,5 +497,6 @@ Assert-PlainPath $log
 & "$PSScriptRoot/check-batch-rename.ps1" -Work $Work -Results $Results
 & "$PSScriptRoot/check-folder-comparison.ps1" -Work $Work -Results $Results
 & "$PSScriptRoot/check-folder-sync.ps1" -Work $Work -Results $Results
+& "$PSScriptRoot/check-zip.ps1" -Work $Work -Results $Results
 & "$PSScriptRoot/check-find.ps1" -Work $Work -Results $Results
 & "$PSScriptRoot/check-duplicates.ps1" -Work $Work -Results $Results

@@ -1,5 +1,6 @@
 using FastFiles.App;
 using FastFiles.Core.Operations;
+using FastFiles.Tests.Archives;
 using FastFiles.Tests.Fakes;
 using FastFiles.Tests.Facts;
 using Xunit;
@@ -80,6 +81,97 @@ public sealed class OperationJournalTests
         Assert.Throws<ObjectDisposedException>(() => journal.Write(null!));
         Assert.Equal(0, calls);
         Assert.Equal(snapshot, _disk.Snapshot());
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public void ZipIntentPrecedesAnyChangeAndAnUnwrittenEndRemainsPending(bool pack, bool cancel, bool loseEnd)
+    {
+        using var box = Sandbox.Create();
+        FileJournalTests.CreateSettings(box.Root);
+        var id = Guid.NewGuid();
+        using var stop = new CancellationTokenSource();
+        var end = cancel ? JournalStep.Failed : JournalStep.Finished;
+        var zip = new ZipBytes();
+        zip.Add("oak.txt", "leaf");
+        var unpacking = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var packing = PackRig.Tree();
+        var disk = pack ? packing.Disk : unpacking.Disk;
+        var before = disk.Snapshot();
+        var created = new List<string>();
+        disk.Added = node => created.Add(node.Name);
+        string summary;
+        using (var journal = new OperationJournal(() => new FileJournal(box.Root, id), null))
+        {
+            var calls = new Faulty(disk, journal) { Busy = call => loseEnd && call == $"Journal {end}" };
+            calls.Meanwhile = n =>
+            {
+                if (cancel && calls.Names[n - 1] == "Journal Intended") stop.Cancel();
+            };
+            var engine = new FileOperations(calls, calls);
+            if (pack)
+            {
+                var plan = packing.Plan(engine, packing.Choose("a.txt"));
+                var result = engine.RunPack(plan, null, stop.Token);
+                Assert.Equal(cancel ? PackOutcome.Cancelled : PackOutcome.Complete, result.Outcome);
+                Assert.Equal(cancel ? Reason.Cancelled : Reason.None, result.Reason);
+                Assert.Equal(loseEnd, result.NotRecorded);
+                Assert.Null(result.Left);
+                Assert.Equal(cancel || loseEnd, ZipText.Warns(plan, result));
+                summary = ZipText.Summary(plan, result, n => n.ToString());
+                packing.Kept();
+            }
+            else
+            {
+                using var archive = unpacking.Open(engine).Archive!;
+                var plan = engine.PrepareExtract(archive, ExtractRig.Contents(archive), null, ExtractRig.Out, default);
+                var result = engine.RunExtract(plan, null, stop.Token);
+                Assert.Equal(cancel ? ExtractOutcome.Cancelled : ExtractOutcome.Complete, result.Outcome);
+                Assert.Equal(cancel ? Reason.Cancelled : Reason.None, result.Reason);
+                Assert.Equal(loseEnd, result.NotRecorded);
+                Assert.Null(result.Left);
+                Assert.Equal(cancel || loseEnd, ZipText.Warns(result));
+                summary = ZipText.Summary(plan, result, n => n.ToString());
+                unpacking.Kept();
+            }
+            Assert.Equal(["Journal Intended", $"Journal {end}"], calls.Names.Where(n => n.StartsWith("Journal ")));
+            if (cancel) Assert.DoesNotContain(calls.Names, n => n is "CreateFile" or "CreateFolder" or "Rename" or "Delete");
+        }
+        Assert.Equal(0, disk.OpenHandles);
+        Assert.Equal(loseEnd, summary.Contains("操作紀錄寫入失敗", StringComparison.Ordinal));
+        var page = Assert.Single(JournalBrowser.ReadPages(box.Root, id));
+        Assert.Equal(JournalProblem.None, page.Problem);
+        var first = page.Records[0];
+        Assert.Equal(JournalStep.Intended, first.Step);
+        Assert.NotEqual(Guid.Empty, first.Attempt);
+        Assert.Matches(@"^~ff-[0-9a-f]{32}\.tmp$", first.TempName);
+        if (cancel)
+        {
+            Assert.Empty(created);
+            Assert.Equal(before, disk.Snapshot());
+        }
+        else Assert.Equal(first.TempName, created[0]);
+        if (loseEnd)
+        {
+            Assert.Single(page.Records);
+            Assert.Equal(first, Assert.Single(page.Unfinished));
+            Assert.Contains("待查", JournalText.Result(first, pending: true));
+        }
+        else
+        {
+            Assert.Empty(page.Unfinished);
+            Assert.Equal(2, page.Records.Count);
+            var last = page.Records[1];
+            Assert.Equal((first.Operation, first.Attempt, first.TempName, end),
+                (last.Operation, last.Attempt, last.TempName, last.Step));
+        }
     }
 
     [Fact]

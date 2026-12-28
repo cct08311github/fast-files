@@ -60,5 +60,86 @@ Added and removed also differ by a sign, selected rows also by a mark at the edg
 - Things move only as an answer to an action and only to show where something went (a stack opening), under 120 ms, and not at all when Windows says so.
 - Messages say what happened and what to do next. A command has the same name in the list, on the bar and in the question before it runs.
 
+### Buttons that act on one row
+
+In the ZIP, undo and workspace windows, a press belongs to the object shown when the button was pressed. The display name and list index can be reused. A click after the row changes must leave the new row alone. Losing pointer capture ends a pointer press. Releasing Space or moving keyboard focus ends a key press. The two kinds of press are independent. An accessibility client may invoke a button directly, subject to the same current-row and availability checks. Undo and workspace removal still recheck the reviewed choice.
+
+Keep the input state per button in `RowPress.cs` and wire the events through `OperationWindow.cs`. Run `dotnet test --project tests/FastFiles.Tests` for row identity, cancelled input, repeated Space and direct invocation. In the Windows measurement build, exercise the actual ZIP button across a selection change and a lost capture using only routed events inside the test window. The probe must never move the system pointer, send global keys or write an archive.
+
+### Selection notices
+
+Copying names, showing a Windows menu and dragging out use the visible choice. Show the count of hidden marks before any wait. When Windows cannot take some of the visible names, give that count separately. Keep both counts on success, refusal, cancellation or error. A later command, an explicit dismissal or a change of folder takes precedence over a late result, even when the new text is identical.
+
+`PaneNotes.cs` owns the text of one pane and remembers the current action by identity. Keep only counts and messages there. `PaneView.cs` still clears the pending program confirmation when the notice changes. `MainWindow.cs` and `MainWindow.Commands.cs` retain their checks on folder visits, closure and the current drag. Keep the existing checks on safe names, clipboard text, elevation and copy-only drag effects. Do not include hidden files, offer unsafe paths, start a new operation on failure or display provider input.
+
+Run `dotnet test --project tests/FastFiles.Tests`. Test real selections with a collapsed stack, empty and partial transfers, late results on the same pane, dismissal, errors and a second independent pane. Verify the connection to the displayed notice in the measurement build's `DropProbeWindow` using an in-memory selection. No clipboard, file, external program or system input is needed for this additional check.
+
+### Dragging files out
+
+The window may prepare one drag or have one with Windows. Both states block an incoming drop, including a drop
+from the other pane of this window. Before handoff, release, lost capture, navigation to the other pane, hiding
+or closing cancels preparation. A late storage provider reply must release its item without changing the next
+drag or starting an operation. Recheck the folder visit and the window after each wait. Keep the original
+selection, path checks and copy-only effect. Never ask for a move.
+
+`OutgoingDrag.cs` tracks each attempt and the storage items it owns. `MainWindow.cs` builds the Avalonia transfer
+only when ready. Once handed to `DragDrop.DoDragDropAsync`, Avalonia owns the transfer and may release pointer
+capture immediately. Keep the storage items alive until the operation ends. Dispose them individually on every
+exit, including provider errors, and report only the existing diagnostic category. One failed release cannot
+prevent another. `MainWindow.Drop.cs` uses the same state to refuse incoming drops. Closing the window also
+cancels a pending preparation in `MainWindow.Background.cs`. `PaneView.cs` signals invalidation on refresh
+and pause so that the active pane can release items even while another reply is outstanding. A workspace change
+in `MainWindow.Workspaces.cs` must wait throughout preparation and handoff.
+
+Run `dotnet test --project tests/FastFiles.Tests` for late replies, cancellation, a second press, disposal
+failures and the interval before and after handoff. `DragTests` uses the same visit and visibility check as
+the error handler. Verify that a different attempt for the same folder cannot inherit the message of the
+previous one. Use test objects without actual files or operating system
+input. Check the packaged program with `tools/check-windows.ps1`. Receiving a drop from another application
+and dragging out to one are separate checks.
+
+For the outgoing check, use the same fresh folders, packaged process and timeout in
+`tools/check-drop-copy.ps1`. Mark the three files on the right. Drag to a nonactivating WinForms
+window owned by the test. Refuse the first offer and leave, then accept a filtered selection of
+two and finally all three. Check the exact paths including the Unicode name, the notice about the
+hidden mark and the offer of copy alone. The receiver never opens files. Read only the native file
+list on an accepted drop. Do not print the payload. Verify all three folders and the clipboard
+sequence after the gestures. This does not cover a particular mail client or Explorer.
+
+`tools/DropDriver.cs` must restrict input to the disposable hosted desktop. Check the source process,
+foreground, idle input, pointer and receiver ownership before pressing. Abort on a changed destination
+or timeout. Pair every press with a release and restore the cursor on failure too. Keep the previous
+incoming tests intact. Run the hosted Windows build with the packaged interaction checks. A missing
+offer or drop, a move or link, a changed file or an unexpected dialog fails the check.
+Showing the receiver and the first hit test need not coincide. Pump the receiver's message queue
+before pressing, require both exact hits at the same time and stop after two seconds. Report only
+which test surface covered a point. An unknown surface or an early drag still fails the check.
+
+The [packaged check for `404369f`](https://github.com/cct08311github/fast-files/actions/runs/52292114843/job/161717960322)
+passed the incoming and outgoing checks on a hosted Windows desktop. The receiver saw only a copy
+offer, refused the first drag, then received two filtered paths and all three paths. The hidden
+mark notice appeared and the source files and clipboard sequence stayed unchanged.
+
+### Updating a folder listing
+
+While a folder is loading it may show cached rows and then partial results. Keep the longest partial result
+until the final reading, even if the final listing is shorter or empty. Only the current visit in a visible
+pane may publish a result. Ignore anything delivered after cancellation, a pause or a change of visit. Keep
+the existing ordering, cursor, mark and tab restoration rules.
+
+Use `PaneReading.cs` in `PaneView.cs` for the eligibility of a listing and the transition from reading to
+success, partial failure or failure without new rows. If a refresh fails without any new rows, keep the old
+ones with a persistent warning, including when reading throws. Dismissing a command message must not dismiss
+that warning. An empty successful listing replaces the old contents. A successful retry clears the warning.
+
+An old or incomplete listing is never a basis for a file operation or byte preview. After a failed reading,
+do not open a file, send its path to a menu or start a drag from those rows. Keep browsing available, including
+navigation to a parent and copying visible names as text. Preserve checks on ordinary paths and executable
+confirmation. Ignore an old error after a newer visit. Never put exception details in the notice.
+
+Run `dotnet test --project tests/FastFiles.Tests` for previous, partial, failed, paused and recovered
+listings. Check the actual pane in `DropProbeWindow.cs` in the Windows measurement build, using only in-memory
+listings and the automation label. Do not start a program, read the disk or send any names out for this check.
+
 ## One family
 These colours, sizes and spaces are the base for all tools of the family. In the program they are defined in **one file** and nowhere else; later that file is made from shared data. Ctrl K opens the commands, and Ctrl Shift P does the same.

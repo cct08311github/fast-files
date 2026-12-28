@@ -1,3 +1,4 @@
+using FastFiles.App;
 using FastFiles.Core;
 using Xunit;
 
@@ -209,6 +210,32 @@ public class ListRowsTests
     [Fact]
     public void Copying_dragging_and_the_menu_all_say_what_they_leave_out()
     {
+        var rows = Stacked(out _);
+        GoTo(rows, "月結報告 v1.3.docx");
+        rows.ToggleCurrent();
+        rows.MarkStack();
+        rows.SetStack(false);
+        var head = rows.RowOf("月結報告 v1.3.docx");
+        var pane = new PaneNotes(() => { });
+        const string hidden = "另有 2 個已選取但沒有顯示，這次沒有包含。";
+        var copy = pane.Begin(rows.Choose());
+        Assert.Equal(hidden, pane.Text);
+        copy.Copied();
+        Assert.Equal("已複製 1 個名稱到剪貼簿。" + hidden, pane.Text);
+        var drag = pane.Begin(rows.ChooseLater(head).Value);
+        Assert.Equal(hidden, pane.Text);
+        drag.Drag(0);
+        Assert.Equal(hidden + "有 1 個項目的名稱不能交給其他程式，沒有放進拖曳。", pane.Text);
+        var menu = pane.Begin(rows.ChooseAt(head));
+        Assert.Equal(hidden, pane.Text);
+        menu.Menu(1);
+        menu.Finish(null);
+        Assert.Equal(hidden, pane.Text);
+    }
+
+    [Fact]
+    public void EachCommandReportsTheSelectionBeforeWaitingAndKeepsItsOwnNotice()
+    {
         var window = File.ReadAllText(Path.Combine(Source.App, "MainWindow.cs")).ReplaceLineEndings("\n");
         var commands = File.ReadAllText(Path.Combine(Source.App, "MainWindow.Commands.cs")).ReplaceLineEndings("\n");
         // One method from its signature to the brace that closes it, so that each way is held to it by itself.
@@ -221,24 +248,20 @@ public class ListRowsTests
             Assert.True(end > start, signature);
             return System.Text.RegularExpressions.Regex.Replace(source[start..end], @"\s+", " ");
         }
-        Assert.Contains("if (choice.SaysLeftOut is { } said) pane.Note = said;",
-            Method(window, "private static void SayHidden("), StringComparison.Ordinal);
-
         var copy = Method(commands, "private async Task Copy(");
-        Assert.Contains("SayHidden(pane, choice);", copy, StringComparison.Ordinal);
-        Assert.Contains("個名稱到剪貼簿。\" + choice.SaysLeftOut;", copy, StringComparison.Ordinal);
-
         var drag = Method(window, "private async void Moved(");
-        Assert.Contains("SayHidden(pane, choice);", drag, StringComparison.Ordinal);
-        Assert.Contains("if (choice.Items.Length - data.Items.Count is var lost and > 0) pane.Note = $\"{choice.SaysLeftOut}",
-            drag, StringComparison.Ordinal);
-
         var menu = Method(window, "private async Task ShowMenu(");
-        Assert.Contains("SayHidden(pane, choice);", menu, StringComparison.Ordinal);
-        // What the menu says later must not wipe it.
-        Assert.Contains("var said = choice.SaysLeftOut + ", menu, StringComparison.Ordinal);
-        Assert.Contains("pane.Note = said;", menu, StringComparison.Ordinal);
-        Assert.Contains("pane.Note = result ?? said;", menu, StringComparison.Ordinal);
+        foreach (var method in new[] { copy, drag, menu })
+        {
+            var begin = method.IndexOf("pane.Describe(choice)", StringComparison.Ordinal);
+            Assert.True(begin >= 0 && begin < method.IndexOf("await ", StringComparison.Ordinal));
+            Assert.Contains("note.Finish(", method, StringComparison.Ordinal);
+            Assert.DoesNotContain("pane.Note =", method, StringComparison.Ordinal);
+        }
+        Assert.Contains("note.Copied();", copy, StringComparison.Ordinal);
+        Assert.Contains("note.Drag(data.Items.Count);", drag, StringComparison.Ordinal);
+        Assert.Contains("note.Menu(names.Length);", menu, StringComparison.Ordinal);
+        Assert.Contains("note.Finish(result);", menu, StringComparison.Ordinal);
     }
 
     private static void GoTo(ListRows rows, string name) => rows.MoveTo(rows.RowOf(name));

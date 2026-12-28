@@ -87,12 +87,36 @@ public static class FileComparison
         input.Inspect() is { } stamp && input.PathMatches() ? stamp : null;
 
     // All opens, reads, checks and disposal must stay on this thread. A mode failure yields no observations.
-    internal static T WithLocalInputs<T>(Func<Func<string, string, IInput?>, T> inspect) where T : struct
+    internal static T WithLocalInputs<T>(Func<Func<string, string, IInput?>, T> inspect) where T : struct =>
+        new ReadSession().Inspect(inspect);
+
+    // One worker, one search or scan. A failed entry skips this batch. Losing the previous mode ends the job.
+    internal sealed class ReadSession
     {
-        if (!OperatingSystem.IsWindows()) return default;
-        Func<string, string, IInput?> open = WindowsInput.Open;
-        return PreviewFile.InReadMode(Native.RtlSetThreadPlaceholderCompatibilityMode,
-            () => inspect(open), default);
+        private readonly Func<string, string, IInput?>? _open;
+        private readonly Func<sbyte, sbyte>? _mode;
+        internal bool RestoreFailed { get; private set; }
+
+        internal ReadSession(Func<string, string, IInput?>? open = null, Func<sbyte, sbyte>? mode = null)
+        {
+            if (open is not null)
+            {
+                _open = open;
+                _mode = mode;
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                _open = WindowsInput.Open;
+                _mode = Native.RtlSetThreadPlaceholderCompatibilityMode;
+            }
+        }
+
+        internal T Inspect<T>(Func<Func<string, string, IInput?>, T> inspect) where T : struct
+        {
+            if (_open is null || RestoreFailed) return default;
+            if (_mode is null) return inspect(_open);
+            return PreviewFile.InReadMode(_mode, () => inspect(_open), default, () => RestoreFailed = true);
+        }
     }
 
     internal static bool Unreadable(Exception error) =>

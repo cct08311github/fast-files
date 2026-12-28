@@ -50,6 +50,8 @@ internal sealed partial class FakeFiles : IFileSystem
     internal sealed class Node
     {
         public required string Name;
+        /// <summary>The 8.3 name, by which Windows finds the item too.</summary>
+        public string? ShortName;
         public Node? Parent;
         public required Body Body;
         public readonly List<Node> Children = [];
@@ -87,6 +89,8 @@ internal sealed partial class FakeFiles : IFileSystem
         public Action? OnClose;
         /// <summary>Set for the handle that asked for its file to go when it is closed; no other handle does that.</summary>
         public bool DeletesOnClose;
+        /// <summary>Written through this handle, and whether a time set through it stays when it closes.</summary>
+        public bool Written, TimeSet;
         /// <summary>A handle whose session a server has lost: it answers nothing any more, though names still do.</summary>
         public bool Dead;
         public bool Alive => !Dead && Node.Open.Contains(this);
@@ -155,7 +159,8 @@ internal sealed partial class FakeFiles : IFileSystem
 
     private static Node? Child(Node folder, string name) =>
         folder.Children.FirstOrDefault(c => c.Name == name)
-        ?? folder.Children.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        ?? folder.Children.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+        ?? folder.Children.FirstOrDefault(c => name.Equals(c.ShortName, StringComparison.OrdinalIgnoreCase));
 
     public Node? Find(string path) => Find(path, false);
 
@@ -187,8 +192,12 @@ internal sealed partial class FakeFiles : IFileSystem
         parent.Children.Add(node);
         _bodies.Add(node.Body);
         (parent.Modified, parent.Changed) = (_time, _time);
+        Added?.Invoke(node);
         return node;
     }
+
+    /// <summary>Told of every item that comes to be, by whoever makes it.</summary>
+    public Action<Node>? Added;
 
     public Node AddFolder(string folder, string name) => Add(folder, name, true);
     public Node AddFile(string folder, string name, string content = "content") => Add(folder, name, false, content);
@@ -331,6 +340,17 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         if (Lost(folder) || !Of(folder).IsFolder || !((Handle)folder).Access.HasFlag(Right.Read)) return Error(FsKind.AccessDenied);
         return Of(folder).Children.Count == 0 ? default : Error(FsKind.NotEmpty);
+    }
+
+    public FsError CheckNames(IHeld folder, HashSet<string> remaining, CancellationToken stop)
+    {
+        if (Lost(folder) || !Of(folder).IsFolder || ((Handle)folder).Use != Use.ListFolder) return Error(FsKind.AccessDenied);
+        foreach (var child in Of(folder).Children)
+        {
+            if (stop.IsCancellationRequested) return new(FsKind.Cancelled);
+            if (!remaining.Remove(child.Name)) return new(FsKind.ProofLost);
+        }
+        return remaining.Count == 0 ? default : new(FsKind.ProofLost);
     }
 
     public FsError CreateFolder(IHeld folder, string name, out IHeld? made)
@@ -545,6 +565,7 @@ internal sealed partial class FakeFiles : IFileSystem
         node.Attributes = attributes;
         AfterSettingAttributes?.Invoke(node);
         if (modified != 0) node.Modified = modified;
+        ((Handle)item).TimeSet |= modified != 0;
         if (created != 0) node.Created = created;
         node.Changed = Now();
         return default;

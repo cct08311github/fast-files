@@ -112,6 +112,16 @@ internal sealed partial class MainWindow
             await SyncFolders(stop, submitted);
             return;
         }
+        if (command == "zip.open")
+        {
+            await OpenZip(pane, stop, submitted);
+            return;
+        }
+        if (command == "zip.create")
+        {
+            await CreateZip(pane, stop, submitted);
+            return;
+        }
 
         var saving = command is "file.clipcopy" or "file.cut";
         var transfer = command is "file.copy" or "file.move";

@@ -198,6 +198,7 @@ internal sealed class FastFilesApp(StartOptions options, SingleInstance? instanc
 #if FASTFILES_MEASURE
                 OperatingSystem.IsWindows() && options.Mode == MeasurementMode.Drop ? new DropProbeWindow() :
                 OperatingSystem.IsWindows() && options.Mode == MeasurementMode.ComparisonCheck ? new ComparisonProbeWindow() :
+                OperatingSystem.IsWindows() && options.Mode == MeasurementMode.ZipContrastCheck ? new ZipContrastProbeWindow() :
 #endif
                 new MainWindow(options, instance);
             if (Program.Reports is { } reports)

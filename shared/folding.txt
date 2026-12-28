@@ -6,17 +6,18 @@
 # Text after "#" is a comment.
 #
 # version: 1
-# made: 2026-12-24 on macOS 27.3.1 with ICU 78.1 (Unicode CLDR data in it)
+# made: 2026-12-28 on macOS 27.3.1 with ICU 78.1 (Unicode CLDR data in it)
 # source, width and symbols: 1561 one-to-one entries of FoldingTable.cs of FastPdf, commit 81666789404729469cce022ad8be09cf09ad0a5a,
 #   SHA-256 of that file a941164e549e511b0ee32525dc8e231e50c70365f77d5bfe0e7811a36d855426
 # source, Han: ICU transforms Hant-Hans and Hans-Hant, plus 5 links written by hand in the script:
 #   账=帐, 画=划, 覆=复, 擡=抬, 峯=峰
 # source, case: simple upper case of ICU (u_toupper)
+# one-unit aliases before Han and case: ß=ẞ, İ=i, 衞=衛, 麪=麵, 値=值, 査=查
 # licence: width and symbols MIT, Copyright (c) 2026 cct08311github (../licenses/FastPdf-folding.txt);
 #   data from ICU under the Unicode License v3 (../licenses/Unicode.txt)
-# classes: 4600
-# pairs: 5599
-# sha256: bf24f363a9f811dc5d0d7f965ff497cc4dddce199fa870765544b1e1ffdac86d
+# classes: 4603
+# pairs: 5605
+# sha256: 2e3b13af6e98ed9a0d14200fe65da8afe46fe9fb1417858dc8e734a6cf236b15
 #   (of the data lines without comments, in this order, each followed by one line feed)
 0020 00A0 2000 2001 2002 2003 2004 2005 2006 2007 2008 2009 200A 202F 205F 3000  # 
 0021 FE15 FE57 FF01  # !︕﹗！
@@ -59,7 +60,7 @@
 0046 0066 1DA0 2131 24BB 24D5 A7F3 FF26 FF46  # FfᶠℱⒻⓕꟳＦｆ
 0047 0067 1D33 1D4D 210A 24BC 24D6 FF27 FF47  # GgᴳᵍℊⒼⓖＧｇ
 0048 0068 02B0 1D34 2095 210B 210C 210D 210E 24BD 24D7 FF28 FF48  # HhʰᴴₕℋℌℍℎⒽⓗＨｈ
-0049 0069 0131 1D35 1D62 2071 2110 2111 2139 2148 2160 2170 24BE 24D8 FF29 FF49  # IiıᴵᵢⁱℐℑℹⅈⅠⅰⒾⓘＩｉ
+0049 0069 0130 0131 1D35 1D62 2071 2110 2111 2139 2148 2160 2170 24BE 24D8 FF29 FF49  # IiİıᴵᵢⁱℐℑℹⅈⅠⅰⒾⓘＩｉ
 004A 006A 02B2 1D36 2149 24BF 24D9 2C7C FF2A FF4A  # JjʲᴶⅉⒿⓙⱼＪｊ
 004B 006B 1D37 1D4F 2096 212A 24C0 24DA FF2B FF4B  # KkᴷᵏₖKⓀⓚＫｋ
 004C 006C 02E1 1D38 2097 2112 2113 216C 217C 24C1 24DB FF2C FF4C  # LlˡᴸₗℒℓⅬⅼⓁⓛＬｌ
@@ -913,6 +914,7 @@
 1E90 1E91  # Ẑẑ
 1E92 1E93  # Ẓẓ
 1E94 1E95  # Ẕẕ
+1E9E 00DF  # ẞß
 1EA0 1EA1  # Ạạ
 1EA2 1EA3  # Ảả
 1EA4 1EA5  # Ấấ
@@ -1460,6 +1462,7 @@
 4FED 5109  # 俭儉
 501F 85C9  # 借藉
 503A 50B5  # 债債
+503C 5024  # 值値
 503E 50BE  # 倾傾
 506C 50AF  # 偬傯
 507B 50C2  # 偻僂
@@ -1604,7 +1607,7 @@
 5364 2FC4 6EF7 9E75  # 卤⿄滷鹵
 5367 81E5  # 卧臥
 5369 2F19  # 卩⼙
-536B 885B  # 卫衛
+536B 885B 885E  # 卫衛衞
 5370 329E  # 印㊞
 5374 537B  # 却卻
 5375 F91C  # 卵卵
@@ -2255,6 +2258,7 @@
 67AD 689F  # 枭梟
 67DC 6AC3  # 柜櫃
 67E0 6AB8  # 柠檸
+67E5 67FB  # 查査
 67F3 F9C9  # 柳柳
 67FD 6A89  # 柽檉
 6800 6894  # 栀梔
@@ -4018,7 +4022,7 @@
 9756 FA1C FAC8  # 靖靖靖
 9759 975C  # 静靜
 975E 2FAE  # 非⾮
-9762 2FAF 9EB5  # 面⾯麵
+9762 2FAF 9EAA 9EB5  # 面⾯麪麵
 9765 9768  # 靥靨
 9769 2FB0  # 革⾰
 9791 97C3  # 鞑韃

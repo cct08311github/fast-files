@@ -10,7 +10,7 @@ public static class FileFinder
 {
     public const int FolderLimit = 200_000, DepthLimit = 128;
 
-    public enum State { InvalidQuery, LocalOnly, Cancelled, Complete, Limited, Unavailable }
+    public enum State { InvalidQuery, LocalOnly, Cancelled, Complete, Limited, Unavailable, RestoreFailed }
 
     /// <summary>Why the results are not everything.</summary>
     [Flags]
@@ -31,7 +31,7 @@ public static class FileFinder
     public readonly record struct Result(State Status, Limits Reached, Counts Counts);
 
     internal sealed record Source(
-        Func<string, SortOrder, CancellationToken, Listing> Read,
+        Func<string, SortOrder, CancellationToken, Listing>? Read,
         Func<string, string, FileComparison.IInput?>? Open)
     {
         internal TimeSpan Interval { get; init; } = TimeSpan.FromMilliseconds(100);
@@ -40,11 +40,13 @@ public static class FileFinder
         internal int Depth { get; init; } = DepthLimit;
         // The content of a large folder is read in parts of about this time, and each part is reported.
         internal TimeSpan Slice { get; init; } = TimeSpan.FromMilliseconds(250);
-        // Around each part, so that a test can lose one as a failed change of the read mode would.
+        internal Func<sbyte, sbyte>? Mode { get; init; }
+        internal Func<sbyte, sbyte>? DirectoryMode { get; init; }
+        // A test can lose one batch even though its mode has been restored.
         internal Func<Func<ContentSearch.Part>, ContentSearch.Part> Around { get; init; } = part => part();
     }
 
-    private static readonly Source Disk = new((folder, order, stop) => FolderReader.Read(folder, order, null, stop), null);
+    internal static readonly Source Disk = new(null, null);
 
     /// <summary>Runs on the calling thread, which must not be the window's. The last batch comes before the return, also when cancelled.</summary>
     public static Result Find(string root, FindQuery query, SortOrder order, IProgress<Found[]>? found,
@@ -61,6 +63,8 @@ public static class FileFinder
         var reached = Limits.None;
         var hits = 0;
         var batch = new List<Found>();
+        var inputs = new FileComparison.ReadSession(source.Open, source.Mode);
+        var restored = true;
         var watch = Stopwatch.StartNew();
         var due = TimeSpan.Zero;
         try
@@ -68,8 +72,9 @@ public static class FileFinder
             var visitor = new FolderWalk.Visitor(Look, Unreadable,
                 () => counts = counts with { NotEntered = counts.NotEntered + 1 },
                 () => { if (watch.Elapsed >= due) Report(); },
-                () => reached.HasFlag(Limits.Hits));
-            FolderWalk.Run(root, source.Read, order, query.Subfolders, source.Folders, source.Depth, visitor, ref reached, stop);
+                () => inputs.RestoreFailed || reached.HasFlag(Limits.Hits));
+            restored = FolderWalk.Run(root, source.Read, order, query.Subfolders, source.Folders, source.Depth,
+                visitor, ref reached, stop, source.DirectoryMode, localOnly: query.Text is not null);
             stop.ThrowIfCancellationRequested();
             Report();
             stop.ThrowIfCancellationRequested();
@@ -80,6 +85,7 @@ public static class FileFinder
             Report();
             return new(State.Cancelled, reached, counts);
         }
+        if (!restored || inputs.RestoreFailed) return new(State.RestoreFailed, reached, counts);
         // Nothing is known when not even the start folder could be read.
         if (hits == 0 && counts is { Folders: 0, Unreadable: > 0, Files: 0, Skipped: 0 })
             return new(State.Unavailable, reached, counts);
@@ -95,9 +101,10 @@ public static class FileFinder
                 var from = 0;
                 do
                 {
-                    var part = source.Around(() => ContentSearch.FindPart(listing, text, stop, null, source.Open, wanted,
+                    var part = source.Around(() => ContentSearch.FindPart(listing, text, stop, null, inputs, wanted,
                         source.Hits - hits, from, source.Slice, avoid));
                     stop.ThrowIfCancellationRequested();
+                    if (inputs.RestoreFailed) return;
                     var result = part.Result;
                     // What the earlier parts saw stays.
                     if (result.Status is not (ContentSearch.State.Complete or ContentSearch.State.Limited))

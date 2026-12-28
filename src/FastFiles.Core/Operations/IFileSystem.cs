@@ -167,7 +167,7 @@ internal interface ITransferTransaction : IDisposable
 /// Everything the operations do to files, by held folders and single names. A link is always opened itself. Nothing
 /// throws for what Windows refuses; the error is returned.
 /// </summary>
-internal interface IFileSystem
+internal partial interface IFileSystem
 {
     FsError BeginTransfer(out ITransferTransaction? transaction)
     {
@@ -208,6 +208,9 @@ internal interface IFileSystem
 
     /// <summary>List the held folder from the beginning. Success requires an explicit end with no children.</summary>
     FsError CheckEmpty(IHeld folder);
+
+    /// <summary>Remove each exact name from an ordinal set once. Require an explicit end with no names left.</summary>
+    FsError CheckNames(IHeld folder, HashSet<string> remaining, CancellationToken stop);
 
     /// <summary>Looks at a folder by its path, holding nothing and getting in the way of nobody.</summary>
     FsError LookAt(string path, out ItemStamp? stamp);

@@ -5,6 +5,10 @@ using Xunit;
 
 namespace FastFiles.Tests.Facts;
 
+// Keep Windows system checks isolated from the other test collections.
+[CollectionDefinition("windows facts", DisableParallelization = true)]
+public sealed class WindowsFactCollection;
+
 /// <summary>
 /// The base of the fact tests: they show what Windows really does where the design relies on it. They run only on
 /// Windows with FASTFILES_SYSTEM_TESTS=1, one at a time, and then a missing requirement is a failure.

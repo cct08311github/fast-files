@@ -115,15 +115,19 @@ public static class PreviewFile
     }
 
     // Enter, read and restore synchronously on the same worker. Never publish a result after a mode failure.
-    internal static T InReadMode<T>(Func<sbyte, sbyte> mode, Func<T> read, T unavailable)
+    internal static T InReadMode<T>(Func<sbyte, sbyte> mode, Func<T> read, T unavailable, Action? restoreFailed = null)
     {
         const sbyte expose = 2;
         var previous = mode(expose);
         if (previous < 0) return unavailable;
-        bool restored;
+        var restored = false;
         T value;
         try { value = read(); }
-        finally { restored = mode(previous) == expose; }
+        finally
+        {
+            try { restored = mode(previous) == expose; }
+            finally { if (!restored) restoreFailed?.Invoke(); }
+        }
         return restored ? value : unavailable;
     }
 

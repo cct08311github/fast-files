@@ -21,7 +21,7 @@ public static class ContentSearch
     /// <param name="wanted">Which rows to look at. The others are neither checked nor skipped.</param>
     internal static Result Find(Listing listing, TextQuery? query, CancellationToken stop, IProgress<Progress>? progress,
         Func<string, string, FileComparison.IInput?>? open, Func<FileEntry, bool>? wanted = null, int limit = HitLimit) =>
-        FindPart(listing, query, stop, progress, open, wanted, limit, 0, Timeout.InfiniteTimeSpan, null).Result;
+        FindPart(listing, query, stop, progress, new(open), wanted, limit, 0, Timeout.InfiniteTimeSpan, null).Result;
 
     /// <summary>What was seen in some rows of a listing, and the row to go on with: the count of rows at the end.</summary>
     internal readonly record struct Part(Result Result, int Next);
@@ -32,7 +32,7 @@ public static class ContentSearch
     /// </summary>
     /// <param name="ambiguous">From <see cref="FileComparison.Ambiguous"/>, so that parts do not make it again.</param>
     internal static Part FindPart(Listing listing, TextQuery? query, CancellationToken stop, IProgress<Progress>? progress,
-        Func<string, string, FileComparison.IInput?>? open, Func<FileEntry, bool>? wanted, int limit, int from,
+        FileComparison.ReadSession inputs, Func<FileEntry, bool>? wanted, int limit, int from,
         TimeSpan time, HashSet<string>? ambiguous)
     {
         Part result = default;
@@ -44,7 +44,7 @@ public static class ContentSearch
                 return default;
             var avoid = ambiguous ?? FileComparison.Ambiguous(listing, stop);
             if (avoid is null) return default;
-            result = open is null ? FileComparison.WithLocalInputs(Scan) : Scan(open);
+            result = inputs.Inspect(Scan);
 
             Part Scan(Func<string, string, FileComparison.IInput?> acquire)
             {

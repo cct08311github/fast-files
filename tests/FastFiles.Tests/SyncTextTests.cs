@@ -17,6 +17,13 @@ public sealed class SyncTextTests
     }
 
     [Fact]
+    public void AFailedRestoreStopsTheScanBeforeAnythingIsChanged()
+    {
+        Assert.Equal("無法確認已還原檔案讀取設定，掃描已停止。沒有變更任何檔案。",
+            SyncText.Refusal(SyncRefusal.RestoreFailed));
+    }
+
+    [Fact]
     public void EveryRefusalKindOutcomeAndFilterHasItsOwnWords()
     {
         EveryValue<SyncRefusal>(SyncText.Refusal);

@@ -54,11 +54,13 @@ internal sealed partial class MainWindow
         void Special(Environment.SpecialFolder folder, string below = "") => _ = GoWhenFound(() =>
             Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify) is { Length: > 0 } found ? Path.Combine(found, below) : "");
 
-        On("file.open", () => _active.OpenCurrent(), () => List().OnParent || OnEntry());
+        On("file.open", () => _active.OpenCurrent(), () => List().OnParent
+            || List().CurrentEntry is { } entry && (entry.IsFolder || !_active.ReadFailed));
         On("file.view", () => Run(ViewFile()), PreviewAllowed);
         On("file.compare", () => Run(CompareFiles()), ComparisonAllowed);
         On("view.quick", ToggleQuick, PreviewAllowed);
-        On("file.menu", () => _ = ShowMenu(_active, List().ChooseAt(List().Current), List().CurrentPoint), OnEntry);
+        On("file.menu", () => _ = ShowMenu(_active, List().ChooseAt(List().Current), List().CurrentPoint),
+            () => OnEntry() && !_active.ReadFailed);
         foreach (var action in Commands.All.Where(command => Launching.IsFileAction(command.Id)))
             On(action.Id, () => Run(FileAction(action.Id)), () => CanUseFiles(action.Id));
         On("app.quit", Quit);
@@ -384,25 +386,24 @@ internal sealed partial class MainWindow
         var (folder, visit) = (pane.Folder, pane.Visit);
         _paneClipboard.Forget();
         var choice = pane.List.Choose();
-        SayHidden(pane, choice);
+        var note = pane.Describe(choice);
         if (choice.Items.Length == 0) return;
         var unsafeNames = choice.Items.Count(e => !CopyText.IsSafe(of is null ? line(folder, e) : of(e)) || !namesOnly && !CopyText.IsSafe(folder));
         if (unsafeNames > 0)
         {
-            pane.Note = $"有 {unsafeNames:N0} 個名稱含有無法原樣傳送的字元、換行、控制字元或方向符號，為避免貼錯內容，沒有複製。";
+            note.Finish($"有 {unsafeNames:N0} 個名稱含有無法原樣傳送的字元、換行、控制字元或方向符號，為避免貼錯內容，沒有複製。");
             return;
         }
         try
         {
             await _clipboard.Set(string.Join(Environment.NewLine, choice.Items.Select(e => line(folder, e))));
             if (_hidden || _closed || pane.Visit != visit) return;
-            pane.Note = $"已複製 {choice.Items.Length:N0} 個名稱到剪貼簿。"
-                + choice.SaysLeftOut;
+            note.Copied();
         }
         catch (Exception e) when (e is System.Runtime.InteropServices.COMException or TimeoutException)
         {
             Program.Reports?.Report(DiagnosticStage.Clipboard, e);
-            if (!_hidden && !_closed && pane.Visit == visit) pane.Note = "剪貼簿正被其他程式使用，請再試一次。";
+            if (!_hidden && !_closed && pane.Visit == visit) note.Finish("剪貼簿正被其他程式使用，請再試一次。");
         }
     }
 

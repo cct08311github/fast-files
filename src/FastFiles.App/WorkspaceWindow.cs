@@ -77,38 +77,27 @@ internal sealed class WorkspaceWindow : OperationWindow
             AskRemove(null);
             return Description(views.Items[i]);
         }, _ => false);
-        int? pressed = null;
-        foreach (var button in new[] { open, remove, confirm })
-            button.AddHandler(PointerPressedEvent, (_, _) => pressed = index, RoutingStrategies.Tunnel);
-        bool Same()
+        SavedWorkspaces.View Current() => views.Items[index];
+        void Changed() => cancel.Focus();
+        OnRowClick(open, Current, view =>
         {
-            var same = pressed is null || pressed == index;
-            pressed = null;
-            if (!same) cancel.Focus();
-            return same;
-        }
-        open.Click += (_, _) =>
+            if (removing is null) Close(new Choice(views, view));
+        }, Changed);
+        OnRowClick(remove, Current, view =>
         {
-            if (Same() && removing is null) Close(new Choice(views, views.Items[index]));
-        };
-        remove.Click += (_, _) =>
-        {
-            if (!Same()) return;
-            AskRemove(views.Items[index]);
+            AskRemove(view);
             undoRemove.Focus();
-        };
+        }, Changed);
         undoRemove.Click += (_, _) => { AskRemove(null); remove.Focus(); };
-        confirm.Click += (_, _) =>
+        OnRowClick(confirm, Current, view =>
         {
-            if (Same() && removing is not null && ReferenceEquals(removing, views.Items[index])
-                && views.Remove(removing) is { } kept) Close(new Choice(kept));
-        };
+            if (removing is not null && ReferenceEquals(removing, view) && views.Remove(removing) is { } kept)
+                Close(new Choice(kept));
+        }, Changed);
         Actions(cancel, open);
         AddHandler(KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Enter && (open.IsKeyboardFocusWithin || confirm.IsKeyboardFocusWithin)) e.Handled = true;
-            if (e.Key == Key.Space && (open.IsKeyboardFocusWithin || remove.IsKeyboardFocusWithin
-                || confirm.IsKeyboardFocusWithin)) pressed = index;
         }, RoutingStrategies.Tunnel);
     }
 
