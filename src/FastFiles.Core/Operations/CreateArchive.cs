@@ -323,6 +323,7 @@ public sealed partial class FileOperations
                     result = new(PackOutcome.Failed, Reason.JournalFailed, 0);
                 else
                 {
+                    Cancelled();
                     result = Make(target, temp);
                     if (result.Outcome != PackOutcome.Unknown)
                         engine.TryLog(_step, record with { TargetName = _finalName, Result = _finalStamp },

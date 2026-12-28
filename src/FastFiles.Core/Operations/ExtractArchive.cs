@@ -346,6 +346,7 @@ public sealed partial class FileOperations
                     result = new(ExtractOutcome.Failed, Reason.JournalFailed, 0);
                 else
                 {
+                    Cancelled();
                     result = Unpack(target, temp);
                     if (result.Outcome != ExtractOutcome.Unknown)
                         engine.TryLog(_step, record with { TargetName = _finalName, Result = _finalStamp },

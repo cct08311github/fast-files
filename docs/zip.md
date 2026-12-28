@@ -181,6 +181,8 @@
 - `FastFiles.Core/Archives/`：`ZipReader`（解析與解壓，輸入是可定位的資料流，不碰檔案系統）、`ZipNames`（編碼與名稱規則）、`ZipContents`（給畫面的樹狀清單）。
 - `FastFiles.Core/Operations/`：`ExtractArchive.cs`、`CreateArchive.cs`，經由 `IFileSystem` 動手，讓記憶體測試可以在每一步注入失敗。需要新增兩項能力：以資料夾控制代碼建立新檔並寫入、在握住的檔案上建立並寫入具名資料流。編號規則從 `KeepBoth.cs` 的 `FindSpare` 抽成共用函式，不另寫一份。
 - 操作紀錄**不改格式，也不新增步驟**：舊版遇到不認得的步驟會把之後的紀錄都當成損壞。用現有的 `Intended` 記來源、暫存名稱與預定名稱，結束寫 `Finished` 或 `Failed`；有項目沒解出時寫 `Failed`。寫不進去就不動手。解壓縮的來源是 ZIP 與它的狀態；建立時的來源是來源資料夾與它的狀態。檢視時顯示成一般的「準備操作」與「操作完成」，由名稱辨認。
+- `CreateArchive.cs` 和 `ExtractArchive.cs` 在 `TryLog` 寫完 `Intended` 後、建立任何暫存項目之前，再用 `Cancelled` 確認是否仍要執行。等候磁碟寫入期間取消時，結束這次操作，原始檔、目的資料夾都不得變動。沿用同一次操作的 `Failed` 紀錄。若終止紀錄也寫不進去，要保留原本的取消結果並告知紀錄可能不完整。
+- `OperationJournalTests` 在隔離的測試目錄使用原有的 `OperationJournal`、`FileJournal` 與 `JournalBrowser`。在模擬檔案系統核對建立、解壓、寫準備紀錄時取消及結束紀錄寫入失敗。即使稍後能清掉也不得先建立。結束紀錄缺少時應列為待查，不改格式、不自動重做。以 `dotnet test --project tests/FastFiles.Tests` 及 Windows build 驗證。模擬寫入失敗無法代替實際斷電測試。
 - 不提供 Ctrl+Z 復原：新資料夾與新 ZIP 都是多出來的項目，刪除由使用者決定。
 - 取消清理由 `ExtractArchive.cs` 負責。摘要只留在本次操作的記憶體內，不寫入紀錄或 ZIP。只從握住的暫存檔讀回，不再連回來源。沿用 `Use.ReadForMove` 與 `OpenContent` 排除寫入，核對後仍以同一把手操作。`ExtractFaultTests` 與 Windows 事實測試分別驗證相同大小與時間的改寫、資料流改動、讀取失敗及未改檔案的清理。正常解壓的成本由既有 ZIP 量測核對。
 - F151 在 Windows 以資料夾把手取得磁碟區 GUID 格式的完整路徑，與結果回報的暫存資料夾逐字核對。再由實際目的地和回報路徑分別開啟留下的檔案，比對檔案編號、內容與資料流。不把一般磁碟機代號格式直接和 GUID 格式作字串比較。
