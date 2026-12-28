@@ -26,98 +26,54 @@ public sealed partial class RecycleContextFacts
         return desktop;
     }
 
-    // The restricted child may inherit exactly one station and one new desktop. No standard
-    // handles, files or access tokens. The desktop cannot be switched to and no ACL is edited.
-    private static unsafe uint RunOnDesktop(SafeAccessTokenHandle token, string program, char[] command,
-        string environment, string desktopName, bool console)
+    private static string Access(string station, string name, string program)
     {
-        ProcessInfo info;
-        bool desktopClosed, stationClosed;
-        var station = ObjectName(GetProcessWindowStation());
+        const uint read = 1, createWindow = 2, createMenu = 4, enumerate = 0x40, write = 0x80;
         const uint readAttributes = 2, globalAtoms = 0x20;
-        var windowStation = OpenWindowStationW(station, 1, readAttributes | globalAtoms);
-        Assert.NotEqual(0, windowStation);
-        try
-        {
-            const uint read = 1, createWindow = 2, createMenu = 4, enumerate = 0x40, write = 0x80;
-            var desktop = OpenDesktopW(desktopName, 0, 1, read | createWindow | createMenu | enumerate | write);
-            Assert.NotEqual(0, desktop);
-            try
-            {
-                nuint bytes = 0;
-                Assert.Equal(0, InitializeProcThreadAttributeList(0, 1, 0, ref bytes));
-                Assert.InRange((long)bytes, 1, 16384);
-                var buffer = stackalloc byte[(int)bytes];
-                var list = (nint)buffer;
-                Assert.NotEqual(0, InitializeProcThreadAttributeList(list, 1, 0, ref bytes));
-                try
-                {
-                    const nuint handleList = 0x20002;
-                    nint* only = stackalloc nint[2] { windowStation, desktop };
-                    Assert.NotEqual(0, UpdateProcThreadAttribute(list, 0, handleList, (nint)only,
-                        (nuint)(2 * sizeof(nint)), 0, 0));
-                    const uint unicode = 0x400, noWindow = 0x08000000, extended = 0x80000, newConsole = 0x10;
-                    var target = station + @"\" + desktopName;
-                    fixed (char* args = command, block = environment, name = target)
-                    {
-                        var startup = new ExtendedStartup
-                        {
-                            Basic = new Startup
-                            {
-                                Size = (uint)sizeof(ExtendedStartup), Desktop = (nint)name,
-                                Flags = console ? 1u : 0u, Show = 0, // STARTF_USESHOWWINDOW, SW_HIDE
-                            },
-                            Attributes = list,
-                        };
-                        var ok = CreateProcessAsUserW(token, program, args, 0, 0, 1,
-                            unicode | (console ? newConsole : noWindow) | extended,
-                            block, AppContext.BaseDirectory, in startup, out info);
-                        var error = Marshal.GetLastPInvokeError();
-                        Assert.True(ok != 0, $"Could not start the limited test process ({error}).");
-                    }
-                }
-                finally { DeleteProcThreadAttributeList(list); }
-            }
-            finally { desktopClosed = CloseDesktop(desktop) != 0; }
-        }
-        finally { stationClosed = CloseWindowStation(windowStation) != 0; }
-        // A cleanup error must not leave a launched child running after its parent unmounts the disk.
-        var exit = WaitForChild(info);
-        Assert.True(desktopClosed && stationClosed);
-        return exit;
+        var ws = OpenWindowStationW(station, 0, readAttributes | globalAtoms);
+        var stationError = ws == 0 ? Marshal.GetLastPInvokeError() : 0;
+        if (ws != 0) Assert.NotEqual(0, CloseWindowStation(ws));
+        var desktop = OpenDesktopW(name, 0, 0, read | createWindow | createMenu | enumerate | write);
+        var desktopError = desktop == 0 ? Marshal.GetLastPInvokeError() : 0;
+        if (desktop != 0) Assert.NotEqual(0, CloseDesktop(desktop));
+        const uint readExecute = 0xA0000000, share = 7, openExisting = 3;
+        using var file = CreateFileW(program, readExecute, share, 0, openExisting, 0, 0);
+        var fileError = file.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
+        return $"program {fileError}, station {stationError}, desktop {desktopError}";
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ExtendedStartup
+    private static unsafe uint RunOnDesktop(SafeAccessTokenHandle token, string program, string options,
+        string environment, string target)
     {
-        internal Startup Basic;
-        internal nint Attributes;
+        var command = $"\"{program}\" {options}\0".ToCharArray();
+        const uint unicode = 0x400, noWindow = 0x08000000;
+        fixed (char* args = command, block = environment, name = target)
+        {
+            var startup = new Startup { Size = (uint)sizeof(Startup), Desktop = (nint)name };
+            var ok = CreateProcessAsUserW(token, program, args, 0, 0, 0, unicode | noWindow,
+                block, Path.GetDirectoryName(program)!, in startup, out var info);
+            var error = Marshal.GetLastPInvokeError();
+            Assert.True(ok != 0, $"Could not start the limited test process ({error}).");
+            return WaitForChild(info);
+        }
     }
 
-    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial SafeFileHandle CreateFileW(string path, uint access, uint share, nint security,
+        uint disposition, uint flags, nint template);
+
+    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial nint OpenWindowStationW(string name, int inherit, uint access);
 
-    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial nint OpenDesktopW(string name, uint flags, int inherit, uint access);
 
     [LibraryImport("user32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial int CloseWindowStation(nint station);
-
-    [LibraryImport("kernel32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial int InitializeProcThreadAttributeList(nint list, uint count, uint flags, ref nuint bytes);
-
-    [LibraryImport("kernel32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial int UpdateProcThreadAttribute(nint list, uint flags, nuint attribute, nint value, nuint size,
-        nint previous, nint returned);
-
-    [LibraryImport("kernel32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial void DeleteProcThreadAttributeList(nint list);
 
     private static unsafe string ObjectName(nint obj)
     {
