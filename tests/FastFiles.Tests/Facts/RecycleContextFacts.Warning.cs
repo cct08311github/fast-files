@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using FastFiles.Core.Operations;
 using Xunit;
 
@@ -36,19 +35,9 @@ public sealed partial class RecycleContextFacts
         return result with { WarningDeclined = true };
     }
 
-    private static unsafe bool ObserveWarning(TrialFile file, ManualResetEventSlim done, Action<string> mark)
-    {
-        var automationClass = new Guid("ff48dba4-60ef-4201-aa87-54103eef594e");
-        var automationId = new Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee");
-        nint automation = 0, condition = 0;
-        Assert.True(CoInitializeEx(0, 0) >= 0);
-        try
+    private static unsafe bool ObserveWarning(TrialFile file, ManualResetEventSlim done, Action<string> mark) =>
+        WithAutomation((automation, condition) =>
         {
-            Assert.Equal(0, CoCreateInstance(&automationClass, 0, 1, &automationId, &automation));
-            Assert.NotEqual(0, automation);
-            var all = (delegate* unmanaged[Stdcall]<nint, nint*, int>)(*(nint**)automation)[21];
-            Assert.Equal(0, all(automation, &condition));
-            Assert.NotEqual(0, condition);
             var windows = stackalloc nint[33];
             var observed = false;
             while (!done.Wait(200))
@@ -70,6 +59,22 @@ public sealed partial class RecycleContextFacts
                 }
             }
             return false;
+        });
+
+    private static unsafe bool WithAutomation(Func<nint, nint, bool> read)
+    {
+        var automationClass = new Guid("ff48dba4-60ef-4201-aa87-54103eef594e");
+        var automationId = new Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee");
+        nint automation = 0, condition = 0;
+        Assert.True(CoInitializeEx(0, 0) >= 0);
+        try
+        {
+            Assert.Equal(0, CoCreateInstance(&automationClass, 0, 1, &automationId, &automation));
+            Assert.NotEqual(0, automation);
+            var all = (delegate* unmanaged[Stdcall]<nint, nint*, int>)(*(nint**)automation)[21];
+            Assert.Equal(0, all(automation, &condition));
+            Assert.NotEqual(0, condition);
+            return read(automation, condition);
         }
         finally
         {
@@ -91,73 +96,118 @@ public sealed partial class RecycleContextFacts
     private static bool OurWindow(nint window) =>
         GetWindowThreadProcessId(window, out var process) != 0 && process == Environment.ProcessId && IsWindowVisible(window) != 0;
 
-    private static unsafe bool DeclineWarning(nint automation, nint condition, nint window, TrialFile file,
-        ManualResetEventSlim done, Action<string> mark)
+    private sealed class WarningControls(nint root, nint button, string label) : IDisposable
     {
-        if (!OurWindow(window)) return false;
-        nint root = 0, children = 0, button = 0, invoke = 0;
+        internal nint Root => root;
+        internal nint Button => button;
+        internal string Label => label;
+
+        public void Dispose()
+        {
+            Marshal.Release(button);
+            Marshal.Release(root);
+        }
+    }
+
+    // Returns two owned references. Keep only the verified negative caption, never the dialog text.
+    private static unsafe WarningControls? ReadWarning(nint automation, nint condition, nint window)
+    {
+        if (!OurWindow(window)) return null;
+        nint root = 0, children = 0, button = 0;
         try
         {
-            // IUIAutomation::ElementFromHandle and IUIAutomationElement::FindAll, descendants only.
             var element = (delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)(*(nint**)automation)[6];
             if (element(automation, window, &root) != 0 || root == 0 || Property(root, 20) != Environment.ProcessId)
-                return false;
+                return null;
+            var title = Caption(root);
             var find = (delegate* unmanaged[Stdcall]<nint, int, nint, nint*, int>)(*(nint**)root)[6];
-            if (find(root, 4, condition, &children) != 0 || children == 0) return false;
+            if (find(root, 4, condition, &children) != 0 || children == 0) return null;
             var count = Property(children, 3);
-            if (count is not (>= 1 and <= 128)) return false;
+            if (count is not (>= 1 and <= TrialWarningText.MaxControls)) return null;
             var get = (delegate* unmanaged[Stdcall]<nint, int, nint*, int>)(*(nint**)children)[4];
-            var message = new StringBuilder(Caption(root));
-            for (var i = 0; i < count; i++)
+            var controls = new TrialControl[count.Value];
+            for (var i = 0; i < controls.Length; i++)
             {
                 nint child = 0;
                 try
                 {
                     if (get(children, i, &child) != 0 || child == 0 || Property(child, 20) != Environment.ProcessId)
-                        return false;
-                    if (Property(child, 38) != 0) continue; // IsOffscreen
-                    var name = Caption(child);
-                    if (name.Length > 1024) return false;
-                    message.Append('\n').Append(name);
-                    if (!Negative(child)) continue;
-                    if (button != 0) return false;
-                    Marshal.AddRef(child);
-                    button = child;
+                        return null;
+                    var offscreen = Property(child, 38);
+                    if (offscreen is null) return null;
+                    controls[i] = offscreen != 0 ? new(null, true, false, null, null)
+                        : new(Caption(child), true, true,
+                            Property(child, 21) is { } type ? type == 50000 : null,
+                            Property(child, 28) is { } enabled ? enabled == 1 : null);
                 }
                 finally { if (child != 0) Marshal.Release(child); }
             }
-            if (button == 0 || !TrialWarningText.AboutThisFile(message.ToString(), Leaf))
-                return false;
-
-            file.WarningSeen = true;
-            mark("size-warning");
-            Assert.True(file.InspectSource() == RecycleSource.Unchanged);
-            CheckLarge(file.Path);
-            Assert.True(file.InspectSource() == RecycleSource.Unchanged);
-            mark("intact-during-warning");
-            // GetCurrentPatternAs(UIA_InvokePatternId, IID_IUIAutomationInvokePattern).
-            var iid = new Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059");
-            var pattern = (delegate* unmanaged[Stdcall]<nint, int, Guid*, nint*, int>)(*(nint**)button)[14];
-            Assert.Equal(0, pattern(button, 10000, &iid, &invoke));
-            Assert.True(invoke != 0 && !done.IsSet && OurWindow(window) && Negative(button));
-            var decline = (delegate* unmanaged[Stdcall]<nint, int>)(*(nint**)invoke)[3];
-            Assert.Equal(0, decline(invoke));
-            mark("declined");
-            return true;
+            var index = TrialWarningText.Button(title, Leaf, controls);
+            if (index < 0 || get(children, index, &button) != 0 || button == 0) return null;
+            var label = controls[index].Caption!;
+            if (!OurWindow(window) || !Negative(button, label)) return null;
+            var result = new WarningControls(root, button, label);
+            root = button = 0; // ownership passed to result
+            return result;
         }
         finally
         {
-            if (invoke != 0) Marshal.Release(invoke);
             if (button != 0) Marshal.Release(button);
             if (children != 0) Marshal.Release(children);
             if (root != 0) Marshal.Release(root);
         }
     }
 
+    private static unsafe bool? SameElement(nint automation, nint first, nint second)
+    {
+        // IUIAutomation::CompareElements, not an address comparison of the two interface pointers.
+        var compare = (delegate* unmanaged[Stdcall]<nint, nint, nint, int*, int>)(*(nint**)automation)[3];
+        int same = 0;
+        return compare(automation, first, second, &same) == 0 ? same != 0 : null;
+    }
+
+    private static bool SameWarning(nint automation, WarningControls first, WarningControls second) =>
+        TrialWarningText.SameChoice(first.Label, second.Label, SameElement(automation, first.Root, second.Root),
+            SameElement(automation, first.Button, second.Button));
+
+    private static unsafe bool DeclineWarning(nint automation, nint condition, nint window, TrialFile file,
+        ManualResetEventSlim done, Action<string> mark)
+    {
+        using var first = ReadWarning(automation, condition, window);
+        if (first is null || done.IsSet) return false;
+        file.WarningSeen = true;
+        mark("size-warning");
+        Assert.True(file.InspectSource() == RecycleSource.Unchanged);
+        CheckLarge(file.Path);
+        Assert.True(file.InspectSource() == RecycleSource.Unchanged);
+        mark("intact-during-warning");
+
+        // The file check can take time. Never act on a stale element or search for a substitute.
+        Assert.False(done.IsSet);
+        using var current = ReadWarning(automation, condition, window);
+        Assert.True(current is not null && SameWarning(automation, first, current));
+        var button = current.Button;
+        nint invoke = 0;
+        try
+        {
+            // GetCurrentPatternAs(UIA_InvokePatternId, IID_IUIAutomationInvokePattern).
+            var iid = new Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059");
+            var pattern = (delegate* unmanaged[Stdcall]<nint, int, Guid*, nint*, int>)(*(nint**)button)[14];
+            Assert.Equal(0, pattern(button, 10000, &iid, &invoke));
+            Assert.True(invoke != 0 && OurWindow(window) && Negative(button, current.Label) && !done.IsSet);
+            var decline = (delegate* unmanaged[Stdcall]<nint, int>)(*(nint**)invoke)[3];
+            Assert.Equal(0, decline(invoke));
+            mark("declined");
+            return true;
+        }
+        finally { if (invoke != 0) Marshal.Release(invoke); }
+    }
+
     // CurrentName, CurrentProcessId, CurrentControlType, CurrentIsEnabled and CurrentIsOffscreen.
-    private static bool Negative(nint element) => TrialWarningText.CanDecline(Caption(element),
-        Property(element, 20) == Environment.ProcessId, Property(element, 21) == 50000,
-        Property(element, 28) == 1, Property(element, 38) == 0);
+    private static bool Negative(nint element, string expected) =>
+        Property(element, 20) == Environment.ProcessId && Caption(element) == expected &&
+        TrialWarningText.CanDecline(expected, true, Property(element, 21) == 50000,
+            Property(element, 28) == 1, Property(element, 38) == 0);
 
     private static unsafe int? Property(nint obj, int slot)
     {
@@ -166,11 +216,15 @@ public sealed partial class RecycleContextFacts
         return get(obj, &value) == 0 ? value : null;
     }
 
-    private static unsafe string Caption(nint obj)
+    private static unsafe string? Caption(nint obj)
     {
         var get = (delegate* unmanaged[Stdcall]<nint, nint*, int>)(*(nint**)obj)[23];
         nint text = 0;
-        try { return get(obj, &text) == 0 && text != 0 ? Marshal.PtrToStringBSTR(text) : ""; }
+        try
+        {
+            if (get(obj, &text) != 0) return null;
+            return text == 0 ? "" : Marshal.PtrToStringBSTR(text);
+        }
         finally { if (text != 0) Marshal.FreeBSTR(text); }
     }
 

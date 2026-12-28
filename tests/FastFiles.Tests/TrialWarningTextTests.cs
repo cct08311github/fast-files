@@ -5,6 +5,52 @@ namespace FastFiles.Tests;
 
 public sealed class TrialWarningTextTests
 {
+    private const string Warning = "Too large for the Recycle Bin. Permanently delete?";
+    private const string Leaf = "sample.bin";
+    private static readonly TrialControl Label = new(Leaf, true, true, false, null);
+    private static readonly TrialControl No = new("No", true, true, true, true);
+
+    [Fact]
+    public void ACompleteFreshViewContainsOneEligibleButton()
+    {
+        Assert.Equal(2, TrialWarningText.Button(Warning, Leaf, [Label, No with { Caption = "Yes" }, No]));
+        Assert.Equal(1, TrialWarningText.Button("", Leaf, [Label, No, Label with { Caption = Warning }]));
+        Assert.Equal(1, TrialWarningText.Button(Warning, Leaf, [Label, No, No with { Visible = false }]));
+        Assert.Equal(1, TrialWarningText.Button(Warning, Leaf, [Label, No, No with { Enabled = false }]));
+        Assert.Equal(-1, TrialWarningText.Button(Warning, Leaf, [Label, No, No with { Caption = "&Cancel" }]));
+        Assert.Equal(-1, TrialWarningText.Button(Warning, Leaf, [Label with { Visible = false }, No]));
+        Assert.Equal(-1, TrialWarningText.Button("Permanently delete?", Leaf, [Label, No]));
+        Assert.Equal(-1, TrialWarningText.Button(Warning, Leaf, [Label, No with { IsButton = false }]));
+    }
+
+    [Fact]
+    public void MissingOrAmbiguousObservationsBlockAnOtherwiseValidView()
+    {
+        Assert.Equal(-1, TrialWarningText.Button(null, Leaf, [Label, No, Label with { Caption = Warning }]));
+        foreach (var extra in new[]
+        {
+            No with { Own = false }, No with { Visible = null }, No with { IsButton = null },
+            No with { Enabled = null }, No with { Caption = null }, No with { Caption = new string('n', 1025) },
+        })
+            Assert.Equal(-1, TrialWarningText.Button(Warning, Leaf, [Label, No, extra]));
+        Assert.Equal(-1, TrialWarningText.Button(Warning, Leaf,
+            [Label, No, .. Enumerable.Repeat(Label with { Caption = "" }, 127)]));
+    }
+
+    [Fact]
+    public void ASecondViewMustIdentifyTheSameWindowButtonAndCaption()
+    {
+        Assert.True(TrialWarningText.SameChoice("No", "No", true, true));
+        Assert.True(TrialWarningText.SameChoice("&Cancel", "&Cancel", true, true));
+        Assert.False(TrialWarningText.SameChoice("No", "Cancel", true, true));
+        Assert.False(TrialWarningText.SameChoice("Yes", "Yes", true, true));
+        foreach (var mismatch in new bool?[] { false, null })
+        {
+            Assert.False(TrialWarningText.SameChoice("No", "No", mismatch, true));
+            Assert.False(TrialWarningText.SameChoice("No", "No", true, mismatch));
+        }
+    }
+
     [Fact]
     public void OnlyAnExplicitCapacityWarningAboutThisSampleQualifies()
     {

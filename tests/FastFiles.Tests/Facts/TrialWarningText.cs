@@ -1,8 +1,41 @@
+using System.Text;
+
 namespace FastFiles.Tests.Facts;
+
+internal readonly record struct TrialControl(string? Caption, bool Own, bool? Visible, bool? IsButton, bool? Enabled);
 
 // Only the English dialog of the disposable runner is a test target. Never retain its text.
 internal static class TrialWarningText
 {
+    internal const int MaxControls = 128, MaxCaption = 1024;
+
+    // A failed property read must not hide a second eligible button.
+    internal static int Button(string? title, string leaf, IReadOnlyList<TrialControl> controls)
+    {
+        if (title is null or { Length: > MaxCaption } || controls.Count is < 1 or > MaxControls) return -1;
+        var message = new StringBuilder(title);
+        var selected = -1;
+        for (var i = 0; i < controls.Count; i++)
+        {
+            var control = controls[i];
+            if (!control.Own || control.Visible is null) return -1;
+            if (control.Visible == false) continue;
+            if (control.Caption is not { Length: <= MaxCaption } caption) return -1;
+            message.Append('\n').Append(caption);
+            if (!Negative(caption)) continue;
+            if (control.IsButton is null || control.IsButton == true && control.Enabled is null) return -1;
+            if (control.IsButton != true || control.Enabled != true) continue;
+            if (selected >= 0) return -1;
+            selected = i;
+        }
+        return selected >= 0 && AboutThisFile(message.ToString(), leaf) ? selected : -1;
+    }
+
+    internal static bool SameChoice(string first, string second, bool? sameRoot, bool? sameButton) =>
+        sameRoot == true && sameButton == true && first == second && Negative(first);
+
+    private static bool Negative(string caption) => caption is "No" or "Cancel" or "&No" or "&Cancel";
+
     internal static bool AboutThisFile(string message, string leaf)
     {
         var stem = Path.GetFileNameWithoutExtension(leaf);
@@ -14,5 +47,5 @@ internal static class TrialWarningText
     }
 
     internal static bool CanDecline(string caption, bool own, bool button, bool enabled, bool visible) =>
-        own && button && enabled && visible && caption is "No" or "Cancel" or "&No" or "&Cancel";
+        own && button && enabled && visible && Negative(caption);
 }

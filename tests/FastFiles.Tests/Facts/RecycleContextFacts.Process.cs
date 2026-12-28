@@ -13,12 +13,14 @@ public sealed partial class RecycleContextFacts
     private const string Trial = "FASTFILES_RECYCLE_TRIAL";
     private const string PossibleDeletion = "possible-permanent-deletion";
 
+    private static bool HostedRunner => Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true"
+        && Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted"
+        && Environment.GetEnvironmentVariable("CI") == "true";
+
     private void OnTestVolume(string method, Action<string, Guid, Action<string>> check, Action<string> verify,
         params string[] required)
     {
-        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"
-            || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted"
-            || Environment.GetEnvironmentVariable("CI") != "true")
+        if (!HostedRunner)
         {
             const string reason = "Needs a disposable GitHub-hosted Windows desktop and a new test disk.";
             Note("not run", reason);
