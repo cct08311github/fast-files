@@ -512,6 +512,83 @@ public sealed class ExtractArchiveTests
     // Targets and plans.
 
     [Fact]
+    public void CancelWhileReadingChecksStopsBeforeTheNextNodeOrTarget()
+    {
+        var rig = new ExtractRig(Zip("x.txt", "y.txt"));
+        using var stop = new CancellationTokenSource();
+        using (var archive = rig.Open(rig.Engine()).Archive!)
+        {
+            var contents = ExtractRig.Contents(archive);
+            var calls = new Faulty(rig.Disk, rig.Journal);
+            var selected = new CancelOnReadList<ZipNode>(contents.Root.Children, stop);
+            var error = Assert.Throws<OperationCanceledException>(() =>
+                rig.Engine(calls).PrepareExtract(archive, contents, selected, Out, stop.Token));
+            Assert.Equal(stop.Token, error.CancellationToken);
+            Assert.Equal(1, selected.Reads);
+            Assert.Empty(calls.Names);
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.Empty(rig.Journal.Records);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData("FinalPath", false)]
+    [InlineData("KeepsStreams", false)]
+    [InlineData("Open Look", false)]
+    [InlineData("FreeSpace", false)]
+    [InlineData("FreeSpace", true)]
+    [InlineData("Close", false)]
+    public void CancelDuringTargetCheckKeepsNoPlanAndReleasesOnlyTheTarget(string when, bool fail)
+    {
+        var rig = new ExtractRig(Zip("top/x.txt", "top/y.txt"));
+        using var stop = new CancellationTokenSource();
+        using (var archive = rig.Open(rig.Engine()).Archive!)
+        {
+            var held = rig.Disk.OpenHandles;
+            var contents = ExtractRig.Contents(archive);
+            var calls = new Faulty(rig.Disk, rig.Journal);
+            calls.Meanwhile = _ =>
+            {
+                if (calls.Names[^1] == when) stop.Cancel();
+                if (when == "Close" && calls.Names[^1] == "FreeSpace")
+                    rig.Disk.Find(Out)!.Open.Single().OnClose += stop.Cancel;
+            };
+            calls.Busy = name => fail && name == when;
+            var engine = rig.Engine(calls);
+            var error = Assert.Throws<OperationCanceledException>(() =>
+                engine.PrepareExtract(archive, contents, null, Out, stop.Token));
+            Assert.Equal(stop.Token, error.CancellationToken);
+            Assert.Equal(when == "Close" ? "FreeSpace" : when, calls.Names[^1]);
+            Assert.Equal(held, rig.Disk.OpenHandles);
+            Assert.False(archive.Disposed);
+            calls.Meanwhile = null;
+            if (fail) Assert.Equal(Reason.InUse, engine.PrepareExtract(archive, contents, null, Out, default).Refused);
+            calls.Busy = null;
+            var retry = engine.PrepareExtract(archive, contents, [Node(contents, "top/x.txt"), contents.Root], Out, default);
+            Assert.True(retry.Whole);
+            Assert.Equal((Reason.None, "top", 2L), (retry.Refused, retry.Name, retry.Files));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.Empty(rig.Journal.Records);
+        Assert.Null(rig.Made);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void RefuseChecksFromADifferentReadingBeforeLookingAtTheTarget()
+    {
+        var rig = new ExtractRig(Zip("x.txt", "y.txt"));
+        using var archive = rig.Open(rig.Engine()).Archive!;
+        var contents = ExtractRig.Contents(archive);
+        var other = ExtractRig.Contents(archive);
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        Assert.Throws<ArgumentException>(() => rig.Engine(calls).PrepareExtract(archive, contents,
+            [Node(contents, "x.txt"), Node(other, "y.txt")], Out, default));
+        Assert.Empty(calls.Names);
+    }
+
+    [Fact]
     public void TheTargetMustBeOnALocalNtfsVolumeWithRoom()
     {
         var rig = new ExtractRig(Zip("x.txt"));

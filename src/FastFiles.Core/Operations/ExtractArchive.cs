@@ -81,28 +81,20 @@ public sealed partial class FileOperations
         stop.ThrowIfCancellationRequested();
 
         var root = contents.Root;
-        var whole = selected is null || selected.Contains(root);
-        var chosen = new HashSet<ZipNode>(whole ? root.Children : selected!);
-        foreach (var node in chosen)
-        {
-            var at = node;
-            while (at.Parent is { } parent) at = parent;
-            if (at != root) throw new ArgumentException("Not of these contents.", nameof(selected));
-        }
-        chosen.RemoveWhere(node =>
-        {
-            for (var at = node.Parent; at is not null; at = at.Parent)
-                if (chosen.Contains(at)) return true;
-            return false;
-        });
+        var chosen = selected is null ? null : Checks(selected);
+        var whole = chosen is null;
 
         // One folder alone at the top becomes the new folder itself.
         var stripped = whole && root.Children is [{ IsFolder: true, CanExtract: true } only] ? only : null;
-        ZipNode[] taken = stripped is not null
-            ? [.. stripped.Children.Where(n => n.CanExtract)]
-            : [.. chosen.Where(n => n.CanExtract)];
+        IEnumerable<ZipNode> candidates = chosen is null ? (stripped ?? root).Children : chosen;
+        var taken = new List<ZipNode>();
+        foreach (var node in candidates)
+        {
+            stop.ThrowIfCancellationRequested();
+            if (node.CanExtract) taken.Add(node);
+        }
 
-        var top = stripped ?? CommonParent(root, taken);
+        var top = stripped ?? CommonParent(root, taken, stop);
         var seen = new HashSet<int>();
         var made = new Dictionary<ZipNode, ExtractFolder>();
         var layout = Layout(top, stripped is not null);
@@ -120,10 +112,16 @@ public sealed partial class FileOperations
         Sum(layout);
 
         IReadOnlyList<ZipLeftOut> leftOut = contents.LeftOut;
-        if (!whole)
+        if (chosen is not null && leftOut.Count > 0)
         {
             foreach (var node in chosen) Range(node);
-            leftOut = [.. contents.LeftOut.Where(left => seen.Contains(left.Entry.Index))];
+            var skipped = new List<ZipLeftOut>();
+            foreach (var left in leftOut)
+            {
+                stop.ThrowIfCancellationRequested();
+                if (seen.Contains(left.Entry.Index)) skipped.Add(left);
+            }
+            leftOut = skipped;
         }
 
         var name = stripped?.Name ?? archive.Name[..^SafeNames.EndingOf(archive.Name).Length];
@@ -139,8 +137,11 @@ public sealed partial class FileOperations
 
         try
         {
+            stop.ThrowIfCancellationRequested();
             using var target = Hold(targetFolder);
+            stop.ThrowIfCancellationRequested();
             RequireLocalNtfs(target);
+            stop.ThrowIfCancellationRequested();
             var number = 1;
             var free = name;
             while (Taken(target, free) is not null)
@@ -149,23 +150,53 @@ public sealed partial class FileOperations
                 if (number == int.MaxValue) throw Refuse(Reason.NameTaken);
                 free = Candidate(name, "", ++number) ?? throw Refuse(Reason.InvalidName);
             }
+            stop.ThrowIfCancellationRequested();
             var error = _files.FreeSpace(target.Held, out var room);
+            stop.ThrowIfCancellationRequested();
             if (!error.Ok) throw Fail(error, "", target.OnServer, Reason.TargetChanged);
             var path = target.Ref.FinalPath.TrimEnd('\\') + '\\' + free;
-            return plan with
+            plan = plan with
             {
                 TargetPath = target.Ref.FinalPath, Target = target.Ref, Name = free, Number = number, Free = room,
-                LongPaths = LongPaths(layout, path.Length),
-                Refused = taken.Length == 0 && stripped is null ? Reason.NothingSelected
+                LongPaths = LongPaths(layout, path.Length, stop),
+                Refused = taken.Count == 0 && stripped is null ? Reason.NothingSelected
                     : tooMuch || room < bytes ? Reason.DiskFull : Reason.None,
             };
         }
-        catch (Halt halt) { return plan with { Refused = halt.Reason, WindowsError = halt.Code }; }
+        catch (Halt halt) { plan = plan with { Refused = halt.Reason, WindowsError = halt.Code }; }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
         catch (Exception e)
         {
             _reports?.Report(DiagnosticStage.Planning, e);
-            return plan with { Refused = Reason.SystemError, WindowsError = e.HResult };
+            plan = plan with { Refused = Reason.SystemError, WindowsError = e.HResult };
+        }
+        stop.ThrowIfCancellationRequested();
+        return plan;
+
+        // A check on the root is the same as unpacking everything.
+        HashSet<ZipNode>? Checks(IReadOnlyList<ZipNode> nodes)
+        {
+            var unique = new HashSet<ZipNode>();
+            foreach (var node in nodes)
+            {
+                stop.ThrowIfCancellationRequested();
+                if (node == root) return null;
+                unique.Add(node);
+            }
+            unique.RemoveWhere(node =>
+            {
+                stop.ThrowIfCancellationRequested();
+                var covered = false;
+                var at = node;
+                while (at.Parent is { } parent)
+                {
+                    covered |= unique.Contains(parent);
+                    at = parent;
+                }
+                if (at != root) throw new ArgumentException("Not of these contents.", nameof(selected));
+                return covered;
+            });
+            return unique;
         }
 
         ZipEntry Own(ZipEntry entry)
@@ -201,6 +232,7 @@ public sealed partial class FileOperations
             stop.ThrowIfCancellationRequested();
             foreach (var child in node.Children)
             {
+                stop.ThrowIfCancellationRequested();
                 if (!child.CanExtract) continue;
                 if (child.IsFolder) Fill(child, Into(child));
                 else folder.Files.Add((Checked(child), Own(child.Entry!)));
@@ -209,10 +241,13 @@ public sealed partial class FileOperations
 
         void Sum(ExtractFolder folder)
         {
+            stop.ThrowIfCancellationRequested();
             folder.Files.Sort(static (a, b) => a.Entry.Offset.CompareTo(b.Entry.Offset));
+            stop.ThrowIfCancellationRequested();
             folder.Folders.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
             foreach (var (_, entry) in folder.Files)
             {
+                stop.ThrowIfCancellationRequested();
                 files++;
                 tooMuch |= entry.Size > long.MaxValue - bytes;
                 bytes += Math.Min(entry.Size, long.MaxValue - bytes);
@@ -227,6 +262,7 @@ public sealed partial class FileOperations
 
         void Range(ZipNode node)
         {
+            stop.ThrowIfCancellationRequested();
             if (node.Entry is { } entry) seen.Add(entry.Index);
             foreach (var child in node.Children) Range(child);
         }
@@ -236,17 +272,20 @@ public sealed partial class FileOperations
     private static string Checked(ZipNode node) =>
         SafeNames.IsNewName(node.Name) ? node.Name : throw new InvalidOperationException("A name that must not be made.");
 
-    private static ZipNode CommonParent(ZipNode root, ZipNode[] nodes)
+    private static ZipNode CommonParent(ZipNode root, List<ZipNode> nodes, CancellationToken stop)
     {
         List<ZipNode>? common = null;
+        var chain = new List<ZipNode>();
         foreach (var node in nodes)
         {
-            var chain = new List<ZipNode>();
+            stop.ThrowIfCancellationRequested();
+            if (common is { Count: 1 }) return root;
+            chain.Clear();
             for (var at = node.Parent; at is not null; at = at.Parent) chain.Add(at);
             chain.Reverse();
             if (common is null)
             {
-                common = chain;
+                common = [.. chain];
                 continue;
             }
             var same = 0;
@@ -256,16 +295,20 @@ public sealed partial class FileOperations
         return common is null ? root : common[^1];
     }
 
-    private static int LongPaths(ExtractFolder folder, int length)
+    private static int LongPaths(ExtractFolder folder, int length, CancellationToken stop)
     {
         var found = 0;
         foreach (var (name, _) in folder.Files)
+        {
+            stop.ThrowIfCancellationRequested();
             if (length + 1 + name.Length > 259) found++;
+        }
         foreach (var child in folder.Folders)
         {
+            stop.ThrowIfCancellationRequested();
             var longer = length + 1 + child.Name.Length;
             if (longer > 259) found++;
-            found += LongPaths(child, longer);
+            found += LongPaths(child, longer, stop);
         }
         return found;
     }
