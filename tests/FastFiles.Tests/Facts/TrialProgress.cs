@@ -41,6 +41,9 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
     private Step _step;
     private bool _submitted, _inside, _retired;
     private RecycleReport _report;
+    internal uint? PreFlags { get; private set; }
+    internal uint? PostFlags { get; private set; }
+    internal int? CallbackFailure { get; private set; }
 
     private bool Uninterrupted => !_retired && Volatile.Read(ref _invalid) == 0;
     private bool Ready => Environment.CurrentManagedThreadId == _thread && Uninterrupted
@@ -123,6 +126,7 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
     {
         if (!Ready || _step != Step.Started || item == 0) return Reject();
         _step = Step.Deleting;
+        PreFlags = flags;
         _inside = true;
         try
         {
@@ -130,7 +134,7 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
             _report = _report with { Decision = decision };
             return decision == RecycleDecision.Allowed && Uninterrupted ? 0 : Abort;
         }
-        catch (Exception) { return Reject(); }
+        catch (Exception error) { CallbackFailure = error.HResult; return Reject(); }
         finally { _inside = false; }
     }
 
@@ -141,6 +145,7 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
             if (result == 0 && created == 0) Interlocked.Exchange(ref _unexpectedDelete, 1);
             return Reject();
         }
+        PostFlags = flags;
         _inside = true;
         try
         {
@@ -153,7 +158,7 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
                 _report = _report with { Target = RecycleTarget.Verified };
             return Uninterrupted ? 0 : Abort;
         }
-        catch (Exception) { return Reject(); }
+        catch (Exception error) { CallbackFailure = error.HResult; return Reject(); }
         finally { _inside = false; }
     }
 

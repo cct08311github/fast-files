@@ -74,6 +74,9 @@ public sealed class TrialProgressTests
         Assert.Equal(Abort, sink.PostDeleteItem(Recycle, 1, 0, 2));
         Assert.Equal(1, before);
         Assert.Equal(1, after);
+        Assert.Equal(Recycle | 0x20, sink.PreFlags);
+        Assert.Equal(Recycle, sink.PostFlags);
+        Assert.Null(sink.CallbackFailure);
     }
 
     [Fact]
@@ -90,6 +93,8 @@ public sealed class TrialProgressTests
         Assert.Equal(0, sink.FinishOperations(Abort));
         Assert.False(released);
         Assert.Equal(RecycleDecision.Refused, sink.Retire().Decision);
+        Assert.Equal(~Recycle, sink.PreFlags);
+        Assert.Null(sink.PostFlags);
     }
 
     [Fact]
@@ -128,13 +133,16 @@ public sealed class TrialProgressTests
             nested!.PreDeleteItem(Recycle, 1);
             return RecycleDecision.Allowed;
         }, (_, _) => false);
-        var throws = new TrialProgress(_ => throw new InvalidOperationException(), (_, _) => true);
+        var error = new InvalidOperationException();
+        var throws = new TrialProgress(_ => throw error, (_, _) => true);
         foreach (var sink in new[] { nested, throws })
         {
             Start(sink);
             Assert.Equal(Abort, sink.PreDeleteItem(Recycle, 1));
             Assert.False(sink.Retire().CallbacksInOrder);
         }
+        Assert.Null(nested.CallbackFailure);
+        Assert.Equal(error.HResult, throws.CallbackFailure);
     }
 
     [Fact]

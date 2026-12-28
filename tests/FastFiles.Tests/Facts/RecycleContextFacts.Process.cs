@@ -90,6 +90,13 @@ public sealed partial class RecycleContextFacts
         var result = exit == uint.MaxValue ? "timed out" : $"exit 0x{exit:X8}";
         if (File.Exists(Path.Combine(sample, PossibleDeletion + ".ok")))
             Expect("sample recovery", "no indication of permanent deletion", "possible permanent deletion", false);
+        if (Directory.Exists(sample) && !File.GetAttributes(sample).HasFlag(FileAttributes.ReparsePoint))
+        {
+            var traces = Directory.EnumerateFiles(sample, "observe-*.ok", SearchOption.TopDirectoryOnly);
+            foreach (var pathName in traces.Take(64))
+                if (TrialTrace.Describe(Path.GetFileName(pathName)) is { } observation)
+                    Note("trial observation", observation);
+        }
         Expect("limited test process", "normal exit", result, exit == 0);
         foreach (var step in required.Prepend("limited").Append("finished"))
         {

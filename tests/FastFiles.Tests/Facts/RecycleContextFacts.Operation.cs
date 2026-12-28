@@ -124,11 +124,31 @@ public sealed partial class RecycleContextFacts
             mark(kind + "-object");
             return true;
         });
-        TrialCompletion Submit() => Perform(file, progress, () => mark(kind + "-queued"));
-        var report = progress.Observe(() => large ? WatchWarning(file, Submit, mark) : Submit(),
-            file.InspectSource, () => mark(PossibleDeletion));
+        var trace = new TrialTrace(kind, mark);
+        TrialCompletion Submit() => Perform(file, progress, () => mark(kind + "-queued"), trace);
+        RecycleReport report;
+        try
+        {
+            report = progress.Observe(() => large ? WatchWarning(file, Submit, mark, trace) : Submit(),
+                file.InspectSource, () => mark(PossibleDeletion));
+        }
+        finally
+        {
+            var seenCallbacks = progress.Retire();
+            trace.Record(TrialField.PreFlags, unchecked((int?)progress.PreFlags));
+            trace.Record(TrialField.PostFlags, unchecked((int?)progress.PostFlags));
+            trace.Record(TrialField.CallbackFailure, progress.CallbackFailure);
+            trace.Record(TrialField.Decision, (int)seenCallbacks.Decision);
+            trace.Record(TrialField.Item, seenCallbacks.Item);
+            trace.Record(TrialField.Target, (int)seenCallbacks.Target);
+            trace.Record(TrialField.Finish, seenCallbacks.Finish);
+            trace.Record(TrialField.Ordered, seenCallbacks.CallbacksInOrder ? 1 : 0);
+        }
+        trace.Record(TrialField.Source, (int)report.Source);
+        trace.Record(TrialField.Outcome, (int)report.Outcome);
         Assert.NotNull(report.Aborted);
         mark(kind + "-query");
+        trace.Record(TrialField.Bin, checked((int)Query(sample[..3]).Items));
         return report;
     }
 

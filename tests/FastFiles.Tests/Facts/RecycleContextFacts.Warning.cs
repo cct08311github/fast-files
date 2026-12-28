@@ -11,20 +11,37 @@ public sealed partial class RecycleContextFacts
 {
     // UI Automation runs in a separate MTA, never on the thread that can own the dialog.
     // No desktop search, global keys, focus change, default button, or affirmative input.
-    private static TrialCompletion WatchWarning(TrialFile file, Func<TrialCompletion> perform, Action<string> mark)
+    private static TrialCompletion WatchWarning(TrialFile file, Func<TrialCompletion> perform, Action<string> mark,
+        TrialTrace trace)
     {
         using var done = new ManualResetEventSlim();
+        var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ExceptionDispatchInfo? failure = null;
         var declined = false;
         var watch = new Thread(() =>
         {
-            try { declined = ObserveWarning(file, done, mark); }
-            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
+            try { declined = ObserveWarning(file, done, mark, trace, ready); }
+            catch (Exception error)
+            {
+                failure = ExceptionDispatchInfo.Capture(error);
+                try
+                {
+                    trace.Record(TrialField.WatchFailure, error.HResult);
+                    if (error is System.ComponentModel.Win32Exception native)
+                        trace.Record(TrialField.WatchWin32, native.NativeErrorCode);
+                }
+                catch (Exception) { } // Never let a diagnostic write hide the original failure on this worker.
+            }
+            finally { ready.TrySetResult(false); }
         }) { IsBackground = true };
         watch.SetApartmentState(ApartmentState.MTA);
         watch.Start();
         TrialCompletion result;
-        try { result = perform(); }
+        try
+        {
+            Assert.True(ready.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult());
+            result = perform();
+        }
         finally
         {
             done.Set();
@@ -35,13 +52,21 @@ public sealed partial class RecycleContextFacts
         return result with { WarningDeclined = true };
     }
 
-    private static bool ObserveWarning(TrialFile file, ManualResetEventSlim done, Action<string> mark) =>
-        WithAutomation((automation, condition) =>
+    private static bool ObserveWarning(TrialFile file, ManualResetEventSlim done, Action<string> mark,
+        TrialTrace trace, TaskCompletionSource<bool> ready)
+    {
+        trace.Record(TrialField.Watch, 1);
+        return WithAutomation((automation, condition) =>
         {
+            trace.Record(TrialField.Watch, 2);
+            _ = VisibleWindows();
+            trace.Record(TrialField.Watch, 3);
+            ready.SetResult(true);
             var observed = false;
             while (!done.Wait(200))
             {
                 var windows = VisibleWindows();
+                trace.Record(TrialField.Watch, 4);
                 if (windows.Length == 0) continue;
                 if (!observed)
                 {
@@ -49,11 +74,13 @@ public sealed partial class RecycleContextFacts
                     observed = true;
                 }
                 using var first = ReadOneWarning(automation, condition, windows, out var choice);
+                trace.Record(TrialField.Choice, (int)choice);
                 if (choice == TrialChoice.Ambiguous || done.IsSet) return false;
                 if (first is not null) return DeclineWarning(automation, condition, first, file, done, mark);
             }
             return false;
         });
+    }
 
     private static unsafe nint[] VisibleWindows()
     {

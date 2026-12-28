@@ -9,7 +9,7 @@ public sealed partial class RecycleContextFacts
 {
     // Available only inside the isolated Windows facts. All interfaces stay in this apartment.
     // The caller supplies its freshly created sample and keeps the checked directory and file held.
-    private static unsafe TrialCompletion Perform(TrialFile file, TrialProgress progress, Action queued)
+    private static unsafe TrialCompletion Perform(TrialFile file, TrialProgress progress, Action queued, TrialTrace trace)
     {
         var operationClass = new Guid("3ad05575-8857-4850-9277-11b85bdb8e09");
         var operationId = new Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8");
@@ -51,6 +51,9 @@ public sealed partial class RecycleContextFacts
                 progress.Stop();
                 int stopped = -1;
                 var query = aborted(operation, &stopped);
+                trace.Record(TrialField.Perform, result);
+                trace.Record(TrialField.Query, query);
+                if (query == 0 && stopped != -1) trace.Record(TrialField.Aborted, stopped);
                 return new(result, query == 0 && stopped != -1 ? stopped != 0 : null);
             }
             finally
