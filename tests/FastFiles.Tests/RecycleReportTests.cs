@@ -21,7 +21,7 @@ public sealed class RecycleReportTests
         Assert.Equal(RecycleOutcome.Recycled, Success.Outcome);
         RecycleReport[] uncertain =
         [
-            default, Success with { Decision = RecycleDecision.Unknown },
+            default, Success with { Decision = RecycleDecision.Unknown }, Success with { WarningDeclined = true },
             Success with { Decision = RecycleDecision.Cancelled }, Success with { Decision = RecycleDecision.Refused },
             Success with { CallbacksInOrder = false }, Success with { Aborted = null }, Success with { Aborted = true },
             Success with { Source = RecycleSource.Unknown }, Success with { Source = RecycleSource.Unchanged },
@@ -66,6 +66,8 @@ public sealed class RecycleReportTests
         Assert.Equal(RecycleOutcome.Unknown, (skipped with { Aborted = true }).Outcome);
         Assert.Equal(RecycleOutcome.Unknown, (Stayed with { Item = 1 }).Outcome);
         Assert.Equal(RecycleOutcome.Unknown, (Stayed with { Aborted = true }).Outcome);
+        Assert.Equal(RecycleOutcome.Unknown, (Stayed with { WarningDeclined = true }).Outcome);
+        Assert.Equal(RecycleOutcome.Cancelled, (Stayed with { WarningDeclined = true, Aborted = true }).Outcome);
         Assert.Equal(RecycleOutcome.Failed, (Stayed with { Decision = RecycleDecision.Refused }).Outcome);
         foreach (var code in new[] { unchecked((int)0x800704C7), unchecked((int)0x80270000), unchecked((int)0x80270001) })
         {

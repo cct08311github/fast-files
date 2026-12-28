@@ -73,20 +73,21 @@ public sealed partial class RecycleContextFacts
 
     private static RecycleReport RunOne(string sample, Guid volume, string kind, Action<string> mark)
     {
-        Assert.True(kind is "cancel" or "move");
+        Assert.True(kind is "cancel" or "move" or "large");
+        var large = kind == "large";
         var stop = TestContext.Current.CancellationToken;
         var folder = Path.Combine(sample, kind);
         Assert.NotEqual(0, CreateDirectoryW(folder, 0));
         using var created = FixedDirectory.Open(folder, stop);
         Assert.True(created is not null && created.Volume == volume);
         var path = Path.Combine(folder, Leaf);
-        var made = WriteSample(path, 513);
+        var made = large ? CreateSample(path, stream => LargeBlocks(stream, writing: true)) : WriteSample(path, 513);
         var listing = FolderReader.Read(folder, default, null, stop);
         Assert.True(listing.Complete && listing.Problem is null && listing.Count == 1 && listing[0].Name == Leaf);
         var candidate = RecycleInspection.Inspect(listing, [0], out var seen, stop);
         Assert.NotNull(candidate);
         Assert.NotNull(seen);
-        Assert.True(seen.FilePath == path && seen.VolumeId == volume && seen.File.Size == 513);
+        Assert.True(seen.FilePath == path && seen.VolumeId == volume && seen.File.Size == (large ? LargeSize : 513));
         Assert.True(seen.File.Id.IsSameAs(made) && seen.Folder.Id.IsSameAs(created.Original.Id));
         var packet = Decode(candidate);
         var question = RecycleConfirmation.Prepare(listing, [0], seen, stop);
@@ -100,7 +101,8 @@ public sealed partial class RecycleContextFacts
         using var track = Child(parent.Handle, Leaf, Native.FileReadAttributes);
         var file = new TrialFile(parent, locked, track, seen, stop);
         Assert.True(file.Current());
-        CheckSample(path, 513);
+        if (large) CheckLarge(path);
+        else CheckSample(path, 513);
         var accepted = question.MatchesOnce(packet, listing, [0], () =>
         {
             var next = RecycleInspection.Inspect(listing, [0], out var fresh, stop);
@@ -113,18 +115,19 @@ public sealed partial class RecycleContextFacts
         {
             if (ItemPath(item) != path || !file.Current()) return RecycleDecision.Refused;
             mark(kind + "-pre");
-            if (kind == "cancel" || stop.IsCancellationRequested) return RecycleDecision.Cancelled;
+            if (kind == "cancel" || stop.IsCancellationRequested || file.WarningSeen) return RecycleDecision.Cancelled;
             if (!file.Current()) return RecycleDecision.Refused;
             locked.Dispose(); // Until here the strict read handle excludes even rename.
             return RecycleDecision.Allowed;
         }, (source, target) =>
         {
             mark(kind + "-post");
-            if (ItemPath(source) != path || !file.InBin(ItemPath(target))) return false;
+            if (large || ItemPath(source) != path || !file.InBin(ItemPath(target))) return false;
             mark(kind + "-object");
             return true;
         });
-        var report = Perform(file, progress, () => mark(kind + "-queued"));
+        RecycleReport Submit() => Perform(file, progress, () => mark(kind + "-queued"));
+        var report = large ? WatchWarning(file, Submit, mark) : Submit();
         Assert.NotNull(report.Aborted);
         mark(kind + "-query");
         return report with { Source = file.InspectSource() };
@@ -134,6 +137,7 @@ public sealed partial class RecycleContextFacts
         RecycleObservation seen, CancellationToken stop)
     {
         internal string Path => seen.FilePath;
+        internal volatile bool WarningSeen;
 
         internal string NameFromHandle()
         {

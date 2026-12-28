@@ -50,10 +50,11 @@ public sealed partial class RecycleContextFacts
         Assert.False(Path.Exists(sample));
         Expect("fresh disk", "separate fixed NTFS volume, same root through both paths", "checked", true);
 
-        var exit = RunLimited(method, $"{disk.Drive[0]}|{volume:N}|{id.Volume:X16}|{id.File:X32}|{nonce:N}|{identity.User}");
+        var exit = RunLimited(method, nonce, $"{disk.Drive[0]}|{volume:N}|{id.Volume:X16}|{id.File:X32}|{nonce:N}|{identity.User}");
         // Read only names that the parent chose, on the original mount. Never print the ticket or packet.
         Assert.True(Stamp(mounted).Id.IsSameAs(id) && Stamp(direct).Id.IsSameAs(id) && FinalPath(direct) == root);
-        Expect("limited test process", "normal exit", $"exit {exit}", exit == 0);
+        var result = exit == uint.MaxValue ? "timed out" : $"exit 0x{exit:X8}";
+        Expect("limited test process", "normal exit", result, exit == 0);
         foreach (var step in required.Prepend("limited").Append("finished"))
         {
             var found = File.Exists(Path.Combine(sample, step + ".ok"));
@@ -76,11 +77,13 @@ public sealed partial class RecycleContextFacts
         Assert.True(parts.Length == 6 && parts[0] is [>= 'G' and <= 'Z'] && identity.User?.Value == parts[5]);
         Assert.True(Guid.TryParseExact(parts[1], "N", out var volume) && volume != Guid.Empty);
         Assert.True(Guid.TryParseExact(parts[4], "N", out var nonce) && nonce != Guid.Empty);
+        Assert.True(ObjectName(GetThreadDesktop(GetCurrentThreadId())) == DesktopName(nonce));
         var drive = parts[0] + @":\";
         var root = Hold(drive);
         var id = Stamp(root).Id;
         Assert.True(id is { IsKnown: true, OnServer: false } && parts[2] == $"{id.Volume:X16}"
-            && parts[3] == $"{id.File:X32}" && FinalPath(root) == $@"\\?\Volume{{{volume:D}}}\"
+            && parts[3] == $"{id.File:X32}" && FixedDirectory.VolumeRoot(FinalPath(root), out var path, out var actual)
+            && path == FinalPath(root) && actual == volume
             && id.Volume != Stamp(Hold(AppContext.BaseDirectory.TrimEnd('\\'))).Id.Volume && TestDrive(drive));
 
         var sample = Path.Combine(drive, "trial-" + nonce.ToString("N"));
@@ -107,7 +110,7 @@ public sealed partial class RecycleContextFacts
             && disk.TotalSize is > 400L * 1024 * 1024 and <= 512L * 1024 * 1024;
     }
 
-    private static unsafe uint RunLimited(string method, string ticket)
+    private static unsafe uint RunLimited(string method, Guid nonce, string ticket)
     {
         using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate
             | TokenAccessLevels.AssignPrimary);
@@ -121,7 +124,8 @@ public sealed partial class RecycleContextFacts
             Assert.False(Elevated(token));
             var program = Path.Combine(AppContext.BaseDirectory, "FastFiles.Tests.exe");
             Assert.True(File.Exists(program) && method is nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers)
-                or nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk));
+                or nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk)
+                or nameof(F150_WaitForTheOversizeWarningAndOnlyDecline));
             var command = $"\"{program}\" -method {typeof(RecycleContextFacts).FullName}.{method}\0".ToCharArray();
             // A small, explicit environment. No inherited handles, CI credentials or public fact log.
             string[] keys = ["SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
@@ -131,29 +135,41 @@ public sealed partial class RecycleContextFacts
                 .Append("DOTNET_CLI_TELEMETRY_OPTOUT=1").Append("FASTFILES_SYSTEM_TESTS=1")
                 .Append($"{Trial}={ticket}").Order(StringComparer.OrdinalIgnoreCase);
             var environment = string.Join('\0', values) + "\0\0";
-            var startup = new Startup { Size = (uint)sizeof(Startup) };
+            var desktopName = DesktopName(nonce);
+            var desktop = NewDesktop(desktopName);
             const uint unicode = 0x400, noWindow = 0x08000000;
             ProcessInfo info;
-            fixed (char* args = command, block = environment)
+            try
             {
-                ok = CreateProcessAsUserW(token, program, args, 0, 0, 0, unicode | noWindow, block,
-                    AppContext.BaseDirectory, in startup, out info);
-                error = Marshal.GetLastPInvokeError();
+                var target = ObjectName(GetProcessWindowStation()) + @"\" + desktopName;
+                fixed (char* args = command, block = environment, name = target)
+                {
+                    var startup = new Startup { Size = (uint)sizeof(Startup), Desktop = (nint)name };
+                    ok = CreateProcessAsUserW(token, program, args, 0, 0, 0, unicode | noWindow, block,
+                        AppContext.BaseDirectory, in startup, out info);
+                    error = Marshal.GetLastPInvokeError();
+                }
+                Assert.True(ok != 0, $"Could not start the limited test process ({error}).");
+                return WaitForChild(info);
             }
-            Assert.True(ok != 0, $"Could not start the limited test process ({error}).");
-            using var thread = new SafeWaitHandle(info.Thread, true);
-            using var process = new SafeProcessHandle(info.Process, true);
-            var wait = WaitForSingleObject(process, 90_000);
-            if (wait != 0)
-            {
-                // Only the process returned by this launch, never an arbitrary PID.
-                Assert.NotEqual(0, TerminateProcess(process, 1));
-                Assert.Equal(0u, WaitForSingleObject(process, 5000));
-                Assert.Fail("The limited test process did not finish in time.");
-            }
-            Assert.NotEqual(0, GetExitCodeProcess(process, out var exit));
-            return exit;
+            finally { Assert.NotEqual(0, CloseDesktop(desktop)); }
         }
+    }
+
+    private static uint WaitForChild(ProcessInfo info)
+    {
+        using var thread = new SafeWaitHandle(info.Thread, true);
+        using var process = new SafeProcessHandle(info.Process, true);
+        var wait = WaitForSingleObject(process, 90_000);
+        if (wait != 0)
+        {
+            // Only the process returned by this launch, never an arbitrary PID.
+            Assert.NotEqual(0, TerminateProcess(process, 1));
+            Assert.Equal(0u, WaitForSingleObject(process, 5000));
+            return uint.MaxValue; // Fail in the parent after recording which steps were reached.
+        }
+        Assert.NotEqual(0, GetExitCodeProcess(process, out var exit));
+        return exit;
     }
 
     [StructLayout(LayoutKind.Sequential)]

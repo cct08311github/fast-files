@@ -75,8 +75,8 @@ public sealed partial class RecycleContextFacts
         finally { Marshal.FreeCoTaskMem(text); }
     }
 
-    // shellapi.h uses one-byte packing even in a 64-bit process. This is usage, not capacity.
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    // shellapi.h packs only on 32-bit Windows. The x64 runner uses natural alignment.
+    [StructLayout(LayoutKind.Sequential)]
     private struct Bin
     {
         internal uint Size;
@@ -85,6 +85,8 @@ public sealed partial class RecycleContextFacts
 
     private static unsafe Bin Query(string root)
     {
+        Assert.True(Environment.Is64BitProcess && sizeof(Bin) == 24
+            && Marshal.OffsetOf<Bin>(nameof(Bin.Bytes)) == 8 && Marshal.OffsetOf<Bin>(nameof(Bin.Items)) == 16);
         Assert.True(root is [>= 'G' and <= 'Z', ':', '\\'] && TestDrive(root));
         var info = new Bin { Size = (uint)sizeof(Bin), Bytes = -1, Items = -1 };
         Assert.Equal(0, SHQueryRecycleBinW(root, ref info));

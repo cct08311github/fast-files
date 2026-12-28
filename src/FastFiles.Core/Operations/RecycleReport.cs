@@ -15,6 +15,7 @@ internal readonly record struct RecycleReport
     internal int? Finish { get; init; }
     internal int? Perform { get; init; }
     internal bool? Aborted { get; init; }
+    internal bool WarningDeclined { get; init; }
     internal RecycleSource Source { get; init; }
     internal RecycleTarget Target { get; init; }
 
@@ -28,7 +29,7 @@ internal readonly record struct RecycleReport
                 return RecycleOutcome.PossiblePermanentDeletion;
             if (!CallbacksInOrder || Perform is null || Aborted is null) return RecycleOutcome.Unknown;
 
-            if (Source == RecycleSource.Missing && Target == RecycleTarget.Verified
+            if (!WarningDeclined && Source == RecycleSource.Missing && Target == RecycleTarget.Verified
                 && Decision == RecycleDecision.Allowed && Item == 0 && Finish == 0 && Perform == 0 && Aborted == false)
                 return RecycleOutcome.Recycled;
 
@@ -37,6 +38,7 @@ internal readonly record struct RecycleReport
 
             // Only explicit cancellation and skip signals. Other positive codes are not proof of either.
             const int userIgnored = 0x00270005; // COPYENGINE_S_USER_IGNORED
+            if (WarningDeclined) return Aborted == true ? RecycleOutcome.Cancelled : RecycleOutcome.Unknown;
             if (Decision == RecycleDecision.Cancelled || Cancelled(Item) || Cancelled(Finish) || Cancelled(Perform))
                 return RecycleOutcome.Cancelled;
             if (Item == userIgnored && Aborted == false && Finish == 0 && Perform == 0)
