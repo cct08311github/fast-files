@@ -9,7 +9,7 @@
 - 保留 F84、F90 至 F92 及 F123。它們在權限提升時仍能驗證拒絕，不能證明一般使用者的成功路徑。另在 `tests/FastFiles.Tests/Facts` 加入 F148，更新 `FactCount.cs`。不改應用程式的權限判斷。
 - 只在一次性 Windows 執行機執行。父程序用既有 `TestDisk` 建立空白 VHD，確認掛載點與直接磁碟機代號都指向這顆獨立的固定 NTFS 磁碟。核對磁碟區 GUID、根目錄身分和測試標籤。只在這顆磁碟上建立樣本，測完先關閉把手再卸載。
 - 父程序先使用本身的受限副本啟動同一份測試執行檔，只執行指定的測試。只有下述已核對的初始化失敗可以使用新建的一次性一般帳戶。禁止使用其他現有帳戶、繼承可操作檔案的父程序把手或轉交任意命令。子程序先核對身分、實際未提升權限、沒有管理員角色及磁碟身分。失敗或逾時不能改由父程序代跑。
-- 一般權限測試只使用本次建立的視窗站與桌面。依照 Windows 的[視窗站連線](https://learn.microsoft.com/en-us/windows/win32/winstation/process-connection-to-a-window-station)及[桌面連線](https://learn.microsoft.com/en-us/windows/win32/winstation/thread-connection-to-a-desktop)規則指定桌面，子程序也要核對兩者名稱。禁止繼承把手、使用剪貼簿、讀取畫面、切換顯示中的桌面、變更既有權限或用提高權限的程序執行回收。父程序須關閉所有額外把手。
+- 一般權限測試只使用本次建立的桌面。F148 另建非互動視窗站，F149 和 F150 使用下述執行機視窗站的新桌面。依照 Windows 的[視窗站連線](https://learn.microsoft.com/en-us/windows/win32/winstation/process-connection-to-a-window-station)及[桌面連線](https://learn.microsoft.com/en-us/windows/win32/winstation/thread-connection-to-a-desktop)規則指定桌面，子程序也要核對兩者名稱。禁止繼承把手、使用剪貼簿、讀取畫面、切換顯示中的桌面、變更既有權限或用提高權限的程序執行回收。父程序須關閉所有額外把手。
 - 建立測試磁碟之前，先確認同一人的權杖副本未提升、沒有管理員角色、[完整性等級](https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control)為一般。若系統提供配對的一般權杖便先核對再使用。否則從自己的權杖建立受限副本。兩者都停用額外特權。無法核對或條件不符就記錄不符、終止該案，不能略過。紀錄只顯示類別，不含身分。
 - [CreateProcessAsUserW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw) 明確指定隔離桌面，子程序再查一次身分、權限和桌面。Windows build 執行完整測試，回收驗證失敗仍須保留其餘項目的檢查結果，整體不可報通過。
 - 子程序自己建立新的測試目錄和有具名資料流的樣本。用 `FolderReader.Read`、`RecycleInspection.Inspect`、`RecycleInput` 和 `RecycleConfirmation` 實測完整清單、合格封包、一次性確認、取消、同名同大小同修改時間的檔案及父目錄替換。替換期間保留原物件，避免檔案編號被重用。舊封包必須被拒絕，新候選必須相符。封包和觀察值只在記憶體內，比對失敗不顯示值。
@@ -22,7 +22,7 @@
 - 不改正式程式、帳戶、現有權限、桌面存取控制或系統政策。維持自建磁碟、樣本、同一個測試執行檔、固定測試方法與獨立讀回。不降低既有判準。執行 `dotnet test --project tests/FastFiles.Tests`，Windows build 核對 F123、F148 至 F150 和 F159。完整性相符本身不能證明子程序能啟動或回收成功。
 - `1ec15c9` 的 [Windows 主檢查](https://github.com/cct08311github/fast-files/actions/runs/52311935462/job/161784457093) 共 5,001 項，4,997 項通過，3 項失敗，另 1 項留給 Release 量測。F148 至 F150 都成功把第二份副本降至一般完整性，核對原身分未變及新磁碟一致。子程序三次都以 `0xC0000142` 結束，未留下執行證據。尚未證明一般權限下的回收行為。
 
-### 在新的視窗站驗證子程序
+### 在新的視窗站驗證子程序（初次實驗，F148 沿用）
 
 - 原執行機的桌面與視窗站都維持原狀。先在 `RecycleContextFacts.Station.cs` 為每個測試建立全新的非互動視窗站與桌面，只在建立新物件時給本次身分及系統使用。沿用已核對的受限副本。名稱由父程序為該次測試產生，若視窗站已存在就失敗。不得把新桌面切到前景，或將任何把手轉交子程序。
 - 建立桌面期間需暫時選用新視窗站，因此 Windows 事實測試不可與其他集合並行。啟動子程序前，父程序要切回原視窗站並讀回確認。子程序必須在建立樣本前獨立核對視窗站、桌面、身分和磁碟。失敗時不能改用現有桌面，不操作現有帳戶。結束時釋放新桌面與視窗站。
@@ -33,7 +33,7 @@
 
 - 只有本庫 GitHub 託管的一次性 Windows 執行機，且只有 `Windows build` 的 `build` 工作可使用。沿用 F148 至 F150。限已核對的降權子程序以 `0xC0000142` 結束，重新核對原始掛載點、磁碟機代號與磁碟身分，完整列舉確認本輪沒有建立樣本目錄後，才能另試一次。逾時、其他錯誤、不能確認或已有樣本就失敗，絕不再做一次檔案操作。
 - 在 `RecycleContextFacts.Account.cs` 用 `NetUserAdd` 建立本機一般帳戶。每案使用隨機名稱、識別記號和隨機密碼，重名就失敗，不操作原帳戶。只用於本次固定的測試，用 `CreateProcessWithLogonW` 載入該帳戶自己的設定。密碼只留在本次呼叫的記憶體，使用後清除。不得交給命令列、環境變數或輸出。子程序只取得必要的系統和測試欄位，不沿用父程序的使用者資料夾或認證。
-- 換一個全新的視窗站和桌面，僅供系統、本次父程序身分和測試身分使用。子程序照樣逐一核對一般完整性、未提升、沒有管理員角色、身分、視窗站、桌面、磁碟，再建立樣本。F149 的父程序只讀回該測試身分在新磁碟上的回收項目。其餘證據與拒絕條件不變。
+- 每次啟動都換一個全新的桌面，僅供系統、本次父程序身分和測試身分使用。F148 也要換新的非互動視窗站。子程序照樣逐一核對一般完整性、未提升、沒有管理員角色、身分、視窗站、桌面、磁碟，再建立樣本。F149 的父程序只讀回該測試身分在新磁碟上的回收項目。其餘證據與拒絕條件不變。
 - 不調整現有帳戶、服務、偏好設定或系統政策。無論啟動、驗證或清理是否成功，都要核對本輪記號與身分，清除該新帳戶的設定檔及帳戶並查證。任何失敗都不能判為通過。公開結果只記原因類別、步驟和錯誤碼。以 `TrialAccountTests` 驗證執行機、工作、啟動結果與樣本限制。執行 `dotnet test --project tests/FastFiles.Tests` 和 Windows build，核對清理、所有原始觀察與獨立讀回。
 
 ## 2. 容量、警告與實際回收
@@ -69,6 +69,12 @@
 - [Windows build 52328170745](https://github.com/cct08311github/fast-files/actions/runs/52328170745/job/161840040865) 在 `09eafcc` 通過 F148。F149、F150 已核對自有視窗的建立者，但在顯示或列舉階段停止，兩案均未送出操作。三案均確認清理完成。
 - 在 `RecycleContextFacts.Owner.cs` 沿用 F159 的空白對話框類別與不啟用視窗的樣式，不加入按鈕。先呼叫 [ShowWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow) 隱藏，避免第一次顯示受啟動設定影響。另記錄顯示樣式、可見性、擁有者執行緒及本程序的列舉結果。建立這次的桌面時沿用 F159 所需的讀取物件權限，不調整既有桌面。
 - 在 `RecycleContextFacts.Warning.cs` 先以已驗證的視窗執行緒自行列舉，再列舉本程序的其餘執行緒。沿用原本的程序核對、視窗總數上限與二次核對。F150 的監測執行緒也必須先找到這一個自有視窗。送出操作前必須隱藏並核對，不能把自建視窗當成系統警告。任何一步不符都停止，沿用 F149、F150 全部判準。重跑全套測試及 Windows build，連同 F156、F159、F163 一併核對。
+
+### 讓系統能在隔離桌面顯示警告
+
+- [Windows build 52332080787](https://github.com/cct08311github/fast-files/actions/runs/52332080787/job/161853476715) 的 `e6c2ee6` 在 F149、F150 都觀察到 `WS_VISIBLE`，但未通過 `IsWindowVisible` 的檢查。兩案都沒有送出操作，F148 通過，三案的帳戶與設定檔均清理完成。依 [Windows 視窗站說明](https://learn.microsoft.com/en-us/windows/win32/winstation/window-stations)，只有互動視窗站可顯示介面。
+- F149、F150 沿用 F159 的做法。在 `RecycleContextFacts.Station.cs` 和 `Desktop.cs` 限一次性執行機原本就位於 WinSta0 的情況，另建隨機命名的桌面。只設定新物件的存取範圍，不開啟或更改其他桌面的權限。因 [CreateDesktopW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createdesktopw) 可能開啟同名桌面，先確認該名稱尚未使用，重名或無法核對時拒絕。只把明確的視窗站和新桌面名稱傳給固定測試，禁止切換到新桌面或使用預設桌面。
+- 在 `RecycleContextFacts.Process.cs` 由測試項目決定視窗站，父子程序各自核對。子程序確認實際視窗站、桌面名稱與本次隨機值都相符後才可建立樣本。權限不足、可見性不符、清理失敗都要報錯。保留 F148 的私有視窗站及 F149、F150 全部判準。新增 F164，核對測試桌面重名拒絕、例外清理、關閉後重建和原桌面未變，更新 `FactCount.cs`。執行全套測試與 Windows build。
 
 ### 容量警告的再次確認
 

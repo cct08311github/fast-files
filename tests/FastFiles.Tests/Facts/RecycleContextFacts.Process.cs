@@ -32,7 +32,7 @@ public sealed partial class RecycleContextFacts
         Assert.Null(other);
         if (Environment.GetEnvironmentVariable(Trial) is { } ticket)
         {
-            RunLimitedCheck(ticket, check);
+            RunLimitedCheck(ticket, NeedsDisplay(method), check);
             return;
         }
 
@@ -127,7 +127,7 @@ public sealed partial class RecycleContextFacts
     }
 
     // Do not accept a path, an existing folder or an existing test file from the environment.
-    private void RunLimitedCheck(string ticket, Action<string, Guid, Action<string>> check)
+    private void RunLimitedCheck(string ticket, bool display, Action<string, Guid, Action<string>> check)
     {
         using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate);
         Assert.False(Elevated(identity.AccessToken));
@@ -137,7 +137,7 @@ public sealed partial class RecycleContextFacts
         Assert.True(parts.Length == 6 && parts[0] is [>= 'G' and <= 'Z'] && identity.User?.Value == parts[5]);
         Assert.True(Guid.TryParseExact(parts[1], "N", out var volume) && volume != Guid.Empty);
         Assert.True(Guid.TryParseExact(parts[4], "N", out var nonce) && nonce != Guid.Empty);
-        Assert.True(ObjectName(GetProcessWindowStation()) == StationName(nonce)
+        Assert.True(nonce != Guid.Empty && (display ? OnDisplayStation() : ObjectName(GetProcessWindowStation()) == StationName(nonce))
             && ObjectName(GetThreadDesktop(GetCurrentThreadId())) == DesktopName(nonce));
         var drive = parts[0] + @":\";
         var root = Hold(drive);
@@ -279,13 +279,20 @@ public sealed partial class RecycleContextFacts
     private static unsafe partial int ReadTokenInfo(SafeAccessTokenHandle token, int kind, void* value,
         int size, out int needed);
 
+    private static bool NeedsDisplay(string method) => method switch
+    {
+        nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers) => false,
+        nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk)
+            or nameof(F150_WaitForTheOversizeWarningAndOnlyDecline) => true,
+        _ => throw new ArgumentOutOfRangeException(nameof(method)),
+    };
+
     private static uint RunIsolated(string method, Guid nonce, string source, SecurityIdentifier expected,
         bool sameUser, Func<string, char[], string, string, uint> start)
     {
         var program = Path.Combine(AppContext.BaseDirectory, "FastFiles.Tests.exe");
-        Assert.True(File.Exists(program) && method is nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers)
-            or nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk)
-            or nameof(F150_WaitForTheOversizeWarningAndOnlyDecline));
+        Assert.True(File.Exists(program));
+        var display = NeedsDisplay(method);
         // A small, explicit environment. No CI credentials or public fact log.
         var ticket = $"{source}{nonce:N}|{expected.Value}";
         List<string> keys = ["SystemRoot", "SystemDrive", "WINDIR", "DOTNET_ROOT", "DOTNET_ROOT_X64",
@@ -297,7 +304,7 @@ public sealed partial class RecycleContextFacts
             .Append("FASTFILES_SYSTEM_TESTS=1").Append($"{Trial}={ticket}");
         var environment = string.Join('\0', values.Order(StringComparer.OrdinalIgnoreCase)) + "\0\0";
         var command = $"\"{program}\" -method {typeof(RecycleContextFacts).FullName}.{method}\0".ToCharArray();
-        return OnPrivateStation(nonce, expected, target => start(program, command, environment, target));
+        return OnTestDesktop(nonce, expected, display, target => start(program, command, environment, target));
     }
 
     private static uint WaitForChild(ProcessInfo info)

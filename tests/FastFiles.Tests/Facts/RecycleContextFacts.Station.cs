@@ -29,7 +29,7 @@ public sealed partial class RecycleContextFacts
         var stop = new OperationCanceledException();
         Assert.Same(stop, Assert.Throws<OperationCanceledException>(() =>
         {
-            OnPrivateStation(nonce, identity.User, target =>
+            OnTestDesktop(nonce, identity.User, display: false, target =>
             {
                 Assert.True(target == StationName(nonce) + @"\" + DesktopName(nonce));
                 Assert.True(ObjectName(GetProcessWindowStation()) == before && before != StationName(nonce));
@@ -42,17 +42,51 @@ public sealed partial class RecycleContextFacts
             });
         }));
         Assert.True(reached && ObjectName(GetProcessWindowStation()) == before);
-        Assert.Equal(1u, OnPrivateStation(nonce, identity.User, _ => 1u));
+        Assert.Equal(1u, OnTestDesktop(nonce, identity.User, display: false, _ => 1u));
         Assert.True(ObjectName(GetProcessWindowStation()) == before);
         Expect("private station", "reject duplicate, restore and recreate after exception", "checked", true);
     }
+
+    [Fact]
+    public void F164_RejectAnExistingDisplayDesktopAndCloseAfterFailure()
+    {
+        if (!HostedRunner)
+        {
+            const string reason = "Needs a disposable GitHub-hosted Windows test process.";
+            Note("not run", reason);
+            Assert.Skip(reason);
+        }
+        using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        Assert.NotNull(identity.User);
+        var nonce = Guid.NewGuid();
+        var original = GetThreadDesktop(GetCurrentThreadId());
+        var stop = new OperationCanceledException();
+        Assert.Same(stop, Assert.Throws<OperationCanceledException>(() =>
+        {
+            OnTestDesktop(nonce, identity.User, display: true, target =>
+            {
+                Assert.True(target == DisplayStation + @"\" + DesktopName(nonce));
+                Assert.True(ObjectName(original) != DesktopName(nonce));
+                Assert.Throws<InvalidOperationException>(() =>
+                    OnTestDesktop(nonce, identity.User, display: true, _ => 0u));
+                throw stop;
+            });
+        }));
+        Assert.Equal(1u, OnTestDesktop(nonce, identity.User, display: true, _ => 1u));
+        Assert.True(GetThreadDesktop(GetCurrentThreadId()) == original && OnDisplayStation());
+        Expect("isolated display desktop", "refuse reuse, close on failure and recreate", "checked", true);
+    }
+
+    private const string DisplayStation = "WinSta0";
+    private static bool OnDisplayStation() =>
+        ObjectName(GetProcessWindowStation()).Equals(DisplayStation, StringComparison.OrdinalIgnoreCase);
 
     private const uint CreateOnly = 1;
     private const uint StationAccess = 0x0001 | 0x0002 | 0x0008; // Enumerate desktops, read attributes, create desktop.
     private static string StationName(Guid nonce) => "FastFilesStation-" + nonce.ToString("N");
 
     // Use the descriptor only when creating new objects. Never open or edit another desktop's permissions.
-    private static unsafe uint OnPrivateStation(Guid nonce, SecurityIdentifier user, Func<string, uint> launch)
+    private static unsafe uint OnTestDesktop(Guid nonce, SecurityIdentifier user, bool display, Func<string, uint> launch)
     {
         Assert.True(HostedRunner && nonce != Guid.Empty);
         var stationName = StationName(nonce);
@@ -71,6 +105,20 @@ public sealed partial class RecycleContextFacts
         {
             var attributes = new ObjectAttributes { Length = sizeof(ObjectAttributes), Descriptor = descriptor };
             var security = (nint)(&attributes);
+            if (display)
+            {
+                // Never modify the station, its input desktop or access to either one.
+                Assert.True(OnDisplayStation(), "The test runner needs a display station.");
+                RequireUnusedDesktop(desktopName);
+                var isolated = NewDesktop(desktopName, inspect: true, security: security);
+                try
+                {
+                    Assert.True(OnDisplayStation() && ObjectName(isolated) == desktopName
+                        && ObjectName(GetThreadDesktop(GetCurrentThreadId())) != desktopName);
+                    return launch(DisplayStation + @"\" + desktopName);
+                }
+                finally { Assert.NotEqual(0, CloseDesktop(isolated)); }
+            }
             var station = CreateWindowStationW(stationName, CreateOnly, StationAccess, security);
             error = Marshal.GetLastPInvokeError();
             Assert.True(station != 0, $"Could not create a new test station ({error}).");

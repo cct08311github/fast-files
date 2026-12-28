@@ -8,6 +8,21 @@ public sealed partial class RecycleContextFacts
 {
     private static string DesktopName(Guid nonce) => "FastFilesTrial-" + nonce.ToString("N");
 
+    private static void RequireUnusedDesktop(string name)
+    {
+        // Probe only the per-launch random name. Never enumerate the station or attach to an existing desktop.
+        const uint readObjects = 1;
+        const int notFound = 2;
+        var existing = OpenDesktopW(name, 0, 0, readObjects);
+        var error = Marshal.GetLastPInvokeError();
+        if (existing != 0)
+        {
+            Assert.NotEqual(0, CloseDesktop(existing));
+            throw new InvalidOperationException("The test desktop already exists.");
+        }
+        Assert.True(error == notFound, $"Could not verify a new desktop name ({error}).");
+    }
+
     private static nint NewDesktop(string name, bool inspect = false, nint security = 0)
     {
         // A new desktop in this station. Create it on a
@@ -56,6 +71,10 @@ public sealed partial class RecycleContextFacts
         Assert.True(value[^1] == '\0' && !value[..^1].Contains('\0'), "Invalid object name terminator.");
         return new string(value[..^1]);
     }
+
+    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial nint OpenDesktopW(string name, uint flags, int inherit, uint access);
 
     [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
