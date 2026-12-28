@@ -154,8 +154,9 @@ internal static class ZipText
         return text.ToString();
     }
 
-    internal static string Summary(long files, long bytes, int leftOut, Func<long, string> size) =>
-        $"{files:N0} 個檔案，展開後 {size(bytes)}" + (leftOut > 0 ? $"，{leftOut:N0} 個項目不處理" : "");
+    internal static string Summary(ZipView view, Func<long, string> size) =>
+        (view.Files == 0 && view.CanUnpack ? "只有資料夾可以解壓縮" : $"{view.Files:N0} 個檔案，展開後 {size(view.Bytes)}")
+        + (view.LeftOut > 0 ? $"，{view.LeftOut:N0} 個項目不處理" : "");
 
     internal static string CurrentPath(string path) => path.Length == 0 ? "ZIP 的最上層" : "ZIP 裡的 " + Name(path);
 
@@ -163,7 +164,8 @@ internal static class ZipText
     {
         if (!view.HasChecks) return "";
         var (files, bytes) = view.SelectedTotals;
-        return $"已勾選 {files:N0} 個檔案，{size(bytes)}"
+        // A checked file always counts, even when it has no bytes. With no files, every check is a folder.
+        return (files == 0 ? $"已勾選 {view.CheckedCount:N0} 個資料夾，沒有可解出的檔案" : $"已勾選 {files:N0} 個檔案，{size(bytes)}")
             + (view.HasHiddenChecks ? "，也會解壓縮目前未顯示的勾選項目。" : "");
     }
 
@@ -185,7 +187,8 @@ internal static class ZipText
     internal static string NewFolder(ExtractPlan plan) => "新資料夾　" + Name(Join(plan.TargetPath, plan.Name));
 
     internal static string Amount(ExtractPlan plan, Func<long, string> size) =>
-        $"{plan.Files:N0} 個檔案、{plan.Folders:N0} 個資料夾，展開後 {size(plan.Bytes)}"
+        (plan is { Refused: Reason.None, Files: 0, Folders: 0 } ? $"只建立新資料夾，0 個檔案，展開後 {size(plan.Bytes)}"
+            : $"{plan.Files:N0} 個檔案、{plan.Folders:N0} 個資料夾，展開後 {size(plan.Bytes)}")
         + (plan.LeftOut.Count > 0 ? $"\n{plan.LeftOut.Count:N0} 個項目不處理。" : "");
 
     internal static string LongPaths(int count) => $"{count:N0} 個項目的完整路徑超過 259 個字元，許多程式打不開。";
@@ -228,7 +231,9 @@ internal static class ZipText
         var text = new StringBuilder();
         void Add(string line) => text.Append(text.Length > 0 ? "\n" : "").Append(line);
         var made = result.Outcome is ExtractOutcome.Complete or ExtractOutcome.Partial or ExtractOutcome.NotRenamed;
-        if (made) Add($"已解出 {result.Files:N0} 個檔案，{size(result.Bytes)}");
+        if (plan.Files == 0 && result is { Outcome: ExtractOutcome.Complete, Location: not null, Files: 0 } && Whole(result))
+            Add("已建立資料夾，沒有解出檔案。");
+        else if (made) Add($"已解出 {result.Files:N0} 個檔案，{size(result.Bytes)}");
         var unverified = result.Failures.Count(f => f.Verification);
         var missing = result.Failures.Count - unverified;
         if (missing > 0) Add($"{missing:N0} 個項目沒有解出。");

@@ -159,7 +159,7 @@ public sealed partial class ZipWindowTests
             var (view, problem) = ZipView.Read(archive.Reader, ZipNameCoding.Automatic, true, default);
             Assert.Null(problem);
             Assert.NotNull(view);
-            Assert.Equal("4 個檔案，展開後 16 B，1 個項目不處理", ZipText.Summary(view.Files, view.Bytes, view.LeftOut, Size));
+            Assert.Equal("4 個檔案，展開後 16 B，1 個項目不處理", ZipText.Summary(view, Size));
             Assert.True(view.Enter(view.Rows[0]));
             Assert.Equal("ZIP 裡的 garden", ZipText.CurrentPath(view.Path));
             view.Sort(ZipSort.Size, false);
@@ -189,6 +189,50 @@ public sealed partial class ZipWindowTests
             Assert.Equal("red"u8.ToArray(), files["oak.txt"].Data);
             Assert.All(files.Values, file => Assert.Equal(ExtractRig.Mark,
                 System.Text.Encoding.ASCII.GetString(file.Streams[ExtractRig.Stream])));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void AFolderWithNoUsableFilesCanStillBeUnpacked(bool whole, bool encryptedChild)
+    {
+        static string Size(long bytes) => $"{bytes} B";
+        var zip = new ZipBytes();
+        zip.Add("garden/");
+        if (encryptedChild) zip.Add("garden/locked.txt", "x").Flags |= 1;
+        var rig = new ExtractRig(zip, "boxes.zip");
+        var checking = rig.Engine(journal: new MemoryJournal());
+        using (var archive = rig.Open(checking).Archive)
+        {
+            Assert.NotNull(archive);
+            var (view, problem) = ZipView.Read(archive.Reader, ZipNameCoding.Automatic, true, default);
+            Assert.Null(problem);
+            Assert.NotNull(view);
+            Assert.True(view.CanUnpack);
+            Assert.Equal("只有資料夾可以解壓縮" + (encryptedChild ? "，1 個項目不處理" : ""), ZipText.Summary(view, Size));
+            Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+            var plan = checking.PrepareExtract(archive, view.Contents, whole ? null : view.Selected, ExtractRig.Out, default);
+            Assert.Equal(Reason.None, plan.Refused);
+            Assert.Equal(whole ? "garden" : "boxes", plan.Name);
+            Assert.Equal((0L, whole ? 0L : 1L, 0L), (plan.Files, plan.Folders, plan.Bytes));
+            Assert.Equal((whole ? "只建立新資料夾，0 個檔案，展開後 0 B" : "0 個檔案、1 個資料夾，展開後 0 B")
+                + (encryptedChild ? "\n1 個項目不處理。" : ""), ZipText.Amount(plan, Size));
+            Assert.Null(rig.Made);
+            Assert.Empty(rig.Journal.Records);
+            var result = rig.Engine().RunExtract(plan, null, default);
+            Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+            Assert.StartsWith("已建立資料夾，沒有解出檔案。", ZipText.Summary(plan, result, Size));
+            var made = rig.Made!;
+            Assert.Equal(plan.Name, made.Name);
+            var garden = whole ? made : Assert.Single(made.Children);
+            Assert.True(garden.IsFolder);
+            Assert.Equal("garden", garden.Name);
+            Assert.Empty(garden.Children);
         }
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();

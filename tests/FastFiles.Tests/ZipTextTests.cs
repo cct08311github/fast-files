@@ -55,6 +55,49 @@ public sealed class ZipTextTests
         Assert.Empty(ZipText.Checked(view, Size));
     }
 
+    [Fact]
+    public void ChecksOfFoldersWithoutUsableFilesCountOnlyTheChecks()
+    {
+        var zip = new ZipBytes();
+        zip.Add("tree/branch/");
+        zip.Add("locked/secret.txt", "x").Flags |= 1;
+        zip.Add("blank.txt");
+        var view = new ZipView(ZipViewTests.Contents(zip));
+        Assert.Equal(ZipChecking.Done, view.Toggle(view.Rows.Single(node => node.Name == "tree")));
+        Assert.Equal("已勾選 1 個資料夾，沒有可解出的檔案", ZipText.Checked(view, Size));
+        Assert.Equal(ZipChecking.Done, view.Toggle(view.Rows.Single(node => node.Name == "locked")));
+        view.Filter = "tree";
+        Assert.Equal("已勾選 2 個資料夾，沒有可解出的檔案，也會解壓縮目前未顯示的勾選項目。", ZipText.Checked(view, Size));
+        view.ClearChecks();
+        view.Filter = "txt";
+        Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+        Assert.Equal("已勾選 1 個檔案，0 B", ZipText.Checked(view, Size));
+    }
+
+    [Fact]
+    public void ARefusedFileAloneDoesNotSuggestThatFoldersCanBeUnpacked()
+    {
+        var zip = new ZipBytes();
+        zip.Add("locked.txt", "x").Flags |= 1;
+        var view = new ZipView(ZipViewTests.Contents(zip));
+        Assert.False(view.CanUnpack);
+        Assert.Equal("0 個檔案，展開後 0 B，1 個項目不處理", ZipText.Summary(view, Size));
+        Assert.Equal(ZipChecking.NotAllowed, view.CheckAllShown());
+        Assert.Empty(ZipText.Checked(view, Size));
+    }
+
+    [Fact]
+    public void ARefusalOrAnUncertainResultDoesNotPromiseANewFolder()
+    {
+        var plan = Plan(Reason.NothingSelected) with { Files = 0, Folders = 0, Bytes = 0 };
+        Assert.DoesNotContain("只建立新資料夾", ZipText.Amount(plan, Size));
+        plan = plan with { Refused = Reason.None };
+        foreach (var outcome in Enum.GetValues<ExtractOutcome>())
+            Assert.DoesNotContain("已建立資料夾", ZipText.Summary(plan, Result(outcome), Size));
+        var incomplete = Result(ExtractOutcome.Complete, failed: true) with { Location = "new" };
+        Assert.DoesNotContain("已建立資料夾", ZipText.Summary(plan, incomplete, Size));
+    }
+
     private static void EveryValue<T>(Func<T, string> words) where T : struct, Enum
     {
         var all = Enum.GetValues<T>();

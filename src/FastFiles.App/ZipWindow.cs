@@ -61,7 +61,7 @@ internal sealed partial class ZipWindow : OperationWindow
         AutomationProperties.SetAutomationId(this, "ZipWindow");
         var title = Label("ZipName", ZipText.Name(name), Palette.Ink, true);
         title.FontFamily = Look.FaceOf(title.Text!).FontFamily;
-        var summary = Label("ZipSummary", ZipText.Summary(view.Files, view.Bytes, view.LeftOut, FileList.ShowSize), Palette.Quiet);
+        var summary = Label("ZipSummary", ZipText.Summary(view, FileList.ShowSize), Palette.Quiet);
         var path = Label("ZipPath", "", Palette.Ink);
         var detail = Label("ZipDetail", "", Palette.Ink);
         var note = Label("ZipNote", "", Palette.Warning, true);
