@@ -201,8 +201,15 @@ function Assert-ZipTree([string]$Root, $Expected, [switch]$Marked) {
     }
 }
 
-function Close-ZipApp {
-    Wait-Until { [FastFilesCheck.Input]::Front($app.Id) -eq $window } 'The ZIP result did not close.'
+function Close-ZipApp($ResultDialog, [string]$Left, [string]$Right) {
+    # The owner can be in front before the modal close has finished. Require the result to be gone,
+    # both refreshed totals and the focus back in the source pane before asking the owner to close.
+    Wait-Until {
+        ![FastFilesCheck.Window]::IsWindowVisible($ResultDialog.Handle) -and
+            [FastFilesCheck.Input]::Front($app.Id) -eq $window -and
+            [AutomationElement]::FromHandle($window).Current.IsEnabled
+    } 'The ZIP result did not return control to the main window.'
+    Wait-Views $source $Left $Right
     Assert-Front $window
     Close-Window $app
     if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'The ZIP test window did not close normally.' }
@@ -275,8 +282,9 @@ $moved = Join-Path $source 'moved.zip'
 [IO.File]::Move($moved, $zipPath)
 Assert-ZipSource
 Invoke-Choice $result ZipResultClose '關閉'
-Close-ZipApp
+Close-ZipApp $result "1 個檔案，$($bytes.Length) B" '1 個資料夾、0 個檔案，0 B'
 Assert-ZipTree $destination $tree -Marked
+Write-Host 'ZIP extraction verified, both panes refreshed and the program closed.'
 
 # A separate pair of panes for creating the archive. A nonempty directory has no separate ZIP entry.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Pack-' + [guid]::NewGuid().ToString('N')))).FullName
@@ -309,15 +317,18 @@ Save-Screen 'zip-pack'
 Invoke-Choice $confirm PackProceed '建立 ZIP'
 $result = Wait-Dialog '建立 ZIP 結果' PackResultTitle
 Wait-Label $result PackResultTitle '已建立 ZIP' 'Unexpected packing outcome.'
+$created = Join-Path $destination 'Left.zip'
+Assert-PlainPath $created
+$length = (Get-Item -LiteralPath $created -Force).Length
+if ($length -le 0 -or $length -ge 1000) { throw 'Unexpected size for the two small ZIP entries.' }
 Invoke-Choice $result PackResultClose '關閉'
-Close-ZipApp
+Close-ZipApp $result '1 個資料夾、1 個檔案，4 B' "1 個檔案，$length B"
 
 Assert-ZipTree $source $originals
 if ([IO.Directory]::GetLastWriteTimeUtc($sub) -ne $time) { throw 'The source folder time changed.' }
 foreach ($path in $facts.Keys) {
     if ((Get-FileFacts $path) -cne $facts[$path]) { throw 'The times, attributes or streams of a source changed.' }
 }
-$created = Join-Path $destination 'Left.zip'
 Assert-PlainPath $created
 if (@(Get-ChildItem -LiteralPath $destination -Force).Count -ne 1) { throw 'Unexpected file beside the new ZIP.' }
 $archive = [IO.Compression.ZipFile]::OpenRead($created)
