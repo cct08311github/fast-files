@@ -218,6 +218,99 @@ public sealed class ExtractFaultTests
         if (scenario == "mark-changed") Assert.Equal((byte)'4', found.Streams[ExtractRig.Stream][^3]);
     }
 
+    [Theory]
+    [InlineData("root-stream")]
+    [InlineData("child-stream")]
+    [InlineData("empty-stream")]
+    [InlineData("streams-unknown")]
+    [InlineData("other-creation")]
+    [InlineData("reparse-attribute")]
+    [InlineData("reparse-tag")]
+    [InlineData("root-changed")]
+    [InlineData("untouched")]
+    public void CleanupChecksTheDirectoryItselfBeforeRemovingIt(string scenario)
+    {
+        var zip = new ZipBytes();
+        zip.Add("one/");
+        zip.Add("two/");
+        zip.Add("z/");
+        var rig = new ExtractRig(zip);
+        using var stop = new CancellationTokenSource();
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? first = null;
+        faulty.Meanwhile = _ =>
+        {
+            // The first subfolder has closed. Let one more be made, then cancel before the last.
+            if (faulty.Names[^1] != "CreateFolder" || rig.Made is not { Children.Count: 1 } root) return;
+            first = root.Children[0];
+            faulty.Meanwhile = null;
+            switch (scenario)
+            {
+                case "root-stream": root.Streams.Add(":note:$DATA", "root"u8.ToArray()); break;
+                case "child-stream": first.Streams.Add(":note:$DATA", "inside"u8.ToArray()); break;
+                case "empty-stream": first.Streams.Add(":note:$DATA", []); break;
+                case "streams-unknown": faulty.Busy = call => call == "Streams"; break;
+                case "other-creation": first.Created++; break;
+                case "reparse-attribute": first.Attributes |= FileAttributes.ReparsePoint; break;
+                case "reparse-tag": first.Tag = 0xa0000003; break;
+                case "root-changed": root.Created++; break;
+            }
+            stop.Cancel();
+        };
+
+        var result = rig.Extract(rig.Engine(faulty, faulty), stop.Token);
+        Assert.NotNull(first);
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Cancelled, result.Outcome);
+        Assert.Null(result.Location);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        if (scenario == "untouched")
+        {
+            Assert.Null(result.Left);
+            Assert.Null(rig.Made);
+            return;
+        }
+        var left = rig.Made;
+        Assert.NotNull(left);
+        Assert.Equal(left.Path, result.Left);
+        if (scenario == "root-stream")
+        {
+            Assert.Empty(left.Children);
+            Assert.Equal("root"u8.ToArray(), left.Streams[":note:$DATA"]);
+            return;
+        }
+        Assert.Same(first, left.Children[0]);
+        if (scenario is "root-changed" or "streams-unknown") Assert.Equal(2, left.Children.Count);
+        else Assert.Single(left.Children);
+        if (scenario == "child-stream") Assert.Equal("inside"u8.ToArray(), first.Streams[":note:$DATA"]);
+        if (scenario == "empty-stream") Assert.Empty(first.Streams[":note:$DATA"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedInitialDirectoryCheckLeavesThatDirectoryAlone(bool child)
+    {
+        var rig = Rig();
+        var faulty = new Faulty(rig.Disk, rig.Journal) { RefuseCreatedCheck = !child };
+        if (child)
+            faulty.Meanwhile = _ =>
+            {
+                if (rig.Made is { } root && root.Children.Any(f => f.IsFolder)) faulty.RefuseCreatedCheck = true;
+            };
+        var result = rig.Extract(rig.Engine(faulty, faulty));
+        Assert.True(faulty.RefusedCreatedCheck);
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Failed, result.Outcome);
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        if (child) Assert.Equal("dir", Assert.Single(rig.Made.Children).Name);
+        else Assert.Empty(rig.Made.Children);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
     [Fact]
     public void CancellingAtEveryCallRemovesEverythingOrFinishes()
     {

@@ -388,6 +388,7 @@ public sealed partial class FileOperations
                         || ours.Id.Volume != target.Ref.Id.Volume) throw new Halt(Outcome.Failed, Reason.TargetChanged);
                     Write(made!);
                     Check(made!);
+                    Cancelled();
                     whole = true;
                     return Place(target, made!, ours, path);
                 }

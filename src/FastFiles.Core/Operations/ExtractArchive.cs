@@ -411,6 +411,7 @@ public sealed partial class FileOperations
                     tree = new Made(temp, stamp);
                     Verify(plan.Root, plan.Root.Name);
                     Fill(made!, plan.Root, tree, "");
+                    Cancelled();
                     return Place(target, made!, stamp, path);
                 }
                 catch (Halt halt)
@@ -431,17 +432,16 @@ public sealed partial class FileOperations
                     _step.Fault = e;
                     stopped = new(ExtractOutcome.Failed, Reason.SystemError, e.HResult);
                 }
-                if (tree is not null) Clean(made!, tree);
-                return stopped with { Left = Removed(made!) ? null : path };
+                return stopped with { Left = tree is not null && Clean(made!, tree) ? null : path };
             }
         }
 
         private ItemStamp NewFolder(IHeld made, ulong volume)
         {
             var error = _files.Stamp(made, out var stamp);
-            if (error.Ok && stamp!.IsFolder && stamp.ReparseTag == 0 && !stamp.Id.OnServer && stamp.Id.IsKnown
-                && stamp.Id.Volume == volume) return stamp;
-            // The caller removes it by its handle, as it came from its own call.
+            if (error.Ok && stamp is { IsFolder: true, ReparseTag: 0, Id.OnServer: false, Id.IsKnown: true }
+                && !stamp.Attributes.HasFlag(FileAttributes.ReparsePoint) && stamp.Id.Volume == volume) return stamp;
+            // An unverified directory stays in the temporary tree. Never visit or remove it by name.
             throw error.Ok ? new Halt(Outcome.Failed, Reason.TargetChanged) : Ends(error);
         }
 
@@ -480,13 +480,7 @@ public sealed partial class FileOperations
                 }
                 using (held)
                 {
-                    ItemStamp stamp;
-                    try { stamp = NewFolder(held!, made.Stamp.Id.Volume); }
-                    catch
-                    {
-                        Removed(held!);
-                        throw;
-                    }
+                    var stamp = NewFolder(held!, made.Stamp.Id.Volume);
                     var below = new Made(child.Name, stamp);
                     made.Folders.Add(below);
                     Verify(child, path + child.Name);
@@ -626,7 +620,22 @@ public sealed partial class FileOperations
 
         // Inside out, and only what is exactly as it was left. Cancelling does not stop it, and no failure of it
         // replaces what stopped the run.
-        private void Clean(IHeld folder, Made made)
+        private bool Clean(IHeld folder, Made made)
+        {
+            try
+            {
+                if (!Ours()) return false;
+                CleanChildren(folder, made);
+                // An empty directory can still carry data. NTFS also refuses to remove one with children.
+                return Ours() && _files.Streams(folder, out var streams).Ok && streams.Count == 0
+                    && _files.Delete(folder).Ok;
+            }
+            catch (Exception) { return false; }
+
+            bool Ours() => _files.Stamp(folder, out var now).Ok && now is not null && SameDirectory(now, made.Stamp);
+        }
+
+        private void CleanChildren(IHeld folder, Made made)
         {
             foreach (var (name, was, digest) in made.Files)
             {
@@ -642,13 +651,7 @@ public sealed partial class FileOperations
                 try
                 {
                     if (!_files.Open(folder, child.Name, Use.ChangeFolder, out var held).Ok) continue;
-                    using (held)
-                        if (_files.Stamp(held!, out var now).Ok && now!.Id.IsSameAs(child.Stamp.Id) && now.IsFolder
-                            && now.ReparseTag == 0)
-                        {
-                            Clean(held!, child);
-                            _files.Delete(held!);
-                        }
+                    using (held) Clean(held!, child);
                 }
                 catch (Exception) { }
             }

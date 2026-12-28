@@ -452,6 +452,25 @@ public sealed class ExtractArchiveTests
     }
 
     [Fact]
+    public void CancellationAfterTheLastFileStillPrecedesPlacement()
+    {
+        var rig = new ExtractRig(Zip("last.txt"));
+        using var stop = new CancellationTokenSource();
+        var result = rig.Extract(rig.Engine(), stop.Token, progress: new Listener(value =>
+        {
+            if (value is { Phase: OperationPhase.Copying, Files: 1 }) stop.Cancel();
+        }));
+        Assert.True(stop.IsCancellationRequested);
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Cancelled, result.Outcome);
+        Assert.Null(result.Location);
+        Assert.Null(result.Left);
+        Assert.Null(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
     public void ProgressCountsBytesAndFiles()
     {
         var zip = new ZipBytes();

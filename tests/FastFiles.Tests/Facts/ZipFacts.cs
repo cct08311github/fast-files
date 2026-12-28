@@ -419,6 +419,56 @@ public sealed class ZipFacts : WindowsFacts
     }
 
     [Theory]
+    [InlineData("root")]
+    [InlineData("child")]
+    [InlineData("empty-stream")]
+    [InlineData("unchanged")]
+    public void F152_CancellingAnExtractionChecksFolderStreams(string scenario)
+    {
+        var zip = new ZipBytes();
+        zip.Add("inner/only.txt", "one");
+        zip.Add("spare/");
+        var from = Box.Folder("in");
+        var to = Box.Folder("out");
+        Zip(from, "sample.zip", zip);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Stop);
+        var ready = false;
+        byte[] bytes = scenario == "empty-stream" ? [] : [8, 0, 1];
+        var result = Unpack(Engine(), from, "sample.zip", to, progress: new Progress(() =>
+        {
+            if (ready) return;
+            var root = Directory.GetDirectories(to, "~ff-*").Single();
+            var inner = Path.Combine(root, "inner");
+            if (File.ReadAllText(Path.Combine(inner, "only.txt")) != "one") return;
+            if (scenario != "unchanged")
+            {
+                var path = (scenario == "root" ? root : inner) + ":note";
+                using var note = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                note.Write(bytes);
+            }
+            ready = true;
+            stop.Cancel();
+        }), cancel: stop.Token).Result;
+        Expect("cancel after the inner file", "cancelled", $"{result.Outcome}",
+            ready && result.Outcome == ExtractOutcome.Cancelled && result.Location is null);
+        Assert.True(ready && result.Outcome == ExtractOutcome.Cancelled);
+        if (scenario == "unchanged")
+        {
+            Expect("unchanged tree", "removed", "checked", result.Left is null && Names(to) == "[]");
+            return;
+        }
+        var left = Assert.Single(Directory.GetDirectories(to));
+        Assert.Equal(0, WindowsFiles.FinalPath(Hold(left), Native.VolumeNameGuid, out var physical));
+        Expect("retained root", "exact volume path", "checked", result.Left == physical);
+        Assert.Equal(physical, result.Left);
+        var retained = scenario == "root" ? left : Assert.Single(Directory.GetDirectories(left));
+        var reported = scenario == "root" ? result.Left! : Path.Combine(result.Left!, "inner");
+        Expect("retained directory", "same identity, no children", "checked",
+            Stamp(Hold(retained)).Id.IsSameAs(Stamp(Hold(reported)).Id) && Names(retained) == "[]");
+        Expect("folder data", "unchanged", "checked", File.ReadAllBytes(reported + ":note").SequenceEqual(bytes));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void F143_AFileOpenInTheTemporaryFolderHoldsBackItsName(bool released)

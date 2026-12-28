@@ -157,6 +157,26 @@ public sealed class CreateArchiveTests
     }
 
     [Fact]
+    public void CancellationAfterTheLastReadBackStillPrecedesPlacement()
+    {
+        var rig = PackRig.Tree();
+        using var stop = new CancellationTokenSource();
+        var engine = rig.Engine();
+        var plan = rig.Plan(engine);
+        var result = engine.RunPack(plan, new Listener<OperationProgress>(value =>
+        {
+            if (value.Phase == OperationPhase.Comparing && value.Bytes == 2 * plan.Bytes) stop.Cancel();
+        }), stop.Token);
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal(PackOutcome.Cancelled, result.Outcome);
+        Assert.Null(result.Location);
+        Assert.Null(result.Left);
+        Assert.Empty(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
     public void ProgressRunsOverTheSourcesAndThenOverTheReadingBack()
     {
         var rig = new PackRig();
