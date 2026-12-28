@@ -8,6 +8,13 @@ internal enum TrialField
     Watch, Choice, WatchFailure, WatchWin32, Query, PostFlags, Bin, CallbackFailure,
     Rejected, RejectedResult, Access, Owner, Before, Modal,
     VisibleStyle, OwnerThread, ObserverThread, StationRead,
+    FailedStep, Failure, Policy, Raised,
+}
+
+internal enum TrialStep
+{
+    Start, Folder, OpenFolder, MainStream, ExtraStream, Listing, Inspect, Identity, Question,
+    Parent, Lock, Track, ReadBack, Compare, Operation, Replacement, Cancel,
 }
 
 // Distinct from the required evidence. The parent never displays filenames or user-controlled text.
@@ -26,6 +33,31 @@ internal sealed class TrialTrace
     }
 
     private static bool Known(string kind) => kind is "candidate" or "cancel" or "move" or "large";
+
+    // Only the test thread updates the checkpoint. Do not write a file at every step.
+    internal TrialStep Step { get; set; }
+
+    internal T Check<T>(Func<T> run)
+    {
+        try { return run(); }
+        catch (Exception error)
+        {
+            try
+            {
+                Record(TrialField.FailedStep, (int)Step);
+                Record(TrialField.Failure, error.HResult);
+            }
+            catch (Exception) { } // Retain the original failure, even if the disk is no longer writable.
+            throw;
+        }
+    }
+
+    internal void RejectedCandidate(bool? policy, bool? raised)
+    {
+        Record(TrialField.Policy, Flag(policy));
+        Record(TrialField.Raised, Flag(raised));
+        static int Flag(bool? value) => value is true ? 1 : value is false ? 0 : -1;
+    }
 
     internal void Record(TrialField field, int? value)
     {

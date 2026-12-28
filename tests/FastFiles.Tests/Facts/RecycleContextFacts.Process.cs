@@ -46,7 +46,7 @@ public sealed partial class RecycleContextFacts
         var first = pair ?? restricted!;
         var display = NeedsDisplay(method);
         var before = Integrity(first);
-        var privateDefaults = display && restricted is not null && before == IntegrityLevel.High;
+        var privateDefaults = restricted is not null && before == IntegrityLevel.High;
         if (privateDefaults) Assert.True(TrialAccountGate.IsTestJob(HostedRunner, Environment.GetEnvironmentVariable));
         var parentDefaults = privateDefaults ? ReadDefaults(identity.AccessToken) : null;
         var firstDefaults = privateDefaults ? ReadDefaults(first) : null;

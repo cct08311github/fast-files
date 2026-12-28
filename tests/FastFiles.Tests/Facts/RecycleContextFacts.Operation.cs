@@ -72,35 +72,54 @@ public sealed partial class RecycleContextFacts
     private static RecycleReport RunOne(string sample, Guid volume, string kind, Action<string> mark)
     {
         Assert.True(kind is "cancel" or "move" or "large");
+        var trace = new TrialTrace(kind, mark);
+        return trace.Check(() => CheckOne(sample, volume, kind, mark, trace));
+    }
+
+    private static RecycleReport CheckOne(string sample, Guid volume, string kind, Action<string> mark, TrialTrace trace)
+    {
         var large = kind == "large";
         var stop = TestContext.Current.CancellationToken;
         var folder = Path.Combine(sample, kind);
+        trace.Step = TrialStep.Folder;
         Assert.NotEqual(0, CreateDirectoryW(folder, 0));
+        trace.Step = TrialStep.OpenFolder;
         using var created = FixedDirectory.Open(folder, stop);
         Assert.True(created is not null && created.Volume == volume);
         var path = Path.Combine(folder, Leaf);
-        var made = large ? CreateSample(path, stream => LargeBlocks(stream, writing: true)) : WriteSample(path, 513);
+        var made = large ? CreateSample(path, stream => LargeBlocks(stream, writing: true), trace)
+            : WriteSample(path, 513, trace);
+        trace.Step = TrialStep.Listing;
         var listing = FolderReader.Read(folder, default, null, stop);
         Assert.True(listing.Complete && listing.Problem is null && listing.Count == 1 && listing[0].Name == Leaf);
+        trace.Step = TrialStep.Inspect;
         var candidate = RecycleInspection.Inspect(listing, [0], out var seen, stop);
+        if (candidate is null) trace.RejectedCandidate(seen?.NoRecycleFiles, seen?.Elevated);
         Assert.NotNull(candidate);
         Assert.NotNull(seen);
+        trace.Step = TrialStep.Identity;
         Assert.True(seen.FilePath == path && seen.VolumeId == volume && seen.File.Size == (large ? LargeSize : 513));
         Assert.True(seen.File.Id.IsSameAs(made) && seen.Folder.Id.IsSameAs(created.Original.Id));
         var packet = Decode(candidate);
+        trace.Step = TrialStep.Question;
         var question = RecycleConfirmation.Prepare(listing, [0], seen, stop);
         Assert.NotNull(question);
         question.Answer(question.Candidate, listing, [0]);
+        trace.Step = TrialStep.Parent;
         using var parent = FixedDirectory.Open(folder, stop);
         Assert.True(parent is not null && parent.Volume == volume && parent.Original == seen.Folder);
+        trace.Step = TrialStep.Lock;
         using var locked = parent.OpenFile(listing[0], stop, out var stamp);
         Assert.True(locked is not null && stamp == seen.File);
         // The second handle tracks the same file through a rename but cannot write or delete.
+        trace.Step = TrialStep.Track;
         using var track = Child(parent.Handle, Leaf, Native.FileReadAttributes);
         var file = new TrialFile(parent, locked, track, seen, stop);
         Assert.True(file.Current());
+        trace.Step = TrialStep.ReadBack;
         if (large) CheckLarge(path);
         else CheckSample(path, 513);
+        trace.Step = TrialStep.Compare;
         var accepted = question.MatchesOnce(packet, listing, [0], () =>
         {
             var next = RecycleInspection.Inspect(listing, [0], out var fresh, stop);
@@ -109,7 +128,7 @@ public sealed partial class RecycleContextFacts
         Assert.True(accepted);
         mark(kind + "-held");
 
-        var trace = new TrialTrace(kind, mark);
+        trace.Step = TrialStep.Operation;
         using var owner = new TrialOwner(trace);
         var progress = new TrialProgress(item =>
         {

@@ -35,28 +35,45 @@ public sealed partial class RecycleContextFacts
 
     private static void ProveCandidates(string sample, Guid volume, Action<string> mark)
     {
-        new TrialTrace("candidate", mark).Record(TrialField.StationRead, StationReadAccess());
+        var trace = new TrialTrace("candidate", mark);
+        trace.Record(TrialField.StationRead, StationReadAccess());
+        trace.Check(() =>
+        {
+            CheckCandidates(sample, volume, mark, trace);
+            return true;
+        });
+    }
+
+    private static void CheckCandidates(string sample, Guid volume, Action<string> mark, TrialTrace trace)
+    {
         var stop = TestContext.Current.CancellationToken;
         foreach (var kind in new[] { "empty", "streams", "file", "parent" })
         {
             var folder = Path.Combine(sample, kind);
+            trace.Step = TrialStep.Folder;
             Assert.NotEqual(0, CreateDirectoryW(folder, 0));
             var path = Path.Combine(folder, Leaf);
-            WriteSample(path, kind == "empty" ? 0 : 513);
+            WriteSample(path, kind == "empty" ? 0 : 513, trace);
+            trace.Step = TrialStep.Listing;
             var listing = FolderReader.Read(folder, default, null, stop);
             Assert.True(listing.Complete && listing.Problem is null && listing.Count == 1 && listing[0].Name == Leaf);
             var row = listing[0];
+            trace.Step = TrialStep.Inspect;
             var candidate = RecycleInspection.Inspect(listing, [0], out var before, stop);
+            if (candidate is null) trace.RejectedCandidate(before?.NoRecycleFiles, before?.Elevated);
             Assert.NotNull(candidate);
             Assert.NotNull(before);
+            trace.Step = TrialStep.Identity;
             Assert.True(before is { Elevated: false, NoRecycleFiles: false } && before.VolumeId == volume
                 && before.FilePath == path && before.FolderPath == folder);
             var packet = Decode(candidate);
             Assert.True(candidate.Matches(packet, listing, [0], before));
+            trace.Step = TrialStep.Question;
             var question = RecycleConfirmation.Prepare(listing, [0], before, stop);
             Assert.NotNull(question);
             question.Answer(question.Candidate, listing, [0]);
 
+            trace.Step = TrialStep.Replacement;
             // The row stays exactly the same, while the old object lives on under another name.
             if (kind == "parent")
             {
@@ -68,11 +85,13 @@ public sealed partial class RecycleContextFacts
             if (kind == "file")
             {
                 File.Move(path, Path.Combine(sample, "old-file"));
-                WriteSample(path, 513, replacement: true);
+                WriteSample(path, 513, trace, replacement: true);
+                trace.Step = TrialStep.Replacement;
                 File.SetCreationTimeUtc(path, new DateTime(row.Created, DateTimeKind.Utc));
                 File.SetLastWriteTimeUtc(path, new DateTime(row.Modified, DateTimeKind.Utc));
             }
 
+            trace.Step = TrialStep.Compare;
             var now = FolderReader.Read(folder, default, null, stop);
             Assert.True(now.Complete && now.Problem is null && now.Count == 1 && now[0] == row);
             var next = RecycleInspection.Inspect(now, [0], out var after, stop);
@@ -96,6 +115,7 @@ public sealed partial class RecycleContextFacts
 
             if (kind == "streams")
             {
+                trace.Step = TrialStep.Cancel;
                 using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 Assert.NotNull(RecycleInspection.Inspect(listing, [0], out var original, cancel.Token));
                 var pending = RecycleConfirmation.Prepare(listing, [0], original, cancel.Token);
@@ -118,11 +138,12 @@ public sealed partial class RecycleContextFacts
     private static RecycleInput? Decode(RecycleInput candidate) =>
         RecycleInput.Read(new MemoryStream(candidate.Encode()));
 
-    private static FileIdentity WriteSample(string path, int size, bool replacement = false) =>
-        CreateSample(path, main => main.Write(SampleBytes(size, replacement)), replacement);
+    private static FileIdentity WriteSample(string path, int size, TrialTrace trace, bool replacement = false) =>
+        CreateSample(path, main => main.Write(SampleBytes(size, replacement)), trace, replacement);
 
-    private static FileIdentity CreateSample(string path, Action<FileStream> fill, bool replacement = false)
+    private static FileIdentity CreateSample(string path, Action<FileStream> fill, TrialTrace trace, bool replacement = false)
     {
+        trace.Step = TrialStep.MainStream;
         FileIdentity id;
         using (var main = File.Open(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
         {
@@ -131,6 +152,7 @@ public sealed partial class RecycleContextFacts
             id = Stamp(main.SafeFileHandle).Id;
             Assert.True(id is { IsKnown: true, OnServer: false });
         }
+        trace.Step = TrialStep.ExtraStream;
         using var stream = File.Open(path + ":twig", FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(replacement ? "new twig"u8 : "old twig"u8);
         return id;

@@ -52,8 +52,7 @@ public sealed partial class RecycleContextFacts
         {
             var startup = new Startup { Size = (uint)sizeof(Startup), Desktop = (nint)name };
             Assert.True(security != 0 && ((ObjectAttributes*)security)->Inherit == 0);
-            var initial = display ? security : 0;
-            var ok = CreateProcessAsUserW(token, program, args, initial, initial, 0, unicode | noWindow,
+            var ok = CreateProcessAsUserW(token, program, args, security, security, 0, unicode | noWindow,
                 block, AppContext.BaseDirectory, in startup, out info);
             var error = Marshal.GetLastPInvokeError();
             Assert.True(ok != 0, $"Could not start the limited test process ({error}).");

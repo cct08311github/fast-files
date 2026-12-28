@@ -32,6 +32,33 @@ public sealed class TrialTraceTests
         Assert.Equal("candidate StationRead 0x" + code, TrialTrace.Describe(marker + ".ok"));
     }
 
+    [Fact]
+    public void FailureIncludesOnlyTheStepAndCodeAndCannotBecomeSuccess()
+    {
+        var markers = new List<string>();
+        var trace = new TrialTrace("cancel", markers.Add);
+        Assert.Equal(3, trace.Check(() => 3));
+        Assert.Empty(markers);
+        var error = new IOException("untrusted diagnostic", 5);
+        trace.Step = TrialStep.OpenFolder;
+        Assert.Same(error, Assert.Throws<IOException>(() => trace.Check<int>(() => throw error)));
+        Assert.Equal(["observe-cancel-FailedStep-00000002", "observe-cancel-Failure-00000005"], markers);
+        var full = new TrialTrace("large", _ => throw new InvalidOperationException());
+        Assert.Same(error, Assert.Throws<IOException>(() => full.Check<int>(() => throw error)));
+    }
+
+    [Fact]
+    public void MissingEvidenceIsDistinctFromBothPolicyValues()
+    {
+        var markers = new List<string>();
+        var trace = new TrialTrace("candidate", markers.Add);
+        trace.RejectedCandidate(null, false);
+        trace.RejectedCandidate(true, null);
+        Assert.Equal(["candidate Policy 0xFFFFFFFF", "candidate Raised 0x00000000",
+            "candidate Policy 0x00000001", "candidate Raised 0xFFFFFFFF"],
+            markers.Select(m => TrialTrace.Describe(m + ".ok")).ToArray());
+    }
+
     [Theory]
     [InlineData("observe-other-Item-00000000.ok")]
     [InlineData("observe-move-Other-00000000.ok")]
