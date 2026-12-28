@@ -403,9 +403,14 @@ public sealed class ZipFacts : WindowsFacts
         else
         {
             var left = Assert.Single(Directory.GetDirectories(to));
-            Expect("changed output", "kept and reported", "checked",
-                left == result.Left && Names(left) == "[first.txt]");
+            Assert.Equal(0, WindowsFiles.FinalPath(Hold(left), Native.VolumeNameGuid, out var physical));
+            Expect("reported folder", "exact volume path", "checked", physical == result.Left);
+            Assert.True(physical == result.Left);
+            Expect("changed output", "kept alone", "checked", Names(left) == "[first.txt]");
             var first = Path.Combine(left, "first.txt");
+            using var onDisk = File.OpenHandle(first);
+            using var reported = File.OpenHandle(Path.Combine(result.Left!, "first.txt"));
+            Expect("reported file", "same identity", "checked", Stamp(onDisk).Id.IsSameAs(Stamp(reported).Id));
             ExpectText("main data", first, scenario == "same-size" ? "modified" : "original");
             Expect("mark", "intact", "checked", Zone(first) == Mark);
             if (scenario == "added-stream")
