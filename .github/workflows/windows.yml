@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      measure_sync:
+        description: Measure sync scans on one million NTFS names
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +25,37 @@ env:
   DOTNET_NOLOGO: 1
 
 jobs:
+  measure-sync:
+    if: github.event_name == 'workflow_dispatch' && inputs.measure_sync
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - name: Measure one million names on NTFS (Release Native AOT)
+        shell: pwsh
+        env:
+          FASTFILES_MEASURE_SYNC: 1
+        run: |
+          $folder = New-Item -ItemType Directory artifacts/measure-sync
+          $env:TEMP = $env:TMP = $folder.FullName
+          dotnet publish tools/measure-sync.cs -c Release -r win-x64 -p:RestoreLockedMode=true -o $folder.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & (Join-Path $folder.FullName 'measure-sync.exe') | Tee-Object artifacts/measure-sync.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content artifacts/measure-sync.txt -Tail 1) -ne 'Verified all six scans.') { throw 'Incomplete measurement' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: measure-sync
+          path: artifacts/measure-sync.txt
+          retention-days: 14
+          if-no-files-found: error
+
   build:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -32,20 +68,6 @@ jobs:
           global-json-file: global.json
       - run: dotnet restore FastFiles.slnx --locked-mode
       # Fail early on a manual diagnostic run. The complete suite still runs from a fresh fact log.
-      - name: Check ZIP cancellation and measure small-file sync independently
-        if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        env:
-          FASTFILES_SYSTEM_TESTS: 1
-          FASTFILES_SYNC_FILES: 10000
-          FASTFILES_FACTS: ${{ github.workspace }}/artifacts/results/before-recycle.txt
-        run: |
-          dotnet test --no-restore --project tests/FastFiles.Tests -- --filter-method FastFiles.Tests.Facts.ZipFacts.F151_CancellingAnExtractionChecksTheClosedFileAndItsStreams --filter-method FastFiles.Tests.Facts.SyncFacts.F132_MeasureManySmallFiles
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $lines = Get-Content $env:FASTFILES_FACTS -Encoding utf8
-          $lines -match '^FACT ZipFacts\.|\| measured \||\| DIFFERS$'
-          $cases = @($lines | ForEach-Object { if ($_ -match '^FACT (ZipFacts\.F151_[^|]+) \| stop after one complete file .+\| holds$') { $Matches[1] } } | Sort-Object -Unique)
-          if ($cases.Count -ne 4 -or !($lines -match '^FACT SyncFacts\.F132_.+\| measured .+10000 files:')) { throw 'Incomplete ZIP or sync evidence' }
       - name: Check the isolated recycle test process
         if: github.event_name == 'workflow_dispatch'
         shell: pwsh

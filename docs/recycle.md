@@ -10,7 +10,7 @@
 - 只在一次性 Windows 執行機執行。父程序用既有 `TestDisk` 建立空白 VHD，確認掛載點與直接磁碟機代號都指向這顆獨立的固定 NTFS 磁碟。核對磁碟區 GUID、根目錄身分和測試標籤。只在這顆磁碟上建立樣本，測完先關閉把手再卸載。
 - 父程序使用自己身分的受限副本啟動同一份測試執行檔，只執行指定的測試。禁止模擬他人、繼承可操作檔案的父程序把手或轉交任意命令。子程序先核對身分、實際未提升權限、沒有管理員角色及磁碟身分。失敗或逾時就停止，不能改由父程序代跑。
 - 一般權限測試使用本次建立的獨立桌面，沿用系統預設存取控制。依照 Windows 的[視窗站連線](https://learn.microsoft.com/en-us/windows/win32/winstation/process-connection-to-a-window-station)及[桌面連線](https://learn.microsoft.com/en-us/windows/win32/winstation/thread-connection-to-a-desktop)規則指定桌面，子程序也要核對名稱。禁止繼承把手、使用剪貼簿、讀取畫面、切換顯示中的桌面、變更既有權限或用提高權限的程序執行回收。父程序須關閉所有額外把手。
-- 排查期間手動 Windows build 先獨立執行 ZIP 取消清理（F151 四案）與同步一萬個小檔（F132），再測回收程序。各次輸出不納入全套驗收，通過後仍須完整執行所有測試，逐組核對紀錄。
+- 排查期間手動 Windows build 先單獨執行回收測試。這次輸出不納入全套驗收，通過後仍須完整執行所有測試，逐組核對紀錄。
 - 排查啟動時，只核對權杖類型與完整性等級，不記錄身分。若系統提供同一人的一般權限配對權杖，先核對身分與權限，再停用額外特權。另測原來的受限副本。以相同受限身分呼叫 [CreateProcessAsUserW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw) 及以 [CreateProcessWithTokenW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createprocesswithtokenw) 明確指定隔離桌面，僅列出測試名稱，不載入其他帳戶、變更權限或繼承把手。實際案例只可用未提升、無管理員角色、一般完整性等級、成功啟動的組合，子程序再查一次。沒有符合條件的組合就停止。
 - 子程序自己建立新的測試目錄和有具名資料流的樣本。用 `FolderReader.Read`、`RecycleInspection.Inspect`、`RecycleInput` 和 `RecycleConfirmation` 實測完整清單、合格封包、一次性確認、取消、同名同大小同修改時間的檔案及父目錄替換。替換期間保留原物件，避免檔案編號被重用。舊封包必須被拒絕，新候選必須相符。封包和觀察值只在記憶體內，比對失敗不顯示值。
 - 子程序成功退出還不夠，必須核對本次驗證的結束記號及樣本。報告只記錄固定的步驟名稱及結果。候選不可用、政策阻擋、缺一個案例、沒有執行或沒有證據都算未通過。
