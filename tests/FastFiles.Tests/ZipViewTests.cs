@@ -31,6 +31,41 @@ public sealed class ZipViewTests
     private static ZipNode At(ZipView view, string name) => view.Rows.Single(node => node.Name == name);
 
     [Fact]
+    public void RebuildingTheSameReaderKeepsTheDestinationButClearsChecks()
+    {
+        var zip = new ZipBytes();
+        zip.Add([0xA4, 0xA4, .. ".txt"u8], [1]).Flags = 0;
+        using var bytes = new MemoryStream(zip.Build());
+        var reader = ZipReader.Open(bytes, TimeZoneInfo.Utc, default);
+        var (first, problem) = ZipView.Read(reader, ZipNameCoding.Gbk, false, default);
+        Assert.Null(problem);
+        Assert.NotNull(first);
+        Assert.Equal(ZipChecking.Done, first.Toggle(At(first, "い.txt")));
+        Assert.True(first.HasChecks);
+        var (next, error) = ZipView.Read(reader, ZipNameCoding.Big5, first.ToOther, default);
+        Assert.Null(error);
+        Assert.NotNull(next);
+        Assert.False(next.ToOther);
+        Assert.False(next.HasChecks);
+        Assert.Equal(ZipNameCoding.Big5, next.Used);
+        Assert.Equal(ZipNameCoding.Big5, next.Wanted);
+        Assert.Equal("中.txt", Assert.Single(next.Rows).Name);
+    }
+
+    [Fact]
+    public void ATreeOverTheLimitGivesTheSpecificProblemAndCancellationStillPropagates()
+    {
+        var zip = new ZipBytes();
+        zip.Add(string.Concat(Enumerable.Repeat("d/", ZipContents.MostDepth)) + "x");
+        using var bytes = new MemoryStream(zip.Build());
+        var reader = ZipReader.Open(bytes, TimeZoneInfo.Utc, default);
+        var (view, error) = ZipView.Read(reader, ZipNameCoding.Automatic, true, default);
+        Assert.Null(view);
+        Assert.Equal(ZipText.Problem(ZipProblem.TooDeep), error);
+        Assert.Throws<OperationCanceledException>(() => ZipView.Read(reader, ZipNameCoding.Big5, true, new(true)));
+    }
+
+    [Fact]
     public void FoldersComeFirstInEveryOrder()
     {
         var view = Sample();

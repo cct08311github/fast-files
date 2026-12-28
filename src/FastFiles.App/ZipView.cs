@@ -31,6 +31,19 @@ internal sealed class ZipView
         Count(contents.Root);
     }
 
+    // Read from the same open archive each time. A new decoding has a new tree, never the old checks.
+    internal static (ZipView? View, string? Error) Read(ZipReader reader, ZipNameCoding coding, bool toOther, CancellationToken stop)
+    {
+        stop.ThrowIfCancellationRequested();
+        var names = ZipNames.For(reader.Entries, coding, ZipNames.OemPage());
+        try
+        {
+            var contents = ZipContents.Build(reader, names, stop);
+            return (new ZipView(contents, coding, names.Used) { ToOther = toOther }, null);
+        }
+        catch (ZipException error) { return (null, ZipText.Problem(error.Problem)); }
+    }
+
     internal ZipContents Contents { get; }
     /// <summary>The coding that was asked for, and the one that the names without the flag were read with.</summary>
     internal ZipNameCoding Wanted { get; }

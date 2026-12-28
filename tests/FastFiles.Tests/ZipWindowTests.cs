@@ -1,4 +1,8 @@
 using System.Text.RegularExpressions;
+using FastFiles.App;
+using FastFiles.Core.Archives;
+using FastFiles.Core.Operations;
+using FastFiles.Tests.Archives;
 using Xunit;
 
 namespace FastFiles.Tests;
@@ -65,5 +69,89 @@ public sealed partial class ZipWindowTests
         Assert.Contains("取消後會移除已解出的項目。", text);
         Assert.Contains("取消後會移除未完成的 ZIP。", text);
         Assert.Contains("2 * bytes", text);
+    }
+
+    [Fact]
+    public void TheHeldFileOutlivesTheReadAndTheWriteButNotTheResultWindow()
+    {
+        var text = Read("MainWindow.Zip.cs");
+        InOrder(text, "HeldArchive? archive", "try\n", "await ReadZip<", "archive = opened.Archive;",
+            "ZipView.Read(archive.Reader", "await new ZipWindow(", "ZipView.Read(held.Reader",
+            "checking.PrepareExtract(held, view.Contents, request.Selected", "await new ExtractConfirmWindow(",
+            "await RunZip(", "engine.RunExtract(", "finally", "archive.Dispose", "new ZipResultWindow(");
+        Assert.Equal(1, text.Split("archive.Dispose").Length - 1);
+    }
+
+    [Fact]
+    public void OnlyTheTwoConfirmedRunsRetireUndoAndCreateAJournal()
+    {
+        var text = Read("MainWindow.Zip.cs");
+        Assert.Equal(2, text.Split("await RunZip(").Length - 1);
+        Assert.Equal(2, text.Split("new ReadOnlyJournal()").Length - 1);
+        Assert.Equal(1, text.Split("_history.Retire()").Length - 1);
+        Assert.Equal(1, text.Split("submitted();").Length - 1);
+        Assert.Equal(1, text.Split("new FileJournal()").Length - 1);
+        InOrder(text, "await new ExtractConfirmWindow(", "if (!confirmed", "await RunZip(", "engine.RunExtract(",
+            "await new PackConfirmWindow(", "if (!confirmed", "await RunZip(", "engine.RunPack(",
+            "RunZip<T>(", "progress.ShowDialog(this)", "if (!current())", "_history.Retire();", "submitted();",
+            "new FileJournal()", "TaskCreationOptions.LongRunning", "RefreshAfterOperation(_left)", "RefreshAfterOperation(_right)");
+    }
+
+    private static void InOrder(string text, params string[] fragments)
+    {
+        var next = 0;
+        foreach (var fragment in fragments)
+        {
+            var index = text.IndexOf(fragment, next, StringComparison.Ordinal);
+            Assert.True(index >= 0, $"Missing or out of order: {fragment}");
+            next = index + fragment.Length;
+        }
+    }
+
+    [Fact]
+    public void ASecondEngineCanUnpackOnlyTheCheckedItemsFromTheReadOnlyPlan()
+    {
+        var zip = new ZipBytes();
+        zip.Add("chosen", "one");
+        zip.Add("other", "two");
+        var rig = new ExtractRig(zip, "data.bin", ExtractRig.Mark);
+        var reads = new MemoryJournal();
+        var checking = rig.Engine(journal: reads);
+        using (var archive = rig.Open(checking).Archive)
+        {
+            Assert.NotNull(archive);
+            var (view, problem) = ZipView.Read(archive.Reader, ZipNameCoding.Automatic, true, default);
+            Assert.Null(problem);
+            Assert.NotNull(view);
+            Assert.Equal(ZipChecking.Done, view.Toggle(view.Rows.Single(item => item.Name == "chosen")));
+            var plan = checking.PrepareExtract(archive, view.Contents, view.Selected, ExtractRig.Out, default);
+            Assert.Equal(Reason.None, plan.Refused);
+            Assert.Null(rig.Made);
+            Assert.Empty(rig.Journal.Records);
+            var result = rig.Engine().RunExtract(plan, null, default);
+            Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+            Assert.Equal("chosen", Assert.Single(ExtractRig.Below(rig.Made!)).Key);
+        }
+        Assert.Empty(reads.Records);
+        Assert.NotEmpty(rig.Journal.Records);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void PlanningAndWritingTheNewArchiveUseDifferentJournals()
+    {
+        var rig = PackRig.Tree();
+        var reads = new MemoryJournal();
+        var plan = rig.Plan(rig.Engine(journal: reads));
+        Assert.Equal(Reason.None, plan.Refused);
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+        var result = rig.Engine().RunPack(plan, null, default);
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        Assert.Empty(reads.Records);
+        Assert.NotEmpty(rig.Journal.Records);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
     }
 }

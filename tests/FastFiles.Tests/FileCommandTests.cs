@@ -22,6 +22,8 @@ public sealed class FileCommandTests
     [InlineData("file.batchrename", "Ctrl+M", false)]
     [InlineData("folder.compare", "Shift+F2", false)]
     [InlineData("folder.sync", null, false)]
+    [InlineData("zip.open", null, false)]
+    [InlineData("zip.create", null, false)]
     [InlineData("file.undo", "Ctrl+Z", true)]
     [InlineData("file.clipcopy", "Ctrl+C", true)]
     [InlineData("file.cut", "Ctrl+X", true)]
@@ -37,6 +39,7 @@ public sealed class FileCommandTests
             Assert.Equal(edits, KeyChord.Parse(key)!.Value.GivesWayToText);
         }
         Assert.True(Launching.IsFileAction(id));
+        if (key is null) Assert.Empty(command.Keys);
         foreach (var file in new[] { false, true })
         {
             Assert.Equal(Launching.RaisedReason, Launching.Refusal(true, id, file));

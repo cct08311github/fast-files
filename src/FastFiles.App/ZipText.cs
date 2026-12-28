@@ -39,6 +39,15 @@ internal static class ZipText
 
     private static string Code(int error) => error == 0 ? "" : $"（代碼 0x{error:X8}）";
 
+    internal static string? ChoiceProblem(Choice choice, bool opening)
+    {
+        if (choice.Items.Length == 0 && choice.SaysLeftOut is { } hidden) return hidden;
+        if (opening) return choice.Items is [{ IsFolder: false }] ? null : "請先選取一個 ZIP 檔案。";
+        return choice.Items.Length == 0 ? "請先選取項目。" : null;
+    }
+
+    internal static string Found(int items) => $"已找到 {items:N0} 個項目";
+
     internal static string Problem(ZipProblem problem) => problem switch
     {
         ZipProblem.None => "無法開啟這個 ZIP。",

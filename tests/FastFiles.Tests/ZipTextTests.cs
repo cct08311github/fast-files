@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Reflection;
 using FastFiles.App;
+using FastFiles.Core;
 using FastFiles.Core.Archives;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Archives;
@@ -13,6 +14,28 @@ public sealed class ZipTextTests
     private const string Hostile = "報告\u202Efdp\u0007\n\u2066.exe";
 
     private static string Size(long bytes) => $"{bytes} B";
+
+    [Fact]
+    public void TheVisibleChoiceDecidesWhatMayBeOpenedOrPacked()
+    {
+        FileEntry file = new("data.bin", 3, 5, FileAttributes.Normal);
+        FileEntry folder = new("folder.zip", 0, 5, FileAttributes.Directory);
+        const string one = "請先選取一個 ZIP 檔案。";
+        Assert.Equal(one, ZipText.ChoiceProblem(new([], 0), opening: true));
+        Assert.Equal(one, ZipText.ChoiceProblem(new([folder], 0), opening: true));
+        Assert.Equal(one, ZipText.ChoiceProblem(new([file, folder], 1), opening: true));
+        Assert.Null(ZipText.ChoiceProblem(new([file], 1), opening: true));
+        Assert.Null(ZipText.ChoiceProblem(new([file, folder], 1), opening: false));
+        Assert.Equal("請先選取項目。", ZipText.ChoiceProblem(new([], 0), opening: false));
+        var hidden = new Choice([], 2);
+        Assert.Equal(hidden.SaysLeftOut, ZipText.ChoiceProblem(hidden, opening: true));
+        Assert.Equal(hidden.SaysLeftOut, ZipText.ChoiceProblem(hidden, opening: false));
+    }
+
+    [Theory]
+    [InlineData(0, "已找到 0 個項目")]
+    [InlineData(200000, "已找到 200,000 個項目")]
+    public void TheScanReportsItemsWithoutAPath(int found, string text) => Assert.Equal(text, ZipText.Found(found));
 
     private static void EveryValue<T>(Func<T, string> words) where T : struct, Enum
     {
