@@ -32,6 +32,20 @@ jobs:
           global-json-file: global.json
       - run: dotnet restore FastFiles.slnx --locked-mode
       # Fail early on a manual diagnostic run. The complete suite still runs from a fresh fact log.
+      - name: Check ZIP cancellation and measure small-file sync independently
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          FASTFILES_SYSTEM_TESTS: 1
+          FASTFILES_SYNC_FILES: 10000
+          FASTFILES_FACTS: ${{ github.workspace }}/artifacts/results/before-recycle.txt
+        run: |
+          dotnet test --no-restore --project tests/FastFiles.Tests -- --filter-method FastFiles.Tests.Facts.ZipFacts.F151_CancellingAnExtractionChecksTheClosedFileAndItsStreams --filter-method FastFiles.Tests.Facts.SyncFacts.F132_MeasureManySmallFiles
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $lines = Get-Content $env:FASTFILES_FACTS -Encoding utf8
+          $lines -match '^FACT ZipFacts\.|\| measured \||\| DIFFERS$'
+          $cases = @($lines | ForEach-Object { if ($_ -match '^FACT (ZipFacts\.F151_[^|]+) \| stop after one complete file .+\| holds$') { $Matches[1] } } | Sort-Object -Unique)
+          if ($cases.Count -ne 4 -or !($lines -match '^FACT SyncFacts\.F132_.+\| measured .+10000 files:')) { throw 'Incomplete ZIP or sync evidence' }
       - name: Check the isolated recycle test process
         if: github.event_name == 'workflow_dispatch'
         shell: pwsh
