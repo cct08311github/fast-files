@@ -1,0 +1,346 @@
+# Child of the hosted file operations check, after check-folder-sync.ps1. All paths and names here are synthetic.
+using namespace System.Windows.Automation
+param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$Results)
+$ErrorActionPreference = 'Stop'
+$artifacts = Join-Path (Split-Path $PSScriptRoot) 'artifacts'
+$package = Join-Path $artifacts 'FastFiles'
+if (!$IsWindows -or !$journalDesktop -or $env:CI -ne 'true' -or $env:GITHUB_ACTIONS -ne 'true' -or
+    $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
+    $env:GITHUB_WORKSPACE -ne (Split-Path $PSScriptRoot) -or
+    $MyInvocation.ScriptName -ne (Join-Path $PSScriptRoot 'check-file-operations.ps1') -or
+    (Split-Path $Work) -ne $artifacts -or (Split-Path $Work -Leaf) -cnotmatch '^windows-[0-9a-f]{32}$' -or
+    $Results -ne (Join-Path $artifacts 'results') -or $Program -ne (Join-Path $package 'FastFiles.exe') -or
+    !$app.HasExited -or $app.ExitCode -ne 0 -or (Get-Running)) {
+    throw 'The ZIP check requires the preceding file checks on a fresh hosted Windows desktop.'
+}
+$drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Work))
+if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.DriveFormat -ne 'NTFS') { throw 'Expected local NTFS.' }
+$log = Join-Path $Results 'startup.txt'
+foreach ($path in $env:GITHUB_WORKSPACE, $artifacts, $Work, $Results, $log, $package, $Program) {
+    Assert-PlainPath $path
+}
+
+# A stored ZIP with unflagged Big5 names. Neither FastFiles nor ZipArchive supplies the headers or the CRC.
+function Get-ZipCrc([byte[]]$Bytes) {
+    $crc = [uint32]::MaxValue
+    foreach ($b in $Bytes) {
+        $crc = $crc -bxor $b
+        for ($bit = 0; $bit -lt 8; $bit++) {
+            if ($crc -band 1) { $crc = ($crc -shr 1) -bxor 0xEDB88320u }
+            else { $crc = $crc -shr 1 }
+        }
+    }
+    return [uint32]($crc -bxor [uint32]::MaxValue)
+}
+
+function New-ZipBytes($Entries, $Encoding) {
+    $memory = [IO.MemoryStream]::new()
+    $writer = [IO.BinaryWriter]::new($memory)
+    try {
+        $directory = foreach ($path in $Entries.Keys) {
+            $name = $Encoding.GetBytes($path)
+            $data = [Text.Encoding]::ASCII.GetBytes($Entries[$path])
+            $crc = Get-ZipCrc $data
+            $offset = [uint32]$memory.Position
+            $writer.Write(0x04034B50u)
+            # Needed version, flags, method, DOS time and date.
+            foreach ($field in 20, 0, 0, 0, 0x5A21) { $writer.Write([uint16]$field) }
+            $writer.Write($crc)
+            $writer.Write([uint32]$data.Length)
+            $writer.Write([uint32]$data.Length)
+            $writer.Write([uint16]$name.Length)
+            $writer.Write([uint16]0)
+            $writer.Write($name)
+            $writer.Write($data)
+            @{ Name = $name; Crc = $crc; Length = [uint32]$data.Length; Offset = $offset }
+        }
+        $start = [uint32]$memory.Position
+        foreach ($entry in $directory) {
+            $writer.Write(0x02014B50u)
+            foreach ($field in 20, 20, 0, 0, 0, 0x5A21) { $writer.Write([uint16]$field) }
+            $writer.Write($entry.Crc)
+            $writer.Write($entry.Length)
+            $writer.Write($entry.Length)
+            $writer.Write([uint16]$entry.Name.Length)
+            # No extra field, comment, other disk or attributes.
+            for ($i = 0; $i -lt 6; $i++) { $writer.Write([uint16]0) }
+            $writer.Write($entry.Offset)
+            $writer.Write($entry.Name)
+        }
+        $length = [uint32]($memory.Position - $start)
+        $writer.Write(0x06054B50u)
+        $writer.Write([uint32]0)
+        $writer.Write([uint16]$directory.Count)
+        $writer.Write([uint16]$directory.Count)
+        $writer.Write($length)
+        $writer.Write($start)
+        $writer.Write([uint16]0)
+        $writer.Flush()
+        return ,$memory.ToArray()
+    }
+    finally { $writer.Dispose() }
+}
+
+# Start with exactly the items to be selected. Wait for the command and its own window before using any control.
+function Invoke-ZipCommand([string]$Name, [string]$Total, [string]$Selected) {
+    Wait-Views $source $Total '0 個檔案，0 B'
+    Assert-Front $window
+    [System.Windows.Forms.SendKeys]::SendWait('^a')
+    Wait-Views $source $Total '0 個檔案，0 B' $Selected
+    Assert-Front $window
+    [System.Windows.Forms.SendKeys]::SendWait('^k')
+    $view = [AutomationElement]::FromHandle($window)
+    $named = [PropertyCondition]::new([AutomationElement]::NameProperty, '路徑、檔名或指令')
+    $command = $view.FindFirst([TreeScope]::Descendants, $named)
+    if (!$command -or $command.Current.ProcessId -ne $app.Id) { throw 'No command box.' }
+    Wait-Until { $command.Current.HasKeyboardFocus } 'The command box did not receive focus.'
+    $edit = $command.GetCurrentPattern([ValuePattern]::Pattern)
+    $edit.SetValue($Name)
+    Wait-Until {
+        $command.Current.HasKeyboardFocus -and $edit.Current.Value -ceq $Name -and
+            [FastFilesCheck.Input]::ShowsResult($window, $app.Id)
+    } "No command for $Name."
+    Assert-Front $window
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+}
+
+function Test-ZipEscape($Dialog, [string]$Id) {
+    $opening = (Find-Control $Dialog $Id).GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+    Assert-Front $Dialog.Handle
+    $opening.Expand()
+    Wait-Until { $opening.Current.ExpandCollapseState -eq [ExpandCollapseState]::Expanded } "Could not open $Id."
+    Assert-Front $Dialog.Handle
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Wait-Until { $opening.Current.ExpandCollapseState -eq [ExpandCollapseState]::Collapsed } "Escape did not close $Id."
+    Assert-Front $Dialog.Handle
+}
+
+function Select-ZipCoding($Dialog, [string]$Name, [int]$Page) {
+    $box = Find-Control $Dialog ZipCoding
+    $opening = $box.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+    Assert-Front $Dialog.Handle
+    $opening.Expand()
+    $own = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id)
+    $found = @{}
+    Wait-Until {
+        # The popup can have its own top-level window.
+        $roots = @($box) + @([AutomationElement]::RootElement.FindAll([TreeScope]::Children, $own))
+        foreach ($root in $roots) {
+            foreach ($item in $root.FindAll([TreeScope]::Descendants, $rowType)) {
+                if ($item.Current.ProcessId -eq $app.Id -and $item.Current.Name -ceq $Name) {
+                    $found.Item = $item
+                    return $true
+                }
+            }
+        }
+        return $false
+    } "The archive did not offer $Name."
+    Assert-Front $Dialog.Handle
+    $found.Item.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    try { $opening.Collapse() }
+    catch [ElementNotAvailableException] {
+        if ([FastFilesCheck.Window]::IsWindowVisible($Dialog.Handle)) { throw }
+    }
+    Wait-Until { ![FastFilesCheck.Window]::IsWindowVisible($Dialog.Handle) } "The old view stayed open for $Name."
+    $next = Wait-Dialog $zipTitle ZipRows
+    # All original Chinese names are undecodable or in the private use area in both other encodings.
+    # The additional 中.txt decodes in all three. Big5 puts the folder before all files.
+    $codec = [Text.CodePagesEncodingProvider]::Instance.GetEncoding($Page, [Text.EncoderFallback]::ExceptionFallback,
+        [Text.DecoderFallback]::ExceptionFallback)
+    $expected = if ($Page -eq 950) { '資料夾　' + $codec.GetString($big5.GetBytes('報表')) + '　' }
+        else { '檔案　' + $codec.GetString($big5.GetBytes('中.txt')) + '　' }
+    Wait-Until {
+        $list = Find-Control $next ZipRows
+        $rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
+        $rows.Count -gt 0 -and $rows[0].Current.Name.StartsWith($expected, [StringComparison]::Ordinal)
+    } "The first ZIP row did not start with $expected for $Name."
+    if ($Page -ne 950) {
+        Invoke-Choice $next ZipUnpackAll '解壓縮全部'
+        $confirm = Wait-Dialog '確認解壓縮' ZipConfirmCancel
+        if (!(Read-Label $confirm OperationDetail).StartsWith('名稱無法解讀，不處理。', [StringComparison]::Ordinal)) {
+            throw "Missing decoding refusal for $Name."
+        }
+        Invoke-Choice $confirm ZipConfirmCancel '取消'
+        $next = Wait-Dialog $zipTitle ZipRows
+    }
+    return $next
+}
+
+function Assert-ZipSource {
+    foreach ($path in $Work, $folder, $source, $destination, $zipPath) { Assert-PlainPath $path }
+    if (@(Get-ChildItem -LiteralPath $source -Force).Count -ne 1 -or
+        (Get-FileFacts $zipPath) -cne $zipFacts -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($zipPath)) -cne [Convert]::ToBase64String($bytes) -or
+        [IO.File]::ReadAllText($zipPath + ':Zone.Identifier') -cne $mark) { throw 'The archive or its mark changed.' }
+    if (@(Get-ChildItem -LiteralPath $folder -Force).Count -ne 2 -or
+        (Test-Path -LiteralPath (Join-Path $folder 'out.txt')) -or (Test-Path -LiteralPath (Join-Path $destination 'out.txt'))) {
+        throw 'Something escaped the new folder.'
+    }
+}
+
+# The exact tree, including hidden entries. A null value means a folder.
+function Assert-ZipTree([string]$Root, $Expected, [switch]$Marked) {
+    Assert-PlainPath $Root
+    $items = @(Get-ChildItem -LiteralPath $Root -Force -Recurse)
+    if ($items.Count -ne $Expected.Count) { throw 'Unexpected ZIP item count or leftover temporary item.' }
+    foreach ($item in $items) {
+        $name = $item.FullName.Substring($Root.Length + 1)
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $name -clike '~ff-*' -or
+            $Expected.Keys -cnotcontains $name -or $item.PSIsContainer -ne ($null -eq $Expected[$name])) {
+            throw 'Unexpected item in ZIP test tree.'
+        }
+        if (!$item.PSIsContainer) {
+            $actual = [IO.File]::ReadAllBytes($item.FullName)
+            if ([Convert]::ToBase64String($actual) -cne [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($Expected[$name]))) {
+                throw 'Unexpected ZIP test contents.'
+            }
+            if ($Marked -and [IO.File]::ReadAllText($item.FullName + ':Zone.Identifier') -cne $mark) {
+                throw 'The internet mark was not preserved.'
+            }
+        }
+    }
+}
+
+function Close-ZipApp {
+    Wait-Until { [FastFilesCheck.Input]::Front($app.Id) -eq $window } 'The ZIP result did not close.'
+    Assert-Front $window
+    Close-Window $app
+    if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'The ZIP test window did not close normally.' }
+}
+
+$folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Zip-' + [guid]::NewGuid().ToString('N')))).FullName
+$source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
+$destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
+foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
+$big5 = [Text.CodePagesEncodingProvider]::Instance.GetEncoding(950, [Text.EncoderFallback]::ExceptionFallback,
+    [Text.DecoderFallback]::ExceptionFallback)
+if ((Get-ZipCrc ([Text.Encoding]::ASCII.GetBytes('123456789'))) -ne 0xCBF43926u) { throw 'Incorrect test CRC.' }
+$entries = [ordered]@{ '報表/一月.txt' = 'jan'; '報表/二月.txt' = 'feb'; '說明.txt' = 'read'; '中.txt' = 'test'; '../out.txt' = 'deny' }
+$bytes = New-ZipBytes $entries $big5
+$zipPath = Join-Path $source 'sample.zip'
+$stream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+try { $stream.Write($bytes, 0, $bytes.Length) }
+finally { $stream.Dispose() }
+$mark = '[ZoneTransfer]' + [Environment]::NewLine + 'ZoneId=3' + [Environment]::NewLine
+New-Sample ($zipPath + ':Zone.Identifier') $mark
+$time = [datetime]::new(2025, 1, 1, 12, 0, 0, [DateTimeKind]::Utc)
+[IO.File]::SetLastWriteTimeUtc($zipPath, $time)
+$zipFacts = Get-FileFacts $zipPath
+Assert-ZipSource
+$zipTitle = 'ZIP：sample.zip'
+$rowType = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem)
+$app = Start-App ('"{0}" "{1}"' -f $source, $destination)
+$window = Get-Window $app
+Invoke-ZipCommand '查看與解壓縮 ZIP' "1 個檔案，$($bytes.Length) B" "1 個已選，$($bytes.Length) B"
+$dialog = Wait-Dialog $zipTitle ZipCoding
+$dialog = Select-ZipCoding $dialog 'GBK' 936
+$dialog = Select-ZipCoding $dialog 'Shift-JIS' 932
+$dialog = Select-ZipCoding $dialog 'Big5' 950
+Wait-Label $dialog ZipSummary '4 個檔案，展開後 14 B，1 個項目不處理' 'Unexpected Big5 archive summary.'
+Invoke-Choice $dialog ZipToggle '勾選'
+Wait-Label $dialog ZipChecked '已勾選 2 個檔案，6 B' 'The folder was not checked.'
+Test-ZipEscape $dialog ZipTarget
+Save-Screen 'zip-window'
+
+# Enter cancels. The same checked folder must still be there and no file may have appeared.
+Invoke-Choice $dialog ZipUnpackAll '解壓縮全部'
+$confirm = Wait-Dialog '確認解壓縮' ZipConfirmCancel
+Wait-Until { (Find-Control $confirm ZipConfirmCancel).Current.HasKeyboardFocus } 'Cancel did not get focus.'
+Assert-Front $confirm.Handle
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+$dialog = Wait-Dialog $zipTitle ZipRows
+Wait-Label $dialog ZipChecked '已勾選 2 個檔案，6 B' 'Cancellation lost the checked folder.'
+Assert-ZipSource
+Assert-ZipTree $destination @{}
+
+Invoke-Choice $dialog ZipUnpackAll '解壓縮全部'
+$confirm = Wait-Dialog '確認解壓縮' ZipConfirmProceed
+if (!(Read-Label $confirm OperationDetail).Contains('「../out.txt」', [StringComparison]::Ordinal) -or
+    (Read-Label $confirm OperationPosition) -cne '第 1 項，共 1 項') { throw 'The parent path was not excluded.' }
+Invoke-Choice $confirm ZipConfirmProceed '解壓縮'
+$result = Wait-Dialog '解壓縮結果' ZipResultTitle
+Wait-Label $result ZipResultTitle '解壓縮完成，有項目未處理' 'Unexpected extraction outcome.'
+$tree = [ordered]@{
+    'sample' = $null; 'sample\報表' = $null; 'sample\報表\一月.txt' = 'jan'; 'sample\報表\二月.txt' = 'feb'
+    'sample\說明.txt' = 'read'; 'sample\中.txt' = 'test'
+}
+Assert-ZipSource
+Assert-ZipTree $destination $tree -Marked
+# While the result is still visible, neither the data stream nor the handle to the item may still be held.
+Assert-Front $result.Handle
+$exclusive = [IO.File]::Open($zipPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+$exclusive.Dispose()
+$moved = Join-Path $source 'moved.zip'
+[IO.File]::Move($zipPath, $moved)
+[IO.File]::Move($moved, $zipPath)
+Assert-ZipSource
+Invoke-Choice $result ZipResultClose '關閉'
+Close-ZipApp
+Assert-ZipTree $destination $tree -Marked
+
+# A separate pair of panes for creating the archive. A nonempty directory has no separate ZIP entry.
+$folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Pack-' + [guid]::NewGuid().ToString('N')))).FullName
+$source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
+$destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
+$sub = (New-Item -ItemType Directory -Path (Join-Path $source 'sub')).FullName
+foreach ($path in $folder, $source, $destination, $sub) { Assert-PlainPath $path }
+$originals = [ordered]@{ 'sub' = $null; 'sub\inner.txt' = 'leaf'; 'note.txt' = 'seed' }
+$facts = @{}
+foreach ($name in 'sub\inner.txt', 'note.txt') {
+    $path = Join-Path $source $name
+    New-Sample $path $originals[$name]
+    [IO.File]::SetLastWriteTimeUtc($path, $time)
+    $facts[$path] = Get-FileFacts $path
+}
+[IO.Directory]::SetLastWriteTimeUtc($sub, $time)
+Assert-ZipTree $source $originals
+$app = Start-App ('"{0}" "{1}"' -f $source, $destination)
+$window = Get-Window $app
+Invoke-ZipCommand '建立 ZIP' '1 個資料夾、1 個檔案，4 B' '2 個已選，4 B'
+$dialog = Wait-Dialog '建立 ZIP' PackName
+Test-ZipEscape $dialog PackTarget
+$value = (Find-Control $dialog PackName).GetCurrentPattern([ValuePattern]::Pattern)
+if ($value.Current.Value -cne 'Left.zip') { throw 'Unexpected default archive name.' }
+Invoke-Choice $dialog PackContinue '繼續'
+$confirm = Wait-Dialog '確認建立 ZIP' PackConfirmCancel
+Wait-Label $confirm PackAmount '2 個檔案、1 個資料夾，共 8 B' 'Unexpected list of files to compress.'
+Assert-ZipTree $destination @{}
+Save-Screen 'zip-pack'
+Invoke-Choice $confirm PackProceed '建立 ZIP'
+$result = Wait-Dialog '建立 ZIP 結果' PackResultTitle
+Wait-Label $result PackResultTitle '已建立 ZIP' 'Unexpected packing outcome.'
+Invoke-Choice $result PackResultClose '關閉'
+Close-ZipApp
+
+Assert-ZipTree $source $originals
+if ([IO.Directory]::GetLastWriteTimeUtc($sub) -ne $time) { throw 'The source folder time changed.' }
+foreach ($path in $facts.Keys) {
+    if ((Get-FileFacts $path) -cne $facts[$path]) { throw 'The times, attributes or streams of a source changed.' }
+}
+$created = Join-Path $destination 'Left.zip'
+Assert-PlainPath $created
+if (@(Get-ChildItem -LiteralPath $destination -Force).Count -ne 1) { throw 'Unexpected file beside the new ZIP.' }
+$archive = [IO.Compression.ZipFile]::OpenRead($created)
+try {
+    $remaining = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $remaining.Add('sub/inner.txt', 'leaf')
+    $remaining.Add('note.txt', 'seed')
+    foreach ($entry in $archive.Entries) {
+        if (!$remaining.ContainsKey($entry.FullName)) { throw 'Unexpected or repeated entry in the new ZIP.' }
+        $expected = [Text.Encoding]::ASCII.GetBytes($remaining[$entry.FullName])
+        if ($entry.Length -ne $expected.Length) { throw 'Unexpected length in the new ZIP.' }
+        $inputStream = $entry.Open()
+        try {
+            foreach ($byte in $expected) {
+                if ($inputStream.ReadByte() -ne $byte) { throw 'Wrong content in the new ZIP.' }
+            }
+            if ($inputStream.ReadByte() -ne -1) { throw 'Extra content in the new ZIP.' }
+        }
+        finally { $inputStream.Dispose() }
+        $null = $remaining.Remove($entry.FullName)
+    }
+    if ($remaining.Count) { throw 'An entry was missing from the new ZIP.' }
+}
+finally { $archive.Dispose() }
+Assert-PlainPath $log
+'ZIP passed: GBK, Shift-JIS, Big5, Escape, cancellation, safe extraction, internet marks, source release, packing and readback.' | Tee-Object -FilePath $log -Append
