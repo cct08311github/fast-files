@@ -82,6 +82,8 @@
 
 `83e4090` 的 [Windows 封裝檢查](https://github.com/cct08311github/fast-files/actions/runs/52307808381/job/161770517364) 勾選兩檔後篩選文字檔。選項、確認、結果及窗格都提醒有一項未放入。`leaf.zip` 只有 `leaf.txt`，讀回內容為 `seed`（4 B）。`pond.bin` 未放入，兩個來源均未變，篩選與焦點相符。高對比列、桌面操作和 Release 量測通過。`4b111ab` 的高對比檢查曾[超時](https://github.com/cct08311github/fast-files/actions/runs/52304838520/job/161760463307)，原因未確定，未調高時限。
 
+`8948963` 的 [Windows 獨立封裝檢查](https://github.com/cct08311github/fast-files/actions/runs/52365544111/job/161968176264) 通過 GBK、Shift-JIS、Big5、Esc、取消、路徑限制、網路來源標記、來源釋放、建立及讀回。當次 Release JIT 各量兩次，1 GiB 單檔的中位數為壓縮 33.76 秒、解壓 3.68 秒，一萬個 4 KiB 檔案為壓縮 1.91 秒、解壓 1.57 秒。主檢查另有兩項[回收測試](recycle.md)未通過。
+
 ## 讀取
 
 自己解析，不用 `ZipArchive` 讀取。原因見 [document-view.md](document-view.md) 的 ZIP 段落：內建讀取器在宣告的大小處停止、不核對 CRC-32、接受同名項目，也看不出兩份標頭不一致。解壓內容使用公開的 `DeflateStream`。全部用一般受控程式，不用 `unsafe`。
