@@ -120,7 +120,8 @@ public sealed partial class RecycleContextFacts
             Assert.True(ok != 0 && !token.IsInvalid, $"Restricted test identity unavailable ({error}).");
             Assert.False(Elevated(token));
             var program = Path.Combine(AppContext.BaseDirectory, "FastFiles.Tests.exe");
-            Assert.True(File.Exists(program) && method == nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers));
+            Assert.True(File.Exists(program) && method is nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers)
+                or nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk));
             var command = $"\"{program}\" -method {typeof(RecycleContextFacts).FullName}.{method}\0".ToCharArray();
             // A small, explicit environment. No inherited handles, CI credentials or public fact log.
             string[] keys = ["SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",

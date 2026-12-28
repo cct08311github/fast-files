@@ -1,0 +1,203 @@
+using System.Runtime.ExceptionServices;
+using System.Security.Principal;
+using FastFiles.Core;
+using FastFiles.Core.Operations;
+using Microsoft.Win32.SafeHandles;
+using Xunit;
+
+namespace FastFiles.Tests.Facts;
+
+public sealed partial class RecycleContextFacts
+{
+    [Fact]
+    public void F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk() =>
+        OnTestVolume(nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk), RunPair, ReadPair,
+            "empty-bin", "cancel-held", "cancel-queued", "cancel-pre", "cancel-query", "cancel-unchanged",
+            "move-held", "move-queued", "move-pre", "move-post", "move-object", "move-query", "move-result", "move-bin");
+
+    private static void RunPair(string sample, Guid volume, Action<string> mark) => InApartment(() =>
+    {
+        var initial = Query(sample[..3]);
+        Assert.True(initial is { Items: 0, Bytes: 0 });
+        mark("empty-bin");
+        var cancelled = RunOne(sample, volume, "cancel", mark);
+        Assert.True(cancelled.Decision == RecycleDecision.Cancelled && cancelled.Outcome == RecycleOutcome.Cancelled);
+        CheckSample(Path.Combine(sample, "cancel", Leaf), 513);
+        Assert.True(Query(sample[..3]) is { Items: 0, Bytes: 0 });
+        mark("cancel-unchanged");
+
+        var moved = RunOne(sample, volume, "move", mark);
+        Assert.Equal(RecycleOutcome.Recycled, moved.Outcome);
+        mark("move-result");
+        Assert.True(Query(sample[..3]) is { Items: 1, Bytes: >= 513 });
+        mark("move-bin");
+    });
+
+    private static void ReadPair(string sample)
+    {
+        CheckSample(Path.Combine(sample, "cancel", Leaf), 513);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(sample, "move")));
+        // Only this user's directory on the parent's original mount of the new test disk.
+        using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        Assert.NotNull(current.User);
+        var bin = Path.Combine(Path.GetDirectoryName(sample)!, "$Recycle.Bin", current.User.Value);
+        var item = Assert.Single(Directory.EnumerateFiles(bin, "$R*"));
+        CheckSample(item, 513);
+    }
+
+    private static void InApartment(Action test)
+    {
+        ExceptionDispatchInfo? error = null;
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                Assert.True(OleInitialize(0) >= 0);
+                try
+                {
+                    const sbyte expose = 2;
+                    var previous = Native.RtlSetThreadPlaceholderCompatibilityMode(expose);
+                    Assert.InRange((int)previous, 0, 2);
+                    try { test(); }
+                    finally { Assert.True(Native.RtlSetThreadPlaceholderCompatibilityMode(previous) == expose); }
+                }
+                finally { OleUninitialize(); }
+            }
+            catch (Exception ex) { error = ExceptionDispatchInfo.Capture(ex); }
+        }) { IsBackground = true };
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        Assert.True(sta.Join(TimeSpan.FromSeconds(75)));
+        error?.Throw();
+    }
+
+    private static RecycleReport RunOne(string sample, Guid volume, string kind, Action<string> mark)
+    {
+        Assert.True(kind is "cancel" or "move");
+        var stop = TestContext.Current.CancellationToken;
+        var folder = Path.Combine(sample, kind);
+        Assert.NotEqual(0, CreateDirectoryW(folder, 0));
+        using var created = FixedDirectory.Open(folder, stop);
+        Assert.True(created is not null && created.Volume == volume);
+        var path = Path.Combine(folder, Leaf);
+        var made = WriteSample(path, 513);
+        var listing = FolderReader.Read(folder, default, null, stop);
+        Assert.True(listing.Complete && listing.Problem is null && listing.Count == 1 && listing[0].Name == Leaf);
+        var candidate = RecycleInspection.Inspect(listing, [0], out var seen, stop);
+        Assert.NotNull(candidate);
+        Assert.NotNull(seen);
+        Assert.True(seen.FilePath == path && seen.VolumeId == volume && seen.File.Size == 513);
+        Assert.True(seen.File.Id.IsSameAs(made) && seen.Folder.Id.IsSameAs(created.Original.Id));
+        var packet = Decode(candidate);
+        var question = RecycleConfirmation.Prepare(listing, [0], seen, stop);
+        Assert.NotNull(question);
+        question.Answer(question.Candidate, listing, [0]);
+        using var parent = FixedDirectory.Open(folder, stop);
+        Assert.True(parent is not null && parent.Volume == volume && parent.Original == seen.Folder);
+        using var locked = parent.OpenFile(listing[0], stop, out var stamp);
+        Assert.True(locked is not null && stamp == seen.File);
+        // The second handle tracks the same file through a rename but cannot write or delete.
+        using var track = Child(parent.Handle, Leaf, Native.FileReadAttributes);
+        var file = new TrialFile(parent, locked, track, seen, stop);
+        Assert.True(file.Current());
+        CheckSample(path, 513);
+        var accepted = question.MatchesOnce(packet, listing, [0], () =>
+        {
+            var next = RecycleInspection.Inspect(listing, [0], out var fresh, stop);
+            return next is not null && file.Current() ? fresh : null;
+        });
+        Assert.True(accepted);
+        mark(kind + "-held");
+
+        var progress = new TrialProgress(item =>
+        {
+            if (ItemPath(item) != path || !file.Current()) return RecycleDecision.Refused;
+            mark(kind + "-pre");
+            if (kind == "cancel" || stop.IsCancellationRequested) return RecycleDecision.Cancelled;
+            if (!file.Current()) return RecycleDecision.Refused;
+            locked.Dispose(); // Until here the strict read handle excludes even rename.
+            return RecycleDecision.Allowed;
+        }, (source, target) =>
+        {
+            mark(kind + "-post");
+            if (ItemPath(source) != path || !file.InBin(ItemPath(target))) return false;
+            mark(kind + "-object");
+            return true;
+        });
+        var report = Perform(file, progress, () => mark(kind + "-queued"));
+        Assert.NotNull(report.Aborted);
+        mark(kind + "-query");
+        return report with { Source = file.InspectSource() };
+    }
+
+    private sealed class TrialFile(FixedDirectory parent, WindowsFileSystem.Held locked, SafeFileHandle track,
+        RecycleObservation seen, CancellationToken stop)
+    {
+        internal string Path => seen.FilePath;
+
+        internal string NameFromHandle()
+        {
+            Assert.Equal(0, WindowsFiles.FinalPath(locked.Handle, Native.VolumeNameDos, out var path));
+            Assert.True(path == @"\\?\" + Path);
+            return path[4..];
+        }
+
+        internal bool Current() => !stop.IsCancellationRequested && parent.Current() && parent.Volume == seen.VolumeId
+            && parent.Original == seen.Folder && parent.Matches(locked, Leaf, seen.File)
+            && Stamp(track) == seen.File && FinalPath(track) == FinalPath(locked.Handle);
+
+        internal RecycleSource InspectSource()
+        {
+            using var reopened = FixedDirectory.Open(parent.Folder, stop);
+            if (reopened is null || !parent.SameDrive() || reopened.Volume != seen.VolumeId
+                || !reopened.Original.Id.IsSameAs(seen.Folder.Id) || !Stamp(parent.Handle).Id.IsSameAs(seen.Folder.Id))
+                return RecycleSource.Unknown;
+            var status = WindowsFiles.Open(parent.Handle, Leaf, Native.FileReadAttributes,
+                Native.ShareRead | Native.ShareWrite | Native.ShareDelete, out var child, refuseReparse: true);
+            using (child)
+            {
+                if (status == NtStatus.ObjectNameNotFound) return RecycleSource.Missing;
+                if (!NtStatus.Ok(status)) return RecycleSource.Unknown;
+                return Stamp(child) == seen.File && Stamp(track) == seen.File && FinalPath(child) == FinalPath(track)
+                    ? RecycleSource.Unchanged : RecycleSource.Changed;
+            }
+        }
+
+        internal bool InBin(string? returned)
+        {
+            using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+            if (current.User is null || returned is null || !parent.SameDrive()) return false;
+            var drive = Path[..3];
+            var bin = drive + @"$Recycle.Bin\" + current.User.Value + @"\";
+            if (!returned.StartsWith(bin, StringComparison.OrdinalIgnoreCase)) return false;
+            var name = returned[bin.Length..];
+            if (!name.StartsWith("$R", StringComparison.OrdinalIgnoreCase) || !Launching.CanSendName(name)) return false;
+            var root = $@"\\?\Volume{{{seen.VolumeId:D}}}\";
+            if (!FinalPath(track).Equals(root + returned[3..], StringComparison.OrdinalIgnoreCase)
+                || !Stamp(track).Id.IsSameAs(seen.File.Id)) return false;
+
+            // Only traverse known components on the isolated volume. Never follow a returned arbitrary path.
+            var status = WindowsFiles.HoldFolder(drive, out var disk);
+            using (disk)
+            {
+                if (!NtStatus.Ok(status) || FinalPath(disk) != root) return false;
+                status = WindowsFiles.HoldChild(disk, "$Recycle.Bin", out var recycle);
+                using (recycle)
+                {
+                    if (!NtStatus.Ok(status)) return false;
+                    status = WindowsFiles.HoldChild(recycle, current.User.Value, out var user);
+                    using (user)
+                    {
+                        if (!NtStatus.Ok(status)) return false;
+                        using var actual = Child(user, name, Native.FileReadAttributes | Native.FileReadData, Native.ShareRead);
+                        var now = Stamp(actual);
+                        if (!now.Id.IsSameAs(seen.File.Id) || now.Links != 1 || now.ReparseTag != 0 || now.IsFolder
+                            || now.Size != seen.File.Size || FinalPath(actual) != FinalPath(track)) return false;
+                        CheckSample(bin + name, 513);
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+}

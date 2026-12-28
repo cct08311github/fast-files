@@ -97,12 +97,22 @@ public sealed partial class RecycleContextFacts
     private static RecycleInput? Decode(RecycleInput candidate) =>
         RecycleInput.Read(new MemoryStream(candidate.Encode()));
 
-    private static void WriteSample(string path, int size, bool replacement = false)
+    private static FileIdentity WriteSample(string path, int size, bool replacement = false) =>
+        CreateSample(path, main => main.Write(SampleBytes(size, replacement)), replacement);
+
+    private static FileIdentity CreateSample(string path, Action<FileStream> fill, bool replacement = false)
     {
-        using (var main = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            main.Write(SampleBytes(size, replacement));
+        FileIdentity id;
+        using (var main = File.Open(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+        {
+            fill(main);
+            main.Flush();
+            id = Stamp(main.SafeFileHandle).Id;
+            Assert.True(id is { IsKnown: true, OnServer: false });
+        }
         using var stream = File.Open(path + ":twig", FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(replacement ? "new twig"u8 : "old twig"u8);
+        return id;
     }
 
     private static byte[] SampleBytes(int size, bool replacement)

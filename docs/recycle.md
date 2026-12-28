@@ -19,6 +19,12 @@
 - 使用 [IFileOperation](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ifileoperation) 單項回收，不壓制警告。檢查每個回呼結果、實際來源位置、回收後的物件與內容，以及 `GetAnyOperationsAborted`。略過、失敗、取消、永久刪除與結果不明分開處理。結果不明停下，絕不以重送或永久刪除補救。
 - 實際回收只可在已核對的測試 VHD，對測試程序自行全新建立的樣本進行。不得接受任意使用者路徑。暫存、警告前、取消後及回收後都要核對把手與資料。若 Windows 無法提供完整證據，保留限制和未驗證項。
 
+### 回呼判定和隔離測試
+
+- `src/FastFiles.Core/Operations/RecycleReport.cs` 只判讀證據。預設為結果不明。只有單次通過回收前檢查、項目與整體都明確成功、作業結束且未中止、來源確實消失、回收物身分一致時才算回收。找不到路徑和存取失敗要分開。若項目回報成功、沒有回收物件、原檔也不在，須優先警告可能已永久刪除。只有原檔仍完整才可回報略過、取消或失敗。`RecycleReportTests.cs` 逐一拿掉或改變上述證據，含預設值、回呼次序異常、正值結果、查詢中止狀態失敗和矛盾的回報。
+- F149 在測試執行檔的獨立 STA 執行緒，沿用第 1 節的限制，不把 COM 或刪除命令裝入主程式。只使用本次建立、再由把手核對的普通檔案。測試透過 `IFileOperation::Advise` 收一次回呼，不重複註冊單項通知。所有非刪除動作、非預期項目或重入均中止。先驗證一次在回呼中取消，再以另一個新建檔案實際回收。跨過回呼保留父目錄與只讀屬性的追蹤把手，在最後檢查之後才釋放禁止改名的讀取把手。保留追蹤把手不能排除其他程序在最後一刻換檔，因此此實驗只限隔離樣本。
+- F150 在另一顆新磁碟驗證容量警告。只觀察自己程序的警告，不輸入確認、不變更偏好設定，若系統直接拒絕、沒有足夠證據或視窗無法辨識就保留限制。視窗監測不得傳送全域按鍵。
+
 ## 驗收
 
 `dotnet restore FastFiles.slnx --locked-mode`、`dotnet build FastFiles.slnx --no-restore`、`dotnet test --project tests/FastFiles.Tests`。非 Windows 測試核對判斷與失敗路徑。Windows build 需核對事實測試數、各項實測紀錄與操作結果。未實測不可僅憑建置成功放行。
