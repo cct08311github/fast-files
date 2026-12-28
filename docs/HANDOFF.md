@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒：** 進行中：Codex（2026-12-28 22:56 UTC+8 核對）。[PR #11](https://github.com/cct08311github/fast-files/pull/11) 已將資料夾同步與複審修正併回 `claude/project-thread-sxvr5v`（草稿 [PR #1](https://github.com/cct08311github/fast-files/pull/1)）。[#6](https://github.com/cct08311github/fast-files/issues/6) 在 `codex/zip` 接續（核對至 `08f85e5`）。先核對該任務最新的交接，勿重複接手。PR #1 合併後從 `main` 接續。 本次文件維護為進行中（送審凍結），文件 PR 併入並記錄完工後結束維護，#6 的接力棒不變。
+**接力棒：** 進行中：Codex（2026-12-28 22:56 UTC+8 核對）。[PR #11](https://github.com/cct08311github/fast-files/pull/11) 已將資料夾同步與複審修正併回 `claude/project-thread-sxvr5v`（草稿 [PR #1](https://github.com/cct08311github/fast-files/pull/1)）。[#6](https://github.com/cct08311github/fast-files/issues/6) 在 `codex/zip` 接續（核對至 `08f85e5`）。先核對該任務最新的交接，勿重複接手。PR #1 合併後從 `main` 接續。本次文件維護為進行中（送審凍結）。以含[維護首筆提交](https://github.com/cct08311github/fast-files/commit/e4dc776bb21ffab05994025d22a0cb5b8f92ecda)的 `codex/workflow-cleanup` → `claude/project-thread-sxvr5v` PR 核實合併與完工紀錄，#6 的接力棒不變。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。逐次的審查與測試紀錄在 [history.md](history.md)，查證時才讀。
 
