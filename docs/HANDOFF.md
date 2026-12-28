@@ -71,7 +71,7 @@
   - `possible` 包括 `notes (2).txt` 與 `notes.txt`、`甲乙(v1_8).jpg` 與 `甲乙(v2_8).jpg`、`甲乙_v2025.docx` 與 `甲乙_v2026.docx`。
   - `different` 包括 `leaf.copy.docx` 與 `leaf.docx`、`甲乙(a【b】).txt` 與 `甲乙.txt`、`甲乙_v 1.txt` 與 `甲乙.txt`、`Copy of notes.searchconnector-ms` 與 `notes.searchconnector-ms`。
 
-- 讀取設定還原失敗時，內容搜尋只保留已核對的批次，同步掃描整份捨棄。例外篩選先於 `finally`，須在 `catch` 內才查還原狀態。批次改名、資料夾比對、ZIP、復原與工作區都已處理按住時換列，`2757ab8` 的 ZIP 通過 Windows 封裝檢查。
+- `cf6b3b3` 的 [Windows 搜尋](find.md) 驗證 F58、F161、F162 及封裝檢查通過。子目錄只沿原父目錄把手開啟。還原讀取設定失敗要在 `catch` 內判斷，搜尋只保留已核對的批次，同步掃描捨棄整份結果。批次改名、資料夾比對、ZIP、復原與工作區都已處理按住時換列，`2757ab8` 的 ZIP 通過 Windows 封裝檢查。
 - 只能在實機驗證：檔案伺服器速度、防毒影響、注音與倉頡、拖到 Outlook、和 Total Commander 比較。
 - 還沒驗證：檔案操作途中斷電後的狀態、實體檔案伺服器（目前只測過同一台電腦的共用資料夾）、區分大小寫的 NTFS 資料夾。
 - 前往 FastPdf 的比較、合併、轉 Word 等動作還沒接。FastPdf 1.8 起已有 `--request` 與 `--capabilities`，格式見 fast-common 的 `protocol/SPEC.md`；等「下一步」第 4 項換版後一起接。
