@@ -6,11 +6,10 @@ using Xunit;
 
 namespace FastFiles.Tests.Facts;
 
-// Only inspect a restricted copy of this process's own identity. Do not apply it, launch a program,
-// impersonate another user or change any account, directory, privilege or recycle policy.
 [SupportedOSPlatform("windows")]
 public sealed partial class RecycleContextFacts : WindowsFacts
 {
+    // F123 only inspects a copy. The separate process checks are in the later facts.
     [Fact]
     public void F123_InspectTheElevationOfALimitedCopyWithoutChangingTheTestProcess()
     {

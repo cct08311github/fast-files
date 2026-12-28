@@ -312,6 +312,8 @@ F65 exercises both directions between a second NTFS volume and a local folder or
 
 ## 4. Recycle bin
 
+See [the isolated Windows checks](recycle.md) for the order of verification. Until the checks and independent review pass, the application permits neither recycling nor permanent deletion. A failed recycle request must never turn into a permanent deletion.
+
 **Read-only preflight.** F84 inspects one ordinary local file and its parent twice. It tests refusal of stale input, links and redirection. Unit tests also cover ambiguous names. The bounded UTF-8 message describes only a candidate. It includes the volume GUID, full identities, times and attributes. Keep the message in memory. Never log its values or include them in public results. Missing evidence, elevation or a policy veto rules out a candidate. Record when the host cannot exercise the eligible round trip. No shell action is enabled by this preflight. Per-volume settings, the warning for large files and the final held-object checks remain to be proved.
 
 F90 keeps the old objects alive and changes the file or parent behind an identical listing row. Test
