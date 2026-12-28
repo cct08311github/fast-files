@@ -299,6 +299,8 @@ public sealed partial class FileOperations
         public ItemStamp Stamp => stamp;
         public List<(string Name, ItemStamp Stamp, byte[] Digest)> Files { get; } = [];
         public List<Made> Folders { get; } = [];
+        // Created but not yet verified. Its name belongs to the listing, never to cleanup or traversal.
+        public string? UnverifiedFolder { get; set; }
     }
 
     private sealed class WriteFailed(FsError error) : Exception
@@ -421,7 +423,7 @@ public sealed partial class FileOperations
                     void CheckReady()
                     {
                         Cancelled();
-                        CheckOutputs(made!, tree, "");
+                        CheckOutputs(target.Held, made!, tree, "");
                         Cancelled();
                         // Run holds the original mark. A new one could appear where there was none.
                         using var sourceZone = engine.CheckSourceZone(plan.Archive);
@@ -446,7 +448,7 @@ public sealed partial class FileOperations
                     _step.Fault = e;
                     stopped = new(ExtractOutcome.Failed, Reason.SystemError, e.HResult);
                 }
-                return stopped with { Left = tree is not null && Clean(made!, tree) ? null : path };
+                return stopped with { Left = tree is not null && Clean(target.Held, made!, tree) ? null : path };
             }
         }
 
@@ -488,9 +490,11 @@ public sealed partial class FileOperations
                 }
                 using (held)
                 {
+                    made.UnverifiedFolder = child.Name;
                     var stamp = NewFolder(held!, made.Stamp.Id.Volume);
                     var below = new Made(child.Name, stamp);
                     made.Folders.Add(below);
+                    made.UnverifiedFolder = null;
                     Verify(child, path + child.Name);
                     Fill(held!, child, below, path + child.Name + '\\');
                 }
@@ -610,9 +614,10 @@ public sealed partial class FileOperations
 
         // An earlier entry can change while later ones are being written. Follow our own records
         // relative to verified folders. Keep only this path open, not one handle per entry.
-        private void CheckOutputs(IHeld folder, Made made, string prefix)
+        private void CheckOutputs(IHeld parent, IHeld folder, Made made, string prefix)
         {
-            Check(folder, made.Stamp, prefix.Length == 0 ? plan.Name : prefix[..^1]);
+            var nameHere = prefix.Length == 0 ? plan.Name : prefix[..^1];
+            Check(folder, made.Stamp, nameHere);
             foreach (var (name, stamp, _) in made.Files)
             {
                 Cancelled();
@@ -625,8 +630,11 @@ public sealed partial class FileOperations
                 Cancelled();
                 var path = prefix + child.Name;
                 using var held = Reopen(folder, child.Name, Use.ChangeFolder, path);
-                CheckOutputs(held, child, path + '\\');
+                CheckOutputs(folder, held, child, path + '\\');
             }
+            var names = CheckNames(parent, made, stop);
+            Cancelled();
+            if (!names.Ok) throw CheckFailed(nameHere, true, Reason.TargetChanged, names.Code);
 
             void Check(IHeld held, ItemStamp was, string path)
             {
@@ -643,6 +651,28 @@ public sealed partial class FileOperations
             }
         }
 
+        // The change handle stays open. Check the long names in the directory, since a successful
+        // open alone can also mean a short name or a match with different case.
+        private FsError CheckNames(IHeld parent, Made made, CancellationToken cancel)
+        {
+            var opened = _files.Open(parent, made.Name, Use.ListFolder, out var list);
+            if (!opened.Ok) return opened;
+            if (list is null) return new(FsKind.ProofLost);
+            using (list)
+            {
+                var read = _files.Stamp(list, out var now);
+                if (!read.Ok) return read;
+                if (now is null || now.Id.OnServer || !SameDirectory(now, made.Stamp)) return new(FsKind.ProofLost);
+                var remaining = new HashSet<string>(made.Files.Count + made.Folders.Count, StringComparer.Ordinal);
+                foreach (var (name, _, _) in made.Files)
+                    if (!remaining.Add(name)) return new(FsKind.ProofLost);
+                foreach (var child in made.Folders)
+                    if (!remaining.Add(child.Name)) return new(FsKind.ProofLost);
+                if (made.UnverifiedFolder is { } pending && !remaining.Add(pending)) return new(FsKind.ProofLost);
+                return _files.CheckNames(list, remaining, cancel);
+            }
+        }
+
         private void Report()
         {
             _reported = _written;
@@ -651,12 +681,13 @@ public sealed partial class FileOperations
 
         // Inside out, and only what is exactly as it was left. Cancelling does not stop it, and no failure of it
         // replaces what stopped the run.
-        private bool Clean(IHeld folder, Made made)
+        private bool Clean(IHeld parent, IHeld folder, Made made)
         {
             try
             {
-                if (!Ours()) return false;
+                if (!Ours() || !CheckNames(parent, made, CancellationToken.None).Ok) return false;
                 CleanChildren(folder, made);
+                if (made.UnverifiedFolder is not null) return false;
                 // An empty directory can still carry data. NTFS also refuses to remove one with children.
                 return Ours() && _files.Streams(folder, out var streams).Ok && streams.Count == 0
                     && _files.Delete(folder).Ok;
@@ -682,7 +713,7 @@ public sealed partial class FileOperations
                 try
                 {
                     if (!_files.Open(folder, child.Name, Use.ChangeFolder, out var held).Ok) continue;
-                    using (held) Clean(held!, child);
+                    using (held) Clean(folder, held!, child);
                 }
                 catch (Exception) { }
             }

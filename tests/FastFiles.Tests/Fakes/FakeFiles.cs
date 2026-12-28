@@ -342,6 +342,17 @@ internal sealed partial class FakeFiles : IFileSystem
         return Of(folder).Children.Count == 0 ? default : Error(FsKind.NotEmpty);
     }
 
+    public FsError CheckNames(IHeld folder, HashSet<string> remaining, CancellationToken stop)
+    {
+        if (Lost(folder) || !Of(folder).IsFolder || ((Handle)folder).Use != Use.ListFolder) return Error(FsKind.AccessDenied);
+        foreach (var child in Of(folder).Children)
+        {
+            if (stop.IsCancellationRequested) return new(FsKind.Cancelled);
+            if (!remaining.Remove(child.Name)) return new(FsKind.ProofLost);
+        }
+        return remaining.Count == 0 ? default : new(FsKind.ProofLost);
+    }
+
     public FsError CreateFolder(IHeld folder, string name, out IHeld? made)
     {
         made = null;

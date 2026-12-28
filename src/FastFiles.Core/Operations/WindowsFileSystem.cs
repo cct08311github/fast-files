@@ -196,7 +196,12 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     public FsError Delete(IHeld item) => item is Held { Transferring: true }
         ? new(FsKind.AccessDenied) : FsError.OfStatus(WindowsFiles.Delete(Of(item)));
 
-    public unsafe FsError CheckEmpty(IHeld folder)
+    public FsError CheckEmpty(IHeld folder) => CheckDirectory(folder, null, default);
+
+    public FsError CheckNames(IHeld folder, HashSet<string> remaining, CancellationToken stop) =>
+        CheckDirectory(folder, remaining, stop);
+
+    private static unsafe FsError CheckDirectory(IHeld folder, HashSet<string>? remaining, CancellationToken stop)
     {
         var dots = new DirectoryEntries();
         var kind = Native.FileFullDirectoryRestartInfo;
@@ -205,15 +210,17 @@ internal sealed partial class WindowsFileSystem : IFileSystem
         long* buffer = stackalloc long[size / sizeof(long)];
         while (true)
         {
+            if (stop.IsCancellationRequested) return new(FsKind.Cancelled);
             var entries = new Span<byte>(buffer, size);
             entries.Clear();
             if (!Native.GetFileInformationByHandleEx(Of(folder), kind, buffer, (uint)entries.Length))
             {
                 const int noMoreFiles = 18;
                 var error = System.Runtime.InteropServices.Marshal.GetLastPInvokeError();
-                return error switch { noMoreFiles => default, 0 => new(FsKind.Other), _ => FsError.OfWin32(error) };
+                if (error == noMoreFiles) return remaining is { Count: > 0 } ? new(FsKind.ProofLost) : default;
+                return error == 0 ? new(FsKind.Other) : FsError.OfWin32(error);
             }
-            var read = dots.Read(entries);
+            var read = dots.Read(entries, remaining);
             if (!read.Ok) return read;
             kind = Native.FileFullDirectoryInfo;
         }

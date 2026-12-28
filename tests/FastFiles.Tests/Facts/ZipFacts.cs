@@ -731,6 +731,72 @@ public sealed class ZipFacts : WindowsFacts
     }
 
     [Theory]
+    [InlineData("unchanged")]
+    [InlineData("file")]
+    [InlineData("folder")]
+    [InlineData("cancel")]
+    public void F158_OnlyTheExactDirectoryContentsCanBePlaced(string change)
+    {
+        var zip = new ZipBytes();
+        // The names and headers take several 4 KiB pages, even without the other folder.
+        for (var i = 0; i < 100; i++) zip.Add($"sample-{i:D3}.txt", "item");
+        zip.Add("dir/leaf.txt", "leaf");
+        var from = Box.Folder("in");
+        var to = Box.Folder("out");
+        var source = Zip(from, "sample.zip", zip);
+        File.WriteAllText(source + ":Zone.Identifier", HostMark);
+        var before = File.ReadAllBytes(source);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Stop);
+        var ready = false;
+        var result = Unpack(Engine(), from, "sample.zip", to, cancel: stop.Token, progress: new Progress(() =>
+        {
+            if (ready) return;
+            var folder = Directory.GetDirectories(to, "~ff-*").Single();
+            var nested = Path.Combine(folder, "dir");
+            var leaf = Path.Combine(nested, "leaf.txt");
+            if (!File.Exists(leaf) || File.ReadAllText(leaf) != "leaf") return;
+            if (change == "folder") Directory.CreateDirectory(Path.Combine(nested, "another"));
+            if (change is "file" or "cancel")
+            {
+                using var other = File.Open(Path.Combine(folder, "zz-extra.txt"), FileMode.CreateNew, FileAccess.Write);
+                other.Write("other"u8);
+            }
+            ready = true;
+            if (change == "cancel") stop.Cancel();
+        })).Result;
+        Expect("all entries written", "yes", "checked", ready && result.Files == 101);
+        Assert.True(ready);
+        Expect("source", "unchanged", "checked", before.SequenceEqual(File.ReadAllBytes(source)) && Zone(source) == HostMark);
+        if (change == "unchanged")
+        {
+            var done = Whole("all pages", result);
+            Expect("file count", "100 at root", "checked", Directory.GetFiles(done).Length == 100);
+            ExpectText("last file", Path.Combine(done, @"dir\leaf.txt"), "leaf");
+            return;
+        }
+        var path = change == "folder" ? "dir" : "sample";
+        Expect("no placement", change, Describe(result), result.Location is null && (change == "cancel"
+            ? result is { Outcome: ExtractOutcome.Cancelled, Reason: Reason.Cancelled, Failures.Count: 0 }
+            : result is { Outcome: ExtractOutcome.Failed, Reason: Reason.TargetChanged,
+                Failures: [{ IsFolder: true, Verification: true } failure] } && failure.Path == path));
+        var left = Assert.Single(Directory.GetDirectories(to));
+        Assert.Equal(0, WindowsFiles.FinalPath(Hold(left), Native.VolumeNameGuid, out var physical));
+        Expect("directory", "same temporary folder", "checked",
+            physical == result.Left && Path.GetFileName(left).StartsWith("~ff-", StringComparison.Ordinal));
+        Assert.Equal(physical, result.Left);
+        var retained = Path.Combine(physical, @"dir\leaf.txt");
+        ExpectText("retained file", retained, "leaf");
+        Expect("retained mark", "zone only", "checked", Zone(retained) == Mark);
+        if (change == "folder")
+            Expect("extra folder", "retained", "checked", Directory.Exists(Path.Combine(physical, @"dir\another")));
+        else
+        {
+            ExpectText("added file", Path.Combine(physical, "zz-extra.txt"), "other");
+            Expect("original files", "retained", "checked", Directory.GetFiles(physical).Length == 101);
+        }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void F143_AFileOpenInTheTemporaryFolderHoldsBackItsName(bool released)

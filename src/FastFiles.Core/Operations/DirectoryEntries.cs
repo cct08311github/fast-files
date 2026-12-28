@@ -40,7 +40,7 @@ internal struct DirectoryEntries
         return true;
     }
 
-    public FsError Read(ReadOnlySpan<byte> entries)
+    public FsError Read(ReadOnlySpan<byte> entries, HashSet<string>? remaining = null)
     {
         while (true)
         {
@@ -56,7 +56,9 @@ internal struct DirectoryEntries
                 if (_parent) return new(FsKind.Other);
                 _parent = true;
             }
-            else return new(FsKind.NotEmpty);
+            else if (remaining is null) return new(FsKind.NotEmpty);
+            else if (!remaining.GetAlternateLookup<ReadOnlySpan<char>>().Remove(MemoryMarshal.Cast<byte, char>(name)))
+                return new(FsKind.ProofLost);
             if (next == 0) return default;
             entries = entries[next..];
         }

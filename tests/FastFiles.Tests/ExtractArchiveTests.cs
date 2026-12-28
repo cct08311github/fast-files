@@ -673,6 +673,69 @@ public sealed class ExtractArchiveTests
         rig.Kept();
     }
 
+    [Theory]
+    [InlineData("extra file", false)]
+    [InlineData("extra folder", false)]
+    [InlineData("case", false)]
+    [InlineData("alias", false)]
+    [InlineData("unreadable", false)]
+    [InlineData("extra file", true)]
+    [InlineData("extra folder", true)]
+    [InlineData("case", true)]
+    [InlineData("alias", true)]
+    [InlineData("unreadable", true)]
+    public void UnconfirmedNamesStayOutOfTheResultAndAreNotCleanedUp(string change, bool cancel)
+    {
+        var rig = new ExtractRig(Zip("x.txt", "dir/y.txt"), mark: ExtractRig.Mark);
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        using var stop = new CancellationTokenSource();
+        FakeFiles.Node? changed = null;
+        var result = rig.Extract(rig.Engine(calls, calls), stop.Token, progress: new Listener(value =>
+        {
+            if (value is not { Phase: OperationPhase.Copying, Files: 2 } || changed is not null) return;
+            var root = rig.Made!;
+            var nested = root.Children.Single(n => n.IsFolder);
+            var file = nested.Children.Single();
+            changed = file;
+            switch (change)
+            {
+                case "extra file": changed = rig.Disk.AddFile(nested.Path, "added.txt", "other"); break;
+                case "extra folder": changed = rig.Disk.AddFolder(root.Path, "another"); break;
+                case "case": file.Name = "Y.txt"; break;
+                case "alias": file.ShortName = file.Name; file.Name = "longer.txt"; break;
+                case "unreadable": calls.Busy = call => call == "CheckNames"; break;
+            }
+            if (cancel) stop.Cancel();
+        }));
+        Assert.NotNull(changed);
+        Assert.NotNull(result);
+        Assert.Equal(cancel ? ExtractOutcome.Cancelled : ExtractOutcome.Failed, result.Outcome);
+        Assert.Equal(cancel ? Reason.Cancelled : Reason.TargetChanged, result.Reason);
+        Assert.Null(result.Location);
+        Assert.DoesNotContain("Rename", calls.Names);
+        Assert.NotNull(rig.Made);
+        Assert.Equal(rig.Made.Path, result.Left);
+        Assert.Same(changed, rig.Disk.Find(changed.Path));
+        var inside = rig.Made.Children.Single(n => n.Name == "dir");
+        var retained = inside.Children.Single(n => n.Name != "added.txt");
+        Assert.Equal("content of dir/y.txt", rig.Disk.Text(retained));
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(retained.Streams[Stream]));
+        if (change == "extra file") Assert.Equal("other", rig.Disk.Text(changed));
+        if (change is "extra folder" or "unreadable")
+            Assert.Equal("content of x.txt", rig.Disk.Text(rig.Made.Children.Single(n => n.Name == "x.txt")));
+        else Assert.DoesNotContain(rig.Made.Children, n => n.Name == "x.txt");
+        if (cancel) Assert.Empty(result.Failures);
+        else
+        {
+            var failure = Assert.Single(result.Failures);
+            Assert.Equal((change == "extra folder" ? "a" : "dir", true, true),
+                (failure.Path, failure.IsFolder, failure.Verification));
+        }
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
     [Fact]
     public void CancellationAfterTheLastFileStillPrecedesPlacement()
     {

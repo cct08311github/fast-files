@@ -165,6 +165,9 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
 
     public FsError CheckEmpty(IHeld folder) => Do(nameof(CheckEmpty), () => files.CheckEmpty(folder));
 
+    public FsError CheckNames(IHeld folder, HashSet<string> remaining, CancellationToken stop) =>
+        Do(nameof(CheckNames), () => files.CheckNames(folder, remaining, stop));
+
     public FsError MatchPermissions(IHeld original, IHeld copy, bool apply) =>
         Do(nameof(MatchPermissions), () => files.MatchPermissions(original, copy, apply));
 

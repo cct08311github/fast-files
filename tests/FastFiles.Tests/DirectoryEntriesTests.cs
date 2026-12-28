@@ -40,6 +40,32 @@ public class DirectoryEntriesTests
     }
 
     [Fact]
+    public void ExpectedNamesAreMatchedExactlyOnceAcrossPages()
+    {
+        var scan = new DirectoryEntries();
+        HashSet<string> expected = new(StringComparer.Ordinal) { "x", "𠮷", "葉" };
+        Assert.True(scan.Read([.. Entry("葉", 72), .. Entry(".")], expected).Ok);
+        Assert.Equal(["x", "𠮷"], expected.Order(StringComparer.Ordinal));
+        Assert.True(scan.Read([.. Entry("..", 72), .. Entry("𠮷", 72), .. Entry("x")], expected).Ok);
+        Assert.Empty(expected);
+        Assert.False(scan.Read(Entry("x"), expected).Ok);
+    }
+
+    [Theory]
+    [InlineData("X")]
+    [InlineData("．")]
+    [InlineData("xx")]
+    [InlineData("..")]
+    public void AnotherSpellingOrASecondDotEntryCannotMatch(string unexpected)
+    {
+        var scan = new DirectoryEntries();
+        HashSet<string> expected = new(StringComparer.Ordinal) { "x" };
+        Assert.True(scan.Read(Entry(".."), expected).Ok);
+        Assert.False(scan.Read(Entry(unexpected), expected).Ok);
+        Assert.Equal("x", Assert.Single(expected));
+    }
+
+    [Fact]
     public void All_truncations_of_two_complete_entries_are_rejected()
     {
         byte[] data = [.. Entry(".", 72), .. Entry("..")];
