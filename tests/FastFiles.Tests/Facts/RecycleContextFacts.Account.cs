@@ -50,7 +50,7 @@ public sealed partial class RecycleContextFacts
                 try
                 {
                     var exit = RunIsolated(method, nonce, source, user, sameUser: false,
-                        (app, command, environment, target) =>
+                        (app, command, environment, target, _) =>
                             StartTestUser(name, key, length, app, command, environment, target));
                     Assert.True(HasProfile(user), "No independent test profile was loaded.");
                     return (exit, user);

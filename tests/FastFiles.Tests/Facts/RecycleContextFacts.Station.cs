@@ -29,8 +29,9 @@ public sealed partial class RecycleContextFacts
         var stop = new OperationCanceledException();
         Assert.Same(stop, Assert.Throws<OperationCanceledException>(() =>
         {
-            OnTestDesktop(nonce, identity.User, display: false, target =>
+            OnTestDesktop(nonce, identity.User, display: false, (target, security) =>
             {
+                Assert.NotEqual(0, security);
                 Assert.True(target == StationName(nonce) + @"\" + DesktopName(nonce));
                 Assert.True(ObjectName(GetProcessWindowStation()) == before && before != StationName(nonce));
                 var duplicate = CreateWindowStationW(StationName(nonce), CreateOnly, StationAccess, 0);
@@ -42,7 +43,7 @@ public sealed partial class RecycleContextFacts
             });
         }));
         Assert.True(reached && ObjectName(GetProcessWindowStation()) == before);
-        Assert.Equal(1u, OnTestDesktop(nonce, identity.User, display: false, _ => 1u));
+        Assert.Equal(1u, OnTestDesktop(nonce, identity.User, display: false, (_, _) => 1u));
         Assert.True(ObjectName(GetProcessWindowStation()) == before);
         Expect("private station", "reject duplicate, restore and recreate after exception", "checked", true);
     }
@@ -63,16 +64,17 @@ public sealed partial class RecycleContextFacts
         var stop = new OperationCanceledException();
         Assert.Same(stop, Assert.Throws<OperationCanceledException>(() =>
         {
-            OnTestDesktop(nonce, identity.User, display: true, target =>
+            OnTestDesktop(nonce, identity.User, display: true, (target, security) =>
             {
+                Assert.NotEqual(0, security);
                 Assert.True(target == DisplayStation + @"\" + DesktopName(nonce));
                 Assert.True(ObjectName(original) != DesktopName(nonce));
                 Assert.Throws<InvalidOperationException>(() =>
-                    OnTestDesktop(nonce, identity.User, display: true, _ => 0u));
+                    OnTestDesktop(nonce, identity.User, display: true, (_, _) => 0u));
                 throw stop;
             });
         }));
-        Assert.Equal(1u, OnTestDesktop(nonce, identity.User, display: true, _ => 1u));
+        Assert.Equal(1u, OnTestDesktop(nonce, identity.User, display: true, (_, _) => 1u));
         Assert.True(GetThreadDesktop(GetCurrentThreadId()) == original && OnDisplayStation());
         Expect("isolated display desktop", "refuse reuse, close on failure and recreate", "checked", true);
     }
@@ -86,7 +88,8 @@ public sealed partial class RecycleContextFacts
     private static string StationName(Guid nonce) => "FastFilesStation-" + nonce.ToString("N");
 
     // Use the descriptor only when creating new objects. Never open or edit another desktop's permissions.
-    private static unsafe uint OnTestDesktop(Guid nonce, SecurityIdentifier user, bool display, Func<string, uint> launch)
+    // The pointer is valid only within the synchronous launch callback and never enters the child.
+    private static unsafe uint OnTestDesktop(Guid nonce, SecurityIdentifier user, bool display, Func<string, nint, uint> launch)
     {
         Assert.True(HostedRunner && nonce != Guid.Empty);
         var stationName = StationName(nonce);
@@ -115,7 +118,7 @@ public sealed partial class RecycleContextFacts
                 {
                     Assert.True(OnDisplayStation() && ObjectName(isolated) == desktopName
                         && ObjectName(GetThreadDesktop(GetCurrentThreadId())) != desktopName);
-                    return launch(DisplayStation + @"\" + desktopName);
+                    return launch(DisplayStation + @"\" + desktopName, security);
                 }
                 finally { Assert.NotEqual(0, CloseDesktop(isolated)); }
             }
@@ -134,7 +137,7 @@ public sealed partial class RecycleContextFacts
                 }
                 finally { Assert.NotEqual(0, SetProcessWindowStation(original)); }
                 Assert.True(ObjectName(GetProcessWindowStation()) == originalName);
-                return launch(stationName + @"\" + desktopName);
+                return launch(stationName + @"\" + desktopName, security);
             }
             finally
             {

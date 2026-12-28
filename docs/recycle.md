@@ -11,7 +11,7 @@
 - 父程序先使用本身的受限副本啟動同一份測試執行檔，只執行指定的測試。只有下述已核對的初始化失敗可以使用新建的一次性一般帳戶。禁止使用其他現有帳戶、繼承可操作檔案的父程序把手或轉交任意命令。子程序先核對身分、實際未提升權限、沒有管理員角色及磁碟身分。失敗或逾時不能改由父程序代跑。
 - 一般權限測試只使用本次建立的桌面。F148 另建非互動視窗站，F149 和 F150 使用下述執行機視窗站的新桌面。依照 Windows 的[視窗站連線](https://learn.microsoft.com/en-us/windows/win32/winstation/process-connection-to-a-window-station)及[桌面連線](https://learn.microsoft.com/en-us/windows/win32/winstation/thread-connection-to-a-desktop)規則指定桌面，子程序也要核對兩者名稱。禁止繼承把手、使用剪貼簿、讀取畫面、切換顯示中的桌面、變更既有權限或用提高權限的程序執行回收。父程序須關閉所有額外把手。
 - 建立測試磁碟之前，先確認同一人的權杖副本未提升、沒有管理員角色、[完整性等級](https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control)為一般。若系統提供配對的一般權杖便先核對再使用。否則從自己的權杖建立受限副本。兩者都停用額外特權。無法核對或條件不符就記錄不符、終止該案，不能略過。紀錄只顯示類別，不含身分。
-- F148 以 [CreateProcessAsUserW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw) 明確指定隔離桌面。F149、F150 的啟動方式見下節。子程序再查一次身分、權限和桌面。Windows build 執行完整測試，回收驗證失敗仍須保留其餘項目的檢查結果，整體不可報通過。
+- 受限副本一律以 [CreateProcessAsUserW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw) 明確指定隔離桌面。子程序再查一次身分、權限和桌面。Windows build 執行完整測試，回收驗證失敗仍須保留其餘項目的檢查結果，整體不可報通過。
 - 子程序自己建立新的測試目錄和有具名資料流的樣本。用 `FolderReader.Read`、`RecycleInspection.Inspect`、`RecycleInput` 和 `RecycleConfirmation` 實測完整清單、合格封包、一次性確認、取消、同名同大小同修改時間的檔案及父目錄替換。替換期間保留原物件，避免檔案編號被重用。舊封包必須被拒絕，新候選必須相符。封包和觀察值只在記憶體內，比對失敗不顯示值。
 - 子程序成功退出還不夠，必須核對本次驗證的結束記號及樣本。報告只記錄固定的步驟名稱及結果。候選不可用、政策阻擋、缺一個案例、沒有執行或沒有證據都算未通過。
 
@@ -29,7 +29,7 @@
 - 驗收以 F148 至 F150 的完整證據為準。另由只使用本次身分與自建空桌面的測試核對視窗站名稱、隔離、重名拒絕、失敗時還原和關閉後重建。執行 `dotnet test --project tests/FastFiles.Tests` 和 Windows build，仍要求全部事實測試與案例相符。
 - `b960da1` 的 [Windows F163](https://github.com/cct08311github/fast-files/actions/runs/52316020839/job/161798383017) 通過獨立視窗站的重名拒絕、例外還原與關閉後重建。F148 至 F150 在新站仍以 `0xC0000142` 結束。163 組、461 案都有執行，這三案合計 37 個觀察不符。
 
-### 副本啟動失敗後的一次性一般帳戶
+### 副本啟動失敗後的一次性一般帳戶（僅 F148 沿用）
 
 - 只有本庫 GitHub 託管的一次性 Windows 執行機，且只有 `Windows build` 的 `build` 工作可使用。沿用 F148 至 F150。限已核對的降權子程序以 `0xC0000142` 結束，重新核對原始掛載點、磁碟機代號與磁碟身分，完整列舉確認本輪沒有建立樣本目錄後，才能另試一次。逾時、其他錯誤、不能確認或已有樣本就失敗，絕不再做一次檔案操作。
 - 在 `RecycleContextFacts.Account.cs` 用 `NetUserAdd` 建立本機一般帳戶。每案使用隨機名稱、識別記號和隨機密碼，重名就失敗，不操作原帳戶。只用於本次固定的測試，用 `CreateProcessWithLogonW` 載入該帳戶自己的設定。密碼只留在本次呼叫的記憶體，使用後清除。不得交給命令列、環境變數或輸出。子程序只取得必要的系統和測試欄位，不沿用父程序的使用者資料夾或認證。
@@ -76,11 +76,17 @@
 - F149、F150 沿用 F159 的做法。在 `RecycleContextFacts.Station.cs` 和 `Desktop.cs` 限一次性執行機原本就位於 WinSta0 的情況，另建隨機命名的桌面。只設定新物件的存取範圍，不開啟或更改其他桌面的權限。因 [CreateDesktopW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createdesktopw) 可能開啟同名桌面，先確認該名稱尚未使用，重名或無法核對時拒絕。只把明確的視窗站和新桌面名稱傳給固定測試，禁止切換到新桌面或使用預設桌面。
 - 在 `RecycleContextFacts.Process.cs` 由測試項目決定視窗站，父子程序各自核對。子程序確認實際視窗站、桌面名稱與本次隨機值都相符後才可建立樣本。權限不足、可見性不符、清理失敗都要報錯。保留 F148 的私有視窗站及 F149、F150 全部判準。新增 F164，核對測試桌面重名拒絕、例外清理、關閉後重建和原桌面未變，更新 `FactCount.cs`。執行全套測試與 Windows build。
 
-### 比對一般權限程序的啟動條件
+### 比對一般權限程序的啟動條件（先前實驗）
 
 - [Windows build 52335613455](https://github.com/cct08311github/fast-files/actions/runs/52335613455/job/161865532427) 在 `610919f` 跑齊 164 組、462 案。F148、F156、F159、F163 和 F164 通過。F149、F150 建好新桌面，受限副本仍在初始化時失敗，臨時帳戶的程序在第一個記號前逾時。兩案均未見操作證據。帳戶與設定檔均清理完成。
 - 在 `RecycleContextFacts.Desktop.cs` 以 [CreateProcessWithTokenW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createprocesswithtokenw) 啟動 F149、F150 的已降權副本。只用原本驗過的本機受限權杖、測試程式、指定測試和最小環境。沿用 `Process.cs` 的檢查和逾時上限。明確指定本次新桌面，不允許空值或沿用父程序桌面。不授予任何額外權限。啟動失敗就報錯，仍僅限原先核准的初始化錯誤與空磁碟可改用一次性帳戶。
 - F148 維持獨立視窗站。在 `Candidate.cs` 另以 [OpenWindowStationW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-openwindowstationw) 試開執行機視窗站，僅要求讀取屬性的權限，立即關閉。不得連接到該站、列舉桌面、讀取視窗資訊或改變權限。`TrialTrace` 只記成功或錯誤碼。這項觀察來自另一個測試身分，不能代替 F149、F150。以 `TrialTraceTests` 核對格式、執行全套測試和 Windows build，核對失敗後的清理與原有判準。
+
+### 單獨驗證新程序與執行緒的初始存取範圍
+
+- [Windows build 52339245347](https://github.com/cct08311github/fast-files/actions/runs/52339245347/job/161878007507) 的 `c65ee4c` 在 F149、F150 建立受限程序時均回傳錯誤 5。即使觀察表沒有不符，兩案仍在中途失敗。F148 成功，臨時帳戶試開 WinSta0 讀取屬性回傳錯誤 5。該帳戶與設定檔已清理完畢。
+- 恢復使用 CreateProcessAsUserW。只有 F149、F150 在建立全新測試程序與主執行緒時，明確指定僅本身身分與系統的存取描述，沿用新桌面的不可繼承設定及一般完整性。依 [Windows 程序安全說明](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights) 分開驗證預設存取的影響。這是實驗，尚未確定初始化錯誤原因。只用已降權副本，不能更改執行機原有的程序、權杖、桌面或視窗站。
+- 在 `RecycleContextFacts.Station.cs` 僅於建立期間提供存取描述，`Desktop.cs` 核對目標，`Process.cs` 在受限副本的身分下檢查視窗站讀取權，不記名稱。F148 保留原啟動與清理檢查。因一般帳戶的視窗站讀取已受阻，F149、F150 不再建立無法使用的帳戶。啟動失敗、缺少任何執行證據仍須失敗。F163、F164 核對隔離物件的存取描述存在並可釋放，執行全套測試與 Windows build。
 
 ### 容量警告的再次確認
 

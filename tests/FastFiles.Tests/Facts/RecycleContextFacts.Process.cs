@@ -74,11 +74,18 @@ public sealed partial class RecycleContextFacts
         Expect("fresh disk", "separate fixed NTFS volume, same root through both paths", "checked", true);
 
         var expected = identity.User;
+        var display = NeedsDisplay(method);
+        if (display)
+        {
+            var read = WindowsIdentity.RunImpersonated(token, StationReadAccess);
+            Note("limited copy station read", $"result {read}");
+            Assert.Equal(0, read);
+        }
         var source = $"{disk.Drive[0]}|{volume:N}|{id.Volume:X16}|{id.File:X32}|";
         var exit = RunIsolated(method, nonce, source, expected, sameUser: true,
-            (app, command, environment, target) =>
-                RunOnDesktop(token, app, command, environment, target, NeedsDisplay(method), nonce));
-        if (TrialAccountGate.MayTry(exit, HostedRunner, Environment.GetEnvironmentVariable, UnusedDisk))
+            (app, command, environment, target, security) =>
+                RunOnDesktop(token, app, command, environment, target, display, nonce, security));
+        if (!display && TrialAccountGate.MayTry(exit, HostedRunner, Environment.GetEnvironmentVariable, UnusedDisk))
         {
             Note("limited copy", "initialization failed (0xC0000142) before creating any sample");
             nonce = Guid.NewGuid();
@@ -289,11 +296,12 @@ public sealed partial class RecycleContextFacts
     };
 
     private static uint RunIsolated(string method, Guid nonce, string source, SecurityIdentifier expected,
-        bool sameUser, Func<string, char[], string, string, uint> start)
+        bool sameUser, Func<string, char[], string, string, nint, uint> start)
     {
         var program = Path.Combine(AppContext.BaseDirectory, "FastFiles.Tests.exe");
         Assert.True(File.Exists(program));
         var display = NeedsDisplay(method);
+        Assert.True(!display || sameUser);
         // A small, explicit environment. No CI credentials or public fact log.
         var ticket = $"{source}{nonce:N}|{expected.Value}";
         List<string> keys = ["SystemRoot", "SystemDrive", "WINDIR", "DOTNET_ROOT", "DOTNET_ROOT_X64",
@@ -305,7 +313,8 @@ public sealed partial class RecycleContextFacts
             .Append("FASTFILES_SYSTEM_TESTS=1").Append($"{Trial}={ticket}");
         var environment = string.Join('\0', values.Order(StringComparer.OrdinalIgnoreCase)) + "\0\0";
         var command = $"\"{program}\" -method {typeof(RecycleContextFacts).FullName}.{method}\0".ToCharArray();
-        return OnTestDesktop(nonce, expected, display, target => start(program, command, environment, target));
+        return OnTestDesktop(nonce, expected, display, (target, security) =>
+            start(program, command, environment, target, security));
     }
 
     private static uint WaitForChild(ProcessInfo info)
