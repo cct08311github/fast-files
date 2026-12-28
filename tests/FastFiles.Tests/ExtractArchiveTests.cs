@@ -1,0 +1,651 @@
+using System.Text;
+using FastFiles.Core;
+using FastFiles.Core.Archives;
+using FastFiles.Core.Operations;
+using FastFiles.Tests.Archives;
+using FastFiles.Tests.Fakes;
+using Xunit;
+
+namespace FastFiles.Tests;
+
+public sealed class ExtractArchiveTests
+{
+    private const string Out = ExtractRig.Out, Stream = ExtractRig.Stream;
+
+    private static ZipBytes Zip(params string[] names)
+    {
+        var zip = new ZipBytes();
+        foreach (var name in names) zip.Add(name, name.EndsWith('/') ? "" : "content of " + name);
+        return zip;
+    }
+
+    private static string[] Tree(FakeFiles.Node folder)
+    {
+        var all = new List<string>();
+        Walk(folder, "");
+        return [.. all.Order(StringComparer.Ordinal)];
+        void Walk(FakeFiles.Node at, string path)
+        {
+            foreach (var child in at.Children)
+            {
+                all.Add(path + child.Name + (child.IsFolder ? "\\" : ""));
+                Walk(child, path + child.Name + '\\');
+            }
+        }
+    }
+
+    private static ZipNode Node(ZipContents contents, string path) =>
+        path.Split('/').Aggregate(contents.Root, (at, name) => at.Children.Single(c => c.Name == name));
+
+    private static ExtractPlan Plan(ExtractRig rig, FileOperations engine, HeldArchive archive, params string[] selected)
+    {
+        var contents = ExtractRig.Contents(archive);
+        return engine.PrepareExtract(archive, contents,
+            selected.Length == 0 ? null : [.. selected.Select(p => Node(contents, p))], Out, default);
+    }
+
+    [Fact]
+    public void OneFolderAtTheTopBecomesTheNewFolder()
+    {
+        var rig = new ExtractRig(Zip("top/", "top/a.txt", "top/sub/b.txt"));
+        var result = rig.Extract();
+        Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+        Assert.Equal(Out + @"\top", result.Location);
+        Assert.Equal(["a.txt", @"sub\", @"sub\b.txt"], Tree(rig.Made!));
+        Assert.Equal((2, 2 * "content of top/".Length + "a.txt".Length + "sub/b.txt".Length), (result.Files, result.Bytes));
+    }
+
+    [Fact]
+    public void OneFileAtTheTopGetsAFolderNamedAfterTheArchive()
+    {
+        var rig = new ExtractRig(Zip("only.txt"), "report.v2.zip");
+        var result = rig.Extract();
+        Assert.Equal(Out + @"\report.v2", result.Location);
+        Assert.Equal(["only.txt"], Tree(rig.Made!));
+    }
+
+    [Fact]
+    public void SelectedItemsKeepTheirPlacesBelowTheNearestCommonFolder()
+    {
+        var zip = Zip("x/y/one.txt", "x/y/z/two.txt", "x/y/z/three.txt", "x/other.txt");
+        var rig = new ExtractRig(zip);
+        var result = rig.Extract(c => [Node(c, "x/y/one.txt"), Node(c, "x/y/z/two.txt")]);
+        Assert.Equal(Out + @"\a", result.Location);
+        Assert.Equal(["one.txt", @"z\", @"z\two.txt"], Tree(rig.Made!));
+    }
+
+    [Fact]
+    public void SelectingAFolderAndWhatIsInItTakesTheFolderOnce()
+    {
+        var rig = new ExtractRig(Zip("top/y/one.txt", "top/y/two.txt", "top/other.txt"));
+        var result = rig.Extract(c => [Node(c, "top/y/one.txt"), Node(c, "top/y"), Node(c, "top/y")]);
+        Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+        // A selection never strips the first folder.
+        Assert.Equal([@"y\", @"y\one.txt", @"y\two.txt"], Tree(rig.Made!));
+        Assert.Empty(result.Failures);
+    }
+
+    [Fact]
+    public void LeftOutIsAllOfItForAllAndOnlyTheRangeForASelection()
+    {
+        var zip = Zip("x/good.txt", "y/good.txt", "../bad.txt");
+        zip.Add("x/locked.txt", "secret").Flags = 1;
+        var rig = new ExtractRig(zip);
+        var engine = rig.Engine();
+        using var archive = rig.Open(engine).Archive!;
+        Assert.Equal(["../bad.txt", "x/locked.txt"], Plan(rig, engine, archive).LeftOut.Select(l => l.Name).Order());
+        Assert.Equal(["x/locked.txt"], Plan(rig, engine, archive, "x").LeftOut.Select(l => l.Name));
+        Assert.Empty(Plan(rig, engine, archive, "y").LeftOut);
+        Assert.Equal(Reason.NothingSelected, Plan(rig, engine, archive, "x/locked.txt").Refused);
+    }
+
+    [Fact]
+    public void NothingThatCanBeTakenIsNothingSelected()
+    {
+        var rig = new ExtractRig(Zip("../bad.txt"));
+        var engine = rig.Engine();
+        using var archive = rig.Open(engine).Archive!;
+        var plan = Plan(rig, engine, archive);
+        Assert.Equal(Reason.NothingSelected, plan.Refused);
+        Assert.Equal(ExtractOutcome.Refused, engine.RunExtract(plan, null, default).Outcome);
+        Assert.Null(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+    }
+
+    [Theory]
+    [InlineData(".zip", "解壓縮"), InlineData("CON.zip", "解壓縮"), InlineData("name .zip", "解壓縮")]
+    [InlineData("a\u202Eb.zip", "解壓縮"), InlineData("archive.bin", "archive"), InlineData("noending", "noending")]
+    public void TheNewFolderIsNamedAfterTheArchiveWhereThatIsAName(string zip, string expected)
+    {
+        var rig = new ExtractRig(Zip("x.txt", "y.txt"), zip);
+        Assert.Equal(Out + '\\' + expected, rig.Extract().Location);
+    }
+
+    [Fact]
+    public void ATakenNameGetsANumberAndNothingThereIsUsed()
+    {
+        var rig = new ExtractRig(Zip("x.txt", "y.txt"));
+        rig.Disk.AddFolder(Out, "a");
+        rig.Disk.AddFile(Out + @"\a", "x.txt", "theirs");
+        rig.Disk.AddFile(Out, "a (2)", "theirs too");
+        rig.Remember();
+        Assert.Equal(Out + @"\a (3)", rig.Extract().Location);
+    }
+
+    [Fact]
+    public void ALongNameIsCutToFitItsNumberAndItsMark()
+    {
+        var name = new string('n', 251);
+        var rig = new ExtractRig(Zip("x.txt", "y.txt"), name + ".zip");
+        Assert.Equal(Out + '\\' + name, rig.Extract().Location);
+        rig.Remember();
+        Assert.Equal(Out + '\\' + name + " (2)", rig.Extract(rig.Engine())!.Location);
+
+        var zip = Zip("x.txt", "y.txt");
+        zip.Items[1].Crc = 1;
+        var broken = new ExtractRig(zip, name + ".zip");
+        var result = broken.Extract();
+        Assert.Equal(ExtractOutcome.Partial, result.Outcome);
+        var expected = new string('n', 255 - "（解壓縮未完成）".Length) + "（解壓縮未完成）";
+        Assert.Equal(Out + '\\' + expected, result.Location);
+        broken.Remember();
+        var again = broken.Extract(broken.Engine())!;
+        Assert.Equal(255, again.Location!.Length - Out.Length - 1);
+        Assert.EndsWith(" (2)（解壓縮未完成）", again.Location);
+    }
+
+    [Fact]
+    public void ContentThatIsNotRightIsRemovedAndToldWhileTheRestStays()
+    {
+        var zip = Zip("good.txt", "crc.txt", "short.txt", "long.txt", "surplus.txt", "headers.txt", "last.txt");
+        zip.Items[1].Crc = 1;
+        (zip.Items[2].Method, zip.Items[2].Size) = (8, 1000);
+        zip.Items[3].Size = 2;
+        zip.Items[3].CompressedSize = (ulong)zip.Items[3].Content.Length;
+        zip.Items[3].Method = 8;
+        (zip.Items[4].Method, zip.Items[4].Data) = (8, [.. ZipBytes.Deflated(zip.Items[4].Content), 1, 2, 3]);
+        zip.Items[5].LocalName = Encoding.UTF8.GetBytes("HEADERS.txt");
+        var folder = zip.Add("dir/");
+        folder.LocalName = Encoding.UTF8.GetBytes("DIR/");
+        zip.Add("dir/in.txt", "in");
+        var rig = new ExtractRig(zip);
+        var before = rig.Zip.Data.ToArray();
+        var result = rig.Extract();
+        Assert.Equal(ExtractOutcome.Partial, result.Outcome);
+        Assert.Equal(Out + @"\a（解壓縮未完成）", result.Location);
+        Assert.Equal([@"dir\", @"dir\in.txt", "good.txt", "last.txt"], Tree(rig.Made!));
+        Assert.Equal(["crc.txt", "dir", "headers.txt", "long.txt", "short.txt", "surplus.txt"],
+            result.Failures.Select(f => f.Path).Order(StringComparer.Ordinal));
+        Assert.All(result.Failures, f => Assert.NotEqual(ZipFault.None, f.Fault));
+        Assert.Equal(before, rig.Zip.Data);
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        Assert.Equal("a（解壓縮未完成）", rig.Journal.Records[1].TargetName);
+    }
+
+    [Fact]
+    public void AFinishedRunIsOnTheJournalFromBeforeAnythingIsMade()
+    {
+        var rig = new ExtractRig(Zip("x.txt", "y.txt"));
+        var order = new List<string>();
+        rig.Disk.Added = node => order.Add($"{rig.Journal.Records.Count}:{node.Name}");
+        var result = rig.Extract();
+        Assert.False(result.NotRecorded);
+        Assert.All(order, entry => Assert.StartsWith("1:", entry));
+        Assert.Equal([JournalStep.Intended, JournalStep.Finished], rig.Journal.Records.Select(r => r.Step));
+        var (first, last) = (rig.Journal.Records[0], rig.Journal.Records[1]);
+        Assert.Equal((ExtractRig.In, Out, "a.zip", "a", 0),
+            (first.SourceFolder.FinalPath, first.TargetFolder.FinalPath, first.SourceName, first.TargetName, first.Number));
+        Assert.Matches(@"^~ff-[0-9a-f]{32}\.tmp$", first.TempName);
+        Assert.Equal(rig.Zip.Data.Length, first.Source.Size);
+        Assert.Equal(rig.Made!.Id, (ulong)last.Result!.Id.File);
+        Assert.Equal(first.Attempt, last.Attempt);
+    }
+
+    [Fact]
+    public void AJournalThatTakesNothingMeansNothingIsMade()
+    {
+        var rig = new ExtractRig(Zip("x.txt"));
+        var added = 0;
+        rig.Disk.Added = _ => added++;
+        var result = rig.Extract(rig.Engine(journal: new Refusing()))!;
+        Assert.Equal((ExtractOutcome.Failed, Reason.JournalFailed, true), (result.Outcome, result.Reason, result.NotRecorded));
+        Assert.Equal(0, added);
+    }
+
+    private sealed class Refusing : IOperationJournal
+    {
+        public void Write(JournalRecord record) => throw new IOException();
+    }
+
+    [Fact]
+    public void AnEndThatCannotBeWrittenIsToldAndChangesNothingElse()
+    {
+        var rig = new ExtractRig(Zip("x.txt"));
+        var counting = new Faulty(rig.Disk, rig.Journal) { Busy = name => name == "Journal Finished" };
+        var result = rig.Extract(rig.Engine(journal: counting))!;
+        Assert.Equal((ExtractOutcome.Complete, true), (result.Outcome, result.NotRecorded));
+        Assert.NotNull(rig.Made);
+    }
+
+    // Marks.
+
+    [Theory]
+    [InlineData("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/a\r\n", 3)]
+    [InlineData("[ZoneTransfer]\r\nZoneId=1\r\n", 1)]
+    [InlineData("nothing that can be read", 3)]
+    public void TheMarkGoesToEveryFileWithTheZoneAlone(string mark, int zone)
+    {
+        var rig = new ExtractRig(Zip("x.txt", "d/y.txt", "d/empty/"), mark: mark);
+        var result = rig.Extract();
+        Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+        var files = ExtractRig.Below(rig.Made!).Values.ToList();
+        Assert.Equal(2, files.Count);
+        Assert.All(files, f => Assert.Equal($"[ZoneTransfer]\r\nZoneId={zone}\r\n",
+            Encoding.ASCII.GetString(Assert.Single(f.Streams, s => s.Key == Stream).Value)));
+    }
+
+    [Fact]
+    public void AMarkThatIsTooLargeMeansTheInternet()
+    {
+        var rig = new ExtractRig(Zip("x.txt"), mark: "[ZoneTransfer]\r\nZoneId=0\r\n" + new string(' ', 4096));
+        using var archive = rig.Open(rig.Engine()).Archive!;
+        Assert.Equal((ZoneState.Marked, 3), (archive.Zone, archive.ZoneId));
+    }
+
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void WithoutAMarkOrStreamsNoFileIsMarked(bool server)
+    {
+        var expected = server ? ZoneState.NotKept : ZoneState.None;
+        var rig = new ExtractRig(Zip("x.txt"));
+        if (server)
+        {
+            rig.Disk.MakeServer(ExtractRig.In);
+            rig.Zip.Volume.KeepsStreams = false;
+        }
+        using (var archive = rig.Open(rig.Engine()).Archive!) Assert.Equal(expected, archive.Zone);
+        rig.Extract();
+        Assert.Empty(ExtractRig.Below(rig.Made!).Values.Single().Streams);
+    }
+
+    [Fact]
+    public void AnArchiveOnAServerPassesItsMarkOn()
+    {
+        var rig = new ExtractRig(Zip("x.txt"), mark: ExtractRig.Mark);
+        rig.Disk.MakeServer(ExtractRig.In);
+        rig.Remember();
+        Assert.Equal(ExtractOutcome.Complete, rig.Extract().Outcome);
+        Assert.True(ExtractRig.Below(rig.Made!).Values.Single().Streams.ContainsKey(Stream));
+    }
+
+    [Theory]
+    [InlineData("KeepsStreams"), InlineData("Streams"), InlineData("OpenContent"), InlineData("Read")]
+    public void AMarkThatMayBeThereAndCannotBeReadRefusesTheArchive(string call)
+    {
+        var rig = new ExtractRig(Zip("x.txt"), mark: ExtractRig.Mark);
+        var faulty = new Faulty(rig.Disk, rig.Journal) { Busy = name => name == call };
+        var opening = rig.Open(rig.Engine(faulty));
+        Assert.Null(opening.Archive);
+        Assert.Equal(Reason.InUse, opening.Reason);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void AFileWhoseMarkCannotBeWrittenIsNotKept(bool full)
+    {
+        var rig = new ExtractRig(Zip("x.txt", "y.txt"), mark: ExtractRig.Mark);
+        var counting = new Faulty(rig.Disk, rig.Journal);
+        rig.Extract(rig.Engine(counting, counting));
+        var at = counting.Names.IndexOf("WriteStream") + 1;
+        var fresh = new ExtractRig(Zip("x.txt", "y.txt"), mark: ExtractRig.Mark);
+        var faulty = new Faulty(fresh.Disk, fresh.Journal, at, full ? Fault.DiskFull : Fault.Refused);
+        var result = fresh.Extract(fresh.Engine(faulty, faulty))!;
+        fresh.Kept();
+        var failure = Assert.Single(result.Failures);
+        Assert.Equal(("x.txt", Reason.CannotKeepStreams), (failure.Path, failure.Reason));
+        if (full)
+        {
+            Assert.Equal((ExtractOutcome.Failed, Reason.DiskFull), (result.Outcome, result.Reason));
+            Assert.Null(fresh.Made);
+        }
+        else
+        {
+            Assert.Equal(ExtractOutcome.Partial, result.Outcome);
+            Assert.Equal(["y.txt"], Tree(fresh.Made!));
+        }
+    }
+
+    [Theory]
+    [InlineData("", 3), InlineData("   \r\n", 3), InlineData("[ZoneTransfer]\r\nZoneId=0\r\n", 0)]
+    [InlineData("[zonetransfer]\nzoneid = 4 \n", 4), InlineData("[ZoneTransfer]\rZoneId=2", 2)]
+    [InlineData("[ZoneTransfer]\r\nZoneId=1\r\nZoneId=1\r\n", 3), InlineData("[ZoneTransfer]\r\nZoneId=5\r\n", 3)]
+    [InlineData("[ZoneTransfer]\r\nZoneId=12\r\n", 3), InlineData("[ZoneTransfer]\r\nZoneId=\r\n", 3)]
+    [InlineData("ZoneId=0\r\n[ZoneTransfer]\r\n", 3), InlineData("[Other]\r\nZoneId=0\r\n", 3)]
+    [InlineData("[ZoneTransfer]\r\n[ZoneTransfer]\r\nZoneId=0\r\n", 3), InlineData("[ZoneTransfer]\0\r\nZoneId=0", 3)]
+    public void ParsingAMark(string text, int zone)
+    {
+        Assert.Equal(zone, FileOperations.ParseZone(Encoding.UTF8.GetBytes(text)));
+        Assert.Equal(zone, FileOperations.ParseZone([0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes(text)]));
+        Assert.Equal(zone, FileOperations.ParseZone([0xFF, 0xFE, .. Encoding.Unicode.GetBytes(text)]));
+    }
+
+    [Fact]
+    public void AMarkThatIsNoTextMeansTheInternet()
+    {
+        byte[] good = Encoding.ASCII.GetBytes("[ZoneTransfer]\r\nZoneId=0\r\n");
+        Assert.Equal(3, FileOperations.ParseZone([.. good, 0xFF]));
+        Assert.Equal(3, FileOperations.ParseZone([0xFF, 0xFE, .. Encoding.Unicode.GetBytes("[ZoneTransfer]\nZoneId=0"), 1]));
+        Assert.Equal(3, FileOperations.ParseZone([0xFE, 0xFF, .. Encoding.BigEndianUnicode.GetBytes("[ZoneTransfer]\nZoneId=0")]));
+        Assert.Equal(3, FileOperations.ParseZone(Encoding.Unicode.GetBytes("[ZoneTransfer]\nZoneId=0")));
+    }
+
+    // Opening.
+
+    [Fact]
+    public void WhileItIsOpenNobodyCanWriteOrDeleteTheArchive()
+    {
+        var rig = new ExtractRig(Zip("x.txt"));
+        var archive = rig.Open(rig.Engine()).Archive!;
+        Assert.False(rig.Disk.MayWrite(rig.Zip.Path));
+        Assert.False(FakeFiles.Allows(rig.Zip, FakeFiles.Right.Delete));
+        archive.Dispose();
+        archive.Dispose();
+        Assert.True(rig.Disk.MayWrite(rig.Zip.Path));
+        Assert.True(FakeFiles.Allows(rig.Zip, FakeFiles.Right.Delete));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void AnArchiveThatSomebodyWritesIsNotOpened()
+    {
+        var rig = new ExtractRig(Zip("x.txt"));
+        using var writer = new FakeFiles.Handle(rig.Zip, FakeFiles.Right.Write, FakeFiles.Right.All);
+        var opening = rig.Open(rig.Engine());
+        Assert.Equal((null, Reason.InUse), (opening.Archive, opening.Reason));
+        Assert.Equal(1, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void WhatIsNotAnArchiveOrNotAPlainLocalFileIsNotOpened()
+    {
+        var rig = new ExtractRig(Zip("x.txt"));
+        var engine = rig.Engine();
+        rig.Zip.Data = Encoding.ASCII.GetBytes("this is only text, long enough to look at");
+        Assert.Equal(ZipProblem.NotZip, rig.Open(engine).Problem);
+        rig.Zip.Attributes |= FileAttributes.Offline;
+        Assert.Equal(Reason.OnlineOnly, rig.Open(engine).Reason);
+        rig.Zip.Attributes = FileAttributes.Archive | FileAttributes.ReparsePoint;
+        rig.Zip.Tag = 0xA000_000C;
+        Assert.Equal(Reason.UnsupportedLink, rig.Open(engine).Reason);
+        var folder = rig.Disk.AddFolder(ExtractRig.In, "folder.zip");
+        Assert.Equal(Reason.NotSupported, engine.OpenArchive(rig.Disk.Choose(ExtractRig.In, folder.Name), default).Reason);
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => rig.Open(engine, stop.Token));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    // Targets and plans.
+
+    [Fact]
+    public void TheTargetMustBeOnALocalNtfsVolumeWithRoom()
+    {
+        var rig = new ExtractRig(Zip("x.txt"));
+        var engine = rig.Engine();
+        using var archive = rig.Open(engine).Archive!;
+        rig.Disk.MakeServer(Out);
+        Assert.Equal(Reason.NotSupported, Plan(rig, engine, archive).Refused);
+        var volume = rig.Disk.Find(Out)!.Volume;
+        (volume.OnServer, volume.FileSystem) = (false, "exFAT");
+        Assert.Equal(Reason.NotSupported, Plan(rig, engine, archive).Refused);
+        (volume.FileSystem, volume.KeepsStreams) = ("NTFS", false);
+        Assert.Equal(Reason.CannotKeepStreams, Plan(rig, engine, archive).Refused);
+        (volume.KeepsStreams, volume.Free) = (true, 3);
+        Assert.Equal(Reason.DiskFull, Plan(rig, engine, archive).Refused);
+        volume.Free = 1000;
+        var plan = Plan(rig, engine, archive);
+        Assert.Equal((Reason.None, 1000L, 1L), (plan.Refused, plan.Free, plan.Files));
+        volume.Free = 3;
+        var result = engine.RunExtract(plan, null, default);
+        Assert.Equal((ExtractOutcome.Refused, Reason.DiskFull), (result.Outcome, result.Reason));
+        Assert.Empty(rig.Journal.Records);
+    }
+
+    [Fact]
+    public void ATargetThatWasExchangedIsNotUsed()
+    {
+        var rig = new ExtractRig(Zip("x.txt"));
+        var engine = rig.Engine();
+        using var archive = rig.Open(engine).Archive!;
+        var plan = Plan(rig, engine, archive);
+        FakeFiles.Remove(rig.Disk.Find(Out)!);
+        var other = rig.Disk.AddFolder(@"C:\", "out");
+        var result = engine.RunExtract(plan, null, default);
+        Assert.Equal((ExtractOutcome.Refused, Reason.TargetChanged), (result.Outcome, result.Reason));
+        Assert.Empty(other.Children);
+    }
+
+    [Fact]
+    public void APlanRunsOnceAndTheReaderIsNotEnteredAgain()
+    {
+        var rig = new ExtractRig(Zip("x.txt"));
+        var engine = rig.Engine();
+        using var archive = rig.Open(engine).Archive!;
+        var plan = Plan(rig, engine, archive);
+        var other = Plan(rig, engine, archive);
+        Exception? inner = null;
+        var listener = new Listener(_ => inner ??= Record.Exception(() => engine.RunExtract(other, null, default)));
+        Assert.Equal(ExtractOutcome.Complete, engine.RunExtract(plan, listener, default).Outcome);
+        Assert.IsType<InvalidOperationException>(inner);
+        Assert.Throws<InvalidOperationException>(() => engine.RunExtract(plan, null, default));
+        Assert.Throws<InvalidOperationException>(() => engine.RunExtract(plan with { Name = "b" }, null, default));
+        // The refused entry did not use the other plan up.
+        Assert.Equal(ExtractOutcome.Complete, engine.RunExtract(other, null, default).Outcome);
+        archive.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => Plan(rig, engine, archive));
+    }
+
+    private sealed class Listener(Action<OperationProgress> told) : IProgress<OperationProgress>
+    {
+        public void Report(OperationProgress value) => told(value);
+    }
+
+    [Fact]
+    public void ProgressCountsBytesAndFiles()
+    {
+        var zip = new ZipBytes();
+        zip.Add(Encoding.ASCII.GetBytes("big.bin"), new byte[300_000], method: 8);
+        zip.Add("small.txt", "1234");
+        var rig = new ExtractRig(zip);
+        var reports = new List<OperationProgress>();
+        rig.Extract(rig.Engine(), progress: new Listener(reports.Add));
+        Assert.All(reports, r => Assert.Equal(OperationPhase.Copying, r.Phase));
+        Assert.Equal((300_004L, 2L), (reports[^1].Bytes, reports[^1].Files));
+        Assert.InRange(reports.Count, 3, 300_004 / 65536 + 3);
+        Assert.Equal(reports.Select(r => r.Bytes).Order(), reports.Select(r => r.Bytes));
+    }
+
+    [Fact]
+    public void LongPathsAndALotOfExpansionAreCounted()
+    {
+        var zip = Zip(new string('f', 200) + "/" + new string('g', 60) + ".txt", "short.txt");
+        var rig = new ExtractRig(zip);
+        var engine = rig.Engine();
+        using (var archive = rig.Open(engine).Archive!)
+        {
+            var plan = Plan(rig, engine, archive);
+            Assert.Equal((1, false, 2L, 1L), (plan.LongPaths, plan.ExpandsALot, plan.Files, plan.Folders));
+        }
+        var bomb = Zip("x.bin", "y.bin");
+        (bomb.Items[0].Method, bomb.Items[0].Size) = (8, 2_000_000_000);
+        var other = new ExtractRig(bomb);
+        using var held = other.Open(engine = other.Engine()).Archive!;
+        Assert.True(Plan(other, engine, held).ExpandsALot);
+    }
+
+    [Fact]
+    public void SizesThatDoNotAddUpAreDiskFull()
+    {
+        var zip = Zip("x.bin", "y.bin");
+        foreach (var item in zip.Items) (item.Method, item.Size, item.Zip64Size) = (8, long.MaxValue - 1, true);
+        var rig = new ExtractRig(zip);
+        var engine = rig.Engine();
+        using var archive = rig.Open(engine).Archive!;
+        var plan = Plan(rig, engine, archive);
+        Assert.Equal((Reason.DiskFull, long.MaxValue), (plan.Refused, plan.Bytes));
+    }
+
+    [Fact]
+    public void AFileIsDatedAsItsEntry()
+    {
+        var zip = Zip("x.txt");
+        (zip.Items[0].DosDate, zip.Items[0].DosTime) = (0x5821, 0x6000);
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        DateTime expected;
+        using (var archive = rig.Open(rig.Engine()).Archive!)
+            expected = new DateTime(archive.Reader.Entries[0].ModifiedUtc);
+        rig.Extract();
+        var file = ExtractRig.Below(rig.Made!).Values.Single();
+        Assert.Equal(expected.Ticks, file.Modified);
+        Assert.Equal(FileAttributes.Archive, file.Attributes);
+    }
+
+    // Names that Windows finds by their short form.
+
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void AShortNameOfSomethingJustMadeIsNotUsed(bool folder)
+    {
+        var rig = new ExtractRig(folder
+            ? Zip("longfoldername/first.txt", "zzz~1/second.txt", "z.txt")
+            : Zip("longfilename.txt", "LONGFI~1.TXT"));
+        rig.Disk.Added = node => node.ShortName = node.Name switch
+        {
+            "longfilename.txt" => "LONGFI~1.TXT",
+            "longfoldername" => "ZZZ~1",
+            _ => node.ShortName,
+        };
+        var result = rig.Extract();
+        Assert.Equal(ExtractOutcome.Partial, result.Outcome);
+        Assert.All(result.Failures, f => Assert.Equal(Reason.NameTaken, f.Reason));
+        var below = ExtractRig.Below(rig.Made!);
+        if (folder)
+        {
+            // Folders go by name, so the long one is made first and the other is not used.
+            Assert.Equal(["zzz~1", @"zzz~1\second.txt"], result.Failures.Select(f => f.Path));
+            Assert.Equal([@"longfoldername\first.txt", "z.txt"], below.Keys.Order(StringComparer.Ordinal));
+        }
+        else
+        {
+            Assert.Equal("LONGFI~1.TXT", Assert.Single(result.Failures).Path);
+            Assert.Equal("content of longfilename.txt", rig.Disk.Text(below["longfilename.txt"]));
+        }
+    }
+
+    [Fact]
+    public void AFolderThatCannotBeMadeTakesAllBelowIt()
+    {
+        var rig = new ExtractRig(Zip("d/x.txt", "d/e/y.txt", "z.txt"));
+        rig.Disk.Find(Out)!.Volume.Refused = ["d"];
+        var result = rig.Extract();
+        Assert.Equal(ExtractOutcome.Partial, result.Outcome);
+        Assert.Equal(["d", @"d\e", @"d\e\y.txt", @"d\x.txt"], result.Failures.Select(f => f.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(["z.txt"], Tree(rig.Made!));
+    }
+
+    // The last step.
+
+    private static (ExtractRig, ExtractResult) Renaming(Func<int, bool> busy, Action<ExtractRig>? meanwhile = null)
+    {
+        var rig = new ExtractRig(Zip("x.txt", "y.txt"));
+        var tries = 0;
+        var faulty = new Faulty(rig.Disk, rig.Journal) { Busy = name => name == "Rename" && busy(++tries) };
+        var engine = rig.Engine(faulty, faulty);
+        if (meanwhile is not null)
+            faulty.Meanwhile = _ =>
+            {
+                if (faulty.Names[^1] == "Rename") meanwhile(rig);
+            };
+        return (rig, rig.Extract(engine)!);
+    }
+
+    [Fact]
+    public void ARenameThatIsInTheWayIsTriedAgainForAWhile()
+    {
+        var (rig, result) = Renaming(n => n <= 3);
+        Assert.Equal((ExtractOutcome.Complete, Out + @"\a"), (result.Outcome, result.Location));
+        Assert.Equal([100, 200, 400], rig.Waits.Select(w => (int)w.TotalMilliseconds));
+    }
+
+    [Fact]
+    public void AFolderThatCannotBeRenamedIsKeptWhole()
+    {
+        var (rig, result) = Renaming(_ => true);
+        Assert.Equal((ExtractOutcome.NotRenamed, Reason.InUse), (result.Outcome, result.Reason));
+        Assert.Equal([100, 200, 400, 800, 1500], rig.Waits.Select(w => (int)w.TotalMilliseconds));
+        Assert.Equal(rig.Made!.Path, result.Left);
+        Assert.Null(result.Location);
+        Assert.Equal(["x.txt", "y.txt"], Tree(rig.Made));
+        Assert.Equal(JournalStep.Failed, rig.Journal.Records[^1].Step);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void ANameTakenAtTheLastMomentGetsTheNextNumber()
+    {
+        FakeFiles.Node? theirs = null;
+        var (rig, result) = Renaming(_ => false, r => theirs ??= r.Disk.AddFile(Out, "a", "theirs"));
+        Assert.Equal((ExtractOutcome.Complete, Out + @"\a (2)"), (result.Outcome, result.Location));
+        Assert.Equal("theirs", rig.Disk.Text(theirs!));
+        Assert.Equal("a (2)", rig.Journal.Records[^1].TargetName);
+    }
+
+    // Names from anywhere.
+
+    [Fact]
+    public void NothingIsEverMadeOutsideTheNewFolder()
+    {
+        string[] parts =
+        [
+            "a", "A", "b", "c.txt", "..", ".", "", " ", "x ", "x.", "con", "NUL.txt", "com1", "C:", "d:e", "a:b",
+            "LONGNA~1", "longname here", "..\\..", "\\", "/", "?", "*", "a\u202Eb", "é", "~ff-1.tmp", "kept",
+        ];
+        var random = new Random(20261227);
+        var made = 0;
+        for (var round = 0; round < 2000; round++)
+        {
+            var zip = new ZipBytes();
+            for (var i = random.Next(1, 6); i > 0; i--)
+            {
+                var name = string.Join(random.Next(4) == 0 ? "\\" : "/",
+                    Enumerable.Range(0, random.Next(1, 4)).Select(_ => parts[random.Next(parts.Length)]));
+                if (random.Next(5) == 0) name = (random.Next(2) == 0 ? "/" : "C:\\") + name;
+                if (random.Next(5) == 0) name += "/";
+                if (name.Length > 0) zip.Add(name, name.EndsWith('/') || name.EndsWith('\\') ? "" : "data");
+            }
+            var rig = new ExtractRig(zip);
+            var added = new List<FakeFiles.Node>();
+            rig.Disk.Added = added.Add;
+            var result = rig.Extract(rig.Engine());
+            rig.Kept();
+            Assert.Equal(0, rig.Disk.OpenHandles);
+            if (result is null)
+            {
+                Assert.Empty(added);
+                continue;
+            }
+            made++;
+            var top = added[0];
+            Assert.Same(rig.Disk.Find(Out), top.Parent);
+            foreach (var node in added.Skip(1))
+            {
+                Assert.True(SafeNames.IsNewName(node.Name), node.Name);
+                var at = node.Parent;
+                while (at is not null && at != top) at = at.Parent;
+                Assert.Same(top, at);
+            }
+        }
+        Assert.True(made > 200, made.ToString());
+    }
+}

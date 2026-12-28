@@ -1,0 +1,259 @@
+using FastFiles.Core;
+using FastFiles.Core.Archives;
+
+namespace FastFiles.App;
+
+internal enum ZipSort { Name, Size, Time }
+/// <summary>Covered: a folder above is checked. Partial: something below is checked.</summary>
+internal enum ZipMark { None, Checked, Covered, Partial, Refused }
+internal enum ZipChecking { Done, AncestorChecked, NotAllowed }
+
+/// <summary>
+/// Where the window of an archive stands and what is checked in it. For display and choice only; it outlives the window,
+/// so that the same place is shown again.
+/// </summary>
+internal sealed class ZipView
+{
+    private readonly HashSet<ZipNode> _checked = [];
+    // How many checked nodes lie below a folder.
+    private readonly Dictionary<ZipNode, int> _below = [];
+    private readonly Dictionary<ZipNode, byte[]> _keys = [];
+    // The folder shown, in the order shown, before the filter.
+    private ZipNode[]? _sorted;
+    private ZipNode[]? _rows;
+    private string _filter = "";
+
+    internal ZipView(ZipContents contents, ZipNameCoding wanted = ZipNameCoding.Automatic, ZipNameCoding used = ZipNameCoding.Utf8)
+    {
+        Contents = contents;
+        (Wanted, Used) = (wanted, used);
+        Folder = contents.Root;
+        Count(contents.Root);
+    }
+
+    internal ZipContents Contents { get; }
+    /// <summary>The coding that was asked for, and the one that the names without the flag were read with.</summary>
+    internal ZipNameCoding Wanted { get; }
+    internal ZipNameCoding Used { get; }
+
+    internal ZipNode Folder { get; private set; }
+    internal ZipSort Order { get; private set; }
+    internal bool Descending { get; private set; }
+    /// <summary>The row that the window was on.</summary>
+    internal ZipNode? Cursor { get; set; }
+    internal bool ToOther { get; set; } = true;
+
+    /// <summary>The files that can be unpacked, in the whole archive.</summary>
+    internal long Files { get; private set; }
+    internal long Bytes => Contents.Root.Size;
+    internal int LeftOut => Contents.LeftOut.Count;
+    internal bool CanUnpack => Contents.Root.Children.Any(node => node.CanExtract);
+
+    private void Count(ZipNode folder)
+    {
+        foreach (var child in folder.Children)
+            if (child.IsFolder) Count(child);
+            else if (child.CanExtract) Files++;
+    }
+
+    /// <summary>The names from the top to the folder shown; "" at the top. Not yet fit to be drawn.</summary>
+    internal string Path
+    {
+        get
+        {
+            var parts = new List<string>();
+            for (var at = Folder; at.Parent is not null; at = at.Parent) parts.Add(at.Name);
+            parts.Reverse();
+            return string.Join('\\', parts);
+        }
+    }
+
+    internal IReadOnlyList<ZipNode> Rows
+    {
+        get
+        {
+            if (_rows is not null) return _rows;
+            _sorted ??= Sorted();
+            var filter = new NameFilter(_filter);
+            if (filter.IsEmpty) return _rows = _sorted;
+            var shown = new List<ZipNode>();
+            foreach (var node in _sorted)
+                if (filter.Matches(node.Name)) shown.Add(node);
+            return _rows = [.. shown];
+        }
+    }
+
+    internal string Filter
+    {
+        get => _filter;
+        set
+        {
+            if (_filter == value) return;
+            _filter = value;
+            _rows = null;
+        }
+    }
+
+    internal bool Enter(ZipNode node)
+    {
+        if (!node.IsFolder || node.Parent != Folder) return false;
+        Show(node);
+        Cursor = null;
+        return true;
+    }
+
+    /// <summary>To the folder above, with the cursor on the one that was left.</summary>
+    internal bool Up()
+    {
+        if (Folder.Parent is not { } parent) return false;
+        Cursor = Folder;
+        Show(parent);
+        return true;
+    }
+
+    private void Show(ZipNode folder)
+    {
+        Folder = folder;
+        _filter = "";
+        (_sorted, _rows) = (null, null);
+    }
+
+    internal void Sort(ZipSort order, bool descending)
+    {
+        if (!Enum.IsDefined(order)) throw new ArgumentOutOfRangeException(nameof(order));
+        (Order, Descending) = (order, descending);
+        (_sorted, _rows) = (null, null);
+    }
+
+    // Folders first in either direction.
+    private ZipNode[] Sorted()
+    {
+        var nodes = Folder.Children.ToArray();
+        var keys = new byte[nodes.Length][];
+        for (var i = 0; i < nodes.Length; i++) _keys.TryGetValue(nodes[i], out keys[i]!);
+        Parallel.For(0, nodes.Length, i => keys[i] ??= NameOrder.KeyOf(nodes[i].Name));
+        for (var i = 0; i < nodes.Length; i++) _keys[nodes[i]] = keys[i];
+        var places = new int[nodes.Length];
+        for (var i = 0; i < places.Length; i++) places[i] = i;
+        var (order, sign) = (Order, Descending ? -1 : 1);
+        Array.Sort(places, (a, b) =>
+        {
+            var (one, other) = (nodes[a], nodes[b]);
+            if (one.IsFolder != other.IsFolder) return one.IsFolder ? -1 : 1;
+            var result = order switch
+            {
+                ZipSort.Size => one.Size.CompareTo(other.Size),
+                ZipSort.Time => one.ModifiedUtc.CompareTo(other.ModifiedUtc),
+                _ => 0,
+            };
+            if (result == 0) result = NameOrder.Compare(keys[a], keys[b]);
+            if (result == 0) result = string.CompareOrdinal(one.Name, other.Name);
+            return result != 0 ? sign * result : a.CompareTo(b);
+        });
+        var sorted = new ZipNode[nodes.Length];
+        for (var i = 0; i < sorted.Length; i++) sorted[i] = nodes[places[i]];
+        return sorted;
+    }
+
+    private bool Covered(ZipNode node)
+    {
+        for (var at = node.Parent; at is not null; at = at.Parent)
+            if (_checked.Contains(at)) return true;
+        return false;
+    }
+
+    internal ZipMark MarkOf(ZipNode node) =>
+        !node.CanExtract ? ZipMark.Refused
+        : _checked.Contains(node) ? ZipMark.Checked
+        : Covered(node) ? ZipMark.Covered
+        : _below.ContainsKey(node) ? ZipMark.Partial
+        : ZipMark.None;
+
+    internal bool HasChecks => _checked.Count > 0;
+
+    internal ZipChecking Toggle(ZipNode node)
+    {
+        if (!node.CanExtract || node.Parent is null) return ZipChecking.NotAllowed;
+        if (Covered(node)) return ZipChecking.AncestorChecked;
+        if (_checked.Contains(node)) Remove(node);
+        else
+        {
+            if (_below.ContainsKey(node))
+                foreach (var under in _checked.Where(other => Under(other, node)).ToArray()) Remove(under);
+            Add(node);
+        }
+        return ZipChecking.Done;
+    }
+
+    private static bool Under(ZipNode node, ZipNode folder)
+    {
+        for (var at = node.Parent; at is not null; at = at.Parent)
+            if (at == folder) return true;
+        return false;
+    }
+
+    private void Add(ZipNode node)
+    {
+        if (!_checked.Add(node)) return;
+        for (var at = node.Parent; at is not null; at = at.Parent) _below[at] = _below.GetValueOrDefault(at) + 1;
+    }
+
+    private void Remove(ZipNode node)
+    {
+        if (!_checked.Remove(node)) return;
+        for (var at = node.Parent; at is not null; at = at.Parent)
+            if (_below[at] == 1) _below.Remove(at);
+            else _below[at]--;
+    }
+
+    /// <summary>Checks the rows shown, after the filter, that can be unpacked.</summary>
+    internal ZipChecking CheckAllShown()
+    {
+        if (_checked.Contains(Folder) || Covered(Folder)) return ZipChecking.AncestorChecked;
+        var taken = Rows.Where(node => node.CanExtract).ToHashSet();
+        if (taken.Count == 0) return ZipChecking.NotAllowed;
+        // One pass over what is checked, however many folders are among the rows.
+        foreach (var under in _checked.Where(node => UnderOneOf(node, taken)).ToArray()) Remove(under);
+        foreach (var node in taken) Add(node);
+        return ZipChecking.Done;
+
+        static bool UnderOneOf(ZipNode node, HashSet<ZipNode> folders)
+        {
+            for (var at = node.Parent; at is not null; at = at.Parent)
+                if (folders.Contains(at)) return true;
+            return false;
+        }
+    }
+
+    internal void ClearChecks()
+    {
+        _checked.Clear();
+        _below.Clear();
+    }
+
+    /// <summary>The checked nodes; none of them lies below another.</summary>
+    internal IReadOnlyList<ZipNode> Selected => [.. _checked];
+
+    /// <summary>The files and their size that the checked nodes stand for.</summary>
+    internal (long Files, long Bytes) SelectedTotals
+    {
+        get
+        {
+            long files = 0, bytes = 0;
+            foreach (var node in _checked) Sum(node);
+            return (files, bytes);
+
+            void Sum(ZipNode node)
+            {
+                if (!node.CanExtract) return;
+                if (node.IsFolder)
+                {
+                    foreach (var child in node.Children) Sum(child);
+                    return;
+                }
+                files++;
+                bytes += Math.Min(node.Size, long.MaxValue - bytes);
+            }
+        }
+    }
+}

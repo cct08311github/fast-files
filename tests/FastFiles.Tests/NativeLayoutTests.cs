@@ -23,6 +23,7 @@ public sealed class NativeLayoutTests
         Assert.Equal(40, Unsafe.SizeOf<Native.BasicInfo>());
         Assert.Equal(24, Unsafe.SizeOf<Native.StandardInfo>());
         Assert.Equal(8, Unsafe.SizeOf<Native.AttributeTagInfo>());
+        Assert.Equal(32, Unsafe.SizeOf<Native.FullSizeInformation>());
     }
 
     [Fact]
@@ -45,6 +46,9 @@ public sealed class NativeLayoutTests
         Assert.Equal(32, At<Native.BasicInfo>(nameof(Native.BasicInfo.FileAttributes)));
         Assert.Equal(16, At<Native.StandardInfo>(nameof(Native.StandardInfo.NumberOfLinks)));
         Assert.Equal(21, At<Native.StandardInfo>(nameof(Native.StandardInfo.Directory)));
+        Assert.Equal(8, At<Native.FullSizeInformation>(nameof(Native.FullSizeInformation.CallerAvailableAllocationUnits)));
+        Assert.Equal(24, At<Native.FullSizeInformation>(nameof(Native.FullSizeInformation.SectorsPerAllocationUnit)));
+        Assert.Equal(28, At<Native.FullSizeInformation>(nameof(Native.FullSizeInformation.BytesPerSector)));
     }
 
     [Theory]

@@ -31,7 +31,7 @@ internal enum RenameMode
 /// meanwhile. Nothing here decides whether something may be done.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal static unsafe class WindowsFiles
+internal static unsafe partial class WindowsFiles
 {
     private const uint HoldAccess = Native.FileListDirectory | Native.FileTraverse | Native.FileReadAttributes | Native.Synchronize;
     // Without FILE_SHARE_DELETE nobody can rename or delete the folder. Writing stays shared, or nothing could be moved in.

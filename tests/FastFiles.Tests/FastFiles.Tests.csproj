@@ -19,6 +19,8 @@
     <Compile Include="../../src/FastFiles.App/FolderDifferences.cs" Link="FolderDifferences.cs" />
     <Compile Include="../../src/FastFiles.App/SyncText.cs" Link="SyncText.cs" />
     <Compile Include="../../src/FastFiles.App/SyncChoices.cs" Link="SyncChoices.cs" />
+    <Compile Include="../../src/FastFiles.App/ZipView.cs" Link="ZipView.cs" />
+    <Compile Include="../../src/FastFiles.App/ZipText.cs" Link="ZipText.cs" />
     <Compile Include="../../src/FastFiles.App/FindText.cs" Link="FindText.cs" />
     <Compile Include="../../src/FastFiles.App/DuplicatesText.cs" Link="DuplicatesText.cs" />
     <Compile Include="../../src/FastFiles.App/UndoText.cs" Link="UndoText.cs" />

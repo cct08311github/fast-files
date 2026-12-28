@@ -1,0 +1,170 @@
+using System.Text;
+using FastFiles.Core.Archives;
+
+namespace FastFiles.Core.Operations;
+
+/// <summary>The internet mark of an archive. NotKept: the volume surely has no named streams.</summary>
+internal enum ZoneState { None, Marked, NotKept }
+
+/// <summary>
+/// An archive held open until disposed, so that nobody can write to it or delete it: what is shown and what is
+/// unpacked are the same bytes.
+/// </summary>
+internal sealed class HeldArchive(FolderRef folder, string name, ItemStamp stamp, ZipReader reader, ZoneState zone,
+    int zoneId, IHeld item, Stream content) : IDisposable
+{
+    private int _busy;
+
+    public FolderRef Folder => folder;
+    public string Name => name;
+    public ItemStamp Stamp => stamp;
+    public ZipReader Reader => reader;
+    public ZoneState Zone => zone;
+    public int ZoneId => zoneId;
+    public bool Disposed { get; private set; }
+
+    // The reader is not to be used twice at once, nor again from what it calls.
+    internal void Enter()
+    {
+        if (Interlocked.Exchange(ref _busy, 1) != 0) throw new InvalidOperationException("The archive is being unpacked.");
+    }
+
+    internal void Leave() => Volatile.Write(ref _busy, 0);
+
+    public void Dispose()
+    {
+        if (Disposed) return;
+        Disposed = true;
+        content.Dispose();
+        item.Dispose();
+    }
+}
+
+internal sealed record ArchiveOpening(HeldArchive? Archive, Reason Reason, int WindowsError, ZipProblem Problem);
+
+public sealed partial class FileOperations
+{
+    private const string ZoneStream = ":Zone.Identifier:$DATA";
+    private const int LargestZone = 4096, InternetZone = 3;
+
+    internal ArchiveOpening OpenArchive(Selection one, CancellationToken stop)
+    {
+        ArgumentNullException.ThrowIfNull(one);
+        IHeld? item = null;
+        Stream? content = null;
+        HeldArchive? opened = null;
+        var name = "";
+        var onServer = false;
+        try
+        {
+            stop.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_drop, one.Drop)) throw Refuse(Reason.NotSupported);
+            if (one.Items.Count != 1) throw Refuse(Reason.NothingSelected);
+            var listed = one.Items[0];
+            name = listed.Name;
+            if ((listed.Attributes & OnlineOnly) != 0) throw Refuse(Reason.OnlineOnly);
+            FolderRef about;
+            ItemStamp stamp;
+            ZoneState zone;
+            int zoneId;
+            using (var folder = HoldSource(one.Folder))
+            {
+                (about, onServer) = (folder.Ref, folder.OnServer);
+                (item, stamp) = Chosen(folder, listed, Use.Read);
+                if (stamp.IsLink || !stamp.IsOrdinary) throw Refuse(Reason.UnsupportedLink);
+                if (stamp.IsFolder) throw Refuse(Reason.NotSupported);
+                StillLocal(stamp);
+                (zone, zoneId) = ReadZone(folder, item);
+            }
+            var error = _files.OpenContent(item, "", pastCache: false, noWriters: true, out var bytes);
+            if (!error.Ok) throw Fail(error, name, onServer);
+            content = new BufferedStream(new ContentStream(bytes!, stamp.Size), 65536);
+            var reader = ZipReader.Open(content, TimeZoneInfo.Local, stop);
+            opened = new HeldArchive(about, name, stamp, reader, zone, zoneId, item, content);
+            return new(opened, Reason.None, 0, ZipProblem.None);
+        }
+        catch (Halt halt) { return new(null, halt.Reason, halt.Code, ZipProblem.None); }
+        catch (ZipException e) { return new(null, Reason.None, 0, e.Problem); }
+        catch (ArchiveIoException e) { return new(null, Why(e.Error, name, onServer), e.Error.Code, ZipProblem.None); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { throw; }
+        catch (Exception e)
+        {
+            _reports?.Report(DiagnosticStage.Planning, e);
+            return new(null, Reason.SystemError, e.HResult, ZipProblem.None);
+        }
+        finally
+        {
+            if (opened is null)
+            {
+                content?.Dispose();
+                item?.Dispose();
+            }
+        }
+    }
+
+    // A mark that may be there and cannot be read refuses the archive: it is never taken as absent.
+    private (ZoneState, int) ReadZone(Folder folder, IHeld item)
+    {
+        var error = _files.KeepsStreams(folder.Held, out var keeps);
+        if (!error.Ok) throw Fail(error, "", folder.OnServer);
+        if (!keeps) return (ZoneState.NotKept, 0);
+        error = _files.Streams(item, out var streams);
+        if (!error.Ok) throw Fail(error, "", folder.OnServer);
+        foreach (var stream in streams)
+        {
+            if (!stream.Name.Equals(ZoneStream, StringComparison.OrdinalIgnoreCase)) continue;
+            if (stream.Size is < 0 or > LargestZone) return (ZoneState.Marked, InternetZone);
+            error = _files.OpenContent(item, stream.Name, pastCache: false, noWriters: true, out var content);
+            if (!error.Ok) throw Fail(error, "", folder.OnServer);
+            using (content)
+            {
+                var bytes = new byte[LargestZone + 1];
+                var total = 0;
+                while (total < bytes.Length)
+                {
+                    error = content!.Read(total, bytes.AsSpan(total), out var read);
+                    if (!error.Ok) throw Fail(error, "", folder.OnServer);
+                    if (read == 0) break;
+                    total += read;
+                }
+                return (ZoneState.Marked, total == stream.Size ? ParseZone(bytes.AsSpan(0, total)) : InternetZone);
+            }
+        }
+        return (ZoneState.None, 0);
+    }
+
+    /// <summary>The zone that a mark names. Whatever cannot be read in one way only is the internet.</summary>
+    internal static int ParseZone(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length > LargestZone) return InternetZone;
+        string text;
+        try
+        {
+            text = bytes is [0xFF, 0xFE, ..]
+                ? new UnicodeEncoding(false, false, throwOnInvalidBytes: true).GetString(bytes[2..])
+                : new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes is [0xEF, 0xBB, 0xBF, ..] ? bytes[3..] : bytes);
+        }
+        catch (ArgumentException) { return InternetZone; }
+        if (text.Contains('\0')) return InternetZone;
+        int? zone = null;
+        var inside = false;
+        var sections = 0;
+        foreach (var whole in text.Split('\r', '\n'))
+        {
+            var line = whole.Trim(' ', '\t');
+            if (line.StartsWith('['))
+            {
+                inside = line.Equals("[ZoneTransfer]", StringComparison.OrdinalIgnoreCase);
+                if (inside && ++sections > 1) return InternetZone;
+                continue;
+            }
+            var equals = line.IndexOf('=');
+            if (!inside || equals < 0 || !line.AsSpan(0, equals).TrimEnd(" \t").Equals("ZoneId", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var value = line.AsSpan(equals + 1).Trim(" \t");
+            if (zone is not null || value is not [>= '0' and <= '4']) return InternetZone;
+            zone = value[0] - '0';
+        }
+        return zone ?? InternetZone;
+    }
+}

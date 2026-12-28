@@ -15,13 +15,16 @@ public sealed partial class FileOperations
     {
         if (source.OnServer || target.OnServer || source.Ref.Id.OnServer || target.Ref.Id.OnServer)
             throw Refuse(Reason.NotSupported);
-        foreach (var folder in new[] { source, target })
-        {
-            var error = _files.FileSystem(folder.Held, out var name);
-            if (!error.Ok) throw Fail(error, "", folder.OnServer);
-            if (!name.Equals("NTFS", StringComparison.OrdinalIgnoreCase)) throw Refuse(Reason.NotSupported);
-            if (KeepsStreams(folder) != true) throw Refuse(Reason.CannotKeepStreams);
-        }
+        foreach (var folder in new[] { source, target }) RequireLocalNtfs(folder);
+    }
+
+    private void RequireLocalNtfs(Folder folder)
+    {
+        if (folder.OnServer || folder.Ref.Id.OnServer) throw Refuse(Reason.NotSupported);
+        var error = _files.FileSystem(folder.Held, out var name);
+        if (!error.Ok) throw Fail(error, "", folder.OnServer);
+        if (!name.Equals("NTFS", StringComparison.OrdinalIgnoreCase)) throw Refuse(Reason.NotSupported);
+        if (KeepsStreams(folder) != true) throw Refuse(Reason.CannotKeepStreams);
     }
 
     private static bool TransferFile(Folder folder, ItemStamp stamp) =>

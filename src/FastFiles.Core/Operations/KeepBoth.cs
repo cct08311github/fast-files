@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace FastFiles.Core.Operations;
 
 public sealed partial class FileOperations
@@ -49,17 +47,10 @@ public sealed partial class FileOperations
         if (!SafeNames.IsNewName(name) || SafeNames.Shown(name) != name) throw Refuse(Reason.InvalidName);
         var ending = planned.Source.IsFolder ? "" : SafeNames.EndingOf(name);
         if (ending.Length == name.Length && !SafeNames.IsProgram(name)) ending = "";
-        var stem = name.Length - ending.Length;
         for (var number = 2; number < int.MaxValue; number++)
         {
             if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
-            var suffix = "(" + number.ToString(CultureInfo.InvariantCulture) + ")";
-            if (stem != 0) suffix = " " + suffix;
-            var room = 255 - ending.Length - suffix.Length;
-            if (room < 0) throw Refuse(Reason.InvalidName);
-            var cut = SafeNames.TextBoundary(name, Math.Min(stem, room));
-            if (cut == 0 && stem != 0) throw Refuse(Reason.InvalidName);
-            var candidate = name[..cut] + suffix + ending;
+            var candidate = SpareNames.Numbered(name, ending, number) ?? throw Refuse(Reason.InvalidName);
             if (!CanRename(planned, candidate)) throw Refuse(Reason.InvalidName);
             if (reserved.Contains(candidate) || typed?.Contains(candidate) == true || Taken(target, candidate) is not null) continue;
             if (stop.IsCancellationRequested) throw new Halt(Outcome.Cancelled, Reason.Cancelled);
