@@ -135,6 +135,13 @@
 
 來源檔案只讀不寫，建立之後也不提供「刪除來源」。
 
+### 建立 ZIP 時有不同來源區域
+
+- 依 [Windows 區域代號](https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/ms537175(v=vs.85))，區分網際網路（3）與受限制區域（4）。混合來源的 ZIP 有 4 就保留 4，只有 3 就用 3，兩者都沒有就不加。只寫區域，不帶網址。不改來源、不更換已建立的資料流。
+- `CreateArchive.cs` 寫到第一個區域 3 的檔案時，沿用 `PackPlan.Tree`、`Hold`、`Chosen` 和 `ReadZone` 核對剩餘檔案有沒有區域 4，只查已列入計畫的項目，找到即停。尚未遇到 3 或已知是 4 時不必多查。每個檔案實際讀取前仍要再核對，若區域升高到既有標記無法涵蓋就停止。取消與讀取失敗都依原有規則清理。
+- `ZipCleanup.cs` 共用標記的逐位元組核對。新 ZIP 驗證內容後、改名前，核對附加資料清單與預期標記，核對標記時不允許其他寫入者，直到改名步驟結束才釋放。標記被移除、改變、新增其他資料或無法確認時停止。清理時仍須重新核對，不動變更過的檔案。
+- 用 `CreateArchiveTests` 驗證相反順序、同一與不同資料夾、略過、取消、檢查後來源改變、目的標記讀回、失敗或保留位置。跑 ZIP 相關測試及全套測試。Windows 封裝版用 `tools/check-zip.ps1` 打包兩種區域的自造檔案，核對新 ZIP 和原始標記。
+
 ## 程式安排
 
 - `FastFiles.Core/Archives/`：`ZipReader`（解析與解壓，輸入是可定位的資料流，不碰檔案系統）、`ZipNames`（編碼與名稱規則）、`ZipContents`（給畫面的樹狀清單）。

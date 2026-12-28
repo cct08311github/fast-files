@@ -507,6 +507,171 @@ public sealed class CreateArchiveTests
     }
 
     [Fact]
+    public void TheStrongestSourceMarkIsIndependentOfOrderAndFolder()
+    {
+        foreach (var nested in new[] { true, false })
+        foreach (var (first, next) in new[] { (3, 4), (4, 3), (3, 3), (4, 4), (2, 4), (3, 2) })
+        {
+            var rig = PackRig.Tree();
+            var second = nested ? rig.Disk.Find(In + @"\dir\deep\c.txt")! : rig.Disk.AddFile(In, "z.txt");
+            rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(first);
+            second.Streams[Stream] = Mark(next);
+            rig.Remember();
+            var calls = new Faulty(rig.Disk, rig.Journal);
+            var result = rig.Pack(rig.Engine(calls, calls)).Result!;
+            Assert.Equal(PackOutcome.Complete, result.Outcome);
+            var made = Assert.Single(rig.Made);
+            Assert.Equal(Mark(Math.Max(first, next)), made.Streams[Stream]);
+            Assert.Equal(1, calls.Names.Count(n => n == "WriteStream"));
+            Assert.Equal(0, rig.Disk.OpenHandles);
+            rig.Kept();
+        }
+    }
+
+    private static byte[] Mark(int zone) => Encoding.ASCII.GetBytes($"[ZoneTransfer]\r\nZoneId={zone}\r\n");
+
+    [Fact]
+    public void TheFirstMarkIsRecheckedAfterLookingAheadAndProtectedThroughRename()
+    {
+        var rig = PackRig.Tree();
+        var first = rig.Disk.Find(In + @"\a.txt")!;
+        first.Streams[Stream] = Mark(3);
+        var second = rig.Disk.Find(In + @"\dir\b.txt")!;
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var changed = false;
+        var protectedAtRename = false;
+        calls.Meanwhile = n =>
+        {
+            if (!changed && calls.Names[n - 1] == "Streams" && second.Open.Any(h => h.Use == Use.Read))
+            {
+                first.Streams[Stream] = Mark(4);
+                changed = true;
+            }
+            if (calls.Names[n - 1] == "Rename")
+                protectedAtRename = rig.Made.Single().Open.Any(h => h.Stream == Stream && h.Alive
+                    && !h.Share.HasFlag(FakeFiles.Right.Write));
+        };
+        var result = rig.Pack(rig.Engine(calls, calls)).Result!;
+        Assert.True(changed);
+        Assert.True(protectedAtRename);
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        Assert.Equal(Mark(4), Assert.Single(rig.Made).Streams[Stream]);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CancellingOrLosingAccessDuringLookAheadNeverStartsTheMarkedEntry(bool cancel)
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(3);
+        var second = rig.Disk.Find(In + @"\dir\b.txt")!;
+        rig.Remember();
+        using var stop = new CancellationTokenSource();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var checkedLater = false;
+        calls.Busy = name =>
+        {
+            if (name != "Streams" || !second.Open.Any(h => h.Use == Use.Read)) return false;
+            checkedLater = true;
+            if (cancel) stop.Cancel();
+            return !cancel;
+        };
+        var result = rig.Pack(rig.Engine(calls, calls), stop.Token).Result!;
+        Assert.True(checkedLater);
+        Assert.Equal(cancel ? PackOutcome.Cancelled : PackOutcome.Refused, result.Outcome);
+        if (!cancel) Assert.Equal(@"dir\b.txt", result.Item);
+        Assert.DoesNotContain("WriteStream", calls.Names);
+        Assert.DoesNotContain("Write", calls.Names);
+        Assert.Null(result.Location);
+        Assert.Empty(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void NeitherExcludedNorUnselectedFilesDecideTheMark()
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(4);
+        rig.Disk.Find(In + @"\dir\links\link")!.Streams[Stream] = Mark(4);
+        rig.Disk.Find(In + @"\dir\b.txt")!.Streams[Stream] = Mark(3);
+        rig.Remember();
+        var result = rig.Pack(rig.Engine(), items: rig.Choose("dir")).Result!;
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        Assert.Equal(Mark(3), Assert.Single(rig.Made).Streams[Stream]);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
+    public void ANewRestrictionBeforeReadingALaterSourceStopsTheArchive()
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(3);
+        var second = rig.Disk.Find(In + @"\dir\b.txt")!;
+        var changed = false;
+        var result = rig.Pack(rig.Engine(), progress: new Listener<OperationProgress>(value =>
+        {
+            if (changed || value.Phase != OperationPhase.Copying || value.Files != 1) return;
+            second.Streams[Stream] = Mark(4);
+            changed = true;
+        })).Result!;
+        Assert.True(changed);
+        Assert.Equal((PackOutcome.Failed, Reason.SourceChanged, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
+        Assert.Equal(Mark(4), second.Streams[Stream]);
+        Assert.Null(result.Location);
+        Assert.Null(result.Left);
+        Assert.Empty(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData("additional")]
+    [InlineData("changed")]
+    [InlineData("missing")]
+    [InlineData("unknown")]
+    [InlineData("unmarked")]
+    [InlineData("corrupt read")]
+    public void DoNotRenameAnArchiveWithUnconfirmedStreamContents(string scenario)
+    {
+        var rig = PackRig.Tree();
+        if (scenario != "unmarked") rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(4);
+        rig.Remember();
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? temp = null;
+        var result = rig.Pack(rig.Engine(faulty, faulty), progress: new Listener<OperationProgress>(value =>
+        {
+            if (temp is not null || value.Phase != OperationPhase.Comparing) return;
+            temp = rig.Made.Single();
+            switch (scenario)
+            {
+                case "additional": temp.Streams.Add(":origin:$DATA", [7]); break;
+                case "changed": temp.Streams[Stream] = Mark(3); break;
+                case "missing": temp.Streams.Clear(); break;
+                case "unmarked": temp.Streams.Add(Stream, Mark(1)); break;
+                case "unknown": faulty.Busy = call => call == "Streams"; break;
+                case "corrupt read": faulty.WrongFirstBit = (_, stream) => stream == Stream; break;
+            }
+        })).Result!;
+        Assert.NotNull(temp);
+        Assert.Equal(PackOutcome.Failed, result.Outcome);
+        Assert.Equal(Reason.CannotKeepStreams, result.Reason);
+        Assert.Null(result.Location);
+        Assert.Same(temp, Assert.Single(rig.Made));
+        Assert.Equal(temp.Path, result.Left);
+        Assert.StartsWith("~ff-", temp.Name);
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        if (scenario == "additional") Assert.Equal((byte)7, Assert.Single(temp.Streams[":origin:$DATA"]));
+        if (scenario == "changed") Assert.Equal(Mark(3), temp.Streams[Stream]);
+        if (scenario == "missing") Assert.Empty(temp.Streams);
+        if (scenario == "unmarked") Assert.Equal(Mark(1), temp.Streams[Stream]);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
     public void AMarkThatCannotBeWrittenLeavesNoArchive()
     {
         foreach (var fault in (Fault[])[Fault.Refused, Fault.DiskFull])

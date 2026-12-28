@@ -342,10 +342,13 @@ $destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).
 $sub = (New-Item -ItemType Directory -Path (Join-Path $source 'sub')).FullName
 foreach ($path in $folder, $source, $destination, $sub) { Assert-PlainPath $path }
 $originals = [ordered]@{ 'sub' = $null; 'sub\inner.txt' = 'leaf'; 'note.txt' = 'seed' }
+$restricted = $mark.Replace('ZoneId=3', 'ZoneId=4')
+$origins = @{ 'sub\inner.txt' = $restricted; 'note.txt' = $mark }
 $facts = @{}
 foreach ($name in 'sub\inner.txt', 'note.txt') {
     $path = Join-Path $source $name
     New-Sample $path $originals[$name]
+    New-Sample ($path + ':Zone.Identifier') $origins[$name]
     [IO.File]::SetLastWriteTimeUtc($path, $time)
     $facts[$path] = Get-FileFacts $path
 }
@@ -377,8 +380,14 @@ Assert-ZipTree $source $originals
 if ([IO.Directory]::GetLastWriteTimeUtc($sub) -ne $time) { throw 'The source folder time changed.' }
 foreach ($path in $facts.Keys) {
     if ((Get-FileFacts $path) -cne $facts[$path]) { throw 'The times, attributes or streams of a source changed.' }
+    $name = $path.Substring($source.Length + 1)
+    if ([IO.File]::ReadAllText($path + ':Zone.Identifier') -cne $origins[$name]) { throw 'A source mark changed.' }
 }
 Assert-PlainPath $created
+if ([IO.File]::ReadAllText($created + ':Zone.Identifier') -cne $restricted) {
+    throw 'The ZIP did not retain the restricted zone of a nested file.'
+}
+Write-Host 'ZIP mixed marks verified, both sources unchanged and restricted zone retained.'
 if (@(Get-ChildItem -LiteralPath $destination -Force).Count -ne 1) { throw 'Unexpected file beside the new ZIP.' }
 $archive = [IO.Compression.ZipFile]::OpenRead($created)
 try {

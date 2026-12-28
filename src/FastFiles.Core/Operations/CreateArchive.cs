@@ -296,6 +296,7 @@ public sealed partial class FileOperations
         private OperationPhase _phase = OperationPhase.Copying;
         private string? _item;
         private byte[]? _mark;
+        private int _zone;
         private string _finalName = plan.Name;
         private ItemStamp? _finalStamp;
 
@@ -388,6 +389,11 @@ public sealed partial class FileOperations
                         || ours.Id.Volume != target.Ref.Id.Volume) throw new Halt(Outcome.Failed, Reason.TargetChanged);
                     Write(made!);
                     Check(made!);
+                    Cancelled();
+                    using var mark = engine.HoldZipMark(made!, _mark);
+                    var streams = _files.Streams(made!, out var names);
+                    if (!streams.Ok || !ExpectedZipStreams(names, _mark))
+                        throw new Halt(Outcome.Failed, Reason.CannotKeepStreams, streams.Code);
                     Cancelled();
                     whole = true;
                     return Place(target, made!, ours, path);
@@ -484,15 +490,20 @@ public sealed partial class FileOperations
             return new(DateTime.SpecifyKind(time, DateTimeKind.Unspecified), TimeSpan.Zero);
         }
 
+        private static void RequirePackFile(ItemStamp stamp)
+        {
+            if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
+            if (stamp.IsFolder) throw Refuse(Reason.SourceChanged);
+            StillLocal(stamp);
+            if ((stamp.Attributes & FileAttributes.Encrypted) != 0) throw Refuse(Reason.NotSupported);
+        }
+
         private void Add(ZipArchive zip, OutputStream output, IHeld made, Folder folder, SelectedItem listed, string name)
         {
             var (item, stamp) = engine.Chosen(folder, listed, Use.Read);
             using (item)
             {
-                if (stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
-                if (stamp.IsFolder) throw Refuse(Reason.SourceChanged);
-                StillLocal(stamp);
-                if ((stamp.Attributes & FileAttributes.Encrypted) != 0) throw Refuse(Reason.NotSupported);
+                RequirePackFile(stamp);
                 Mark(made, folder, item);
                 var error = _files.OpenContent(item, "", pastCache: false, noWriters: true, out var content);
                 if (!error.Ok) throw Fail(error, listed.Name, false);
@@ -541,13 +552,60 @@ public sealed partial class FileOperations
         private void Mark(IHeld made, Folder folder, IHeld item)
         {
             var (state, zone) = engine.ReadZone(folder, item);
-            if (state != ZoneState.Marked || zone < InternetZone || _mark is not null) return;
+            if (state != ZoneState.Marked || zone < InternetZone || zone <= _zone) return;
+            // Never replace a stream. A stronger mark that appeared since the look ahead stops the run.
+            if (_mark is not null) throw new Halt(Outcome.Failed, Reason.SourceChanged);
+            if (zone == InternetZone && _count + 1 < plan.Files)
+            {
+                var here = _item;
+                zone = IncludingLaterFiles();
+                _item = here;
+                // The main file stayed open, but not its separate zone stream during the look ahead.
+                Cancelled();
+                var (_, current) = engine.ReadZone(folder, item);
+                zone = Math.Max(zone, current);
+            }
+            Cancelled();
             var mark = ZipMark(zone);
             var error = _files.WriteStream(made, ZoneStream, mark);
             if (!error.Ok)
                 throw new Halt(Outcome.Failed, error.Kind == FsKind.DiskFull ? Reason.DiskFull : Reason.CannotKeepStreams,
                     error.Code);
             _mark = mark;
+            _zone = zone;
+        }
+
+        // Called only on the first Internet mark. Check the remaining selected names in writing order,
+        // without reading their main content. Each is still checked again when it is actually packed.
+        private int IncludingLaterFiles()
+        {
+            var skip = _count + 1;
+            foreach (var folder in plan.Tree)
+            {
+                Cancelled();
+                if (skip >= folder.Files.Count)
+                {
+                    skip -= folder.Files.Count;
+                    continue;
+                }
+                _item = folder.Prefix.TrimEnd('/').Replace('/', '\\');
+                using var held = engine.Hold(folder.Path, folder.Ref, Reason.SourceChanged);
+                for (var i = (int)skip; i < folder.Files.Count; i++)
+                {
+                    Cancelled();
+                    var listed = folder.Files[i];
+                    _item = folder.Prefix.Replace('/', '\\') + listed.Name;
+                    var (item, stamp) = engine.Chosen(held, listed, Use.Read);
+                    using (item)
+                    {
+                        RequirePackFile(stamp);
+                        var (state, zone) = engine.ReadZone(held, item);
+                        if (state == ZoneState.Marked && zone > InternetZone) return zone;
+                    }
+                }
+                skip = 0;
+            }
+            return InternetZone;
         }
 
         private void Count(int bytes)
