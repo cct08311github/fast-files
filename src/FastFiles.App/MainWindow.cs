@@ -473,9 +473,10 @@ internal sealed partial class MainWindow : Window
             || _press.Move(at.X, at.Y, e.GetCurrentPoint(pane.List).Properties.IsLeftButtonPressed, pane.Folder) is not { } drag) return;
         if (drag.Source.Visit != pane.Visit) return;
         var (folder, choice) = (drag.Folder, drag.Chosen.Value);
+        var note = pane.Describe(choice);
         if (!Launching.CanSendFolder(folder))
         {
-            pane.Note = "無法原樣傳送資料夾路徑，已取消拖曳。";
+            note.Finish("無法原樣傳送資料夾路徑，已取消拖曳。");
             return;
         }
         // Only the drag that said so takes it back.
@@ -484,7 +485,6 @@ internal sealed partial class MainWindow : Window
         try
         {
             _dragging = drag.Source.Args;
-            SayHidden(pane, choice);
             var data = new DataTransfer();
             foreach (var entry in choice.Items)
             {
@@ -493,12 +493,11 @@ internal sealed partial class MainWindow : Window
                 var path = Path.Combine(folder, entry.Name);
                 IStorageItem? item = entry.IsFolder ? await StorageProvider.TryGetFolderFromPathAsync(path)
                     : await StorageProvider.TryGetFileFromPathAsync(path);
-                if (_dragging != drag.Source.Args || pane.Visit != drag.Source.Visit || _closed) return;
+                if (_dragging != drag.Source.Args || pane.Visit != drag.Source.Visit || _hidden || _closed) return;
                 if (item is not null) data.Add(DataTransferItem.CreateFile(item));
             }
             _dragging = null;
-            if (choice.Items.Length - data.Items.Count is var lost and > 0)
-                pane.Note = $"{choice.SaysLeftOut}有 {lost:N0} 個項目的名稱不能交給其他程式，沒有放進拖曳。";
+            note.Drag(data.Items.Count);
             // Only copying is offered, so that no other program can move files away.
             if (data.Items.Count == 0) return;
             // Also seen by the other pane, which takes drops from other programs only.
@@ -509,18 +508,14 @@ internal sealed partial class MainWindow : Window
         catch (Exception error)
         {
             Program.Reports?.Report(DiagnosticStage.Interface, error);
-            if (number == _drags && pane.Visit == drag.Source.Visit && !_closed) pane.Note = "無法拖曳這些項目。";
+            if (number == _drags && pane.Visit == drag.Source.Visit && !_hidden && !_closed)
+                note.Finish("無法拖曳這些項目。");
         }
         finally
         {
             if (_dragging == drag.Source.Args) _dragging = null;
             if (mine) _draggingOut = false;
         }
-    }
-
-    private static void SayHidden(PaneView pane, Choice choice)
-    {
-        if (choice.SaysLeftOut is { } said) pane.Note = said;
     }
 
     private void Released(PaneView pane, PointerReleasedEventArgs e)
@@ -534,27 +529,25 @@ internal sealed partial class MainWindow : Window
 
     private async Task ShowMenu(PaneView pane, Choice choice, Point at)
     {
-        SayHidden(pane, choice);
+        var note = pane.Describe(choice);
         if (choice.Items.Length == 0) return;
         if (Launching.Refusal(Program.Raised, "file.menu", false) is { } reason)
         {
-            pane.Note = reason;
+            note.Finish(reason);
             return;
         }
         if (!Launching.CanSendFolder(pane.Folder))
         {
-            pane.Note = "無法原樣傳送資料夾路徑，沒有開啟右鍵選單。";
+            note.Finish("無法原樣傳送資料夾路徑，沒有開啟右鍵選單。");
             return;
         }
         // As with opening: Windows would take another file for these names, and the menu could delete it.
         var names = SafeNames.Reachable(choice.Items.Select(i => i.Name));
-        var left = choice.Items.Length - names.Length;
-        var said = choice.SaysLeftOut + (left > 0 ? $"有 {left:N0} 個項目的名稱會被 Windows 當成另一個檔案，沒有放進右鍵選單。" : "") is { Length: > 0 } text ? text : null;
-        pane.Note = said;
+        note.Menu(names.Length);
         if (names.Length == 0) return;
         var screen = pane.List.PointToScreen(at);
         var visit = pane.Visit;
         var result = await Helper.ShowMenu(pane.Folder, names, screen.X, screen.Y);
-        if (visit == pane.Visit && !_hidden && !_closed) pane.Note = result ?? said;
+        if (visit == pane.Visit && !_hidden && !_closed) note.Finish(result);
     }
 }

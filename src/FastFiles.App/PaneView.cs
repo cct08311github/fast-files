@@ -37,6 +37,7 @@ internal sealed partial class PaneView : Border
     private ShowOnly _only;
     private Pattern _custom = new("");
     private string? _confirming;
+    private readonly PaneNotes _notes;
     private string? _stale;
     // Where the cursor of a tab was, until its folder has arrived.
     private (string? Current, bool? IsFolder, double Offset, int Moves)? _restoring;
@@ -47,6 +48,7 @@ internal sealed partial class PaneView : Border
 
     public PaneView(ListStyle style)
     {
+        _notes = new(() => { _confirming = null; ShowState(); });
         var bar = new ScrollBar { Orientation = Orientation.Vertical, AllowAutoHide = false };
         List = new FileList(bar, style);
         Filter = new TextBox
@@ -121,7 +123,9 @@ internal sealed partial class PaneView : Border
             : List.Preview(comparing);
 
     /// <summary>Text for the user that is not about the folder, until the next key.</summary>
-    public string? Note { get; set { field = value; _confirming = null; ShowState(); } }
+    public string? Note { get => _notes.Text; set => _notes.Set(value); }
+
+    internal PaneNotes.Selection Describe(Choice choice) => _notes.Begin(choice);
 
     public bool Active
     {

@@ -37,10 +37,10 @@ try {
         $count += $n
     }
     if ($count -ne 11 -or [Text.Encoding]::ASCII.GetString($bytes, 0, 11) -cne 'R2L1R0L0R1!') {
-        throw 'The drop test received the wrong visits or file lists.'
+        throw 'The drop visits, file lists, pad lifetime or pane notices failed verification.'
     }
     $log
-    'Drop targets: move refusal, cancellation, both pads, lists, missing format, late reply, recovery and pad state checks passed.'
+    'Drop targets passed for move refusal, cancellation, both pads, lists, missing format, late reply, recovery, pad state and pane notices.'
 }
 finally {
     if ($null -ne $run) {

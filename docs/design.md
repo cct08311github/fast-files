@@ -66,5 +66,13 @@ In the ZIP, undo and workspace windows, a press belongs to the object shown when
 
 Keep the input state per button in `RowPress.cs` and wire the events through `OperationWindow.cs`. Run `dotnet test --project tests/FastFiles.Tests` for row identity, cancelled input, repeated Space and direct invocation. In the Windows measurement build, exercise the actual ZIP button across a selection change and a lost capture using only routed events inside the test window. The probe must never move the system pointer, send global keys or write an archive.
 
+### Selection notices
+
+Copying names, showing a Windows menu and dragging out use the visible choice. Show the count of hidden marks before any wait. When Windows cannot take some of the visible names, give that count separately. Keep both counts on success, refusal, cancellation or error. A later command, an explicit dismissal or a change of folder takes precedence over a late result, even when the new text is identical.
+
+`PaneNotes.cs` owns the text of one pane and remembers the current action by identity. Keep only counts and messages there. `PaneView.cs` still clears the pending program confirmation when the notice changes. `MainWindow.cs` and `MainWindow.Commands.cs` retain their checks on folder visits, closure and the current drag. Keep the existing checks on safe names, clipboard text, elevation and copy-only drag effects. Do not include hidden files, offer unsafe paths, start a new operation on failure or display provider input.
+
+Run `dotnet test --project tests/FastFiles.Tests`. Test real selections with a collapsed stack, empty and partial transfers, late results on the same pane, dismissal, errors and a second independent pane. Verify the connection to the displayed notice in the measurement build's `DropProbeWindow` using an in-memory selection. No clipboard, file, external program or system input is needed for this additional check.
+
 ## One family
 These colours, sizes and spaces are the base for all tools of the family. In the program they are defined in **one file** and nowhere else; later that file is made from shared data. Ctrl K opens the commands, and Ctrl Shift P does the same.

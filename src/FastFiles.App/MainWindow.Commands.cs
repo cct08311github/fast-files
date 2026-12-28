@@ -384,25 +384,24 @@ internal sealed partial class MainWindow
         var (folder, visit) = (pane.Folder, pane.Visit);
         _paneClipboard.Forget();
         var choice = pane.List.Choose();
-        SayHidden(pane, choice);
+        var note = pane.Describe(choice);
         if (choice.Items.Length == 0) return;
         var unsafeNames = choice.Items.Count(e => !CopyText.IsSafe(of is null ? line(folder, e) : of(e)) || !namesOnly && !CopyText.IsSafe(folder));
         if (unsafeNames > 0)
         {
-            pane.Note = $"有 {unsafeNames:N0} 個名稱含有無法原樣傳送的字元、換行、控制字元或方向符號，為避免貼錯內容，沒有複製。";
+            note.Finish($"有 {unsafeNames:N0} 個名稱含有無法原樣傳送的字元、換行、控制字元或方向符號，為避免貼錯內容，沒有複製。");
             return;
         }
         try
         {
             await _clipboard.Set(string.Join(Environment.NewLine, choice.Items.Select(e => line(folder, e))));
             if (_hidden || _closed || pane.Visit != visit) return;
-            pane.Note = $"已複製 {choice.Items.Length:N0} 個名稱到剪貼簿。"
-                + choice.SaysLeftOut;
+            note.Copied();
         }
         catch (Exception e) when (e is System.Runtime.InteropServices.COMException or TimeoutException)
         {
             Program.Reports?.Report(DiagnosticStage.Clipboard, e);
-            if (!_hidden && !_closed && pane.Visit == visit) pane.Note = "剪貼簿正被其他程式使用，請再試一次。";
+            if (!_hidden && !_closed && pane.Visit == visit) note.Finish("剪貼簿正被其他程式使用，請再試一次。");
         }
     }
 

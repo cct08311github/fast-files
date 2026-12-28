@@ -64,14 +64,14 @@
 ## 未解決與待確認
 
 - 已在 macOS 用 `tools/make-folding.py` 補齊 ß/ẞ、İ/i、衛衞、麵麪、値值、查査。重建與逐碼比對通過，65,536 個碼元只改這六個對照。共用資料維護方仍需同步 `shared/folding.txt`、`shared/folding-cases.json` 及說明。
-- 可以抽成函式再測的畫面接線（主視窗的清單更新、選單與拖放結束時的處理）仍以原始碼字串檢查；抽出時一併改測試。
+- `PaneNotes` 已用實際選取驗證複製名稱、右鍵選單與拖曳時的遺漏提示、錯誤及遲到的結果。程式接線仍保留檢查。續查主視窗的清單更新與拖放結束時的狀態。
 
 - 要協調共用資料的維護方同步 `shared/runnable-endings.txt` 與 [共用說明](../shared/README.md)。建議下輪共用案例加入雙向判定，未修改 `version-names.json`。
   - `same` 包括 `Copy of notes (2).txt` 與 `notes.txt`、`甲乙(v1_8).sql` 與 `甲乙(v2_8).sql`。
   - `possible` 包括 `notes (2).txt` 與 `notes.txt`、`甲乙(v1_8).jpg` 與 `甲乙(v2_8).jpg`、`甲乙_v2025.docx` 與 `甲乙_v2026.docx`。
   - `different` 包括 `leaf.copy.docx` 與 `leaf.docx`、`甲乙(a【b】).txt` 與 `甲乙.txt`、`甲乙_v 1.txt` 與 `甲乙.txt`、`Copy of notes.searchconnector-ms` 與 `notes.searchconnector-ms`。
 
-- 讀取設定還原失敗時，內容搜尋只保留已核對的批次，同步掃描整份捨棄。例外篩選先於 `finally`，須在 `catch` 內才查還原狀態。批次改名、資料夾比對、ZIP、復原與工作區都已處理按住時換列，ZIP 尚待 Windows 複驗。
+- 讀取設定還原失敗時，內容搜尋只保留已核對的批次，同步掃描整份捨棄。例外篩選先於 `finally`，須在 `catch` 內才查還原狀態。批次改名、資料夾比對、ZIP、復原與工作區都已處理按住時換列，`2757ab8` 的 ZIP 通過 Windows 封裝檢查。
 - 只能在實機驗證：檔案伺服器速度、防毒影響、注音與倉頡、拖到 Outlook、和 Total Commander 比較。
 - 還沒驗證：檔案操作途中斷電後的狀態、實體檔案伺服器（目前只測過同一台電腦的共用資料夾）、區分大小寫的 NTFS 資料夾。
 - 前往 FastPdf 的比較、合併、轉 Word 等動作還沒接。FastPdf 1.8 起已有 `--request` 與 `--capabilities`，格式見 fast-common 的 `protocol/SPEC.md`；等「下一步」第 4 項換版後一起接。
