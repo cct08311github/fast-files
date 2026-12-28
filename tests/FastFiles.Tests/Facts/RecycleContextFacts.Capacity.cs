@@ -11,7 +11,7 @@ public sealed partial class RecycleContextFacts
     [Fact]
     public void F150_WaitForTheOversizeWarningAndOnlyDecline() =>
         OnTestVolume(nameof(F150_WaitForTheOversizeWarningAndOnlyDecline), RunLarge,
-            sample => CheckLarge(Path.Combine(sample, "large", Leaf)),
+            (sample, _) => CheckLarge(Path.Combine(sample, "large", Leaf)),
             "empty-bin", "large-held", "large-queued", "window", "size-warning", "intact-during-warning",
             "declined", "large-query", "large-unchanged");
 

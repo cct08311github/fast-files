@@ -60,7 +60,10 @@ public sealed partial class RecycleContextFacts
         var original = GetProcessWindowStation();
         var originalName = ObjectName(original);
         Assert.False(originalName.Equals(stationName, StringComparison.OrdinalIgnoreCase));
-        var access = $"D:P(A;;GA;;;SY)(A;;GA;;;{user.Value})S:(ML;;NW;;;ME)";
+        using var owner = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
+        Assert.NotNull(owner.User);
+        var child = owner.User == user ? "" : $"(A;;GA;;;{user.Value})";
+        var access = $"D:P(A;;GA;;;SY)(A;;GA;;;{owner.User.Value}){child}S:(ML;;NW;;;ME)";
         var ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(access, 1, out var descriptor, 0);
         var error = Marshal.GetLastPInvokeError();
         Assert.True(ok != 0 && descriptor != 0, $"Could not prepare test object access ({error}).");

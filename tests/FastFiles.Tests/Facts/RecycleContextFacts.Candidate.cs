@@ -10,7 +10,8 @@ public sealed partial class RecycleContextFacts
 
     [Fact]
     public void F148_LimitedUserComparesPacketsAndRejectsStaleAnswers() =>
-        OnTestVolume(nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers), ProveCandidates, CheckSamples,
+        OnTestVolume(nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers), ProveCandidates,
+            (sample, _) => CheckSamples(sample),
             "empty", "streams", "cancelled", "file", "parent");
 
     private static void ProveCandidates(string sample, Guid volume, Action<string> mark)

@@ -33,14 +33,12 @@ public sealed partial class RecycleContextFacts
         mark("move-bin");
     });
 
-    private static void ReadPair(string sample)
+    private static void ReadPair(string sample, SecurityIdentifier expected)
     {
         CheckSample(Path.Combine(sample, "cancel", Leaf), 513);
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(sample, "move")));
-        // Only this user's directory on the parent's original mount of the new test disk.
-        using var current = WindowsIdentity.GetCurrent(TokenAccessLevels.Query);
-        Assert.NotNull(current.User);
-        var bin = Path.Combine(Path.GetDirectoryName(sample)!, "$Recycle.Bin", current.User.Value);
+        // The parent selected this SID before launch. The child never supplies a path to verify.
+        var bin = Path.Combine(Path.GetDirectoryName(sample)!, "$Recycle.Bin", expected.Value);
         var item = Assert.Single(Directory.EnumerateFiles(bin, "$R*"));
         CheckSample(item, 513);
     }

@@ -17,7 +17,8 @@ public sealed partial class RecycleContextFacts
         && Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") == "github-hosted"
         && Environment.GetEnvironmentVariable("CI") == "true";
 
-    private void OnTestVolume(string method, Action<string, Guid, Action<string>> check, Action<string> verify,
+    private void OnTestVolume(string method, Action<string, Guid, Action<string>> check,
+        Action<string, SecurityIdentifier> verify,
         params string[] required)
     {
         if (!HostedRunner)
@@ -72,8 +73,18 @@ public sealed partial class RecycleContextFacts
         Assert.False(Path.Exists(sample));
         Expect("fresh disk", "separate fixed NTFS volume, same root through both paths", "checked", true);
 
-        var exit = RunLimited(token, method, nonce,
-            $"{disk.Drive[0]}|{volume:N}|{id.Volume:X16}|{id.File:X32}|{nonce:N}|{identity.User}");
+        var expected = identity.User;
+        var source = $"{disk.Drive[0]}|{volume:N}|{id.Volume:X16}|{id.File:X32}|";
+        var exit = RunIsolated(method, nonce, source, expected, sameUser: true,
+            (app, command, environment, target) => RunOnDesktop(token, app, command, environment, target));
+        if (TrialAccountGate.MayTry(exit, HostedRunner, Environment.GetEnvironmentVariable, UnusedDisk))
+        {
+            Note("limited copy", "initialization failed (0xC0000142) before creating any sample");
+            nonce = Guid.NewGuid();
+            sample = Path.Combine(disk.Root, "trial-" + nonce.ToString("N"));
+            (exit, expected) = RunWithTestAccount(method, nonce, source, identity.User);
+            Expect("temporary user", "different local identity, profile and account removed", "checked", true);
+        }
         // Read only names that the parent chose, on the original mount. Never print the ticket or packet.
         Assert.True(Stamp(mounted).Id.IsSameAs(id) && Stamp(direct).Id.IsSameAs(id) && FinalPath(direct) == root);
         var result = exit == uint.MaxValue ? "timed out" : $"exit 0x{exit:X8}";
@@ -87,8 +98,17 @@ public sealed partial class RecycleContextFacts
         }
         if (exit == 0)
         {
-            verify(sample);
+            verify(sample, expected);
             Expect("independent read", "samples on original mount", "checked", true);
+        }
+
+        bool UnusedDisk()
+        {
+            if (!Stamp(mounted).Id.IsSameAs(id) || !Stamp(direct).Id.IsSameAs(id)
+                || FinalPath(mounted) != root || FinalPath(direct) != root || !TestDrive(disk.Drive)) return false;
+            var all = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false };
+            return !Directory.EnumerateFileSystemEntries(disk.Root, "*", all)
+                .Any(p => Path.GetFileName(p).StartsWith("trial-", StringComparison.OrdinalIgnoreCase));
         }
 
         bool SameLimitedUser(SafeAccessTokenHandle candidate)
@@ -252,25 +272,25 @@ public sealed partial class RecycleContextFacts
     private static unsafe partial int ReadTokenInfo(SafeAccessTokenHandle token, int kind, void* value,
         int size, out int needed);
 
-    private static uint RunLimited(SafeAccessTokenHandle token, string method, Guid nonce, string ticket)
+    private static uint RunIsolated(string method, Guid nonce, string source, SecurityIdentifier expected,
+        bool sameUser, Func<string, char[], string, string, uint> start)
     {
         var program = Path.Combine(AppContext.BaseDirectory, "FastFiles.Tests.exe");
         Assert.True(File.Exists(program) && method is nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers)
             or nameof(F149_CancelOneSampleAndRecycleAnotherOnTheIsolatedDisk)
             or nameof(F150_WaitForTheOversizeWarningAndOnlyDecline));
         // A small, explicit environment. No CI credentials or public fact log.
-        string[] keys = ["SystemRoot", "SystemDrive", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-            "TMP", "TEMP", "DOTNET_ROOT", "DOTNET_ROOT_X64", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "CI"];
+        var ticket = $"{source}{nonce:N}|{expected.Value}";
+        List<string> keys = ["SystemRoot", "SystemDrive", "WINDIR", "DOTNET_ROOT", "DOTNET_ROOT_X64",
+            "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "CI"];
+        if (sameUser) keys.AddRange(["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP"]);
         var values = keys.Where(k => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(k)))
             .Select(k => $"{k}={Environment.GetEnvironmentVariable(k)}")
             .Append("DOTNET_CLI_TELEMETRY_OPTOUT=1").Append($"PATH={Environment.SystemDirectory}")
             .Append("FASTFILES_SYSTEM_TESTS=1").Append($"{Trial}={ticket}");
         var environment = string.Join('\0', values.Order(StringComparer.OrdinalIgnoreCase)) + "\0\0";
         var command = $"\"{program}\" -method {typeof(RecycleContextFacts).FullName}.{method}\0".ToCharArray();
-        using var limited = new WindowsIdentity(token.DangerousGetHandle());
-        Assert.NotNull(limited.User);
-        return OnPrivateStation(nonce, limited.User,
-            target => RunOnDesktop(token, program, command, environment, target));
+        return OnPrivateStation(nonce, expected, target => start(program, command, environment, target));
     }
 
     private static uint WaitForChild(ProcessInfo info)
