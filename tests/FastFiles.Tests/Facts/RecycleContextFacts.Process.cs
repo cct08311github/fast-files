@@ -39,11 +39,21 @@ public sealed partial class RecycleContextFacts
             | TokenAccessLevels.AssignPrimary);
         Assert.True(Elevated(identity.AccessToken));
         Assert.NotNull(identity.User);
-        using var token = Paired(identity) ?? Limited(identity.AccessToken, true);
-        using var user = new WindowsIdentity(token.DangerousGetHandle());
+        var parentLevel = Integrity(identity.AccessToken);
+        using var pair = Paired(identity);
+        using var restricted = pair is null ? Limited(identity.AccessToken, true) : null;
+        var first = pair ?? restricted!;
+        var before = Integrity(first);
+        using var lowered = restricted is not null && before == IntegrityLevel.High && SameLimitedUser(restricted)
+            ? MediumCopy(restricted) : null;
+        var token = lowered ?? first;
+        var unchanged = Elevated(identity.AccessToken) && Integrity(identity.AccessToken) == parentLevel
+            && Integrity(first) == before && SameLimitedUser(first);
+        Expect("original identities", "unchanged parent and first limited copy",
+            $"first {before}, copied {lowered is not null}, unchanged {unchanged}", unchanged);
+        Assert.True(unchanged);
         var level = Integrity(token);
-        var eligible = user.User == identity.User && !Elevated(token) && level == IntegrityLevel.Medium
-            && !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator);
+        var eligible = level == IntegrityLevel.Medium && SameLimitedUser(token);
         Expect("limited test identity", "same user, medium integrity, not elevated, no administrator role",
             $"integrity {level}, eligible {eligible}", eligible);
         Assert.True(eligible, "No eligible identity. No sample disk was created.");
@@ -79,6 +89,13 @@ public sealed partial class RecycleContextFacts
         {
             verify(sample);
             Expect("independent read", "samples on original mount", "checked", true);
+        }
+
+        bool SameLimitedUser(SafeAccessTokenHandle candidate)
+        {
+            using var user = new WindowsIdentity(candidate.DangerousGetHandle());
+            return user.User == identity.User && !Elevated(candidate)
+                && !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator);
         }
     }
 
@@ -176,6 +193,58 @@ public sealed partial class RecycleContextFacts
         result.Dispose();
         throw new InvalidOperationException($"Restricted test identity unavailable ({error}).");
     }
+
+    // Only this second copy receives adjustment access. Never set a label on the parent or a linked token.
+    private static unsafe SafeAccessTokenHandle MediumCopy(SafeAccessTokenHandle restricted)
+    {
+        const int impersonation = 2, primary = 1, integrity = 25;
+        const TokenAccessLevels access = TokenAccessLevels.AssignPrimary | TokenAccessLevels.Query
+            | TokenAccessLevels.Duplicate | TokenAccessLevels.AdjustDefault;
+        var ok = DuplicateTokenEx(restricted, access, 0, impersonation, primary, out var copy);
+        var error = Marshal.GetLastPInvokeError();
+        try
+        {
+            Assert.True(ok != 0 && !copy.IsInvalid, $"Could not copy the restricted test identity ({error}).");
+            Assert.Equal(IntegrityLevel.High, Integrity(copy));
+            var medium = new SecurityIdentifier(WellKnownSidType.WinMediumLabelSid, null);
+            var data = new byte[sizeof(MandatoryLabel) + medium.BinaryLength];
+            medium.GetBinaryForm(data, sizeof(MandatoryLabel));
+            fixed (byte* buffer = data)
+            {
+                const uint groupIntegrity = 0x20;
+                var label = (MandatoryLabel*)buffer;
+                label->Sid = (nint)(buffer + sizeof(MandatoryLabel));
+                label->Attributes = groupIntegrity;
+                ok = SetTokenInformation(copy, integrity, label, data.Length);
+                error = Marshal.GetLastPInvokeError();
+                Assert.True(ok != 0, $"Could not lower the test copy's integrity ({error}).");
+            }
+            Assert.Equal(IntegrityLevel.Medium, Integrity(copy));
+            return copy;
+        }
+        catch
+        {
+            copy.Dispose();
+            throw;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MandatoryLabel
+    {
+        internal nint Sid;
+        internal uint Attributes;
+    }
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int DuplicateTokenEx(SafeAccessTokenHandle existing, TokenAccessLevels access,
+        nint attributes, int impersonation, int kind, out SafeAccessTokenHandle copy);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static unsafe partial int SetTokenInformation(SafeAccessTokenHandle token, int kind,
+        MandatoryLabel* label, int size);
 
     [LibraryImport("advapi32.dll", EntryPoint = "GetTokenInformation")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

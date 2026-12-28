@@ -15,6 +15,12 @@
 - 子程序自己建立新的測試目錄和有具名資料流的樣本。用 `FolderReader.Read`、`RecycleInspection.Inspect`、`RecycleInput` 和 `RecycleConfirmation` 實測完整清單、合格封包、一次性確認、取消、同名同大小同修改時間的檔案及父目錄替換。替換期間保留原物件，避免檔案編號被重用。舊封包必須被拒絕，新候選必須相符。封包和觀察值只在記憶體內，比對失敗不顯示值。
 - 子程序成功退出還不夠，必須核對本次驗證的結束記號及樣本。報告只記錄固定的步驟名稱及結果。候選不可用、政策阻擋、缺一個案例、沒有執行或沒有證據都算未通過。
 
+### 受限副本仍是高完整性等級
+
+- 只在一次性 GitHub 託管的 Windows 測試執行機，沿用 F148 至 F150。先找系統提供的一般權杖。沒有配對時，`RecycleContextFacts.Process.cs` 先用原方式建立受限副本。只有與父程序同一身分、未提升、沒有管理員角色且仍為高完整性等級的受限副本，才用 [DuplicateTokenEx](https://learn.microsoft.com/en-us/windows/desktop/api/securitybaseapi/nf-securitybaseapi-duplicatetokenex) 建立不可繼承的主要權杖副本。已是一般等級就沿用，其他等級不得提高。
+- 只用 [SetTokenInformation](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-settokeninformation) 設定新副本的完整性標籤為一般。完整性、安全識別碼、提升狀態或角色不符、權限不足、設定失敗、讀回不符都在建立測試磁碟前停止。核對父程序與第一份副本未變，子程序仍須核對自己與本次獨立桌面。只報告類別、步驟與錯誤碼，不輸出識別碼、封包、權杖或原始環境。
+- 不改正式程式、帳戶、現有權限、桌面存取控制或系統政策。維持自建磁碟、樣本、同一個測試執行檔、固定測試方法與獨立讀回。不降低既有判準。執行 `dotnet test --project tests/FastFiles.Tests`，Windows build 核對 F123、F148 至 F150 和 F159。完整性相符本身不能證明子程序能啟動或回收成功。
+
 ## 2. 容量、警告與實際回收
 
 - 沿用同一隔離方式及 `FastFiles.Shell` 的程序邊界。先在測試中驗證 Shell 回呼的判讀。每次只允許一次操作，先核對持有的父目錄及檔案，再比對回呼中的來源、回收旗標和取消狀態。來源或父目錄不明、封包重播、確認失效、取消、沒有回收旗標，一律拒絕。未確認前不異動原檔。
