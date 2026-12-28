@@ -16,6 +16,7 @@
     <Compile Include="../../src/FastFiles.App/RowPress.cs" Link="RowPress.cs" />
     <Compile Include="../../src/FastFiles.App/PaneNotes.cs" Link="PaneNotes.cs" />
     <Compile Include="../../src/FastFiles.App/OutgoingDrag.cs" Link="OutgoingDrag.cs" />
+    <Compile Include="../../src/FastFiles.App/PaneReading.cs" Link="PaneReading.cs" />
     <Compile Include="../../src/FastFiles.App/BatchNames.cs" Link="BatchNames.cs" />
     <Compile Include="../../src/FastFiles.App/BatchRenameRun.cs" Link="BatchRenameRun.cs" />
     <Compile Include="../../src/FastFiles.App/ComparisonText.cs" Link="ComparisonText.cs" />

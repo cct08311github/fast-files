@@ -98,5 +98,26 @@ previous one. Use test objects without actual files or operating system
 input. Check the packaged program with `tools/check-windows.ps1`. Receiving a drop from another application
 and dragging out to one are separate checks.
 
+### Updating a folder listing
+
+While a folder is loading it may show cached rows and then partial results. Keep the longest partial result
+until the final reading, even if the final listing is shorter or empty. Only the current visit in a visible
+pane may publish a result. Ignore anything delivered after cancellation, a pause or a change of visit. Keep
+the existing ordering, cursor, mark and tab restoration rules.
+
+Use `PaneReading.cs` in `PaneView.cs` for the eligibility of a listing and the transition from reading to
+success, partial failure or failure without new rows. If a refresh fails without any new rows, keep the old
+ones with a persistent warning, including when reading throws. Dismissing a command message must not dismiss
+that warning. An empty successful listing replaces the old contents. A successful retry clears the warning.
+
+An old or incomplete listing is never a basis for a file operation or byte preview. After a failed reading,
+do not open a file, send its path to a menu or start a drag from those rows. Keep browsing available, including
+navigation to a parent and copying visible names as text. Preserve checks on ordinary paths and executable
+confirmation. Ignore an old error after a newer visit. Never put exception details in the notice.
+
+Run `dotnet test --project tests/FastFiles.Tests` for previous, partial, failed, paused and recovered
+listings. Check the actual pane in `DropProbeWindow.cs` in the Windows measurement build, using only in-memory
+listings and the automation label. Do not start a program, read the disk or send any names out for this check.
+
 ## One family
 These colours, sizes and spaces are the base for all tools of the family. In the program they are defined in **one file** and nowhere else; later that file is made from shared data. Ctrl K opens the commands, and Ctrl Shift P does the same.

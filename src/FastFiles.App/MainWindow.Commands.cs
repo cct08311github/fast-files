@@ -54,11 +54,13 @@ internal sealed partial class MainWindow
         void Special(Environment.SpecialFolder folder, string below = "") => _ = GoWhenFound(() =>
             Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify) is { Length: > 0 } found ? Path.Combine(found, below) : "");
 
-        On("file.open", () => _active.OpenCurrent(), () => List().OnParent || OnEntry());
+        On("file.open", () => _active.OpenCurrent(), () => List().OnParent
+            || List().CurrentEntry is { } entry && (entry.IsFolder || !_active.ReadFailed));
         On("file.view", () => Run(ViewFile()), PreviewAllowed);
         On("file.compare", () => Run(CompareFiles()), ComparisonAllowed);
         On("view.quick", ToggleQuick, PreviewAllowed);
-        On("file.menu", () => _ = ShowMenu(_active, List().ChooseAt(List().Current), List().CurrentPoint), OnEntry);
+        On("file.menu", () => _ = ShowMenu(_active, List().ChooseAt(List().Current), List().CurrentPoint),
+            () => OnEntry() && !_active.ReadFailed);
         foreach (var action in Commands.All.Where(command => Launching.IsFileAction(command.Id)))
             On(action.Id, () => Run(FileAction(action.Id)), () => CanUseFiles(action.Id));
         On("app.quit", Quit);

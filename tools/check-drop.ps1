@@ -40,7 +40,7 @@ try {
         throw 'The drop visits, file lists, pad lifetime or pane notices failed verification.'
     }
     $log
-    'Drop targets passed for move refusal, cancellation, both pads, lists, missing format, late reply, recovery, pad state and pane notices.'
+    'Drop targets passed for move refusal, cancellation, both pads, lists, missing format, late reply, recovery, pad state, pane notices and failed refresh.'
 }
 finally {
     if ($null -ne $run) {

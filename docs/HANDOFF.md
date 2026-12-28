@@ -64,7 +64,7 @@
 ## 未解決與待確認
 
 - 已在 macOS 用 `tools/make-folding.py` 補齊 ß/ẞ、İ/i、衛衞、麵麪、値值、查査。重建與逐碼比對通過，65,536 個碼元只改這六個對照。共用資料維護方仍需同步 `shared/folding.txt`、`shared/folding-cases.json` 及說明。
-- `PaneNotes` 已用實際選取驗證複製名稱、右鍵選單與拖曳時的遺漏提示。向外拖曳另用 `OutgoingDrag` 驗證取消、遲到的回覆、交給系統後的釋放與重新進入。Windows 實機拖出仍待驗。續查主視窗清單更新。
+- 複製名稱、選單與拖曳的遺漏提示見 `PaneNotes`。向外拖曳的取消、遲到回覆、釋放與重新進入見 `OutgoingDrag`，Windows 實機拖出仍待驗。清單更新失敗時保留警告與舊列，檔案操作和預覽暫停，成功重讀後恢復。主窗格相關測試在 macOS 共 524 項通過，Windows 見後續檢查。
 
 - 要協調共用資料的維護方同步 `shared/runnable-endings.txt` 與 [共用說明](../shared/README.md)。建議下輪共用案例加入雙向判定，未修改 `version-names.json`。
   - `same` 包括 `Copy of notes (2).txt` 與 `notes.txt`、`甲乙(v1_8).sql` 與 `甲乙(v2_8).sql`。

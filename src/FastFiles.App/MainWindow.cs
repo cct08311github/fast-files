@@ -457,7 +457,7 @@ internal sealed partial class MainWindow : Window
         var at = e.GetPosition(pane.List);
         var button = e.GetCurrentPoint(pane.List).Properties;
         var right = button.IsRightButtonPressed;
-        var press = pane.List.RowAt(at) is var row and >= 0 && (right || button.IsLeftButtonPressed)
+        var press = !pane.ReadFailed && pane.List.RowAt(at) is var row and >= 0 && (right || button.IsLeftButtonPressed)
             ? new Press<(PointerPressedEventArgs, PaneView, int)>((e, pane, pane.Visit), pane.Folder, pane.List.ChooseLater(row), right) : null;
         _press.Down(press, at.X, at.Y, e.ClickCount, marking: (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0);
         e.Handled = true;
@@ -474,7 +474,7 @@ internal sealed partial class MainWindow : Window
         var at = e.GetPosition(pane.List);
         if (_press.Pressed?.Source.Pane != pane
             || _press.Move(at.X, at.Y, e.GetCurrentPoint(pane.List).Properties.IsLeftButtonPressed, pane.Folder) is not { } drag) return;
-        if (drag.Source.Visit != pane.Visit || _hidden || _closed) return;
+        if (drag.Source.Visit != pane.Visit || _hidden || _closed || pane.ReadFailed) return;
         using var data = _outgoing.Begin(drag.Source.Visit);
         if (data is null) return;
         var (folder, choice) = (drag.Folder, drag.Chosen.Value);
@@ -493,10 +493,10 @@ internal sealed partial class MainWindow : Window
                 var path = Path.Combine(folder, entry.Name);
                 IStorageItem? item = entry.IsFolder ? await StorageProvider.TryGetFolderFromPathAsync(path)
                     : await StorageProvider.TryGetFileFromPathAsync(path);
-                if (!data.Received(item) || !data.CurrentAt(pane.Visit, _hidden, _closed)) return;
+                if (!data.Received(item) || !data.CurrentAt(pane.Visit, _hidden, _closed) || pane.ReadFailed) return;
             }
             note.Drag(data.Items.Count);
-            if (!data.CurrentAt(pane.Visit, _hidden, _closed) || !data.Start()) return;
+            if (!data.CurrentAt(pane.Visit, _hidden, _closed) || pane.ReadFailed || !data.Start()) return;
             // Avalonia owns the transfer once called. The storage items stay with this attempt until it ends.
             var transfer = new DataTransfer();
             try
@@ -530,6 +530,7 @@ internal sealed partial class MainWindow : Window
 
     private async Task ShowMenu(PaneView pane, Choice choice, Point at)
     {
+        if (pane.ReadFailed) return;
         var note = pane.Describe(choice);
         if (choice.Items.Length == 0) return;
         if (Launching.Refusal(Program.Raised, "file.menu", false) is { } reason)
@@ -549,6 +550,6 @@ internal sealed partial class MainWindow : Window
         var screen = pane.List.PointToScreen(at);
         var visit = pane.Visit;
         var result = await Helper.ShowMenu(pane.Folder, names, screen.X, screen.Y);
-        if (visit == pane.Visit && !_hidden && !_closed) note.Finish(result);
+        if (visit == pane.Visit && !_hidden && !_closed && !pane.ReadFailed) note.Finish(result);
     }
 }

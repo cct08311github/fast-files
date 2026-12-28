@@ -94,7 +94,8 @@ internal sealed class DropProbeWindow : Window
         var late = pane.Describe(choice);
         pane.Note = null;
         late.Copied();
-        return !label.IsVisible && pane.Note is null && string.IsNullOrEmpty(AutomationProperties.GetName(label));
+        return !label.IsVisible && pane.Note is null && string.IsNullOrEmpty(AutomationProperties.GetName(label))
+            && pane.CheckReading(Says) && !label.IsVisible && string.IsNullOrEmpty(AutomationProperties.GetName(label));
 
         bool Says(string? text) => label.IsVisible && label.Text == text && AutomationProperties.GetName(label) == text;
     }
@@ -108,6 +109,34 @@ internal sealed class DropProbeWindow : Window
         var names = several ? "C:\\Orchard\\梨.bin\0C:\\Orchard\\青松𠮷.txt\0\0" : "C:\\Orchard\\elm.bin\0\0";
         Encoding.Unicode.GetBytes(names, expected.AsSpan(20));
         return bytes.AsSpan().SequenceEqual(expected);
+    }
+}
+
+internal sealed partial class PaneView
+{
+    // Use the same failure path as the reader, with a previously successful listing still visible.
+    internal bool CheckReading(Func<string, bool> says)
+    {
+        Folder = @"C:\Grove";
+        var previous = Listing.Create([new("leaf", 1, 0, default)], _order, true, folder: Folder);
+        Accept(previous, "leaf", true);
+        if (!ReadyForFiles || ReadFailed) return false;
+        var changes = 0;
+        ListingInvalidated += () => changes++;
+        _reading.Begin(false);
+        ReadingFailed();
+        const string warning = "讀取這個資料夾時發生錯誤。目前顯示的是上次的內容。";
+        if (changes != 1 || !says(warning) || ReadyForFiles || !ReadFailed || Preview().Problem != PreviewFile.Changed
+            || !ReferenceEquals(previous, List.Listing)) return false;
+        Note = "已複製。";
+        if (!says(warning + "　已複製。")) return false;
+        Note = null;
+        if (!says(warning) || !ReadFailed || ReadyForFiles) return false;
+        _reading.Begin(false);
+        var empty = Listing.Create([], _order, true, folder: Folder);
+        if (!_reading.Finish(previous, empty)) return false;
+        Accept(empty, null, false);
+        return ReadyForFiles && !ReadFailed && List.Listing.Count == 0;
     }
 }
 #endif
