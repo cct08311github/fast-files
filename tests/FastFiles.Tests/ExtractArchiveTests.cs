@@ -183,6 +183,23 @@ public sealed class ExtractArchiveTests
     }
 
     [Fact]
+    public void ADeflateStreamWithoutItsFinalBlockLeavesOnlyTheOtherFiles()
+    {
+        var zip = new ZipBytes();
+        zip.Add("begin", "one", 8);
+        zip.Add("cut", "abc", 8).Data = [0, 3, 0, 0xfc, 0xff, 97, 98, 99];
+        zip.Add("end", "two", 8);
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var result = rig.Extract();
+        Assert.Equal(ExtractOutcome.Partial, result.Outcome);
+        Assert.Equal(Out + @"\a（解壓縮未完成）", result.Location);
+        Assert.Equal(["begin", "end"], Tree(rig.Made!));
+        var error = Assert.Single(result.Failures);
+        Assert.Equal(("cut", ZipFault.Data), (error.Path, error.Fault));
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+    }
+
+    [Fact]
     public void AFinishedRunIsOnTheJournalFromBeforeAnythingIsMade()
     {
         var rig = new ExtractRig(Zip("x.txt", "y.txt"));

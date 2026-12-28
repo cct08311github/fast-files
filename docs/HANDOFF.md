@@ -13,7 +13,7 @@
   - `d215c33` 的 Linux ARM64 與 macOS 各 4,218 項通過、0 失敗、423 項限 Windows 略過。[Windows build 52238317815](https://github.com/cct08311github/fast-files/actions/runs/52238317815) 共 4,641 項，4,640 項通過、0 失敗、1 項 ZIP 量測另以 Release 執行並通過。147 組系統驗證、421 個案例相符。
   - 封裝版已驗證 GBK、Shift-JIS、Big5、取消保留勾選、拒絕上層路徑、網路來源標記、來源檔釋放、混合選取建立 ZIP 與讀回。`44c58dd` 的高對比列色彩、桌面操作與 Release ZIP 量測通過[獨立封裝檢查](https://github.com/cct08311github/fast-files/actions/runs/52261201719/job/161615229729)，仍待實際切換 Windows 主題驗收。
   - `44c58dd` 已驗證解壓與建立時取消、保留變動的檔案或資料流。Windows F151 至 F153 共 12 案、45 項觀察相符，核對保留位置須用磁碟區 GUID 路徑。主檢查 4,713 項通過、3 項回收前提失敗、1 項另跑量測。
-  - ZIP 程式與操作檢查仍待獨立審查，含來源分支自 `a665550` 以來的變更。尚未開 ZIP 的 PR，也未併回主工作分支。
+  - 支援判斷非空 Deflate 缺少結尾，讀取目錄與壓縮區塊時可取消。缺尾與取消 10 案已在 macOS 重現並修正，ZIP 相關測試 441 項通過。ZIP 與操作檢查仍待獨立審查，含來源分支自 `a665550` 以來的變更。尚未開 ZIP 的 PR，也未併回主工作分支。
 - 還沒做完：資源回收、文字與圖片預覽、Office 內容。
 - 主工作分支 `3bf9c84` 已由 PR #11 合入資料夾同步。接手時本機基準為 4,217 項（比舊紀錄 `e9d47ee` 多 6 項），含 406 項限 Windows 的測試。
 
@@ -64,7 +64,7 @@
 ## 未解決與待確認
 
 - 已在 macOS 用 `tools/make-folding.py` 補齊 ß/ẞ、İ/i、衛衞、麵麪、値值、查査。重建與逐碼比對通過，65,536 個碼元只改這六個對照。共用資料維護方仍需同步 `shared/folding.txt`、`shared/folding-cases.json` 及說明。
-- 複製名稱、選單與拖曳的遺漏提示見 `PaneNotes`。向外拖曳的取消、遲到回覆、釋放與重新進入見 `OutgoingDrag`，Windows 實機拖出仍待驗。清單更新失敗時保留警告與舊列，檔案操作和預覽暫停，成功重讀後恢復。主窗格相關測試在 macOS 共 524 項通過，Windows 見後續檢查。
+- [a062146 封裝檢查](https://github.com/cct08311github/fast-files/actions/runs/52272657677/job/161653217602) 通過選取遺漏提示、主窗格讀取失敗和恢復。清單更新失敗時保留警告與舊列，成功重讀後才恢復檔案操作和預覽。向外拖曳的取消、遲到回覆、釋放與重新進入見 `OutgoingDrag`，Windows 實機拖出仍待驗。
 
 - 要協調共用資料的維護方同步 `shared/runnable-endings.txt` 與 [共用說明](../shared/README.md)。建議下輪共用案例加入雙向判定，未修改 `version-names.json`。
   - `same` 包括 `Copy of notes (2).txt` 與 `notes.txt`、`甲乙(v1_8).sql` 與 `甲乙(v2_8).sql`。

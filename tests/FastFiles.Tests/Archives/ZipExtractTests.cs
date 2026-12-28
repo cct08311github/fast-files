@@ -200,6 +200,29 @@ public sealed class ZipExtractTests
     public void CutDataIsCaughtBySize() => Assert.Equal(ZipFault.Size, Run(item => item.Data = Deflated(Encoding.UTF8.GetBytes(Text))[..4]).Fault);
 
     [Fact]
+    public void NonFinalBlocksAreNotCompleteEvenWhenAllContentAndTheCrcMatch()
+    {
+        var zip = new ZipBytes();
+        // Stored DEFLATE block, LEN=3, NLEN=0xfffc. Only the final bit differs.
+        zip.Add("whole", "abc", 8).Data = [1, 3, 0, 0xfc, 0xff, 97, 98, 99];
+        var cut = zip.Add("cut", "abc", 8);
+        cut.Data = [0, 3, 0, 0xfc, 0xff, 97, 98, 99];
+        cut.Descriptor = true;
+        zip.Add("truncated", "abc", 8).Data = [.. cut.Data, 3];
+        zip.Add("complete", "abc", 8).Data = [.. cut.Data, 3, 0];
+        zip.Add("empty", "", 8).Data = [3];
+        zip.Add("empty-final", "", 8).Data = [3, 0];
+        var reader = Open(zip.Build());
+        ZipFault[] faults = [ZipFault.None, ZipFault.Data, ZipFault.Data, ZipFault.None, ZipFault.Data, ZipFault.None];
+        foreach (var entry in reader.Entries)
+        {
+            var (fault, output) = Extract(reader, entry);
+            Assert.Equal(faults[entry.Index], fault);
+            if (fault == ZipFault.None) Assert.Equal(zip.Items[entry.Index].Content, output);
+        }
+    }
+
+    [Fact]
     public void NoCompressedBytesGiveNoContent()
     {
         var zip = new ZipBytes();
@@ -272,6 +295,85 @@ public sealed class ZipExtractTests
         var reader = Open(zip.Build());
         foreach (Exception thrown in new Exception[] { new InvalidDataException(), new IOException() })
             Assert.Same(thrown, Assert.ThrowsAny<Exception>(() => reader.Extract(reader.Entries[0], _ => throw thrown, default)));
+    }
+
+    private sealed class CancelOnRead(byte[] bytes, CancellationTokenSource stop) : MemoryStream(bytes)
+    {
+        public long At = -1;
+        public int RequestsAfterCancel, Requested;
+        public bool Short;
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (stop.IsCancellationRequested) RequestsAfterCancel++;
+            if (Position != At) return base.Read(buffer);
+            Requested = buffer.Length;
+            var count = base.Read(Short ? buffer[..1] : buffer);
+            stop.Cancel();
+            return count;
+        }
+    }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("zip64")]
+    [InlineData("tail")]
+    public void CancellationStopsShortReadsAndBoundsDirectoryRequests(string where)
+    {
+        var zip = new ZipBytes { Zip64End = true };
+        for (var i = 0; i < 20; i++) zip.Add($"item{i}").Comment = new byte[60_000];
+        var bytes = zip.Build();
+        using var stop = new CancellationTokenSource();
+        using var source = new CancelOnRead(bytes, stop)
+        {
+            At = where switch
+            {
+                "zip64" => zip.Zip64At,
+                "tail" => bytes.Length - (ushort.MaxValue + 22 + 20),
+                _ => zip.DirectoryAt,
+            },
+            Short = true,
+        };
+        Assert.Throws<OperationCanceledException>(() => ZipReader.Open(source, TimeZoneInfo.Utc, stop.Token));
+        Assert.InRange(source.Requested, 1, 1024 * 1024);
+        Assert.Equal(0, source.RequestsAfterCancel);
+    }
+
+    [Theory]
+    [InlineData("no output")]
+    [InlineData("stored")]
+    [InlineData("deflated")]
+    [InlineData("header")]
+    [InlineData("descriptor")]
+    public void CancellationDuringInputDoesNotWaitForOutputOrMoreReads(string where)
+    {
+        var zip = new ZipBytes();
+        var item = zip.Add("oak", where == "no output" ? "" : Text, where == "stored" ? (ushort)0 : (ushort)8);
+        if (where == "no output")
+        {
+            // Many non-final empty stored blocks followed by a valid final block.
+            var data = new byte[5 * 10000 + 2];
+            for (var i = 0; i < data.Length - 2; i += 5) data[i + 3] = data[i + 4] = 0xff;
+            data[^2] = 3;
+            item.Data = data;
+        }
+        item.Descriptor = true;
+        var bytes = zip.Build();
+        using var stop = new CancellationTokenSource();
+        using var source = new CancelOnRead(bytes, stop);
+        var reader = ZipReader.Open(source, TimeZoneInfo.Utc, stop.Token);
+        source.At = where switch
+        {
+            "header" => item.LocalAt,
+            "descriptor" => item.DescriptorAt,
+            _ => item.DataAt,
+        };
+        source.Short = where == "header";
+        var output = 0;
+        Assert.Throws<OperationCanceledException>(() =>
+            reader.Extract(reader.Entries[0], part => output += part.Length, stop.Token));
+        Assert.Equal(0, source.RequestsAfterCancel);
+        Assert.Equal(where == "descriptor" ? Text.Length : 0, output);
     }
 
     private sealed class Failing(byte[] bytes) : MemoryStream(bytes)

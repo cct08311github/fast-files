@@ -70,9 +70,9 @@ internal sealed class ZipReader
     public static ZipReader Open(Stream archive, TimeZoneInfo local, CancellationToken stop)
     {
         stop.ThrowIfCancellationRequested();
-        var (count, offset, size) = FindDirectory(archive);
+        var (count, offset, size) = FindDirectory(archive, stop);
         var directory = new byte[size];
-        ReadAt(archive, offset, directory);
+        ReadAt(archive, offset, directory, stop);
         var entries = new ZipEntry[count];
         var at = 0;
         for (var i = 0; i < entries.Length; i++)
@@ -86,12 +86,12 @@ internal sealed class ZipReader
     }
 
     /// <summary>The count, place and size of the directory, all within their limits.</summary>
-    private static (int Count, long Offset, int Size) FindDirectory(Stream archive)
+    private static (int Count, long Offset, int Size) FindDirectory(Stream archive, CancellationToken stop)
     {
         var length = archive.Length;
         if (length < EndLength) throw new ZipException(ZipProblem.NotZip);
         var tail = new byte[(int)Math.Min(length, AllOnes16 + EndLength + LocatorLength)];
-        ReadAt(archive, length - tail.Length, tail);
+        ReadAt(archive, length - tail.Length, tail, stop);
 
         var found = -1;
         for (var p = tail.Length - EndLength; p >= 0; p--)
@@ -124,7 +124,7 @@ internal sealed class ZipReader
             directoryEnd -= LocatorLength + Zip64EndLength;
             if (directoryEnd < 0 || U64(locator, 8) != (ulong)directoryEnd) throw new ZipException(ZipProblem.Damaged);
             Span<byte> record = stackalloc byte[Zip64EndLength];
-            ReadAt(archive, directoryEnd, record);
+            ReadAt(archive, directoryEnd, record, stop);
             if (U32(record, 0) != 0x06064B50 || U64(record, 4) != Zip64EndLength - 12) throw new ZipException(ZipProblem.Damaged);
             count = U64(record, 32);
             size = U64(record, 40);
@@ -233,14 +233,14 @@ internal sealed class ZipReader
         stop.ThrowIfCancellationRequested();
 
         Span<byte> head = stackalloc byte[LocalLength];
-        ReadAt(archive, entry.Offset, head);
+        ReadAt(archive, entry.Offset, head, stop);
         int nameLength = U16(head, 26), extraLength = U16(head, 28);
         if (U32(head, 0) != 0x04034B50 || U16(head, 6) != entry.Flags || U16(head, 8) != entry.Method
             || nameLength != entry.RawName.Length
             || entry.CompressedSize > entry.Bound - entry.Offset - LocalLength - nameLength - extraLength)
             return ZipFault.HeadersDiffer;
         var rest = new byte[nameLength + extraLength];
-        ReadAt(archive, entry.Offset + LocalLength, rest);
+        ReadAt(archive, entry.Offset + LocalLength, rest, stop);
         if (!rest.AsSpan(0, nameLength).SequenceEqual(entry.RawName.Span)) return ZipFault.HeadersDiffer;
 
         var extra = ReadExtra(rest.AsMemory(nameLength));
@@ -249,7 +249,7 @@ internal sealed class ZipReader
         var data = entry.Offset + LocalLength + rest.Length;
         var fault = Unpack(entry, data, sink, stop);
         if (fault != ZipFault.None || (entry.Flags & 8) == 0) return fault;
-        return DescriptorAgrees(entry, data + entry.CompressedSize, entry.SizesInZip64 || extra.Zip64Count > 0)
+        return DescriptorAgrees(entry, data + entry.CompressedSize, entry.SizesInZip64 || extra.Zip64Count > 0, stop)
             ? ZipFault.None
             : ZipFault.Descriptor;
     }
@@ -276,7 +276,7 @@ internal sealed class ZipReader
     private ZipFault Unpack(ZipEntry entry, long data, ZipSink sink, CancellationToken stop)
     {
         buffer ??= new byte[81920];
-        var packed = new Bounded(archive, data, entry.CompressedSize);
+        var packed = new Bounded(archive, data, entry.CompressedSize, stop);
         using var inflate = entry.Method == 8 ? new DeflateStream(packed, CompressionMode.Decompress, leaveOpen: true) : null;
         Stream source = inflate is null ? packed : inflate;
         var crc = new Crc32();
@@ -287,6 +287,7 @@ internal sealed class ZipReader
             // Only the reading is guarded: what the sink throws is its own.
             try { read = source.Read(buffer, 0, buffer.Length); }
             catch (InvalidDataException) { return ZipFault.Data; }
+            stop.ThrowIfCancellationRequested();
             if (read == 0) break;
             if (read > entry.Size - total) return ZipFault.Size;
             total += read;
@@ -297,15 +298,18 @@ internal sealed class ZipReader
         return total != entry.Size ? ZipFault.Size
             : !packed.Exhausted ? ZipFault.Surplus
             : crc.Value != entry.Crc ? ZipFault.Crc
+            // A complete raw DEFLATE stream stops on its own. Asking for more input after the last byte
+            // means a block was cut short even if it had already produced every expected byte.
+            : inflate is not null && entry.CompressedSize > 0 && packed.AskedPastEnd ? ZipFault.Data
             : ZipFault.None;
     }
 
-    private bool DescriptorAgrees(ZipEntry entry, long at, bool wide)
+    private bool DescriptorAgrees(ZipEntry entry, long at, bool wide, CancellationToken stop)
     {
         var width = wide ? 8 : 4;
         Span<byte> bytes = stackalloc byte[24];
         bytes = bytes[..(int)Math.Min(bytes.Length, entry.Bound - at)];
-        ReadAt(archive, at, bytes);
+        ReadAt(archive, at, bytes, stop);
         return bytes.Length >= 4 && U32(bytes, 0) == 0x08074B50 && Matches(bytes[4..]) || Matches(bytes);
 
         bool Matches(ReadOnlySpan<byte> record) =>
@@ -368,10 +372,18 @@ internal sealed class ZipReader
         return local.IsInvalidTime(wall) ? 0 : TimeZoneInfo.ConvertTimeToUtc(wall, local).Ticks;
     }
 
-    private static void ReadAt(Stream archive, long at, Span<byte> into)
+    private static void ReadAt(Stream archive, long at, Span<byte> into, CancellationToken stop)
     {
+        stop.ThrowIfCancellationRequested();
         archive.Position = at;
-        archive.ReadExactly(into);
+        // A central directory can be tens of MiB on a share. Also observe cancellation on short reads.
+        while (!into.IsEmpty)
+        {
+            var read = archive.Read(into[..Math.Min(into.Length, 1024 * 1024)]);
+            stop.ThrowIfCancellationRequested();
+            if (read == 0) throw new EndOfStreamException();
+            into = into[read..];
+        }
     }
 
     private static ushort U16(ReadOnlySpan<byte> bytes, int at) => BinaryPrimitives.ReadUInt16LittleEndian(bytes[at..]);
@@ -382,21 +394,30 @@ internal sealed class ZipReader
     /// The compressed bytes of one entry and nothing more. The last one is held back until all others are taken, so that
     /// a decompressor that ends without asking for it shows that something follows its stream.
     /// </summary>
-    private sealed class Bounded(Stream archive, long start, long length) : Stream
+    private sealed class Bounded(Stream archive, long start, long length, CancellationToken stop) : Stream
     {
         private long taken;
 
         public bool Exhausted => taken == length;
+        public bool AskedPastEnd { get; private set; }
 
         public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
         public override int Read(Span<byte> buffer)
         {
+            if (buffer.IsEmpty) return 0;
+            // DeflateStream can ask repeatedly without producing output, e.g. for empty blocks.
+            stop.ThrowIfCancellationRequested();
             var left = length - taken;
-            if (left == 0 || buffer.IsEmpty) return 0;
+            if (left == 0)
+            {
+                AskedPastEnd = true;
+                return 0;
+            }
             var most = left == 1 ? 1 : left - 1;
             archive.Position = start + taken;
             var read = archive.Read(buffer[..(int)Math.Min(buffer.Length, most)]);
+            stop.ThrowIfCancellationRequested();
             // The file is held open against writing, so it cannot have become shorter.
             if (read == 0) throw new EndOfStreamException();
             taken += read;
