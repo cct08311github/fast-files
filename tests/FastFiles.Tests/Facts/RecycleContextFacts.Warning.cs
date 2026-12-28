@@ -189,9 +189,18 @@ public sealed partial class RecycleContextFacts
         mark("intact-during-warning");
 
         // The file check can take time. Never act on a stale element or search for a substitute.
-        Assert.False(done.IsSet);
-        using var current = ReadWarning(automation, condition, window, out _);
-        Assert.True(current is not null && SameWarning(automation, first, current));
+        Assert.True(TryDecline(automation, condition, window, first, done, out _));
+        mark("declined");
+        return true;
+    }
+
+    private static unsafe bool TryDecline(nint automation, nint condition, nint window, WarningControls first,
+        ManualResetEventSlim done, out TrialChoice choice)
+    {
+        choice = TrialChoice.Incomplete;
+        if (done.IsSet) return false;
+        using var current = ReadWarning(automation, condition, window, out choice);
+        if (current is null || !SameWarning(automation, first, current) || done.IsSet) return false;
         var button = current.Button;
         nint invoke = 0;
         try
@@ -203,7 +212,6 @@ public sealed partial class RecycleContextFacts
             Assert.True(invoke != 0 && OurWindow(window) && Negative(button, current.Label) && !done.IsSet);
             var decline = (delegate* unmanaged[Stdcall]<nint, int>)(*(nint**)invoke)[3];
             Assert.Equal(0, decline(invoke));
-            mark("declined");
             return true;
         }
         finally { if (invoke != 0) Marshal.Release(invoke); }

@@ -41,6 +41,14 @@
 - `RecycleContextFacts.Desktop.cs` 在 F156 新建測試桌面的把手上要求[建立視窗與讀取桌面物件](https://learn.microsoft.com/en-us/windows/win32/winstation/desktop-security-and-access-rights)，仍使用預設安全描述元。以 [GetUserObjectInformationW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getuserobjectinformationw) 查名稱，區分系統錯誤與長度或終止字元異常。兩條執行緒都必須核對本次完整名稱才可繼續。失敗只記錄錯誤碼或步驟，不輸出名稱、視窗文字或畫面。
 - `RecycleContextFacts.Warning.cs` 和 `RecycleContextFacts.Dialog.cs` 區分讀取失敗及取得控制項後拒絕選擇的結果。F156 的兩個反例都必須確實走到選擇步驟，無法取得視窗、子項目或屬性不算通過。跑回收測試、全套測試和 Windows build，保留 F148 至 F150 的獨立判定。
 
+- [Windows build 52286619790](https://github.com/cct08311github/fast-files/actions/runs/52286619790/job/161699577063) 在 `bbd95a7` 執行 F156。兩次讀取辨識為同一個視窗和按鈕，同文的另一個視窗辨識為不同，雙按鈕與一般詢問也都拒絕。四項相符。F148 至 F150 仍在一般權限條件停止，沒有建立回收測試磁碟。
+
+### 在自建視窗驗證取消
+
+- F159 沿用 F156 的隔離桌面、視窗執行緒和 UI Automation 執行緒。F156 維持唯讀。F159 只准在測試自己的視窗上驗證 [Invoke](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationinvokepattern-invoke)。不呼叫 Shell，不操作檔案或現有視窗，不更改權限或前景桌面，不模擬鍵盤或滑鼠。
+- 在 `RecycleContextFacts.Warning.cs` 讓 F150 和 F159 共用最後一次讀取、比對和取消。只接受剛才的同一個警告和同一個否定按鈕。操作已結束、文字變成一般詢問、換成同文的另一個視窗或多出否定按鈕，都應在呼叫前拒絕。讀取失敗或無法確認一律停止，不找替代按鈕。
+- `RecycleContextFacts.Dialog.cs` 與 `RecycleContextFacts.Click.cs` 只能由建立視窗的執行緒用 [SetWindowSubclass](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-setwindowsubclass) 計數。驗收 [BN_CLICKED](https://learn.microsoft.com/en-us/windows/win32/controls/bn-clicked) 時同時核對父視窗、子視窗和識別碼。拒絕案例不得收到通知，唯一通過的案例應恰好一次。逾時或錯誤都要關閉自建物件。更新 `FactCount.cs`，跑回收相關測試、全套測試和 Windows build。只有自建按鈕的結果，不足以通過 F150。
+
 ### 回呼期間與結束時的查證
 
 - `RecycleContextFacts.Shell.cs` 只在項目排入佇列、最後一次確認身分之後，緊接著呼叫 `PerformOperations` 之前才接受操作回呼。註冊或排入佇列期間收到提前的操作回呼，或重複要求開始時，一律停止，不得進入釋放讀取把手的步驟。用假回呼驗證前提，不改 Shell 旗標。

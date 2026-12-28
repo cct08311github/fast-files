@@ -140,6 +140,7 @@
 - 在 `DirectoryEntriesTests`、`ExtractArchiveTests` 和檔案系統替身驗證跨頁、清單不符、查詢失敗、取消、正常解壓及未完成的部分解壓。以 `dotnet test --project tests/FastFiles.Tests` 跑逐步故障與全套測試。Windows build 的 F158 在自建樣本加入額外項目或取消，另測跨頁清單，核對原始檔案與保留位置。再核對 F60、F143、ZIP 封裝操作與 Release 量測。
 
 - 建立子資料夾成功後，第一次取得身分就失敗時，只在清理父層清單時認列這個已建立的名稱。不能依這個名稱進入子資料夾，也不能移除它。父層其他項目仍逐一核對。沿用 `ExtractFaultTests.FailedInitialDirectoryCheckLeavesThatDirectoryAlone`，原有清理驗收不變。
+  - `bbd95a7` 的 [Windows build 52286619790](https://github.com/cct08311github/fast-files/actions/runs/52286619790) 核對了 F157 等待改名三案、F158 資料夾內容四案，共 47 項觀察相符。多出檔案或目錄時完整保留，未變動的對照組讀完多頁並成功解出。封裝版與另跑的 ZIP 量測通過，主測試另有三項回收前提失敗。
 
 ### 失敗與取消
 

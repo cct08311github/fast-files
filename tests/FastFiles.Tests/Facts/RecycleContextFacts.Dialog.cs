@@ -11,13 +11,40 @@ public sealed partial class RecycleContextFacts
     [Fact]
     public void F156_IdentifyOnlyTheSameWarningAndNegativeButton()
     {
+        bool same = false, distinct = false, duplicateRefused = false, unrelatedRefused = false;
+        var views = new TrialChoice[5];
+        OnExampleDesktop((one, two, duplicate, unrelated) =>
+        {
+            WithAutomation((automation, condition) =>
+            {
+                using var first = ReadWarning(automation, condition, one, out views[0]);
+                using var again = ReadWarning(automation, condition, one, out views[1]);
+                using var other = ReadWarning(automation, condition, two, out views[2]);
+                using var ambiguous = ReadWarning(automation, condition, duplicate, out views[3]);
+                using var wrong = ReadWarning(automation, condition, unrelated, out views[4]);
+                same = first is not null && again is not null && SameWarning(automation, first, again);
+                distinct = first is not null && other is not null
+                    && SameElement(automation, first.Root, other.Root) == false
+                    && SameElement(automation, first.Button, other.Button) == false
+                    && !SameWarning(automation, first, other);
+                duplicateRefused = ambiguous is null && views[3] == TrialChoice.Ambiguous;
+                unrelatedRefused = wrong is null && views[4] == TrialChoice.Unrelated;
+                return true;
+            });
+        });
+        Expect("same dialog and button", "identified", $"{views[0]}, {views[1]}, same {same}", same);
+        Expect("same text on another window", "distinct", $"{views[2]}, distinct {distinct}", distinct);
+        Expect("two negative buttons", "ambiguous", $"{views[3]}", duplicateRefused);
+        Expect("ordinary question", "unrelated", $"{views[4]}", unrelatedRefused);
+    }
+
+    private static void OnExampleDesktop(Action<nint, nint, nint, nint> inspect, TrialClicks? clicks = null)
+    {
         if (!HostedRunner) Assert.Skip("Requires the disposable Windows desktop.");
         var name = DesktopName(Guid.NewGuid());
         var desktop = NewDesktop(name, inspect: true);
         try
         {
-            bool same = false, distinct = false, duplicateRefused = false, unrelatedRefused = false;
-            var views = new TrialChoice[5];
             ExceptionDispatchInfo? failure = null;
             var owner = new Thread(() =>
             {
@@ -27,23 +54,8 @@ public sealed partial class RecycleContextFacts
                     WithExamples((one, two, duplicate, unrelated) =>
                     {
                         Attach();
-                        WithAutomation((automation, condition) =>
-                        {
-                            using var first = ReadWarning(automation, condition, one, out views[0]);
-                            using var again = ReadWarning(automation, condition, one, out views[1]);
-                            using var other = ReadWarning(automation, condition, two, out views[2]);
-                            using var ambiguous = ReadWarning(automation, condition, duplicate, out views[3]);
-                            using var wrong = ReadWarning(automation, condition, unrelated, out views[4]);
-                            same = first is not null && again is not null && SameWarning(automation, first, again);
-                            distinct = first is not null && other is not null
-                                && SameElement(automation, first.Root, other.Root) == false
-                                && SameElement(automation, first.Button, other.Button) == false
-                                && !SameWarning(automation, first, other);
-                            duplicateRefused = ambiguous is null && views[3] == TrialChoice.Ambiguous;
-                            unrelatedRefused = wrong is null && views[4] == TrialChoice.Unrelated;
-                            return true;
-                        });
-                    });
+                        inspect(one, two, duplicate, unrelated);
+                    }, clicks);
                 }
                 catch (Exception e) { failure = ExceptionDispatchInfo.Capture(e); }
             }) { IsBackground = true };
@@ -51,10 +63,6 @@ public sealed partial class RecycleContextFacts
             owner.Start();
             Assert.True(owner.Join(TimeSpan.FromSeconds(40)));
             failure?.Throw();
-            Expect("same dialog and button", "identified", $"{views[0]}, {views[1]}, same {same}", same);
-            Expect("same text on another window", "distinct", $"{views[2]}, distinct {distinct}", distinct);
-            Expect("two negative buttons", "ambiguous", $"{views[3]}", duplicateRefused);
-            Expect("ordinary question", "unrelated", $"{views[4]}", unrelatedRefused);
         }
         finally { Assert.NotEqual(0, CloseDesktop(desktop)); }
 
@@ -66,7 +74,7 @@ public sealed partial class RecycleContextFacts
     }
 
     // Both new threads leave the user's desktop before creating windows or using UI Automation.
-    private static void WithExamples(Action<nint, nint, nint, nint> inspect)
+    private static void WithExamples(Action<nint, nint, nint, nint> inspect, TrialClicks? clicks)
     {
         var windows = new List<nint>();
         try
@@ -76,6 +84,7 @@ public sealed partial class RecycleContextFacts
             var other = Make(315, 0, warning);
             var duplicate = Make(0, 160, warning, extra: true);
             var unrelated = Make(315, 160, "Continue?");
+            clicks?.Watch(windows, other);
             ExceptionDispatchInfo? failure = null;
             using var done = new ManualResetEvent(false);
             var observer = new Thread(() =>
@@ -96,7 +105,7 @@ public sealed partial class RecycleContextFacts
         }
         finally
         {
-            var closed = true;
+            var closed = clicks?.Stop() ?? true;
             foreach (var window in windows) closed &= DestroyWindow(window) != 0;
             Assert.True(closed);
         }
