@@ -32,6 +32,13 @@
 - `OpenZip` 與 `CreateZip` 在等待期間保留原始清單及選取，送出前重新核對。規劃使用 `ReadOnlyJournal`，只有共用的 `RunZip` 會在確認後停用復原、通知 `FileWork` 已送出並開啟 `OperationJournal`。送出後發生例外由 `FileWork` 提醒核對。讀取、準備與執行都等背景工作結束，`OpenZip` 在 `finally` 釋放 `HeldArchive`。
 - 用 `dotnet test --project tests/FastFiles.Tests` 核對指令、讀取限制、進度及操作順序。Windows 封裝版由 `tools/check-zip.ps1` 實際切換字碼頁、取消與確認、核對來源未改、目的地範圍及網路來源標記，再讀回新建的 ZIP 核對名稱與內容。
 
+### 高對比下的 ZIP 清單
+
+- `ZipWindow` 的選取列沿用 Windows 的醒目提示底色與文字色，其他列使用視窗底色與文字色。文字、前端標記與圖示依同一列的選取狀態更新，包含不處理的項目、已勾選項目及副檔名警告。選取和勾選各自獨立。清單重建或捲動後仍要核對新容器，離開視覺樹時解除事件。不更改亮色與暗色設定。
+- 將是否提供名稱編碼選單的判斷移到 `ZipView.Read`，在背景判斷，視窗只拿到顯示用的樹狀清單。純 ASCII 或已標 UTF-8 的名稱不需要切換，已手動選過編碼或有未標 UTF-8 的非 ASCII 名稱則要保留選單。實際讀取與寫入仍由主視窗握住原 ZIP。
+- 測試名稱編碼與一般版拒絕測試指令。另用 `FastFiles.Measure` 的 `--check-zip-contrast` 開啟真正的 ZIP 視窗，只在自己的程序啟用高對比配色程式碼，沿用目前 Windows 系統色。記憶體內產生名稱，不讀取或寫入檔案、不改系統主題、不送出桌面按鍵、不截取螢幕。只允許無參數且標準輸出為管線，輸出固定的通過或失敗代號。檢查實際顯示的列及選取變更。這項檢查不能取代在 Windows 開啟高對比主題的人工驗收。
+- 排查回收測試期間，手動建置先在 Windows 獨立執行此檢查（Release JIT），封裝後仍由 `tools/check-windows.ps1` 驗證一般版拒絕與量測版執行（Native AOT）。
+
 ### 封裝版實測
 
 2026-12-28，`d215c33` 的 [Windows build 52238317815](https://github.com/cct08311github/fast-files/actions/runs/52238317815) 通過。操作檢查直接使用下載檔內的 Native AOT 程式，測試資料由腳本建立。

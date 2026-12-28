@@ -65,7 +65,7 @@ internal sealed partial class MainWindow
 
             while (true)
             {
-                var request = await new ZipWindow(held.Name, held, view, here, there, stacked).ShowDialog<ZipRequest?>(this);
+                var request = await new ZipWindow(held.Name, view, here, there, stacked).ShowDialog<ZipRequest?>(this);
                 if (!Current()) return;
                 if (request is null) { pane.Note = null; return; }
                 if (request.Coding is { } coding)

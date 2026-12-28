@@ -39,7 +39,10 @@ internal sealed class ZipView
         try
         {
             var contents = ZipContents.Build(reader, names, stop);
-            return (new ZipView(contents, coding, names.Used) { ToOther = toOther }, null);
+            var offerCoding = coding != ZipNameCoding.Automatic || reader.Entries.Any(entry =>
+                !entry.Utf8Flag && entry.RawName.Span.ContainsAnyExceptInRange((byte)0, (byte)127));
+            stop.ThrowIfCancellationRequested();
+            return (new ZipView(contents, coding, names.Used) { ToOther = toOther, OfferCoding = offerCoding }, null);
         }
         catch (ZipException error) { return (null, ZipText.Problem(error.Problem)); }
     }
@@ -48,6 +51,7 @@ internal sealed class ZipView
     /// <summary>The coding that was asked for, and the one that the names without the flag were read with.</summary>
     internal ZipNameCoding Wanted { get; }
     internal ZipNameCoding Used { get; }
+    internal bool OfferCoding { get; private init; }
 
     internal ZipNode Folder { get; private set; }
     internal ZipSort Order { get; private set; }

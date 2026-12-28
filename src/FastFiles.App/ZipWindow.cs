@@ -11,7 +11,6 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using FastFiles.Core;
 using FastFiles.Core.Archives;
-using FastFiles.Core.Operations;
 
 namespace FastFiles.App;
 
@@ -25,7 +24,7 @@ internal sealed record ZipRequest(IReadOnlyList<ZipNode>? Selected, bool ToOther
 /// The content of an archive, shown like folders. Nothing is unpacked or changed here.
 /// ShowDialog&lt;ZipRequest?&gt; returns null when it was only looked at.
 /// </summary>
-internal sealed class ZipWindow : OperationWindow
+internal sealed partial class ZipWindow : OperationWindow
 {
     // The shape of the file list in front of a name, the warning of a program dressed as a document included.
     private sealed class KindIcon : Control
@@ -41,13 +40,22 @@ internal sealed class ZipWindow : OperationWindow
             VerticalAlignment = VerticalAlignment.Center;
         }
 
+        internal bool Selected { get; private set; }
+
+        internal void Select(bool selected)
+        {
+            if (Selected == selected) return;
+            Selected = selected;
+            InvalidateVisual();
+        }
+
         public override void Render(DrawingContext context) =>
-            KindMarks.Draw(context, _look, false, _entry, parent: false, stack: false, default, Tokens.Hairline);
+            KindMarks.Draw(context, _look, Selected, _entry, parent: false, stack: false, default, Tokens.Hairline);
     }
 
     private const int RowsShown = 12;
 
-    internal ZipWindow(string name, HeldArchive archive, ZipView view, string activeFolder, string otherFolder, bool stacked)
+    internal ZipWindow(string name, ZipView view, string activeFolder, string otherFolder, bool stacked)
         : base("ZIP：" + ZipText.Name(name), Tokens.ResultWidth, Tokens.WindowHigh)
     {
         AutomationProperties.SetAutomationId(this, "ZipWindow");
@@ -73,6 +81,8 @@ internal sealed class ZipWindow : OperationWindow
         var tools = new WrapPanel { ItemSpacing = Tokens.Gap, LineSpacing = Tokens.Gap, Children = { filter } };
 
         var rows = SevenRows();
+        var contrast = Look.HighContrast && OperatingSystem.IsWindows();
+        if (contrast) rows.Background = Palette.Sheet;
         rows.Height = Tokens.RoomyRow * RowsShown;
         rows.Focusable = true;
         rows.ItemTemplate = new FuncDataTemplate<ZipNode>((node, _) =>
@@ -97,6 +107,7 @@ internal sealed class ZipWindow : OperationWindow
             Control[] cells = [mark, icon, words, size, time];
             for (var i = 0; i < cells.Length; i++) Grid.SetColumn(cells[i], i);
             row.Children.AddRange(cells);
+            if (contrast) FollowSelection(row, icon, mark, words, size, time);
             return row;
         }, supportsRecycling: false);
         rows.Styles.Add(new Style(x => x.OfType<ListBoxItem>())
@@ -148,8 +159,7 @@ internal sealed class ZipWindow : OperationWindow
 
         Body.Children.AddRange([title, summary]);
         ComboBox? coding = null;
-        if (view.Wanted != ZipNameCoding.Automatic || archive.Reader.Entries.Any(entry =>
-            !entry.Utf8Flag && entry.RawName.Span.ContainsAnyExceptInRange((byte)0, (byte)127)))
+        if (view.OfferCoding)
         {
             var codings = Enum.GetValues<ZipNameCoding>();
             var shownAt = Array.IndexOf(codings, view.Wanted);
@@ -360,6 +370,36 @@ internal sealed class ZipWindow : OperationWindow
         }, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, (_, e) => { if (e.Key == Key.Space) held = false; }, RoutingStrategies.Tunnel);
         Deactivated += (_, _) => held = false;
+    }
+
+    // In high contrast a warning uses the same system foreground as the rest of its row.
+    // The warning shape and the words on the row remain visible independently of the colour.
+    private void FollowSelection(Grid row, KindIcon icon, params TextBlock[] cells)
+    {
+        ListBoxItem? owner = null;
+        row.AttachedToVisualTree += (_, _) =>
+        {
+            owner = row.FindAncestorOfType<ListBoxItem>();
+            if (owner is not null) owner.PropertyChanged += Changed;
+            Paint();
+        };
+        row.DetachedFromVisualTree += (_, _) =>
+        {
+            if (owner is not null) owner.PropertyChanged -= Changed;
+            owner = null;
+        };
+        void Changed(object? sender, AvaloniaPropertyChangedEventArgs change)
+        {
+            if (change.Property == ListBoxItem.IsSelectedProperty) Paint();
+        }
+        void Paint()
+        {
+            var selected = owner?.IsSelected == true;
+            row.Background = selected ? Palette.SelectedRow : Palette.Sheet;
+            var ink = Palette.Of(RowColors.Of(RowPart.Text, selected));
+            foreach (var cell in cells) cell.Foreground = ink;
+            icon.Select(selected);
+        }
     }
 
     // Mark, shape, name, size, time.

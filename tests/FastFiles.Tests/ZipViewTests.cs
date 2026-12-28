@@ -40,16 +40,37 @@ public sealed class ZipViewTests
         var (first, problem) = ZipView.Read(reader, ZipNameCoding.Gbk, false, default);
         Assert.Null(problem);
         Assert.NotNull(first);
+        Assert.True(first.OfferCoding);
         Assert.Equal(ZipChecking.Done, first.Toggle(At(first, "い.txt")));
         Assert.True(first.HasChecks);
         var (next, error) = ZipView.Read(reader, ZipNameCoding.Big5, first.ToOther, default);
         Assert.Null(error);
         Assert.NotNull(next);
+        Assert.True(next.OfferCoding);
         Assert.False(next.ToOther);
         Assert.False(next.HasChecks);
         Assert.Equal(ZipNameCoding.Big5, next.Used);
         Assert.Equal(ZipNameCoding.Big5, next.Wanted);
         Assert.Equal("中.txt", Assert.Single(next.Rows).Name);
+    }
+
+    [Theory]
+    [InlineData("plain.txt", false, false)]
+    [InlineData("plain.txt", true, false)]
+    [InlineData("報表.txt", true, false)]
+    [InlineData("報表.txt", false, true)]
+    public void OnlyUnlabelledNonAsciiNamesNeedTheCodingChoice(string name, bool tagged, bool expected)
+    {
+        var zip = new ZipBytes();
+        zip.Add("folder/a.txt").Flags = 0;
+        zip.Add(name).Flags = tagged ? (ushort)0x800 : (ushort)0;
+        using var bytes = new MemoryStream(zip.Build());
+        var reader = ZipReader.Open(bytes, TimeZoneInfo.Utc, default);
+        var (view, problem) = ZipView.Read(reader, ZipNameCoding.Automatic, true, default);
+        Assert.Null(problem);
+        Assert.NotNull(view);
+        Assert.Equal(expected, view.OfferCoding);
+        Assert.True(ZipView.Read(reader, ZipNameCoding.Utf8, true, default).View?.OfferCoding);
     }
 
     [Fact]
