@@ -66,6 +66,7 @@ public static class Commands
         C("file.view", "檢視", "檔案", "F3"),
         C("file.compare", "比對兩個檔案的內容", "檔案"),
         C("folder.compare", "比對兩側資料夾", "檔案", "Shift+F2"),
+        C("folder.sync", "同步兩側資料夾", "檔案"),
         Later("file.edit", "編輯", "F4"),
         C("file.copy", "複製", "檔案", "F5"),
         C("file.move", "移動", "檔案", "F6"),

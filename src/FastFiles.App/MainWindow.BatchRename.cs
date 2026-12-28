@@ -26,9 +26,9 @@ internal sealed partial class MainWindow
         if (!Current()) { pane.Note = ChangedFiles; return; }
 
         var draft = await InspectFiles(OperationKind.Rename, stop, () => BatchNames.Preview(listing, choice, change, stop.Token));
-        if (draft is null) { pane.Note = "無法從這個範例推算其他名稱，未開始檔案操作。請換一個改法，或逐項改名。"; return; }
         stop.Token.ThrowIfCancellationRequested();
         if (!Current()) { pane.Note = ChangedFiles; return; }
+        if (draft is null) { pane.Note = "無法從這個範例推算其他名稱，未開始檔案操作。請換一個改法，或逐項改名。"; return; }
         if (await new BatchNamesWindow(draft).ShowDialog<bool?>(this) is not true) { pane.Note = BeforeFiles; return; }
         if (draft.Freeze() is not { } picked) { pane.Note = BeforeFiles; return; }
         stop.Token.ThrowIfCancellationRequested();
@@ -39,9 +39,9 @@ internal sealed partial class MainWindow
             if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             return BatchRenameRun.Prepare(journal => FileOperations.ForWindows(journal, Program.Reports), listing, picked, stop.Token);
         });
-        if (run is null) { pane.Note = "無法核對選取的檔案，未開始檔案操作。"; return; }
         stop.Token.ThrowIfCancellationRequested();
         if (!Current()) { pane.Note = ChangedFiles; return; }
+        if (run is null) { pane.Note = "無法核對選取的檔案，未開始檔案操作。"; return; }
         var confirmed = await new OperationConfirmWindow(run.Plan).ShowDialog<Confirmed?>(this);
         if (confirmed is null) { pane.Note = BeforeFiles; return; }
         var answers = Answers.ForPlan(run.Plan, new Dictionary<int, ConflictChoice>(), confirmed.Value);

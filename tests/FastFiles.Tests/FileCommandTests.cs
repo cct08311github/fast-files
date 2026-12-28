@@ -21,6 +21,7 @@ public sealed class FileCommandTests
     [InlineData("file.rename", "Shift+F6", false)]
     [InlineData("file.batchrename", "Ctrl+M", false)]
     [InlineData("folder.compare", "Shift+F2", false)]
+    [InlineData("folder.sync", null, false)]
     [InlineData("file.undo", "Ctrl+Z", true)]
     [InlineData("file.clipcopy", "Ctrl+C", true)]
     [InlineData("file.cut", "Ctrl+X", true)]

@@ -7,12 +7,12 @@ public static partial class SafeNames
 {
     private static readonly HashSet<string> Programs = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".accde", ".ade", ".appinstaller", ".application", ".appref-ms", ".appx", ".appxbundle", ".bat", ".cab", ".cdxml", ".chm",
-        ".cmd", ".com", ".cpl", ".diagcab", ".exe", ".gadget", ".hlp", ".hta", ".img", ".inf", ".iso", ".jar", ".jnlp", ".js", ".jse",
-        ".library-ms", ".lnk", ".mde", ".msc", ".msi", ".msix", ".msixbundle", ".msp", ".mst", ".msu", ".pif", ".ps1", ".ps1xml",
+        ".accde", ".accdr", ".ade", ".appinstaller", ".application", ".appref-ms", ".appx", ".appxbundle", ".bat", ".cab", ".cdxml", ".chm",
+        ".cmd", ".com", ".cpl", ".deskthemepack", ".diagcab", ".diagpkg", ".exe", ".gadget", ".hlp", ".hta", ".img", ".inf", ".iso", ".jar", ".jnlp", ".js", ".jse",
+        ".library-ms", ".lnk", ".mde", ".msc", ".msi", ".msix", ".msixbundle", ".msp", ".mst", ".msu", ".pif", ".ppa", ".ppam", ".ppkg", ".ps1", ".ps1xml",
         ".psd1", ".psm1", ".py", ".pyw", ".pyz", ".pyzw", ".rdp", ".reg", ".scf", ".scr", ".sct", ".search-ms", ".searchconnector-ms",
-        ".settingcontent-ms", ".sh", ".theme", ".themepack", ".url", ".vb", ".vbe", ".vbs", ".vhd", ".vhdx", ".website", ".ws", ".wsb",
-        ".wsc", ".wsf", ".wsh", ".xbap", ".xlam", ".xll",
+        ".settingcontent-ms", ".sh", ".theme", ".themepack", ".url", ".vb", ".vbe", ".vbs", ".vhd", ".vhdx", ".vsto", ".website", ".wll", ".ws", ".wsb",
+        ".wsc", ".wsf", ".wsh", ".xbap", ".xla", ".xlam", ".xll",
     };
 
     internal static IEnumerable<string> ProgramEndings => Programs;
@@ -177,6 +177,13 @@ public static partial class SafeNames
 
     /// <summary>What is written after the name of such a file.</summary>
     public const string DisguisedNote = "（最後的副檔名屬於程式檔）";
+
+    /// <summary>The beginning and the end of a long name, with "…" between them. Never splits a surrogate pair.</summary>
+    public static string Shortened(string name, int head, int tail)
+    {
+        int Cut(int at) => char.IsLowSurrogate(name[at]) ? at - 1 : at;
+        return $"{name[..Cut(head)]}…{name[Cut(name.Length - tail)..]}";
+    }
 
     /// <summary>A program dressed up as a document, such as "說明.pdf.exe": the one case that is marked as a warning.</summary>
     public static bool IsDisguised(string name) =>

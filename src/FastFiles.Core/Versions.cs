@@ -250,6 +250,21 @@ public static class Versions
             || BackupIsAhead(listing, read, group);
         var byNumber = !unclear && group.All(i => read[i]!.Number is not null || read[i]!.IsBackup);
 
+        // Files of one time and number are ordered by their dates only where all of them write one form of date:
+        // otherwise "comparable" would not carry from pair to pair, and there would be no order.
+        var dates = group.Where(i => !read[i]!.IsBackup).GroupBy(Tie).ToDictionary(g => g.Key,
+            g => g.First() is var one && read[one]!.Date.Length > 0 && g.All(i => read[i]!.Date.Length == read[one]!.Date.Length));
+        (long, string) Tie(int i) => (listing[i].Modified, string.Join('.', (read[i]!.Number ?? [-1]).AsSpan().TrimEnd(0).ToArray()));
+        // A file without a word is newer than one called old, and older than one with any other word.
+        static (int, int) Stage(NameParts file) => file.Stage is not { } stage ? (1, 0) : (stage.Stage == 0 ? 0 : stage.Stage + 1, stage.Count);
+        int Words(int a, int b)
+        {
+            var (x, y) = (read[a]!, read[b]!);
+            if (x.IsBackup || y.IsBackup) return 0;
+            var result = dates[Tie(a)] && Tie(a) == Tie(b) ? string.CompareOrdinal(y.Date, x.Date) : 0;
+            return result != 0 ? result : Stage(y).CompareTo(Stage(x));
+        }
+
         group.Sort((a, b) =>
         {
             var (x, y) = (read[a]!, read[b]!);
@@ -259,9 +274,19 @@ public static class Versions
             var number = CompareNumbers(y.Number, x.Number);
             if (result == 0) result = byNumber ? number : time;
             if (result == 0) result = byNumber ? time : number;
+            if (result == 0) result = Words(a, b);
             if (result == 0) result = x.Copies.CompareTo(y.Copies);
             return result != 0 ? result : string.CompareOrdinal(listing[a].Name, listing[b].Name);
         });
+        // Where only the names decide which file stands in front, the order is not known. That is so of two with the same
+        // words and as many copy marks, and of a word on one side alone, whatever the copy marks, unless it is "old". Of
+        // two with the same words the one with fewer copy marks is in front, and two words that differ order the two.
+        var front = group[0];
+        unclear |= !read[front]!.IsBackup && group.Skip(1).Any(i => !read[i]!.IsBackup && Tie(i) == Tie(front)
+            && (!dates[Tie(front)] || read[i]!.Date == read[front]!.Date)
+            && (read[i]!.Stage == read[front]!.Stage
+                ? read[i]!.Copies == read[front]!.Copies
+                : (read[i]!.Stage is null || read[front]!.Stage is null) && (read[i]!.Stage ?? read[front]!.Stage)!.Value.Stage != 0));
         var unlike = Unlike(listing, read, group);
         var firm = Array.TrueForAll(unlike, u => u.Count == 0) && CanClose(read, group);
         return new VersionStack([.. group.Select((i, k) => new VersionFile(i, read[i]!.Differs.Start, read[i]!.Differs.Length, unlike[k]))], unclear)

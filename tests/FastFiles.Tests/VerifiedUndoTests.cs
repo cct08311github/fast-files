@@ -210,9 +210,11 @@ public sealed class VerifiedUndoTests
         original.Streams[":Zinc:$DATA"] = [9, 11, 13];
         var undo = Forward();
         var moved = _disk.Find(Placed)!;
-        var first = moved.Streams[Extra];
-        moved.Streams.Remove(Extra);
-        moved.Streams[Extra] = first;
+        // The same streams, listed the other way round.
+        var listed = moved.Streams.ToArray();
+        moved.Streams.Clear();
+        foreach (var (name, bytes) in listed.Reverse()) moved.Streams.Add(name, bytes);
+        Assert.Equal(listed.Select(s => s.Key).Reverse(), moved.Streams.Keys);
         _disk.ReadsAtMost = 503;
         var result = Undo(undo);
         Assert.Equal(Outcome.Done, result.Outcome);
@@ -318,6 +320,11 @@ public sealed class VerifiedUndoTests
     {
         var undo = Forward();
         var file = _disk.Find(Placed)!;
+        var (pristine, id, data, extra) = (_disk.Snapshot(), file.Id, file.Data, file.Streams[Extra]);
+        var (created, modified, changed, attributes) = (file.Created, file.Modified, file.Changed, file.Attributes);
+        var (first, second) = (_disk.Find(From)!, _disk.Find(To)!);
+        var (firstId, secondId, volume, system) = (first.Id, second.Id, first.Body.Volume, file.Volume.FileSystem);
+        FakeFiles.Node? link = null;
         switch (what)
         {
             case "first parent": _disk.Find(From)!.Id++; break;
@@ -331,7 +338,7 @@ public sealed class VerifiedUndoTests
             case "modified": file.Modified++; break;
             case "changed": file.Changed++; break;
             case "attributes": file.Attributes |= FileAttributes.Hidden; break;
-            case "links": _disk.HardLink(To, "second.bin", file); break;
+            case "links": link = _disk.HardLink(To, "second.bin", file); break;
             case "added stream": file.Streams[":new:$DATA"] = []; break;
             case "removed stream": file.Streams.Remove(Extra); break;
             case "renamed stream": file.Streams.Remove(Extra); file.Streams[":Bud:$DATA"] = [11, 13, 17]; break;
@@ -355,9 +362,15 @@ public sealed class VerifiedUndoTests
         Assert.Null(_disk.Find(Original));
         Assert.Equal(count, _journal.Records.Count);
         Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
-        if (what == "changed") file.Changed--;
-        if (what == "attributes") file.Attributes = undo.Result.Attributes;
-        if (what == "added stream") file.Streams.Remove(":new:$DATA");
+        // Everything as it was again: only the spent ticket can be the reason now.
+        (first.Id, first.Name, second.Id, second.Name) = (firstId, "cones", secondId, "seeds");
+        (file.Id, file.Name, file.Data, file.Volume.FileSystem) = (id, Name, data, system);
+        (file.Created, file.Modified, file.Changed, file.Attributes) = (created, modified, changed, attributes);
+        if (link is not null) FakeFiles.Remove(link);
+        first.Body.Volume = volume;
+        file.Streams.Clear();
+        file.Streams.Add(Extra, extra);
+        Assert.Equal(pristine, _disk.Snapshot());
         _disk.TransferCalls.Clear();
         Assert.Equal(Reason.SourceChanged, Undo(undo with { }).Reason);
         Assert.Empty(_disk.TransferCalls);
@@ -471,8 +484,15 @@ public sealed class VerifiedUndoTests
 
     private sealed class BreakAt(MemoryJournal journal, JournalStep step, bool after) : IOperationJournal
     {
+        public bool Armed = true;
+
         public void Write(JournalRecord record)
         {
+            if (!Armed)
+            {
+                journal.Write(record);
+                return;
+            }
             if (record.Step != step || after) journal.Write(record);
             if (record.Step == step) throw new IOException();
         }
@@ -490,6 +510,59 @@ public sealed class VerifiedUndoTests
         Assert.Null(result.Undo);
         Assert.Null(_disk.Find(Original));
         Assert.Equal("whole"u8.ToArray(), _disk.Find(Placed)!.Data);
+    }
+
+    [Theory]
+    [InlineData(JournalStep.Intended, false)]
+    [InlineData(JournalStep.Intended, true)]
+    [InlineData(JournalStep.TempComplete, false)]
+    [InlineData(JournalStep.TempComplete, true)]
+    [InlineData(JournalStep.Committed, false)]
+    [InlineData(JournalStep.Committed, true)]
+    [InlineData(JournalStep.SourceRemoved, false)]
+    [InlineData(JournalStep.SourceRemoved, true)]
+    [InlineData(JournalStep.Finished, false)]
+    [InlineData(JournalStep.Finished, true)]
+    public void AFailedJournalDuringAnUndoNeverRemovesTheOnlyWholeFile(JournalStep fail, bool after)
+    {
+        var breaking = new BreakAt(_journal, fail, after) { Armed = false };
+        var operations = new FileOperations(_disk, breaking);
+        var undo = Move(operations).Undo!;
+        var moved = _disk.Find(Placed)!;
+        _disk.TransferCalls.Clear();
+        breaking.Armed = true;
+        var result = Assert.Single(operations.Undo(undo, default).Items);
+        Assert.Null(result.Undo);
+        Assert.True(result.NotRecorded);
+        Assert.Equal(0, _disk.OpenHandles);
+        Assert.Equal(0, _disk.ReservedFiles);
+        var removed = fail is JournalStep.SourceRemoved or JournalStep.Finished;
+        if (removed) Assert.Null(_disk.Find(Placed));
+        else
+        {
+            Assert.Same(moved, _disk.Find(Placed));
+            Assert.Equal("whole"u8.ToArray(), moved.Data);
+            Assert.Equal(new byte[] { 11, 13, 17 }, moved.Streams[Extra]);
+            Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
+        }
+        if (fail is JournalStep.Intended or JournalStep.TempComplete)
+        {
+            Assert.Equal((Outcome.Failed, Reason.JournalFailed), (result.Outcome, result.Reason));
+            Assert.Null(_disk.Find(Original));
+            // What was copied and not given its name is told where it stays.
+            var left = _disk.Find(From)!.Children;
+            if (fail == JournalStep.Intended) Assert.Empty(left);
+            else Assert.Equal(result.TempLeft, Assert.Single(left).Name);
+        }
+        else
+        {
+            Assert.Equal(removed ? (Outcome.Done, Reason.None) : (Outcome.Unknown, Reason.JournalFailed),
+                (result.Outcome, result.Reason));
+            var copy = _disk.Find(Original)!;
+            Assert.Equal("whole"u8.ToArray(), copy.Data);
+            Assert.Equal(new byte[] { 11, 13, 17 }, copy.Streams[Extra]);
+        }
+        Assert.Equal(Reason.SourceChanged, Assert.Single(operations.Undo(undo, default).Items).Reason);
     }
 
     [Fact]

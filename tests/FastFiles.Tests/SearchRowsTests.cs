@@ -136,5 +136,13 @@ public class SearchRowsTests
         Assert.Contains("_popup.Closed += (_, _) => Forget();", box, StringComparison.Ordinal);
         Assert.Contains("Hide();\n        _ = Search();", box, StringComparison.Ordinal);
         Assert.Contains("_rows.Choose(_popup.IsOpen", box, StringComparison.Ordinal);
+        // Nothing else opens or closes it, and forgetting is what empties the rows.
+        Assert.Equal(["IsOpen = false", "IsOpen = true"], System.Text.RegularExpressions.Regex.Matches(box, @"IsOpen = [^=;]+")
+            .Select(m => m.Value).Order(StringComparer.Ordinal));
+        var start = box.IndexOf("private void Forget()", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var forget = box[start..box.IndexOf("\n    }\n", start, StringComparison.Ordinal)];
+        Assert.Contains("\n        _rows.Clear();", forget, StringComparison.Ordinal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(box, @"_rows\.Clear\(\)"));
     }
 }

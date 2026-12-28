@@ -6,6 +6,75 @@ namespace FastFiles.Tests;
 
 public sealed class SavedWorkspacesTests
 {
+    [Fact]
+    public void Another_default_than_at_the_time_of_saving_does_not_damage_a_view()
+    {
+        var text = new Session { Workspaces = SavedWorkspaces.Empty.Add("冬青", Sample)! }.Write();
+        var line = text.Split('\n').Single(l => l.StartsWith("workspace=", StringComparison.Ordinal));
+        var older = line.Replace("\trows=compact", "\trows=comfortable").Replace("\ttheme=system", "\ttheme=dark")
+            .Replace("\twidths=", "\twidths=33,44,55,66\tOLD=").Split('\t').Where(f => !f.StartsWith("OLD=", StringComparison.Ordinal));
+        var session = Session.Parse(text.Replace(line, string.Join('\t', older)), out var understood);
+        Assert.True(understood);
+        Assert.Single(session.Workspaces.Items);
+        foreach (var (was, now) in new[]
+        {
+            ("\trows=compact", "\trows=compact\trows=compact"), ("\trows=compact", "\twindow=1,2,300,300,no"),
+            ("\trows=compact\tlayout=stacked", "\tlayout=stacked\trows=compact"), ("\ttheme=system", ""),
+            ("\tactive=1", "\tactive=2"), ("\tright.active=0", "\tright.active=7"),
+        })
+        {
+            Assert.Contains(was, line);
+            Assert.Empty(Session.Parse(text.Replace(line, line.Replace(was, now)), out understood).Workspaces.Items);
+            Assert.False(understood);
+        }
+    }
+
+    [Theory]
+    [InlineData("left.view=tiles")]
+    [InlineData("left.tab=name,up,free,C:\\Oak")]
+    [InlineData("left.tab=name,asc,open,C:\\Oak")]
+    [InlineData("window=1,2,300,300,perhaps")]
+    public void A_value_that_is_not_known_is_not_understood(string line)
+    {
+        Session.Parse("fastfiles-state=1\n" + line + "\n", out var understood);
+        Assert.False(understood);
+    }
+
+    [Fact]
+    public async Task A_folder_removed_during_the_run_is_made_again()
+    {
+        var directory = Directory.CreateTempSubdirectory("fastfiles-gone-");
+        try
+        {
+            var folder = Path.Combine(directory.FullName, "kept");
+            var path = Path.Combine(folder, "state.txt");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(path, "not a state");
+            var store = new StateStore(path);
+            store.Load(out var state);
+            Assert.Equal(StateRead.Damaged, state);
+            Directory.Delete(folder, true);
+            Assert.True(await store.SaveAndCheck(new Session().Write()));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
+    public void A_half_written_file_dated_in_the_future_is_removed()
+    {
+        var directory = Directory.CreateTempSubdirectory("fastfiles-ahead-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "state.txt");
+            var left = $"{path}.{Guid.NewGuid():N}.tmp";
+            File.WriteAllText(left, "");
+            File.SetLastWriteTimeUtc(left, DateTime.UtcNow.AddDays(3));
+            new StateStore(path).Clean(TimeSpan.FromDays(1));
+            Assert.False(File.Exists(left));
+        }
+        finally { directory.Delete(true); }
+    }
+
     private static readonly SavedTab Oak = new(@"C:\Canopy\oak", SortColumn.Extension, true, true);
     private static readonly SavedTab Pine = new(@"D:\林地\pine,=01", SortColumn.Modified, false, false);
     private static readonly Session Sample = new()

@@ -4,6 +4,12 @@ using FastFiles.Core.Operations;
 
 namespace FastFiles.Tests.Fakes;
 
+/// <summary>A watch that may have stopped the copy because the copy itself failed, and with what.</summary>
+internal interface IBrokenCopy
+{
+    FsError? Broken { get; }
+}
+
 /// <summary>
 /// Volumes with folders and files in memory, with the sharing rules of Windows as far as the operations meet them.
 /// Another program is played by the methods that do not come from <see cref="IFileSystem"/>.
@@ -128,7 +134,12 @@ internal sealed partial class FakeFiles : IFileSystem
     public void MakeServer(string folder)
     {
         var top = Find(folder)!;
-        var there = new Volume(top.Volume.Root, top.Volume.Serial) { OnServer = true };
+        var here = top.Volume;
+        var there = new Volume(here.Root, here.Serial)
+        {
+            OnServer = true, GivesIds = here.GivesIds, KeepsStreams = here.KeepsStreams, Free = here.Free,
+            FileSystem = here.FileSystem, Refused = here.Refused,
+        };
         void Move(Node node)
         {
             node.Body.Volume = there;
@@ -146,12 +157,17 @@ internal sealed partial class FakeFiles : IFileSystem
         folder.Children.FirstOrDefault(c => c.Name == name)
         ?? folder.Children.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
-    public Node? Find(string path)
+    public Node? Find(string path) => Find(path, false);
+
+    private Node? Find(string path, bool follow)
     {
         var root = _roots.FirstOrDefault(r => (path.TrimEnd('\\') + '\\').StartsWith(r.Volume.Root, StringComparison.OrdinalIgnoreCase));
         var node = root;
         foreach (var part in root is null ? [] : path[Math.Min(path.Length, root.Volume.Root.Length)..].Split('\\', StringSplitOptions.RemoveEmptyEntries))
+        {
             node = node is null ? null : Child(node, part);
+            if (follow && node is { Tag: not 0, IsFolder: true } && Target(node) is { } target) node = target;
+        }
         return node;
     }
 
@@ -255,10 +271,9 @@ internal sealed partial class FakeFiles : IFileSystem
     public FsError HoldFolder(string path, out IHeld? folder)
     {
         folder = null;
-        var node = Find(path);
-        if (node is null) return Error(FsKind.NotFound);
         // Links in and at the end of the path are followed, as the user did.
-        if (node.Tag != 0 && node.Attributes.HasFlag(FileAttributes.Directory) && Target(node) is { } target) node = target;
+        var node = Find(path, true);
+        if (node is null) return Error(FsKind.NotFound);
         return Take(node, Right.Read, Right.Read | Right.Write, out folder);
     }
 
@@ -420,11 +435,13 @@ internal sealed partial class FakeFiles : IFileSystem
         using var reading = new Handle(source, Right.Read, Right.All);
         Stamp(reading, out var was);
         Stamp(writing, out var made);
-        // Windows removes what a cancelled or failed copy made. A program that ends leaves it.
+        // Windows removes what a cancelled or failed copy made. A program that ends leaves it, and a lost
+        // connection leaves nobody to remove it.
         FsError Gone(FsKind kind)
         {
-            Remove(copy);
-            return Error(kind);
+            var broken = (watch as IBrokenCopy)?.Broken;
+            if (broken?.Kind != FsKind.ConnectionLost) Remove(copy);
+            return broken ?? Error(kind);
         }
         if (!Silent && !watch.Started(was!, made!, copy.Path, Of(targetFolder).Path, writing)) return Gone(FsKind.Cancelled);
         // Windows reports each stream, with handles of the stream, whose size is its own.
@@ -450,11 +467,12 @@ internal sealed partial class FakeFiles : IFileSystem
     /// <summary>What a read through the cache gives instead of what the file holds by now.</summary>
     public readonly Dictionary<Node, byte[]> Cached = [];
 
-    private sealed class Content(FakeFiles disk, Handle handle, byte[] data, bool pastCache) : IContent
+    // The content is asked for at each call, so that an open reader sees what was written in place.
+    private sealed class Content(FakeFiles disk, Handle handle, Func<byte[]> data, bool pastCache) : IContent
     {
         public FsError CheckHandle(out long size)
         {
-            size = data.LongLength;
+            size = data().LongLength;
             return handle.Alive && !handle.DeletesOnClose ? default : Error(FsKind.Other);
         }
 
@@ -465,9 +483,10 @@ internal sealed partial class FakeFiles : IFileSystem
             // What Windows asks of a read past the cache.
             if (pastCache && (into.Length % 4096 != 0 || Address(into) % 4096 != 0 || at % 4096 != 0))
                 return Error(FsKind.Other);
-            var from = (int)Math.Min(at, data.Length);
-            read = Math.Min(Math.Min(into.Length, disk.ReadsAtMost), data.Length - from);
-            data.AsSpan(from, read).CopyTo(into);
+            var now = data();
+            var from = (int)Math.Min(at, now.Length);
+            read = Math.Min(Math.Min(into.Length, disk.ReadsAtMost), now.Length - from);
+            now.AsSpan(from, read).CopyTo(into);
             return default;
         }
 
@@ -484,15 +503,16 @@ internal sealed partial class FakeFiles : IFileSystem
         content = null;
         if (Lost(file)) return Error(FsKind.Other);
         var node = Of(file);
-        byte[]? data = stream.Length == 0 ? node.Data : node.Streams.GetValueOrDefault(stream);
-        if (data is null) return Error(FsKind.NotFound);
-        if (!pastCache && stream.Length == 0 && Cached.TryGetValue(node, out var old)) data = old;
+        var opened = stream.Length == 0 ? node.Data : node.Streams.GetValueOrDefault(stream);
+        if (opened is null) return Error(FsKind.NotFound);
+        byte[] Current() => stream.Length != 0 ? node.Streams.GetValueOrDefault(stream, opened)
+            : !pastCache && Cached.TryGetValue(node, out var old) ? old : node.Data;
         var taken = Take(node, Right.Read, noWriters ? Right.Read | Right.Delete : Right.All, out var held, stream: stream);
         if (taken.Ok)
         {
             var reader = (Handle)held!;
             reader.ReaderOf = (Handle)file;
-            content = new Content(this, reader, data, pastCache);
+            content = new Content(this, reader, Current, pastCache);
         }
         return taken;
     }
@@ -526,6 +546,7 @@ internal sealed partial class FakeFiles : IFileSystem
         AfterSettingAttributes?.Invoke(node);
         if (modified != 0) node.Modified = modified;
         if (created != 0) node.Created = created;
+        node.Changed = Now();
         return default;
     }
 

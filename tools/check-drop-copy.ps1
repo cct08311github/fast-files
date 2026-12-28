@@ -17,9 +17,15 @@ Add-Type -Namespace FastFilesCheck -Name Place -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr window, System.IntPtr after, int x, int y,
     int width, int height, uint flags);
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr context);
+[DllImport("user32.dll")] public static extern System.IntPtr GetThreadDpiAwarenessContext();
+[DllImport("user32.dll")] public static extern int GetAwarenessFromDpiAwarenessContext(System.IntPtr context);
 '@
 # Points and window places are pixels of the screen, as the program sees them.
-$null = [FastFilesCheck.Place]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
+# Setting it is refused when the host process has already chosen, which is fine unless it chose to be unaware (0).
+if (![FastFilesCheck.Place]::SetProcessDpiAwarenessContext([IntPtr]::new(-4)) -and
+    [FastFilesCheck.Place]::GetAwarenessFromDpiAwarenessContext([FastFilesCheck.Place]::GetThreadDpiAwarenessContext()) -le 0) {
+    throw 'The check could not make itself aware of the scale of the screen.'
+}
 
 function Wait-Until([scriptblock]$Done, [string]$Failure) {
     for ($i = 0; $i -lt 100; $i++) {

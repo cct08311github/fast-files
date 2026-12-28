@@ -42,9 +42,11 @@ internal sealed class DropInspection
     // Once the action starts its outcome must survive cancellation and restoration errors.
     internal static T? WithFiles<T>(ExplorerDrop? drop, string? target, DropInspection? expected,
         CancellationToken stop, Func<DropInspection, FixedDirectory, FixedDirectory, T?> use, out bool restored,
-        Action<int>? checking = null)
+        Action<int>? checking = null, Action? restoreFailed = null)
         where T : class
     {
+        // A refusal is not restored either, but changes nothing: only restoreFailed says that the thread's mode
+        // could not be put back.
         restored = false;
         if (!typeof(T).IsSealed || typeof(Task).IsAssignableFrom(typeof(T)))
             throw new ArgumentException("A sealed synchronous result is required.", nameof(use));
@@ -64,7 +66,11 @@ internal sealed class DropInspection
                     return use(now, from, to);
                 });
             }
-            finally { restored = Native.RtlSetThreadPlaceholderCompatibilityMode(previous) == expose; }
+            finally
+            {
+                restored = Native.RtlSetThreadPlaceholderCompatibilityMode(previous) == expose;
+                if (!restored) restoreFailed?.Invoke();
+            }
         }
         catch (Exception error) when (!started && (error is IOException or UnauthorizedAccessException
             or System.Security.SecurityException or EntryPointNotFoundException or NotSupportedException))

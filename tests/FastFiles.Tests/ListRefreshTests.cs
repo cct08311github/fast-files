@@ -232,7 +232,8 @@ public class ListRefreshTests
         rows.Show(Read(Leaf(folder), Leaf(false)), null, null, false, false, false, false, true);
         Assert.Equal(2, rows.Rows);
         Assert.Empty(rows.Choose().Items);
-        Assert.True(rows.Choose().Hidden >= 0);
+        // The mark went with the name that became ambiguous: it is not counted as one that is only out of sight.
+        Assert.Equal(0, rows.Choose().Hidden);
         Assert.Empty(rows.ChooseAt(0).Items);
         Assert.Empty(rows.ChooseLater(1).Value.Items);
         Assert.False(rows.OpensByClick(1, 1));

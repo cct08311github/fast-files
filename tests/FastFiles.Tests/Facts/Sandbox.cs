@@ -1,4 +1,28 @@
+using Xunit;
+
 namespace FastFiles.Tests.Facts;
+
+/// <summary>
+/// Symbolic links need a right that an ordinary Windows account may not have. Only that one failure skips a test,
+/// so that any other trouble with links still fails it.
+/// </summary>
+internal static class Links
+{
+    private const int PrivilegeNotHeld = 1314;
+
+    public static void Folder(string link, string target) => Make(() => Directory.CreateSymbolicLink(link, target));
+
+    public static void File(string link, string target) => Make(() => System.IO.File.CreateSymbolicLink(link, target));
+
+    private static void Make(Func<FileSystemInfo> make)
+    {
+        try { make(); }
+        catch (IOException e) when (OperatingSystem.IsWindows() && (e.HResult & 0xFFFF) == PrivilegeNotHeld)
+        {
+            Assert.Skip("This account may not create symbolic links.");
+        }
+    }
+}
 
 /// <summary>
 /// A folder that one test owns. It is removed only when its marker is there, and removal never goes through a link,
@@ -50,6 +74,14 @@ internal sealed class Sandbox : IDisposable
         {
             if (path == keep) continue;
             var attributes = System.IO.File.GetAttributes(path);
+            // A read-only folder or link is not removed by Windows. Elsewhere the attributes of a link are those of
+            // what it leads to, which is not ours to change.
+            if ((attributes & FileAttributes.ReadOnly) != 0
+                && (OperatingSystem.IsWindows() || (attributes & FileAttributes.ReparsePoint) == 0))
+            {
+                var rest = attributes & ~FileAttributes.ReadOnly;
+                System.IO.File.SetAttributes(path, rest == 0 ? FileAttributes.Normal : rest);
+            }
             if ((attributes & FileAttributes.ReparsePoint) != 0)
             {
                 // The link itself goes.
@@ -61,11 +93,7 @@ internal sealed class Sandbox : IDisposable
                 Empty(path, null);
                 Directory.Delete(path, false);
             }
-            else
-            {
-                if ((attributes & FileAttributes.ReadOnly) != 0) System.IO.File.SetAttributes(path, FileAttributes.Normal);
-                System.IO.File.Delete(path);
-            }
+            else System.IO.File.Delete(path);
         }
     }
 }

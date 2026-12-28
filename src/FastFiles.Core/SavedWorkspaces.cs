@@ -46,11 +46,40 @@ public sealed class SavedWorkspaces
     {
         var split = value.IndexOf('\t');
         if (Items.Length >= Maximum || split is < 1 or > 64 || value.Length > Budget) return null;
-        // Each workspace is one line. Tab characters are forbidden in the names and paths. Accept exactly
-        // one level and require the canonical encoding, including all tabs, their order and both active indexes.
+        // Each workspace is one line. Tab characters are forbidden in the names and paths. Accept exactly one level.
         var view = Session.Parse(value[(split + 1)..].Replace('\t', '\n'), out bool valid, allowWorkspaces: false);
-        return valid && Add(value[..split], view) is { } next && next.Lines == Lines + "workspace=" + value + "\n"
-            ? next : null;
+        return valid && Add(value[..split], view) is { } next
+            && SameView(value[(split + 1)..], Line(next.Items[^1])[..^1].Split('\t', 2)[1]) ? next : null;
+    }
+
+    // What stands before the panes, in the order it is written in. Only the first, "layout" and "active" are part of
+    // the view; the values of the other settings may differ from what is written today.
+    private static readonly string[] Head = ["fastfiles-state", "widths", "rows", "layout", "bar", "attributes", "theme", "active"];
+
+    // Everything of the view must be written exactly as today: nothing unknown, twice or out of order, no index
+    // out of range and no path that changes.
+    private static bool SameView(string read, string written)
+    {
+        const string panes = "\tleft.view=";
+        int a = read.IndexOf(panes, StringComparison.Ordinal), b = written.IndexOf(panes, StringComparison.Ordinal);
+        if (a < 0 || b < 0 || !read.AsSpan(a).SequenceEqual(written.AsSpan(b))) return false;
+        var now = written[..b].Split('\t');
+        var (last, own) = (-1, 0);
+        foreach (var field in read[..a].Split('\t'))
+        {
+            var name = field.Split('=')[0];
+            var at = Array.IndexOf(Head, name);
+            if (at <= last) return false;
+            last = at;
+            if (name is "fastfiles-state" or "layout" or "active")
+            {
+                if (!now.Contains(field)) return false;
+                own++;
+            }
+            else if (name is "widths" or "rows" or "theme") own++;
+        }
+        // All but "bar" and "attributes" must be there.
+        return own == 6;
     }
 
     private static string Line(View item)

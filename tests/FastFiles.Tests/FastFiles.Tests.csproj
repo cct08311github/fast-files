@@ -17,6 +17,8 @@
     <Compile Include="../../src/FastFiles.App/BatchRenameRun.cs" Link="BatchRenameRun.cs" />
     <Compile Include="../../src/FastFiles.App/ComparisonText.cs" Link="ComparisonText.cs" />
     <Compile Include="../../src/FastFiles.App/FolderDifferences.cs" Link="FolderDifferences.cs" />
+    <Compile Include="../../src/FastFiles.App/SyncText.cs" Link="SyncText.cs" />
+    <Compile Include="../../src/FastFiles.App/SyncChoices.cs" Link="SyncChoices.cs" />
     <Compile Include="../../src/FastFiles.App/FindText.cs" Link="FindText.cs" />
     <Compile Include="../../src/FastFiles.App/DuplicatesText.cs" Link="DuplicatesText.cs" />
     <Compile Include="../../src/FastFiles.App/UndoText.cs" Link="UndoText.cs" />
@@ -24,6 +26,13 @@
     <Compile Include="../../src/FastFiles.App/JournalText.cs" Link="JournalText.cs" />
     <Compile Include="../../src/FastFiles.App/Timing.cs" Link="Timing.cs" />
     <Compile Include="../../src/FastFiles.App/MeasurementMode.cs" Link="MeasurementMode.cs" />
+  </ItemGroup>
+  <!-- Where the packages are, for the test that reads the names of the keys. -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>NuGetPackageRoot</_Parameter1>
+      <_Parameter2>$(NuGetPackageRoot)</_Parameter2>
+    </AssemblyAttribute>
   </ItemGroup>
   <!-- The data and the cases that FastEdit uses too. -->
   <ItemGroup>

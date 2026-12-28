@@ -120,14 +120,14 @@ public sealed partial class FileOperations
     // until the final removal has its own protection and verification.
     internal OperationPlan PrepareCrossVolume(OperationRequest request, CancellationToken stop)
     {
-        if (request.Kind != OperationKind.Move) throw new ArgumentException(nameof(request));
+        if (request.Kind != OperationKind.Move) throw new ArgumentException(null, nameof(request));
         return Prepare(request, stop, true);
     }
 
     // Kept separate from both the copy-only probe and the public same-volume move.
     internal OperationPlan PrepareVerifiedMove(OperationRequest request, CancellationToken stop)
     {
-        if (request.Kind != OperationKind.Move) throw new ArgumentException(nameof(request));
+        if (request.Kind != OperationKind.Move) throw new ArgumentException(null, nameof(request));
         return Prepare(request, stop, acrossVolumes: true, removeVerifiedSource: true);
     }
 
@@ -201,8 +201,16 @@ public sealed partial class FileOperations
             return Rejected(plan, Reason.NotConfirmed);
         if (drop is null) return RunAccepted(plan, answers, progress, stop);
         if (stop.IsCancellationRequested) return Rejected(plan, Reason.Cancelled);
-        var result = WithDrop(plan, drop, stop, engine => engine.RunAccepted(plan, answers, progress, stop), out var restored);
-        if (result is null) return Rejected(plan, stop.IsCancellationRequested ? Reason.Cancelled : Reason.DropChanged);
+        var restoreFailed = false;
+        var result = WithDrop(plan, drop, stop, engine => engine.RunAccepted(plan, answers, progress, stop), out var restored,
+            () => restoreFailed = true);
+        if (result is null)
+        {
+            var refused = Rejected(plan, stop.IsCancellationRequested ? Reason.Cancelled : Reason.DropChanged);
+            if (!restoreFailed) return refused;
+            _reports?.Report(DiagnosticStage.Copying);
+            return refused with { WorkerRestoreFailed = true };
+        }
         if (restored) return result;
         _reports?.Report(DiagnosticStage.Copying);
         return result with { WorkerRestoreFailed = true };

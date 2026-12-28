@@ -5,6 +5,18 @@ namespace FastFiles.Tests;
 
 public class ListRowsTests
 {
+    [Fact]
+    public void WithoutACursorMarkingStartsAtTheRowGoneTo()
+    {
+        var rows = new ListRows();
+        rows.Show(Folder(["a.txt", "b.txt", "c.txt"]), null, "gone.txt", true, false, false, false, true, requireCurrent: true);
+        Assert.True(rows.Current < 0);
+        rows.MoveTo(2, mark: true);
+        Assert.Equal(1, rows.Marks.Count);
+        // There is no row for ".." here, so row 2 is the third name.
+        Assert.Equal(["c.txt"], new[] { "a.txt", "b.txt", "c.txt" }.Where(rows.Marks.Contains));
+    }
+
     private static readonly SortOrder ByName = new(SortColumn.Name, false);
 
     private static Listing Folder(params string[] names) =>
@@ -197,13 +209,36 @@ public class ListRowsTests
     [Fact]
     public void Copying_dragging_and_the_menu_all_say_what_they_leave_out()
     {
-        var window = File.ReadAllText(Path.Combine(Source.App, "MainWindow.cs"));
-        var commands = File.ReadAllText(Path.Combine(Source.App, "MainWindow.Commands.cs"));
-        Assert.Contains("+ choice.SaysLeftOut;", commands, StringComparison.Ordinal);
-        Assert.Contains("if (choice.SaysLeftOut is { } said) pane.Note = said;", window, StringComparison.Ordinal);
-        Assert.Contains("choice.Items.Length - data.Items.Count", window, StringComparison.Ordinal);
+        var window = File.ReadAllText(Path.Combine(Source.App, "MainWindow.cs")).ReplaceLineEndings("\n");
+        var commands = File.ReadAllText(Path.Combine(Source.App, "MainWindow.Commands.cs")).ReplaceLineEndings("\n");
+        // One method from its signature to the brace that closes it, so that each way is held to it by itself.
+        // Every run of white space counts as one blank: how deep a line stands says nothing about what it does.
+        static string Method(string source, string signature)
+        {
+            var start = source.IndexOf(signature, StringComparison.Ordinal);
+            Assert.True(start >= 0, signature);
+            var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
+            Assert.True(end > start, signature);
+            return System.Text.RegularExpressions.Regex.Replace(source[start..end], @"\s+", " ");
+        }
+        Assert.Contains("if (choice.SaysLeftOut is { } said) pane.Note = said;",
+            Method(window, "private static void SayHidden("), StringComparison.Ordinal);
+
+        var copy = Method(commands, "private async Task Copy(");
+        Assert.Contains("SayHidden(pane, choice);", copy, StringComparison.Ordinal);
+        Assert.Contains("個名稱到剪貼簿。\" + choice.SaysLeftOut;", copy, StringComparison.Ordinal);
+
+        var drag = Method(window, "private async void Moved(");
+        Assert.Contains("SayHidden(pane, choice);", drag, StringComparison.Ordinal);
+        Assert.Contains("if (choice.Items.Length - data.Items.Count is var lost and > 0) pane.Note = $\"{choice.SaysLeftOut}",
+            drag, StringComparison.Ordinal);
+
+        var menu = Method(window, "private async Task ShowMenu(");
+        Assert.Contains("SayHidden(pane, choice);", menu, StringComparison.Ordinal);
         // What the menu says later must not wipe it.
-        Assert.Contains("var said = choice.SaysLeftOut + ", window, StringComparison.Ordinal);
+        Assert.Contains("var said = choice.SaysLeftOut + ", menu, StringComparison.Ordinal);
+        Assert.Contains("pane.Note = said;", menu, StringComparison.Ordinal);
+        Assert.Contains("pane.Note = result ?? said;", menu, StringComparison.Ordinal);
     }
 
     private static void GoTo(ListRows rows, string name) => rows.MoveTo(rows.RowOf(name));
@@ -299,16 +334,23 @@ public class ListRowsTests
     [InlineData(null)]
     public void Stacks_that_arrive_leave_the_row_under_the_pointer_where_it_is(string? pointedAt)
     {
-        var listing = Folder(Names);
+        // Versions with Latin names sort before the Chinese ones everywhere, so that folding them moves what follows.
+        string[] names = [.. Names.Select(n => n.Replace("月結報告", "report", StringComparison.Ordinal))];
+        pointedAt = pointedAt?.Replace("月結報告", "report", StringComparison.Ordinal);
+        var listing = Folder(names);
         var rows = new ListRows();
         rows.Show(listing, null, "丙.txt", true, true, false, false, true);
         var pointed = pointedAt is null ? -1 : rows.RowOf(pointedAt);
         var cursor = rows.Current;
+        // Only a row below the stack moves when it folds; the old version itself opens its stack.
+        var below = pointedAt != names[0];
+        if (below) Assert.True(rows.RowOf(pointedAt ?? "丙.txt") > rows.RowOf(names[2]));
         const double offset = 30, height = 17;
         var after = rows.Arrive(listing, Versions.Find(listing, TestContext.Current.CancellationToken), offset, height, pointed, true);
         var (was, now, name) = pointedAt is null ? (cursor, rows.Current, "丙.txt") : (pointed, rows.RowOf(pointedAt), pointedAt);
         Assert.True(now >= 0);
         Assert.Equal(was * height - offset, now * height - after!.Value);
+        if (below) Assert.NotEqual(offset, after.Value);
         Assert.Equal("丙.txt", rows.CurrentEntry!.Value.Name);
         Assert.Equal(name, rows.RowOf(name) is var row and >= 0 ? rows[row - rows.Parents].Name : null);
     }

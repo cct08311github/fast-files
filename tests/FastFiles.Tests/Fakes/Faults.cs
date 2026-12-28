@@ -14,6 +14,8 @@ internal enum Fault
     LostAfter,
     /// <summary>From this call on the connection is gone: nothing is done any more, nothing can be asked.</summary>
     LostFrom,
+    /// <summary>The same for the files only: the journal is on this computer and still takes records.</summary>
+    FilesLostFrom,
     /// <summary>On a server: the call is done, and the answer is an error that says nothing about it.</summary>
     OtherAfter,
     /// <summary>On a server: the call is done, sent again, and then finds the name taken.</summary>
@@ -35,6 +37,8 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public List<string> Names { get; } = [];
     /// <summary>Runs before the call of that number, as another program would at that moment.</summary>
     public Action<int>? Meanwhile;
+    /// <summary>Calls, by name, that are answered as in use and not made, for a fault that lasts more than one call.</summary>
+    public Func<string, bool>? Busy;
     /// <summary>Change only the length reported by the stream handle. The stamp and stream listing stay as they were.</summary>
     public long HandleSizeDifference;
     /// <summary>Inject one wrong bit in the read buffer without altering either file.</summary>
@@ -49,29 +53,49 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     private FsError Do(string name, Func<FsError> call)
     {
         if (CountWith is not null) return CountWith.Do(name, call);
+        var (make, instead, crash) = Enter(name);
+        var done = make ? call() : default;
+        return Leave(done, instead, crash);
+    }
+
+    // Counts the call and lets another program act, before anything is done. Says whether the call is still made,
+    // what is answered in place of its own answer, and whether the program ends right after it.
+    private (bool Make, FsError? Instead, bool Crash) Enter(string name)
+    {
         if (_crashed) throw new Crash();
         Names.Add(name);
         Calls++; // Not inside the call below: without a listener that argument is not even counted.
         Meanwhile?.Invoke(Calls);
+        if (Busy?.Invoke(name) == true) return (false, new(FsKind.InUse, 32), false);
         if (RefuseCreatedCheck && name == "Stamp" && Calls > 1 && Names[^2] == "CreateFolder")
         {
             RefusedCreatedCheck = true;
-            return new(FsKind.AccessDenied, 5);
+            return (false, new(FsKind.AccessDenied, 5), false);
         }
-        if (fault == Fault.LostFrom && at > 0 && Calls >= at) return new(FsKind.ConnectionLost, 59);
-        if (Calls != at) return call();
+        var lost = new FsError(FsKind.ConnectionLost, 59);
+        var journalled = name.StartsWith("Journal ", StringComparison.Ordinal);
+        if (at > 0 && Calls >= at && (fault == Fault.LostFrom || fault == Fault.FilesLostFrom && !journalled))
+            return (false, lost, false);
+        if (Calls != at || fault == Fault.FilesLostFrom) return (true, null, false);
         switch (fault)
         {
             case Fault.CrashBefore: _crashed = true; throw new Crash();
-            case Fault.CrashAfter: call(); _crashed = true; throw new Crash();
-            case Fault.LostAfter: call(); return new(FsKind.ConnectionLost, 59);
-            case Fault.OtherAfter: call(); return new(FsKind.Other, 1167);
-            case Fault.TakenAfter: call(); return new(FsKind.NameTaken, 183);
-            case Fault.Refused: return new(FsKind.AccessDenied, 5);
-            case Fault.InUse: return new(FsKind.InUse, 32);
-            case Fault.DiskFull: return new(FsKind.DiskFull, 112);
-            default: return new(FsKind.ConnectionLost, 59);
+            case Fault.CrashAfter: return (true, null, true);
+            case Fault.LostAfter: return (true, lost, false);
+            case Fault.OtherAfter: return (true, new FsError(FsKind.Other, 1167), false);
+            case Fault.TakenAfter: return (true, new FsError(FsKind.NameTaken, 183), false);
+            case Fault.Refused: return (false, new FsError(FsKind.AccessDenied, 5), false);
+            case Fault.InUse: return (false, new FsError(FsKind.InUse, 32), false);
+            case Fault.DiskFull: return (false, new FsError(FsKind.DiskFull, 112), false);
+            default: return (false, lost, false);
         }
+    }
+
+    private FsError Leave(FsError done, FsError? instead, bool crash)
+    {
+        if (!crash) return instead ?? done;
+        _crashed = true;
+        throw new Crash();
     }
 
     // A handle that the caller never gets must not stay open.
@@ -122,7 +146,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     {
         var got = "";
         var error = Do(nameof(FinalPath), () => files.FinalPath(item, out got));
-        path = got;
+        path = error.Ok ? got : "";
         return error;
     }
 
@@ -130,7 +154,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     {
         var got = "";
         var error = Do(nameof(NormalizedPath), () => files.NormalizedPath(item, out got));
-        path = got;
+        path = error.Ok ? got : "";
         return error;
     }
 
@@ -178,8 +202,10 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         Do(nameof(CreateAnchor), () => (files.CreateAnchor(folder, name, out var h), h), out anchor);
 
     // Every report of a running copy counts as a call too, so that the program can end in the middle of one.
-    private sealed class Watched(Faulty owner, ICopyWatch watch) : ICopyWatch
+    private sealed class Watched(Faulty owner, ICopyWatch watch) : ICopyWatch, IBrokenCopy
     {
+        // A fault at a report is a fault of the copy itself, and not the watch asking to stop.
+        public FsError? Broken { get; private set; }
         public bool Cancelling => watch.Cancelling;
         public bool Started(ItemStamp source, ItemStamp copy, string copyPath, string folderPath, IHeld borrowedCopy) =>
             Ask("Copy started", () => watch.Started(source, copy, copyPath, folderPath, borrowedCopy));
@@ -189,12 +215,14 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
         private bool Ask(string name, Func<bool> ask)
         {
             var answer = false;
-            owner.Do(name, () =>
+            var error = owner.Do(name, () =>
             {
                 answer = ask();
                 return default;
             });
-            return answer;
+            if (error.Ok) return answer;
+            Broken = error;
+            return false;
         }
     }
 
@@ -214,9 +242,11 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
 
         public FsError Read(long at, Span<byte> into, out int read)
         {
-            // The buffer of the caller is read into, so that its place in memory is what the files see.
-            var error = content.Read(at, into, out var got);
-            var answer = owner.Do("Read", () => error);
+            // As Do, but the buffer of the caller is read into, so that its place in memory is what the files see.
+            var (make, instead, crash) = owner.Enter("Read");
+            var got = 0;
+            var done = make ? content.Read(at, into, out got) : default;
+            var answer = owner.Leave(done, instead, crash);
             read = answer.Ok ? got : 0;
             if (at == 0 && read > 0 && owner.WrongFirstBit?.Invoke(file, stream) == true) into[0] ^= 1;
             if (read > 0 && owner.WrongAtEnd?.Invoke(file, stream, at, read) == true) into[read - 1] ^= 1;
@@ -256,7 +286,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     {
         IReadOnlyList<NamedStream> got = [];
         var error = Do(nameof(Streams), () => files.Streams(item, out got));
-        streams = got;
+        streams = error.Ok ? got : [];
         return error;
     }
 

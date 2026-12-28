@@ -61,15 +61,28 @@ public class StackViewTests
     }
 
     [Fact]
+    public void A_stack_whose_order_is_unclear_starts_open()
+    {
+        var listing = Listing.Create([File_("週報 v1.docx", 90), File_("週報 v2.docx", 40)], new SortOrder(SortColumn.Name, false));
+        var groups = Versions.Find(listing, TestContext.Current.CancellationToken);
+        var stack = Assert.Single(groups.Stacks);
+        Assert.True(stack is { Firm: true, UnclearOrder: true });
+        var view = StackView.Arrange(listing, groups, None);
+        Assert.Equal(2, view.Rows.Length);
+        Assert.True(view.Of(stack.Shown) is { Head: true, Open: true, UnclearOrder: true });
+    }
+
+    [Fact]
     public void Endings_never_share_a_stack_and_each_stack_opens_alone()
     {
         var groups = Versions.Find(Folder, TestContext.Current.CancellationToken);
         Assert.Equal(2, groups.Stacks.Count);
         Assert.All(groups.Stacks, s => Assert.True(s.Firm));
+        // The docx numbers disagree with the times, so only the pdf stack starts closed.
         var initial = StackView.Arrange(Folder, groups, None);
-        Assert.Equal(3, initial.Rows.Length);
+        Assert.Equal(5, initial.Rows.Length);
         foreach (var group in groups.Stacks)
-            Assert.True(initial.Of(group.Shown) is { Head: true, Open: false });
+            Assert.True(initial.Of(group.Shown) is { Head: true } head && head.Open == group.UnclearOrder);
         // Ask to open the pdf stack only, leaving the other closed by hand.
         var closed = Closed(new VersionGroups([.. groups.Stacks.Where(s => Folder[s.Shown].Name.EndsWith(".docx", StringComparison.Ordinal))], []));
         var view = StackView.Arrange(Folder, groups, new HashSet<string> { "月結報告 v1.2.pdf" }, closed);

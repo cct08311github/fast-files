@@ -1,10 +1,134 @@
 using FastFiles.Core;
+using FastFiles.Tests.Facts;
 using Xunit;
 
 namespace FastFiles.Tests;
 
 public sealed class CoreTests : IDisposable
 {
+    [Theory]
+    [InlineData(@"\??\C:\Oak")]
+    [InlineData(@"\??\UNC\grove\leaf")]
+    [InlineData("/??/C:/Oak")]
+    [InlineData(@"/??\C:\Oak")]
+    [InlineData(@"\??/UNC\grove\leaf")]
+    public void ObjectNamesAreNotPaths(string path)
+    {
+        Assert.False(SafeNames.IsOrdinaryPath(path));
+        Assert.Null(SafeNames.NtPath(path));
+        Assert.False(Launching.CanSendFolder(path));
+        Assert.Equal(1, NameIndex.Build(path, null, default).Skipped);
+        Assert.False(Settings.IsLocalFull(path));
+    }
+
+    [Theory]
+    [InlineData(@"\\grove\leaf")]
+    [InlineData("//grove/leaf")]
+    [InlineData(@"\/grove\leaf")]
+    [InlineData(@"/\grove\leaf")]
+    public void NoSpellingOfAServerIsLocal(string path) => Assert.False(Settings.IsLocalFull(path));
+
+    [Fact]
+    public void AnEmptyFolderCountsInTheMemory()
+    {
+        var memory = new FolderMemory(2);
+        var empty = Listing.Create([], ByName, true);
+        memory.Keep("x", empty);
+        memory.Keep("y", empty);
+        memory.Keep("z", empty);
+        Assert.Null(memory.Find("x"));
+        Assert.NotNull(memory.Find("z"));
+    }
+
+    [Fact]
+    public void NoMarksAreAlsoAStateToRestore()
+    {
+        var marks = new MarkSet();
+        Assert.False(marks.CanRestore);
+        marks.Match([Entry("a.txt")], new Pattern("*.txt"), true);
+        Assert.True(marks.CanRestore);
+        marks.Restore();
+        Assert.Equal(0, marks.Count);
+        marks.Restore();
+        Assert.Equal(1, marks.Count);
+    }
+
+    [Theory]
+    [InlineData("match that finds nothing")]
+    [InlineData("match to unmark what is not marked")]
+    [InlineData("all of nothing")]
+    [InlineData("invert with folders only")]
+    [InlineData("same ending as nothing shown")]
+    [InlineData("recall of what is marked")]
+    public void AChoiceThatChangesNothingKeepsWhatCanBeRestored(string what)
+    {
+        var marks = new MarkSet();
+        FileEntry a = Entry("a.txt"), b = Entry("b.bin"), folder = Entry("sub", folder: true);
+        marks.Add(a);
+        marks.Clear();
+        if (what == "recall of what is marked")
+        {
+            // The slot holds what is marked now, and "nothing" is what can be restored.
+            marks.Add(a);
+            marks.Remember();
+            marks.Clear();
+            marks.Recall();
+        }
+        var version = marks.Version;
+        var count = marks.Count;
+        switch (what)
+        {
+            case "match that finds nothing": marks.Match([a, b], new Pattern("*.zip"), true); break;
+            case "match to unmark what is not marked": marks.Match([a, b], new Pattern("*.txt"), false); break;
+            case "all of nothing": marks.All([]); break;
+            case "invert with folders only": marks.Invert([folder]); break;
+            case "same ending as nothing shown": marks.SameEnding([b], a); break;
+            case "recall of what is marked": marks.Recall(); break;
+        }
+        Assert.Equal((version, count), (marks.Version, marks.Count));
+        marks.Restore();
+        Assert.Equal(what == "recall of what is marked" ? 0 : 1, marks.Count);
+    }
+
+    [Theory]
+    [InlineData("match")]
+    [InlineData("unmark")]
+    [InlineData("all")]
+    [InlineData("invert")]
+    [InlineData("same ending")]
+    [InlineData("recall")]
+    public void AChoiceThatChangesSomethingCanBeRestored(string what)
+    {
+        var marks = new MarkSet();
+        FileEntry a = Entry("a.txt"), b = Entry("b.txt");
+        marks.Add(b);
+        marks.Remember();
+        marks.Clear();
+        marks.Add(a);
+        var lent = marks.AsItIs();
+        var version = marks.Version;
+        switch (what)
+        {
+            case "match": marks.Match([a, b], new Pattern("*.txt"), true); break;
+            case "unmark": marks.Match([a, b], new Pattern("*.txt"), false); break;
+            case "all": marks.All([a, b]); break;
+            case "invert": marks.Invert([a, b]); break;
+            case "same ending": marks.SameEnding([a, b], a); break;
+            case "recall": marks.Recall(); break;
+        }
+        Assert.True(marks.Version > version);
+        Assert.True(lent.Contains("a.txt") && lent.Count == 1);
+        marks.Restore();
+        Assert.True(marks.Contains("a.txt") && marks.Count == 1);
+    }
+
+    [Theory]
+    [InlineData("甲乙丙丁", 1, 1, "甲…丁")]
+    [InlineData("a\U0001F332bcdef\U0001F332g", 2, 2, "a…\U0001F332g")]
+    [InlineData("a\U0001F332bcdefg", 2, 2, "a…fg")]
+    public void AShortenedNameNeverSplitsASurrogatePair(string name, int head, int tail, string shown) =>
+        Assert.Equal(shown, SafeNames.Shortened(name, head, tail));
+
     private static readonly SortOrder ByName = new(SortColumn.Name, false);
     private readonly string _folder = Directory.CreateTempSubdirectory("fastfiles-test-").FullName;
 
@@ -115,8 +239,17 @@ public sealed class CoreTests : IDisposable
     {
         var below = Directory.CreateDirectory(Path.Combine(_folder, "甲", "乙")).FullName;
         File.WriteAllText(Path.Combine(below, "報告.docx"), "");
-        try { Directory.CreateSymbolicLink(Path.Combine(below, "circle"), _folder); }
-        catch (IOException) { /* Windows only allows this for some accounts. */ }
+        var index = NameIndex.Build(_folder, null, default);
+        var found = Assert.Single(index.Search(new NameFilter("報告")));
+        Assert.Equal(Path.Combine(below, "報告.docx"), index.PathOf(found));
+    }
+
+    [Fact]
+    public void IndexDoesNotFollowALinkBackUp()
+    {
+        var below = Directory.CreateDirectory(Path.Combine(_folder, "甲", "乙")).FullName;
+        File.WriteAllText(Path.Combine(below, "報告.docx"), "");
+        Links.Folder(Path.Combine(below, "circle"), _folder);
         var index = NameIndex.Build(_folder, null, default);
         var found = Assert.Single(index.Search(new NameFilter("報告")));
         Assert.Equal(Path.Combine(below, "報告.docx"), index.PathOf(found));

@@ -1,6 +1,6 @@
 # Working with FastEdit and FastPdf
 
-Status: agreed, reviewed twice (`reviews/2026-12-24-document-view-programs.md`; M, S and N are its numbers), to be built after the file operations. Nothing is built.
+Status: agreed, reviewed (`reviews/2026-12-24-document-view-programs.md`; M and S are its numbers, a second look is not recorded there), to be built after the file operations. Nothing is built.
 
 **The format is not described here.** It is `protocol/SPEC.md` of the public repository [fast-common](https://github.com/cct08311github/fast-common), version 1, read on 2026-12-24 at commit 5d40dfe (branch `claude/project-thread-j934em`; the link goes to the main branch once it is there). Text, codes, actions, paths and the pipe are found there, with samples in `protocol/cases/`. Where this file says something else, SPEC.md is right. The C# code for reading and for the pipe comes from fast-common too; FastFiles writes none of its own. Here stands only what FastFiles does with it.
 
@@ -26,7 +26,7 @@ Takes: `reveal`, `collect`, `find`, `workspace`, `search`, `open_item`. Sends: `
 | `reveal` | Shows the folder with the file selected. A path on a server asks first unless **that server and share** is open in a pane or tab of this FastFiles now (S13). That is stricter than SPEC.md, on purpose. Reading the table of mapped drives must not touch the server; a test shows it. Known limit: a local folder that is itself a link to a server is recognised only when it is opened as the link, as in `file-operations.md` |
 | `collect` | Adds to the basket, asks nothing, and does not look the entries up until the user uses them |
 | `find` | Opens the search window with the words filled in; the user starts it |
-| `workspace` | Switches to the tabs of that name. Without such a name, and without usable folders or files in the request, nothing changes, no window opens and the caller is told by the answer (code 8 is proposed; SPEC.md decides). Never ends a running operation |
+| `workspace` | Switches to the tabs of that name. A path on a server follows the rule for `reveal`: whether a folder or file in the request is usable is not looked up on a server before the user agrees. Without such a name, and without usable folders or files in the request, nothing changes, no window opens and the caller is told by the answer (code 8 is proposed; SPEC.md decides). Never ends a running operation |
 | `search`, `open_item` | See the search from another program below |
 | Sending `results` | Cut to fit the size and marked `truncated`, never sent in parts |
 | Sending `status` | As many entries as fit; what was not asked for lack of room counts as `unknown` (S9) |
@@ -59,16 +59,16 @@ The layer itself is tested in fast-common. These are repeated against the finish
 | The other program was replaced | A changed file is asked about again. Whoever can write there could change FastFiles too; said in the manual | Test |
 
 ## Unsaved work
-The file shown in an editor can have unsaved work. Before FastFiles overwrites, moves, renames or deletes, it asks `status` when FastEdit is open. For `dirty` files the question names them and leaves them out unless the user decides otherwise. No answer within 1 s counts as `unknown` and is shown as "無法確認"; it never blocks the operation and is never shown as saved. After a rename or move `moved` lets the tab follow, so that a later save does not bring back the old name.
+The file shown in an editor can have unsaved work. Before FastFiles overwrites, moves, renames or deletes, it asks `status` when FastEdit is open. For `dirty` files the question names them and leaves them out unless the user decides otherwise. No answer within 1 s counts as `unknown` and is shown as "無法確認"; it never blocks the operation and is never shown as saved. After a rename or move `moved` lets the tab follow, so that a later save does not bring back the old name. When a batch or an undo stops on the way, `moved` names only the items that are confirmed to have moved; after an undo it names them in the reverse direction.
 
 ## Names as text
 "用 FastEdit 改檔名" changes many names with column selection and replace. It needs no action of its own:
-1. The names go into a text file, one per line, UTF-8 with BOM and CRLF, in a folder that only the current user can reach, with a random name. Files whose names hold control characters or invalid UTF-16 are left out and listed.
+1. The names go into a text file, one per line, UTF-8 with BOM and CRLF, in a folder that only the current user can reach, with a random name. Files whose names step 4 would refuse (control, direction and other forbidden characters) or that are invalid UTF-16 are left out and listed.
 2. `open` with `temporary: true`. FastEdit always asks before it closes such a file with unsaved changes. An editor may save by replacing the file, so FastFiles watches the **path** and holds no handle on the old one.
 3. FastFiles shows "等待 FastEdit 存檔" with 讀取 and 取消 and stays usable. A save is only noticed; the list is read when the user presses 讀取 or comes back to FastFiles after a save. Closing without saving changes nothing: the state stays until 取消, a new list or the end of FastFiles.
-4. Reading: an ordinary file, no link, limited size, strict UTF-8, one BOM removed, lines end with CRLF or LF, one empty line at the very end ignored, no Unicode normalisation. The number of lines must be the same, otherwise nothing is renamed. Refused with the line number: forbidden, control and direction characters, and equal names, ignoring case, **also against files of the folder that are not in the list**.
-5. The list of old and new names is shown. After the user confirms, the ordinary batch rename does it, with its checks and undo. Each file is compared again with its identity from the time the list was made.
-6. The text file is removed after the renaming, on 取消, at the end of FastFiles and at the next start after a crash. The manual says that names lie on the disk for that time.
+4. Reading: an ordinary file, no link, limited size, strict UTF-8, one BOM removed, lines end with CRLF or LF, one empty line at the very end ignored, no Unicode normalisation. The number of lines must be the same, otherwise nothing is renamed. Refused with the line number: forbidden, control and direction characters, and equal names, ignoring case, **also against files of the folder that are not in the list**. Known limit: names are matched to files by line alone, so one line removed and another added keeps the count and gives names to other files. Only step 5 shows it, and the window asks the user to check every pair.
+5. The list of old and new names is shown. After the user confirms, the ordinary batch rename does it, with its checks and undo. It takes 2 to 1,024 ordinary files of one folder on a local NTFS drive, and more than 256 finished items cannot be undone. Number, kind and place are checked before the list is made; the limit of undo is said before the user confirms. Each file is compared again with its identity from the time the list was made.
+6. The text file is removed after the renaming, on 取消, at the end of FastFiles and at the next start after a crash. So that a start does not remove the list of a FastFiles that is still running, each list has a marker beside it that its owner holds open without sharing deletes; a list is removed at start only when its marker can be removed or is gone. The marker is made and held first, and only then the list. The manual says that names lie on the disk for that time.
 
 ## Search from another program
 Built together with the step for the other programs and not before. The format is in SPEC.md.
@@ -87,4 +87,4 @@ As told by its makers on 2026-12-24, not checked here yet; it is read again when
 - FastRead, the reader for documents: starting it isolated works on GitHub's Windows computer and is unproven on computers with strict security software. Until it is proven there, FastFiles does not connect it and **never runs it inside its own program**.
 
 ## Order
-With FastPdf, after the file operations: 1. the labels of pipes shown on Windows; 2. the layer, `open`, `reveal`, `collect`, `status`, `moved`; 3. names as text, `workspace`; 4. `results`, `replace`; 5. `compare`. That follows the order in which FastEdit offers them.
+With FastPdf, after the file operations: 1. the labels of pipes shown on Windows; 2. the layer, `open`, `reveal`, `collect`, `status`, `moved`; 3. names as text, `workspace`; 4. `results`, `replace`, `find`; 5. `compare`. `search` and `open_item` follow together with the step for the other programs. That follows the order in which FastEdit offers them.

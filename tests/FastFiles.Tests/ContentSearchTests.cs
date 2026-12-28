@@ -201,7 +201,7 @@ public sealed class ContentSearchTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void The_hit_limit_allows_counting_trailing_directories_and_unsupported_entries(bool anotherFile)
+    public void Only_a_further_file_after_the_hit_limit_makes_the_result_limited(bool anotherFile)
     {
         var sample = new Input("test", 1, 1).Entry;
         var rows = Enumerable.Range(0, HitLimit).Select(i => sample with { Name = $"leaf{i}" }).ToList();

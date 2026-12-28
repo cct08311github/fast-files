@@ -117,6 +117,18 @@ public sealed partial class OperationFacts
         ExpectItem("a source replaced after the listing", Outcome.Refused, Reason.SourceChanged, Operations.Execute(plan, Nothing, null, default));
         ExpectNames("nothing there", to);
 
+        // Name, size and time of writing as before: only which file it is tells them apart.
+        var twin = Box.File(from, "twin.txt", "first");
+        var written = File.GetLastWriteTimeUtc(twin);
+        var again = Plan(Copying(Path.Combine(seen, "from"), Path.Combine(seen, "to"), "twin.txt"));
+        File.Move(twin, Path.Combine(local, "old twin.txt"));
+        Box.File(from, "twin.txt", "other");
+        File.SetLastWriteTimeUtc(twin, written);
+        ExpectItem("another file with the same size and time", Outcome.Refused, Reason.SourceChanged,
+            Operations.Execute(again, Nothing, null, default));
+        ExpectNames("still nothing there", to);
+        File.Delete(twin);
+
         var deep = Box.Root;
         for (var i = 0; i < 6; i++) deep = Path.Combine(deep, new string('長', 50) + i);
         Directory.CreateDirectory(deep);
@@ -219,7 +231,8 @@ public sealed partial class OperationFacts
     {
         var item = Item(HeldFolder(folder), name, Use.Look);
         var error = Files.Streams(item, out var streams);
-        if (!error.Ok) return $"error {error.Code}";
+        // Two lists that could not be read would otherwise count as equal.
+        Assert.True(error.Ok, $"Could not list the streams of \"{name}\": error {error.Code}");
         return string.Join(" ", streams.OrderBy(s => s.Name, StringComparer.Ordinal).Select(s =>
             $"{s.Name}={s.Size}/{Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Path.Combine(folder, name) + s.Name)))[..16]}"));
     }
@@ -251,32 +264,38 @@ public sealed partial class OperationFacts
             var how = mapped ? "a mapping with only its view left" : "a handle that stays open";
             File.Delete(copy);
             File.WriteAllBytes(file, content);
-            var view = mapped ? new Mapping(path) : null;
-            var writer = mapped ? null : new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-            if (mapped)
-            {
-                // This open must report the mapped writer even after its original handle was closed.
-                var alone = Other.TryOpen(path, Native.FileReadData, Native.ShareRead);
-                ExpectError("opening it sharing only reading while only a view writes", 32, alone);
-            }
-            var before = Times(file);
+            Mapping? view = null;
+            FileStream? writer = null;
+            string before;
             string? during = null;
-            var once = new Once(() =>
-            {
-                if (view is not null)
-                {
-                    view.Write(content.Length - patch.Length, patch);
-                }
-                else
-                {
-                    writer!.Position = content.Length - patch.Length;
-                    writer.Write(patch);
-                    writer.Flush();
-                }
-                during = Times(file);
-            });
             ItemResult item;
-            try { item = Operations.Execute(Plan(request()), Nothing, once, default).Items[0]; }
+            try
+            {
+                view = mapped ? new Mapping(path) : null;
+                writer = mapped ? null : new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+                if (mapped)
+                {
+                    // This open must report the mapped writer even after its original handle was closed.
+                    var alone = Other.TryOpen(path, Native.FileReadData, Native.ShareRead);
+                    ExpectError("opening it sharing only reading while only a view writes", 32, alone);
+                }
+                before = Times(file);
+                var once = new Once(() =>
+                {
+                    if (view is not null)
+                    {
+                        view.Write(content.Length - patch.Length, patch);
+                    }
+                    else
+                    {
+                        writer!.Position = content.Length - patch.Length;
+                        writer.Write(patch);
+                        writer.Flush();
+                    }
+                    during = Times(file);
+                });
+                item = Operations.Execute(Plan(request()), Nothing, once, default).Items[0];
+            }
             finally
             {
                 view?.Dispose();
@@ -334,7 +353,9 @@ public sealed partial class OperationFacts
                 tried++;
                 void Refused(string what, int error) =>
                     Expect($"{what} by {folder}", "refused", error == 0 ? "done" : $"error {error}", error != 0);
-                Refused("move the anchor away", Other.Move(anchors[0], Path.Combine(elsewhere, "anchor")));
+                // Out of the folder by the same way, so that crossing to another volume is not what refuses it.
+                ExpectError($"move the anchor away by {folder}", 32,
+                    Other.Move(anchors[0], Path.Combine(Path.GetDirectoryName(folder)!, "anchor")));
                 Refused("delete the anchor", Other.DeleteFile(anchors[0]));
                 Refused("delete the anchor with POSIX semantics", Other.DeletePosix(anchors[0]));
                 Refused("rename the target folder", Other.Move(folder, folder + "-moved"));
@@ -386,7 +407,9 @@ public sealed partial class OperationFacts
                 tried++;
                 void Refused(string what, int error) =>
                     Expect($"{what} by {folder}", "refused", error == 0 ? "done" : $"error {error}", error != 0);
-                Refused("move the anchor away", Other.Move(there[0], Path.Combine(elsewhere, "anchor")));
+                // Out of the folder by the same way, so that crossing to another volume is not what refuses it.
+                ExpectError($"move the anchor away by {folder}", 32,
+                    Other.Move(there[0], Path.Combine(Path.GetDirectoryName(folder)!, "anchor")));
                 Refused("delete the anchor", Other.DeleteFile(there[0]));
                 Refused("delete the anchor with POSIX semantics", Other.DeletePosix(there[0]));
                 Refused("turn the target folder into a junction", Other.MakeJunction(folder, elsewhere));

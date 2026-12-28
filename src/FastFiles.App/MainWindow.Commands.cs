@@ -86,7 +86,7 @@ internal sealed partial class MainWindow
         On("select.restore", () => Mark(m => m.Restore()), () => List().Marks.CanRestore);
         On("select.save", () => { List().Marks.Remember(); _active.Note = $"已記住 {List().Marks.Count:N0} 個選取，「取回記住的選取」可取回。"; }, () => List().Marks.Count > 0);
         On("select.recall", () => Mark(m => m.Recall()), () => List().Marks.CanRecall);
-        On("copy.names", () => _ = Copy((_, e) => e.Name), OnSomething);
+        On("copy.names", () => _ = Copy((_, e) => e.Name, namesOnly: true), OnSomething);
         On("copy.paths", () => _ = Copy((folder, e) => Path.Combine(folder, e.Name)), OnSomething);
         On("copy.details", () => _ = Copy((folder, e) => string.Create(CultureInfo.InvariantCulture,
             $"{Path.Combine(folder, e.Name)}\t{(e.IsFolder ? "<DIR>" : e.Size.ToString(CultureInfo.InvariantCulture))}\t{FileList.ShowTime(e.Modified)}\t{FileList.ShowAttributes(e.Attributes)}"),
@@ -314,7 +314,7 @@ internal sealed partial class MainWindow
         {
             var name = SafeNames.Shown(folder);
             // A path keeps its end, where the folder's own name is. A text block, so that "_" is not read as a key.
-            var item = new MenuItem { Header = new TextBlock { Text = name.Length <= 80 ? name : $"{name[..24]}…{name[^55..]}" } };
+            var item = new MenuItem { Header = new TextBlock { Text = name.Length <= 80 ? name : SafeNames.Shortened(name, 24, 55) } };
             item.Click += (_, _) =>
             {
                 _ = pane.Go(folder);
@@ -378,7 +378,7 @@ internal sealed partial class MainWindow
     /// with a line break or another control character could act as a command where it is pasted, so then nothing is
     /// copied. of picks what must be safe when a line has tabs of its own.
     /// </summary>
-    private async Task Copy(Func<string, FileEntry, string> line, Func<FileEntry, string>? of = null)
+    private async Task Copy(Func<string, FileEntry, string> line, Func<FileEntry, string>? of = null, bool namesOnly = false)
     {
         var pane = _active;
         var (folder, visit) = (pane.Folder, pane.Visit);
@@ -386,7 +386,7 @@ internal sealed partial class MainWindow
         var choice = pane.List.Choose();
         SayHidden(pane, choice);
         if (choice.Items.Length == 0) return;
-        var unsafeNames = choice.Items.Count(e => !CopyText.IsSafe(of is null ? line(folder, e) : of(e)) || !CopyText.IsSafe(folder));
+        var unsafeNames = choice.Items.Count(e => !CopyText.IsSafe(of is null ? line(folder, e) : of(e)) || !namesOnly && !CopyText.IsSafe(folder));
         if (unsafeNames > 0)
         {
             pane.Note = $"有 {unsafeNames:N0} 個名稱含有無法原樣傳送的字元、換行、控制字元或方向符號，為避免貼錯內容，沒有複製。";

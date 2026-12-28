@@ -13,6 +13,7 @@ internal sealed partial class MainWindow
 {
     private string? _stateFile, _stateNote;
     private StateStore? _store;
+    private Task _clearing = Task.CompletedTask;
     private SavedWorkspaces _workspaces = SavedWorkspaces.Empty;
     private string _theme = "system";
     private int _restoredActive;
@@ -34,7 +35,7 @@ internal sealed partial class MainWindow
             else
             {
                 _stateFile = file;
-                if (!_settings.Remember) _ = Task.Run(new StateStore(file) { Reports = Program.Reports }.Forget);
+                if (!_settings.Remember) _clearing = Task.Run(new StateStore(file) { Reports = Program.Reports }.Forget);
                 else
                 {
                     _store = new StateStore(file) { Reports = Program.Reports };
@@ -141,6 +142,8 @@ internal sealed partial class MainWindow
             if (_stateFile is null) return null;
             if (_store is null)
             {
+                // What the start is still clearing away must not take what is kept from now on with it, so Choose does
+                // not come here before that has ended. It is not waited for: the disk can be slow.
                 _store = new StateStore(_stateFile) { Reports = Program.Reports };
                 // Never persist views made when this window said it would not save them.
                 _workspaces = SavedWorkspaces.Empty;

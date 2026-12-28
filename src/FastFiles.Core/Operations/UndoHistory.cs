@@ -150,6 +150,16 @@ public sealed class UndoHistory
         }
     }
 
+    /// <summary>
+    /// For a run that registers nothing here but changes files: Ctrl+Z would otherwise take back what was done before it.
+    /// Retained folders stay, each is a choice of its own.
+    /// </summary>
+    public void Retire()
+    {
+        if (Busy) throw new InvalidOperationException();
+        ReplaceBatch(0);
+    }
+
     private void ReplaceBatch(int count)
     {
         foreach (var row in Batch) row.Retire();
@@ -230,7 +240,7 @@ public sealed class UndoHistory
             Retained[index].Retire();
             Retained = Retained.RemoveAt(index);
         }
-        Retained = Retained.Insert(0, new(operation, 0, OperationKind.Rename, original, name, restore, kept));
+        Retained = Retained.Insert(0, new(operation, 0, OperationKind.Rename, original, name, restore, kept) { IsFolder = true });
         return restore is not null;
 
         static string Join(FolderRef folder, string name) => folder.FinalPath.TrimEnd('\\') + '\\' + name;

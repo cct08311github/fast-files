@@ -8,6 +8,39 @@ namespace FastFiles.Tests;
 
 public sealed class VersionTests
 {
+    [Theory]
+    [InlineData("甲乙_20260105.docx", "甲乙_20260212.docx", false)]
+    [InlineData("甲乙_v2_初稿.docx", "甲乙_v2_定稿.docx", false)]
+    [InlineData("甲乙_v2.docx", "甲乙_v2_定稿.docx", true)]
+    [InlineData("甲乙_old.docx", "甲乙.docx", false)]
+    [InlineData("甲乙 - 複製.docx", "甲乙.docx", false)]
+    [InlineData("甲乙(1).sql.bak", "甲乙(1).sql", false)]
+    [InlineData("甲乙_20260105.docx", "甲乙_20260212_1200.docx", true)]
+    // A word on one side alone says nothing, also where that file or the other is a copy.
+    [InlineData("報告.docx", "報告_定稿 - 複製.docx", true)]
+    [InlineData("報告.docx", "報告_定稿.docx", true)]
+    [InlineData("報告 - 複製.docx", "報告_定稿.docx", true)]
+    // Unless the word is "old"; and of two with the same words the copy is behind.
+    [InlineData("報告_old - 複製.docx", "報告.docx", false)]
+    [InlineData("報告 - 複製.docx", "報告.docx", false)]
+    public void AtOneTimeAndNumberTheNamesOrderTheFilesOrTheOrderIsUnclear(string older, string newer, bool unclear)
+    {
+        foreach (var listing in new[] { Files((older, 5), (newer, 5)), Files((newer, 5), (older, 5)) })
+        {
+            var stack = Assert.Single(Versions.Find(listing).Stacks);
+            Assert.Equal(unclear, stack.UnclearOrder);
+            if (!unclear) Assert.Equal(newer, listing[stack.Shown].Name);
+        }
+    }
+
+    [Theory]
+    [InlineData("api.v2.client.cs", "api.v3.client.cs")]
+    public void AVersionBetweenDotsIsOneInTheMiddleOfAName(string a, string b)
+    {
+        Assert.Equal(VersionVerdict.Possible, Versions.Judge(a, "api.client.cs"));
+        Assert.Equal(VersionVerdict.Possible, Versions.Judge(a, b));
+    }
+
     private static readonly string SharedFile = Path.Combine(AppContext.BaseDirectory, "shared", "version-names.json");
 
     public static TheoryData<string, string, string, string> Cases()
@@ -373,6 +406,15 @@ public sealed class VersionTests
     }
 
     [Fact]
+    public void ACancelledSearchStopsBetweenTheGroupsToo()
+    {
+        // Nothing can cancel from inside the loop, and a clock would make the test a matter of luck: read the source.
+        var folder = new DirectoryInfo(Source.App).Parent!.FullName;
+        var source = File.ReadAllText(Path.Combine(folder, "FastFiles.Core", "Versions.cs"));
+        Assert.Matches(@"foreach \(var head in first\.Values\)\s*\{[^{}]{0,120}stop\.ThrowIfCancellationRequested\(\);[^{}]*?JoinFiles\(", source);
+    }
+
+    [Fact]
     public void ACancelledSearchStops() =>
         Assert.ThrowsAny<OperationCanceledException>(() => Versions.Find(Files("甲乙_v1", "甲乙_v2"), new CancellationToken(true)));
 
@@ -414,8 +456,8 @@ public sealed class VersionTests
     public void RemovingCopyMarksCannotTurnANonProgramIntoAProgram(string name)
     {
         Assert.False(SafeNames.IsProgram(name));
-        var next = Versions.NextVersion(name, []);
-        Assert.True(next is null || !SafeNames.IsProgram(next));
+        // Not just any other name: none is proposed at all.
+        Assert.Null(Versions.NextVersion(name, []));
     }
 
     [Fact]

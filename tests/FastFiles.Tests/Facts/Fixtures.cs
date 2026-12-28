@@ -23,6 +23,9 @@ internal static class Run
             process.Kill(true);
             throw new InvalidOperationException($"{file} did not finish.");
         }
+        // A program it started can keep the pipes open long after it has ended.
+        if (!Task.WaitAll([output, errors], 30_000))
+            throw new InvalidOperationException($"{file} ended and left its output open.");
         var text = output.Result + errors.Result;
         return process.ExitCode == 0 ? text : throw new InvalidOperationException($"{file} failed ({process.ExitCode}): {text}");
     }
@@ -107,7 +110,8 @@ internal sealed class TestDisk : IDisposable
         catch
         {
             try { Dispose(); }
-            catch (InvalidOperationException) { /* The first failure says more. */ }
+            // The first failure says more.
+            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException) { }
             throw;
         }
     }

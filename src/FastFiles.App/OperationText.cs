@@ -271,6 +271,7 @@ internal static class OperationText
         Reason.SourceChanged => "來源已變更或無法確認。",
         Reason.DropChanged => "無法重新確認拖入的檔案或目的資料夾，請重新拖入。",
         Reason.PriorSourceChanged => "前一個項目的來源已變更，這一項尚未執行。",
+        Reason.PriorItemChanged => "同一批的其他項目又有變更，這一項尚未執行。請重新掃描。",
         Reason.NameTaken => "名稱已被占用。",
         Reason.InUse => "項目正在使用。",
         Reason.SameFile => "來源與目的地是同一個項目。",

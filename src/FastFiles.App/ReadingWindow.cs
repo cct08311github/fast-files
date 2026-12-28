@@ -4,14 +4,17 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using FastFiles.Core;
+using FastFiles.Core.Operations;
 
 namespace FastFiles.App;
 
 /// <summary>Progress of read-only work. Only the worker's return, never a counter or a click, ends the dialog.</summary>
-internal sealed class ReadingWindow : OperationWindow, IProgress<FolderComparison.Progress>
+internal sealed class ReadingWindow : OperationWindow, IProgress<FolderComparison.Progress>,
+    IProgress<SyncProgress>
 {
     private readonly Lock _gate = new();
     private (int Done, int Total) _latest;
+    private string? _words;
 
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(125) };
     private readonly Action _cancel;
@@ -19,10 +22,10 @@ internal sealed class ReadingWindow : OperationWindow, IProgress<FolderCompariso
     private readonly Button _stop;
     private bool _stopping, _ended;
 
-    internal ReadingWindow(string title, Action cancel) : base(title, Tokens.SettingsWidth, Tokens.PreviewShort)
+    internal ReadingWindow(string title, Action cancel, string working = "正在核對") : base(title, Tokens.SettingsWidth, Tokens.PreviewShort)
     {
         _cancel = cancel;
-        _state = Label("ReadingState", "正在核對", Palette.Ink, true);
+        _state = Label("ReadingState", working, Palette.Ink, true);
         AutomationProperties.SetLiveSetting(_state, AutomationLiveSetting.Polite);
         Body.Children.Add(_state);
         _stop = Press("ReadingStop", "取消", RequestStop);
@@ -54,6 +57,15 @@ internal sealed class ReadingWindow : OperationWindow, IProgress<FolderCompariso
 
     void IProgress<FolderComparison.Progress>.Report(FolderComparison.Progress value) => Report(value.Checked, value.Total);
 
+    /// <summary>Progress in other words, for work with no known total. Safe from the worker.</summary>
+    public void Report(string words)
+    {
+        lock (_gate) _words = words;
+    }
+
+    void IProgress<SyncProgress>.Report(SyncProgress value) =>
+        Report($"已掃描 {value.Folders:N0} 個資料夾，看過 {value.Visited:N0} 個項目");
+
     private void RequestStop()
     {
         if (_stopping || _ended) return;
@@ -74,8 +86,10 @@ internal sealed class ReadingWindow : OperationWindow, IProgress<FolderCompariso
     {
         if (_stopping || _ended) return;
         int done, total;
-        lock (_gate) (done, total) = _latest;
+        string? words;
+        lock (_gate) ((done, total), words) = (_latest, _words);
         if (total > 0) _state.Text = $"已核對 {done:N0} 項，共 {total:N0} 項";
+        else if (words is not null) _state.Text = words;
     }
 
     /// <summary>Call on the UI thread in a finally block after awaiting the work, even if it failed.</summary>

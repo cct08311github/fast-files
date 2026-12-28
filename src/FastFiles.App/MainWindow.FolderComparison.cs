@@ -30,6 +30,7 @@ internal sealed partial class MainWindow
             }, () => (reading, reading.Finish));
         }
         finally { reading.Finish(); } // Also releases a window which was never shown.
+        if (_closed || _hidden) return;
 
         if (stop.IsCancellationRequested || result.Status == FolderComparison.State.Cancelled)
         {

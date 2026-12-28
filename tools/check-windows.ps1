@@ -28,14 +28,6 @@ if ($env:CI -eq 'true') {
         if (Get-ChildItem -LiteralPath $reports -Force) {
             throw 'The journal check requires a fresh CI profile without earlier FastFiles data.'
         }
-        foreach ($prior in (Get-ChildItem -LiteralPath $reports -Force)) {
-            if ($prior.Name -eq '測速結果.txt') { throw 'Use an isolated CI account without a prior measurement result.' }
-            if ($prior.Name -match '^state\.txt\.[a-f0-9]{32}\.tmp$' -or
-                ($prior.Name -in 'state.txt', 'state.txt.bak', 'settings.txt' -and
-                ($prior.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
-                throw 'Use an isolated test profile without pre-existing temporary sessions or linked settings.'
-            }
-        }
     }
 }
 # The work folder is removed also when a check fails; the error still ends the script.
@@ -44,12 +36,53 @@ trap {
     break
 }
 
+Add-Type -Namespace FastFilesCheck -Name Window -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr window);
+[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr window);
+[DllImport("user32.dll")] public static extern bool IsZoomed(System.IntPtr window);
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int how);
+[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr process);
+[DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr process);
+[DllImport("advapi32.dll")] public static extern bool GetTokenInformation(System.IntPtr token, int kind, out int value, int size, out int needed);
+[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint process);
+'@
+function Wait-Until([scriptblock]$Done, [string]$Failure, [int]$Tries = 100) {
+    for ($i = 0; $i -lt $Tries; $i++) {
+        try { if (& $Done) { return } }
+        catch {
+            # A control can be rebuilt while it is read. Look again; the limit stays the same.
+            if ($_.Exception.GetBaseException().GetType().FullName -ne 'System.Windows.Automation.ElementNotAvailableException') { throw }
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw $Failure
+}
+
+# The process whose window is in front.
+function Get-FrontProcess {
+    [uint32]$owner = 0
+    $null = [FastFilesCheck.Window]::GetWindowThreadProcessId([FastFilesCheck.Window]::GetForegroundWindow(), [ref]$owner)
+    Get-Process -Id $owner -ErrorAction SilentlyContinue
+}
+
 function Save-Screen([string]$Name) {
+    # Anywhere but on a disposable desktop the screen is private: an invisible border of a window or a notice over it
+    # would be pictured too.
+    if ($env:CI -ne 'true') {
+        Write-Warning "No picture ${Name}: pictures are taken only where `$env:CI is true."
+        return
+    }
     $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $picture = [System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
-    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-    $picture.Save("$Results/$Name.png")
-    Show-Picture $Name.ToUpper() $picture
+    try {
+        $graphics = [System.Drawing.Graphics]::FromImage($picture)
+        try { $graphics.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size) }
+        finally { $graphics.Dispose() }
+        $picture.Save("$Results/$Name.png")
+        Show-Picture $Name.ToUpper() $picture
+    }
+    finally { $picture.Dispose() }
 }
 
 # Build only after packaging, outside both the download directory and the uploaded results.
@@ -180,12 +213,20 @@ Assert-DrawingComparison $comparison
 
 # Not a real network, but the same way through Windows as one.
 $share = "fastfiles$PID"
-New-SmbShare -Name $share -Path $work -ReadAccess ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) | Out-Null
-try {
-    'Server share on this computer:'
-    Invoke-Measurement '--bench' "$Results/bench-share.txt" @("\\localhost\$share\ten") 200
+# Making a share needs raised rights. The automatic checks have them and must not skip it.
+$raised = [System.Security.Principal.WindowsPrincipal]::new([System.Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [System.Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $raised -and $env:CI -ne 'true') {
+    'Left out, because the rights are not raised: the server share.' | Tee-Object "$Results/startup.txt" -Append
 }
-finally { Remove-SmbShare -Name $share -Force }
+else {
+    New-SmbShare -Name $share -Path $work -ReadAccess ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) | Out-Null
+    try {
+        'Server share on this computer:'
+        Invoke-Measurement '--bench' "$Results/bench-share.txt" @("\\localhost\$share\ten") 200
+    }
+    finally { Remove-SmbShare -Name $share -Force }
+}
 
 # The helper rejects the entire request before asking Windows to open anything or show a menu.
 function Assert-ShellInputRejected([string]$Mode, [byte[]]$Request, [int]$Expected = 2) {
@@ -242,12 +283,20 @@ $sorted = @($times | Sort-Object)
 function Get-State { Get-ChildItem $demo -Recurse | ForEach-Object { "$($_.FullName) $($_.Length) $($_.LastWriteTimeUtc.Ticks)" } }
 $before = Get-State
 $app = Start-Process $Program -PassThru -ArgumentList "`"$demo`"", "`"$work/ten`""
+# Keys go to whatever is in front: send them only to the window under test or to its menu program.
+function Send-AppKeys([string]$Keys) {
+    Wait-Until {
+        $front = Get-FrontProcess
+        $front -and ($front.Id -eq $app.Id -or ($front.ProcessName -eq 'FastFiles.Shell' -and $front.Path -eq $menuProgram))
+    } 'The program under test is not in front; no keys were sent.' 25
+    [System.Windows.Forms.SendKeys]::SendWait($Keys)
+}
 try {
     $null = $app.Handle
     Start-Sleep -Seconds 3
-    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{DOWN}{DOWN}')
+    Send-AppKeys '{DOWN}{DOWN}{DOWN}'
     Save-Screen 'window'
-    [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+    Send-AppKeys '+{F10}'
     Start-Sleep -Seconds 3
     Save-Screen 'menu'
     $menus = @(Get-Process FastFiles.Shell -ErrorAction SilentlyContinue)
@@ -308,21 +357,35 @@ try {
         if (-not $confirmed) { throw 'No diagnostic for the unexpected menu exit.' }
         'Diagnostics: the packaged program recorded the menu exit with bounded fields.' | Tee-Object "$Results/startup.txt" -Append
     }
-    [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+    Send-AppKeys '+{F10}'
     Start-Sleep -Seconds 2
     # The first command can only be "open", which must not be carried out.
-    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
+    Send-AppKeys '{DOWN}{ENTER}'
     Start-Sleep -Seconds 1
     Save-Screen 'menu-chosen'
-    [System.Windows.Forms.SendKeys]::SendWait('{ESC}1')
+    # The window says what was chosen and that it was not carried out.
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Wait-Until {
+        $app.Refresh()
+        # For a moment the program may have no main window.
+        if ($app.MainWindowHandle -eq 0) { return $false }
+        $view = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+        $match = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'PaneNotice')
+        foreach ($note in $view.FindAll([System.Windows.Automation.TreeScope]::Descendants, $match)) {
+            if ($note.Current.Name.Contains('你選了「') -and $note.Current.Name.Contains('不會執行')) { return $true }
+        }
+        $false
+    } 'The window did not say that the chosen menu command was not carried out.'
+    Send-AppKeys '{ESC}1'
     Start-Sleep -Milliseconds 500
     Save-Screen 'filtered'
     # A program that is dressed up as a document says so first, and runs only when Enter is pressed again.
-    [System.Windows.Forms.SendKeys]::SendWait('{ESC}cmd{ENTER}')
+    Send-AppKeys '{ESC}cmd{ENTER}'
     Start-Sleep -Seconds 2
     Save-Screen 'program'
     if (Test-Path "$work/ran.txt") { throw 'A program ran without a question.' }
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    Send-AppKeys '{ENTER}'
     for ($i = 0; $i -lt 20 -and -not (Test-Path "$work/ran.txt"); $i++) { Start-Sleep -Milliseconds 500 }
     if (-not (Test-Path "$work/ran.txt")) { Save-Screen 'program-failed'; throw 'Opening a file did not work.' }
     'Programs ask first, and opening works.' | Tee-Object "$Results/startup.txt" -Append
@@ -337,23 +400,7 @@ finally {
 if (Compare-Object $before (Get-State)) { throw 'Files were changed.' }
 
 # Staying in the background. Needs a computer without a running FastFiles, which a plain start would call instead.
-Add-Type -Namespace FastFilesCheck -Name Window -MemberDefinition @'
-[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr window);
-[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr window);
-[DllImport("user32.dll")] public static extern bool IsZoomed(System.IntPtr window);
-[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr window, int how);
-[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr process);
-[DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr process);
-[DllImport("advapi32.dll")] public static extern bool GetTokenInformation(System.IntPtr token, int kind, out int value, int size, out int needed);
-'@
 function Get-Running { @(Get-Process FastFiles -ErrorAction SilentlyContinue | Where-Object Path -EQ $Program) }
-function Wait-Until([scriptblock]$Done, [string]$Failure, [int]$Tries = 100) {
-    for ($i = 0; $i -lt $Tries; $i++) {
-        if (& $Done) { return }
-        Start-Sleep -Milliseconds 200
-    }
-    throw $Failure
-}
 $started = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
 function Start-App([string[]]$Arguments) {
     $run = if ($Arguments) { Start-Process $Program -PassThru -ArgumentList $Arguments } else { Start-Process $Program -PassThru }
@@ -538,14 +585,18 @@ else {
         Remove-Item -LiteralPath $resultFile
         'Ctrl+K measured synthetic files, drawing modes and starts with the download.' | Tee-Object "$Results/startup.txt" -Append
 
-        # Turned off, a start removes what was kept and writes nothing new.
+        # Turned off, a start removes what was kept, the backup too, and writes nothing new.
+        Set-State @("left.tab=name,asc,free,$folder", "right.tab=name,asc,free,$folder")
+        Copy-Item $state "$state.bak" -Force
         Set-Content $settings "background=off`nhotkey=off`ntold=yes`nremember=off"
         $forget = Start-App
         $null = Get-Window $forget
         if (Test-Path $state) { throw 'With remembering off, the state file was not removed.' }
+        if (Test-Path "$state.bak") { throw 'With remembering off, the backup of the state file was not removed.' }
         Close-Window $forget
         if (-not $forget.WaitForExit(5000)) { throw 'The window did not close.' }
         if (Test-Path $state) { throw 'With remembering off, the state file was written.' }
+        if (Test-Path "$state.bak") { throw 'With remembering off, the backup of the state file was written.' }
         Remove-Item $settings
 
         $first = Start-App

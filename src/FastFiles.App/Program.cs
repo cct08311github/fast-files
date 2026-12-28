@@ -53,6 +53,8 @@ internal static partial class Program
         // Before everything else: this start is only timed, and the number is all it gives back.
         if (args is ["--start-only"]) return (int)Math.Clamp(Timing.SinceCreation(), 0, 60_000);
         Timing.MarkStart();
+        // An empty argument names no folder.
+        args = [.. args.Where(a => a.Length > 0)];
         var checks = Stopwatch.GetTimestamp();
         // FILE_TYPE_PIPE only. A command line cannot name a file, even by redirecting stdout to a disk handle.
         var pipe = OperatingSystem.IsWindows() && GetFileType(GetStdHandle(-11)) == 3;

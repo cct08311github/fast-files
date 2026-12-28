@@ -25,6 +25,15 @@ public sealed class ReplaceFacts : WindowsFacts
         return WindowsFiles.Rename(temp, null, "target.txt", mode);
     }
 
+    // After a replace that succeeded: the name leads to the new content, and the temporary name is gone.
+    private void ExpectReplaced(string local)
+    {
+        var text = File.ReadAllText(Path.Combine(local, "target.txt"));
+        Expect("content under the name", "new", text, text == "new");
+        var left = File.Exists(Path.Combine(local, "temp.tmp"));
+        Expect("the temporary file", "gone", left ? "there" : "gone", !left);
+    }
+
     [Fact]
     public void F16_PosixReplaceWhileTheGuardIsOpen()
     {
@@ -81,6 +90,7 @@ public sealed class ReplaceFacts : WindowsFacts
                 Replace(held, RenameMode.ReplaceOpen));
         }
         if (!replaced) ExpectStatus("control: the same after the other program closed", NtStatus.Success, Replace(held, RenameMode.ReplaceOpen));
+        ExpectReplaced(local);
     }
 
     [Fact]
@@ -195,6 +205,7 @@ public sealed class ReplaceFacts : WindowsFacts
         if (share) ExpectStatus("replace", NtStatus.Success, Replace(held, RenameMode.Replace));
         var after = Dacl(target.FullName);
         Expect("list under the name after the replace", wanted, after, after == wanted);
+        ExpectReplaced(local);
     }
 
     /// <summary>What the list means: whether it is protected, and its entries. The bookkeeping flags of Windows are left out.</summary>

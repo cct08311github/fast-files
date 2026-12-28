@@ -95,7 +95,8 @@ public sealed class StateStore(string file)
             if (_keepOld)
             {
                 try { File.Copy(file, file + ".bak", true); }
-                catch (FileNotFoundException) { }
+                // Also when the folder was removed: there is nothing to keep, and writing makes the folder again.
+                catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
                     Reports?.Report(DiagnosticStage.Session, e);
@@ -147,8 +148,11 @@ public sealed class StateStore(string file)
                 if (name.Length != prefix.Length + 36 || !name.StartsWith(prefix, StringComparison.Ordinal)
                     || !name.EndsWith(".tmp", StringComparison.Ordinal) || !IsGuidDigits(name.AsSpan(prefix.Length, 32))) continue;
                 var found = new FileInfo(path);
+                // For cleaning, a time in the future says nothing about the age, and would keep the file for as long as
+                // it is ahead.
+                var age = DateTime.UtcNow - found.LastWriteTimeUtc;
                 if (found.LinkTarget is null && (found.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0
-                    && DateTime.UtcNow - found.LastWriteTimeUtc >= olderThan) complete &= Delete(path);
+                    && (age >= olderThan || olderThan > TimeSpan.Zero && age < TimeSpan.Zero)) complete &= Delete(path);
                 else if (olderThan == TimeSpan.Zero) complete = false;
             }
             return complete;

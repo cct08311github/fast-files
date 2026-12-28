@@ -68,7 +68,8 @@ internal static unsafe class WindowsFiles
         var error = ReadStamp(folder, out var stamp);
         if (error == 0 && stamp!.IsOrdinary) return status;
         folder.Dispose();
-        return error == 0 ? NtStatus.ReparsePointEncountered : NtStatus.AccessDenied;
+        // An error of Windows as a status, so that its number is kept.
+        return error == 0 ? NtStatus.ReparsePointEncountered : 0xC007_0000 | (uint)error;
     }
 
     // Query only the drive letter. Never traverse a drive path to find out whether it touches a server.

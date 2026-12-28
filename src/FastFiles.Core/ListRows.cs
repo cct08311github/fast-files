@@ -281,7 +281,11 @@ public sealed class ListRows
         if (Rows == 0) return false;
         row = Math.Clamp(row, 0, Rows - 1);
         if (mark)
-            for (var i = Math.Max(Parents, Math.Min(row, Current)); i <= Math.Max(row, Current) && i < Rows; i++) Marks.Add(this[i - Parents]);
+        {
+            // Without a cursor there is no range: only the row gone to.
+            var from = Current < 0 ? row : Current;
+            for (var i = Math.Max(Parents, Math.Min(row, from)); i <= Math.Max(row, from) && i < Rows; i++) Marks.Add(this[i - Parents]);
+        }
         if (mark) _clicked = null;
         Moved();
         Current = row;

@@ -92,6 +92,9 @@ public sealed class DropInspectionFacts : WindowsFacts
             Box.File(from, "leaf.bin", "plum");
             File.SetCreationTimeUtc(file, new DateTime(observed.Files[0].Created, DateTimeKind.Utc));
             File.SetLastWriteTimeUtc(file, new DateTime(observed.Files[0].Modified, DateTimeKind.Utc));
+            // Moving and making a file changed the folder; with its times back only the file itself differs.
+            Directory.SetCreationTimeUtc(from, new DateTime(observed.Source.Stamp.Created, DateTimeKind.Utc));
+            Directory.SetLastWriteTimeUtc(from, new DateTime(observed.Source.Stamp.Modified, DateTimeKind.Utc));
         }
         else
         {

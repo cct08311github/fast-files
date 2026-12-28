@@ -288,11 +288,13 @@ public sealed class CopyOperationTests
         var before = counting.Calls;
         operations.Execute(plan, Nothing, null, default);
         var asked = counting.Names.FindIndex(before, n => n == "KeepsStreams") + 1;
+        Assert.True(asked > before);
         var disk = Disk();
         var faulty = new Faulty(disk, new MemoryJournal(), asked, Fault.Refused);
         var confirmed = Nothing with { Confirmed = Confirmed.LosesStreams };
         var item = Do(new FileOperations(faulty, faulty), Copying(disk, "a.txt"), confirmed).Items[0];
         Assert.Equal((Outcome.Done, Reason.None), (item.Outcome, item.Reason));
+        Assert.True(disk.Find(To + @"\a.txt")!.Streams.ContainsKey(Mark));
     }
 
     [Theory]
@@ -573,6 +575,55 @@ public sealed class CopyOperationTests
         Assert.Equal(["other.txt"], In(disk, To));
     }
 
+    [Theory]
+    [InlineData(nameof(Fault.Lost), Outcome.Failed, Reason.ConnectionLost, false)]
+    [InlineData(nameof(Fault.FilesLostFrom), Outcome.Failed, Reason.ConnectionLost, true)]
+    [InlineData(nameof(Fault.DiskFull), Outcome.Failed, Reason.DiskFull, false)]
+    [InlineData(nameof(Fault.InUse), Outcome.Refused, Reason.InUse, false)]
+    public void AFaultWhileCopyingIsNotTakenForACancel(string fault, Outcome outcome, Reason reason, bool partStays)
+    {
+        var first = Disk();
+        var counting = new Faulty(first, new MemoryJournal());
+        Do(new FileOperations(counting, counting), Copying(first, "a.txt"));
+        var at = counting.Names.IndexOf("Copy progress") + 1;
+        Assert.True(at > 0);
+        var disk = Disk();
+        var files = new Faulty(disk, new MemoryJournal(), at, Enum.Parse<Fault>(fault));
+        var item = Do(new FileOperations(files, files), Copying(disk, "a.txt")).Items[0];
+        Assert.Equal((outcome, reason), (item.Outcome, item.Reason));
+        Assert.Equal("the whole content", disk.Text(disk.Find(From + @"\a.txt")!));
+        Assert.Null(disk.Find(To + @"\a.txt"));
+        // A part that nobody could remove any more is told by its name.
+        Assert.Equal(partStays, item.TempLeft is not null);
+        Assert.Equal(partStays ? [item.TempLeft!, "other.txt"] : ["other.txt"],
+            In(disk, To).OrderByDescending(n => n == item.TempLeft));
+    }
+
+    [Theory]
+    [InlineData(2, 3, false)]
+    [InlineData(int.MaxValue, 5, true)]
+    public void APartThatIsHeldForAMomentIsStillRemoved(int held, int opens, bool stays)
+    {
+        var first = Disk();
+        var counting = new Faulty(first, new MemoryJournal());
+        Do(new FileOperations(counting, counting), Copying(first, "a.txt"));
+        // After the whole part was written, so that it is there to be removed.
+        var at = counting.Names.IndexOf("Flush") + 1;
+        Assert.True(at > 0);
+        var disk = Disk();
+        var tried = 0;
+        var files = new Faulty(disk, new MemoryJournal(), at, Fault.DiskFull)
+        {
+            Busy = name => name == $"Open {Use.TempAttributes}" && ++tried <= held,
+        };
+        var item = Do(new FileOperations(files, files), Copying(disk, "a.txt")).Items[0];
+        Assert.Equal((Outcome.Failed, Reason.DiskFull), (item.Outcome, item.Reason));
+        Assert.Equal(opens, tried);
+        Assert.Equal(stays, item.TempLeft is not null);
+        Assert.Equal(stays ? [item.TempLeft!, "other.txt"] : ["other.txt"],
+            In(disk, To).OrderByDescending(n => n == item.TempLeft));
+    }
+
     [Fact]
     public void CancelAtAnyMomentLeavesAWholeFileOrNone()
     {
@@ -590,8 +641,17 @@ public sealed class CopyOperationTests
             var plan = operations.Prepare(Copying(disk, "a.txt"), default);
             var item = operations.Execute(plan, Nothing, null, stop.Token).Items[0];
             var done = item.Outcome == Outcome.Done;
+            Assert.Equal(done ? (Outcome.Done, Reason.None) : (Outcome.Cancelled, Reason.Cancelled), (item.Outcome, item.Reason));
+            Assert.Null(item.TempLeft);
             Assert.Equal(done ? ["a.txt", "other.txt"] : ["other.txt"], In(disk, To));
-            if (done) Assert.Equal("the whole content", disk.Text(disk.Find(To + @"\a.txt")!));
+            Assert.Equal("the whole content", disk.Text(disk.Find(From + @"\a.txt")!));
+            if (done)
+            {
+                var copy = disk.Find(To + @"\a.txt")!;
+                Assert.Equal("the whole content", disk.Text(copy));
+                Assert.Equal(new byte[] { 1, 2, 3 }, copy.Streams[Mark]);
+            }
+            Assert.Equal(0, disk.OpenHandles);
         }
     }
 
@@ -671,7 +731,8 @@ public sealed class CopyOperationTests
         Assert.Equal(JournalStep.Failed, journal.Records[^1].Step);
     }
 
-    private static void SourceWholeAndNoPartUnderTheName(Matrix.Run run, SortedDictionary<string, string> before)
+    private static void SourceWholeAndNoPartUnderTheName(Matrix.Run run, SortedDictionary<string, string> before,
+        bool openElsewhere)
     {
         var after = run.Disk.Snapshot();
         foreach (var (path, content) in before) Assert.Equal(content, after[path]);
@@ -696,6 +757,12 @@ public sealed class CopyOperationTests
             case Outcome.Done: Assert.True(whole); break;
             case Outcome.Refused or Outcome.Failed or Outcome.Cancelled: Assert.False(whole); break;
         }
+        // A file that another program writes to is never plainly done. One that was only found "in use" is taken so too.
+        if (item.Outcome == Outcome.Done)
+        {
+            if (openElsewhere) Assert.Equal(Reason.CopiedWhileOpen, item.Reason);
+            else if (run.Fault != Fault.InUse) Assert.NotEqual(Reason.CopiedWhileOpen, item.Reason);
+        }
         // A temporary file that stays is always told.
         if (made.Count > 0) Assert.EndsWith(item.TempLeft!, made[0]);
     }
@@ -705,7 +772,7 @@ public sealed class CopyOperationTests
     {
         var before = Disk().Snapshot();
         Matrix.Every("copy", Disk, (disk, operations) => Do(operations, Copying(disk, "a.txt")),
-            run => SourceWholeAndNoPartUnderTheName(run, before));
+            run => SourceWholeAndNoPartUnderTheName(run, before, openElsewhere: false));
     }
 
     [Fact]
@@ -723,7 +790,7 @@ public sealed class CopyOperationTests
         {
             try { return Do(operations, Copying(disk, "a.txt")); }
             finally { writer!.Dispose(); }
-        }, run => SourceWholeAndNoPartUnderTheName(run, before));
+        }, run => SourceWholeAndNoPartUnderTheName(run, before, openElsewhere: true));
     }
 
     [Fact]

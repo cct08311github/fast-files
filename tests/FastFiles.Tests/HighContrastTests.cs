@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using FastFiles.Core;
 using Xunit;
 using W = FastFiles.Core.WindowsColors;
@@ -40,6 +41,61 @@ public class HighContrastTests
         Assert.Contains("RowColors.Of(RowPart.BoxFrame", look, StringComparison.Ordinal);
         Assert.Contains("RowColors.Of(", File.ReadAllText(Path.Combine(app, "FileList.cs")), StringComparison.Ordinal);
         Assert.Contains("RowColors.Of(", File.ReadAllText(Path.Combine(app, "KindMarks.cs")), StringComparison.Ordinal);
+        // Only Look.cs may make a color; elsewhere the one fixed brush is the one that shows nothing.
+        var makes = new Regex(@"\bColor\.|\bColors\.|\bnew\s+(\w+\.)*(Color\(|\w*ColorBrush\b|\w*GradientBrush\b)|\bBrushes\.(?!Transparent\b)|\bBrush\.Parse\b|""#[0-9A-Fa-f]{6}");
+        var own = Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories)
+            // What the build writes there is not the program's source.
+            .Where(file => Path.GetRelativePath(app, file).Split(Path.DirectorySeparatorChar)[0] is not ("bin" or "obj"))
+            .Where(file => Path.GetFileName(file) != "Look.cs")
+            .SelectMany(file => File.ReadLines(file).Where(line => makes.IsMatch(line)).Select(line => $"{Path.GetFileName(file)}: {line.Trim()}"));
+        Assert.Empty(own);
+    }
+}
+
+public class DropDownTests
+{
+    // A window that takes Escape before its controls do would close over an open list and throw away what was chosen.
+    [Fact]
+    public void A_window_that_takes_Escape_first_leaves_it_to_its_drop_down()
+    {
+        var windows = Directory.EnumerateFiles(Source.App, "*.cs", SearchOption.TopDirectoryOnly)
+            .Select(file => (Name: Path.GetFileName(file), Text: File.ReadAllText(file)))
+            .Where(file => file.Text.Contains("new ComboBox", StringComparison.Ordinal)
+                && file.Text.Contains("RoutingStrategies.Tunnel", StringComparison.Ordinal)
+                && file.Text.Contains("Key.Escape", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Contains(windows, file => file.Name == "SyncPreviewWindow.cs");
+        Assert.All(windows, file =>
+        {
+            var first = file.Text.IndexOf("Key.Escape", StringComparison.Ordinal);
+            var line = file.Text[first..file.Text.IndexOf('\n', first)];
+            Assert.True(line.Contains(".IsDropDownOpen", StringComparison.Ordinal), file.Name);
+            // Nor does a handler that was added elsewhere close the window on Escape without asking.
+            foreach (var handler in file.Text.Split("AddHandler(").SelectMany(part => part.Split("KeyDown +=")))
+            {
+                var escape = handler.IndexOf("Key.Escape", StringComparison.Ordinal);
+                if (escape < 0 || !handler.Contains("Close(", StringComparison.Ordinal)) continue;
+                var end = handler.IndexOf('\n', escape);
+                Assert.True(handler[..(end < 0 ? handler.Length : end)].Contains(".IsDropDownOpen", StringComparison.Ordinal),
+                    file.Name);
+            }
+        });
+    }
+}
+
+public class DragTests
+{
+    // A drag that fails after its pane has gone on, or after the window has closed, has nothing to say there.
+    [Fact]
+    public void A_drag_that_failed_writes_only_to_the_view_it_started_from()
+    {
+        var text = File.ReadAllText(Path.Combine(Source.App, "MainWindow.cs"));
+        var said = text.IndexOf("無法拖曳這些項目", StringComparison.Ordinal);
+        var from = text.LastIndexOf("catch", said, StringComparison.Ordinal);
+        var block = text[from..said];
+        Assert.Contains("!_closed", block);
+        Assert.Contains("pane.Visit == drag.Source.Visit", block);
+        Assert.Contains("== _drags", block);
     }
 }
 

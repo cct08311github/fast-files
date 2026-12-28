@@ -321,6 +321,8 @@ public sealed unsafe class ExplorerTargetTests
         var log = new List<string>();
         var current = true;
         var throws = false;
+        var errors = new List<Exception>();
+        var early = false;
         ExplorerTarget? target = null;
         target = new ExplorerTarget(() => new DropVisit(_ =>
         {
@@ -330,10 +332,10 @@ public sealed unsafe class ExplorerTargetTests
         {
             log.Add("review");
             if (how == "receive throws") throw new IOException();
-        }, () => log.Add("ended")), _ => { }, data =>
+        }, () => log.Add("ended")), errors.Add, data =>
         {
             if (how == "nested") { uint extra = 7; target!.DragOver(1, Here, &extra); }
-            Assert.DoesNotContain("ended", log);
+            early |= log.Contains("ended");
             return Token(data);
         });
         if (how == "entry throws") throws = true;
@@ -359,6 +361,9 @@ public sealed unsafe class ExplorerTargetTests
         target.DragLeave();
         target.Retire();
         target.Retire();
+        Assert.False(early);
+        if (how is "entry throws" or "hover throws" or "receive throws") Assert.IsType<IOException>(Assert.Single(errors));
+        else Assert.Empty(errors);
         Assert.Equal(how is "drop" or "receive throws" ? ["review", "ended"] : ["ended"], log);
     }
 
@@ -369,6 +374,9 @@ public sealed unsafe class ExplorerTargetTests
     public void ARetirementInsideACallbackIsToldAfterTheCallEnds(string where)
     {
         var log = new List<string>();
+        var errors = new List<Exception>();
+        // How much had been told when each callback was about to return.
+        var told = new List<int>();
         ExplorerTarget? target = null;
         target = new ExplorerTarget(() =>
         {
@@ -376,19 +384,23 @@ public sealed unsafe class ExplorerTargetTests
             return new DropVisit(_ =>
             {
                 if (where == "hover") target!.Retire();
-                Assert.Empty(log);
+                told.Add(log.Count);
                 return true;
             }, _ =>
             {
                 target!.Retire();
-                Assert.Empty(log);
+                told.Add(log.Count);
                 log.Add("review");
             }, () => log.Add("ended"));
-        }, _ => { }, Token);
+        }, errors.Add, Token);
         uint effect = 7;
         target.DragEnter(1, 1, Here, &effect);
         effect = 7;
         target.Drop(1, 0, Here, &effect);
+        Assert.Empty(errors);
+        // Nothing is said while a callback that retired the target is still running.
+        Assert.All(told, n => Assert.Equal(0, n));
+        if (where != "entry") Assert.NotEmpty(told);
         Assert.Equal(where == "review" ? ["review", "ended"] : ["ended"], log);
     }
 
@@ -397,6 +409,8 @@ public sealed unsafe class ExplorerTargetTests
     {
         var log = new List<string>();
         var visits = 0;
+        var errors = new List<Exception>();
+        var inner = new List<int>();
         ExplorerTarget? target = null;
         target = new ExplorerTarget(() =>
         {
@@ -408,9 +422,9 @@ public sealed unsafe class ExplorerTargetTests
                 if (number != 2) return;
                 // Not nested any more: a call from here is an ordinary one.
                 uint inside = 7;
-                Assert.Equal(0, target!.DragOver(1, Here, &inside));
+                inner.Add(target!.DragOver(1, Here, &inside));
             });
-        }, _ => { }, Token);
+        }, errors.Add, Token);
         uint effect = 7;
         target.DragEnter(1, 1, Here, &effect);
         effect = 7;
@@ -418,6 +432,8 @@ public sealed unsafe class ExplorerTargetTests
         Assert.Equal(1u, effect);
         Assert.Equal(["begin 1", "end 1", "begin 2"], log);
         Assert.Equal(0, target.DragLeave());
+        Assert.Equal([0], inner);
+        Assert.Empty(errors);
         Assert.Equal(["begin 1", "end 1", "begin 2", "end 2"], log);
     }
 

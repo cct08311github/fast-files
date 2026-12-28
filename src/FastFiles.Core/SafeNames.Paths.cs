@@ -60,6 +60,8 @@ public static partial class SafeNames
     public static bool IsOrdinaryPath(string path)
     {
         var text = path.Replace('/', '\\');
+        // Names of the system's own objects are not paths.
+        if (text.StartsWith(@"\??\", StringComparison.Ordinal)) return false;
         if (!text.StartsWith(@"\\", StringComparison.Ordinal)) return true;
         var parts = text[2..].Split('\\');
         var share = parts.Skip(1).FirstOrDefault(p => p.Length > 0) ?? "";

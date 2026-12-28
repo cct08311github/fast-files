@@ -6,6 +6,51 @@ namespace FastFiles.Tests;
 
 public sealed class MeasurementReportTests
 {
+    [Fact]
+    public void A_file_that_could_not_be_written_is_removed()
+    {
+        var made = new MemoryStream([], writable: false);
+        var removed = new List<Stream>();
+        Assert.Throws<NotSupportedException>(() =>
+            MeasurementReport.Save(Folder, "result", _ => made, output => () => removed.Add(output)));
+        Assert.Same(made, Assert.Single(removed));
+    }
+
+    // A real file stream keeps what is written in a buffer. Writing it out fails here each time it is tried: when it is
+    // flushed, when the handle is asked for and when the stream is closed.
+    [Fact]
+    public void A_file_whose_buffer_cannot_be_written_out_is_still_removed()
+    {
+        var file = Path.Combine(Directory.CreateTempSubdirectory("fastfiles-test-").FullName, "held");
+        File.WriteAllBytes(file, []);
+        try
+        {
+            var handle = File.OpenHandle(file, FileMode.Open, FileAccess.Read);
+            var removed = 0;
+            var failure = Record.Exception(() => MeasurementReport.Save(Folder, "result",
+                _ => new FileStream(handle, FileAccess.Write),
+                output =>
+                {
+                    var held = ((FileStream)output).SafeFileHandle;
+                    return () =>
+                    {
+                        Assert.False(held.IsClosed);
+                        removed++;
+                    };
+                },
+                _ => { }));
+            Assert.True(failure is IOException or UnauthorizedAccessException, failure?.ToString());
+            Assert.Equal(1, removed);
+            Assert.True(handle.IsClosed);
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(file)!, true); }
+    }
+
+    [Fact]
+    public void A_removal_that_fails_does_not_replace_the_failure_of_the_write() =>
+        Assert.Throws<NotSupportedException>(() => MeasurementReport.Save(Folder, "result",
+            _ => new MemoryStream([], writable: false), _ => () => throw new IOException()));
+
     private const string Folder = @"C:\Oak\Nest";
 
     [Theory]
