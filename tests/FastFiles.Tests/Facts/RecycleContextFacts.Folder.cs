@@ -2,23 +2,38 @@ using System.Runtime.InteropServices;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
 using Microsoft.Win32.SafeHandles;
+using Xunit;
 
 namespace FastFiles.Tests.Facts;
 
 public sealed partial class RecycleContextFacts
 {
-    private static unsafe int CheckDriveLetter(string drive, SafeFileHandle root)
+    private static string TestDevicePath(SafeFileHandle root)
     {
-        if (drive is not [>= 'G' and <= 'Z', ':', '\\']) return -1;
-        if (WindowsFiles.DeviceDirectory(drive) is not { } physical)
+        Assert.Equal(0, WindowsFiles.FinalPath(root, Native.VolumeNameNt, out var path));
+        Assert.True(path.EndsWith('\\') && PreviewFile.LocalVolume(path.AsSpan(0, path.Length - 1)));
+        return path;
+    }
+
+    // Only query names for the new disk. Never use a returned mapping for an open.
+    private static unsafe (int Letter, int Volume) CheckDriveNames(string drive, Guid volume, string root)
+    {
+        if (drive is not [>= 'G' and <= 'Z', ':', '\\'] || volume == Guid.Empty) return (-1, -1);
+        var physical = WindowsFiles.DeviceDirectory(drive);
+        var letter = physical is null ? Read(drive[..2]) : TrialTrace.Result(0, physical == root);
+        // A second successful query cannot turn the first refusal into approval.
+        if (physical is null && letter == 0) letter = -2;
+        return (letter, Read($"Volume{{{volume:D}}}"));
+
+        int Read(string name)
         {
             var buffer = stackalloc char[512];
-            var size = ReadMapping(drive[..2], buffer, 512);
+            var size = ReadMapping(name, buffer, 512);
             var error = Marshal.GetLastPInvokeError();
-            return size == 0 && error != 0 ? error : -2;
+            if (size == 0) return TrialTrace.Result(error, null);
+            if (size > 512) return -2;
+            return TrialTrace.Result(0, TrialTrace.MatchesRoot(new ReadOnlySpan<char>(buffer, (int)size), root));
         }
-        var status = WindowsFiles.FinalPath(root, Native.VolumeNameNt, out var actual);
-        return TrialTrace.Result(status, actual == physical);
     }
 
     // A single read-only observation after rejection, never an alternate way to admit a folder.

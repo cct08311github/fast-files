@@ -10,7 +10,7 @@ internal enum TrialField
     VisibleStyle, OwnerThread, ObserverThread, StationRead,
     FailedStep, Failure, Policy, Raised,
     Device, VolumeMap, Type, SystemName, Stamp, Standard, GuidPath, DosPath, NtPath, DriveType,
-    Reopen, SameStamp, SamePath, SameDevice, FolderError, Stopped, DriveRead,
+    Reopen, SameStamp, SamePath, SameDevice, FolderError, Stopped, DriveRead, VolumeRead,
 }
 
 internal enum TrialStep
@@ -59,6 +59,13 @@ internal sealed class TrialTrace
         Record(TrialField.Policy, Flag(policy));
         Record(TrialField.Raised, Flag(raised));
         static int Flag(bool? value) => value is true ? 1 : value is false ? 0 : -1;
+    }
+
+    internal static bool MatchesRoot(ReadOnlySpan<char> names, string root)
+    {
+        var end = names.IndexOf('\0');
+        return end > 0 && root.Length == end + 1 && root[^1] == '\\'
+            && Core.PreviewFile.LocalVolume(names[..end]) && names[..end].SequenceEqual(root.AsSpan(0, end));
     }
 
     internal static int Result(int error, bool? matched) =>

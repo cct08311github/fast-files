@@ -57,6 +57,26 @@ public sealed class TrialTraceTests
         Assert.Equal(expected, TrialTrace.Result(error, match));
 
     [Fact]
+    public void OnlyTheCurrentCompleteLocalMappingMayMatch()
+    {
+        const string device = @"\Device\HarddiskVolume314";
+        const string root = device + @"\";
+        Assert.True(TrialTrace.MatchesRoot(device + "\0old\0", root));
+        Assert.False(TrialTrace.MatchesRoot("other\0" + device + "\0", root));
+        Assert.False(TrialTrace.MatchesRoot(device, root));
+        Assert.False(TrialTrace.MatchesRoot("\0", root));
+        Assert.False(TrialTrace.MatchesRoot(device + "\0", device));
+        Assert.False(TrialTrace.MatchesRoot(device + "\0", root + "folder"));
+        Assert.False(TrialTrace.MatchesRoot("alias\0", @"alias\"));
+        var names = new List<string>();
+        var trace = new TrialTrace("candidate", names.Add);
+        trace.Record(TrialField.DriveRead, 5);
+        trace.Record(TrialField.VolumeRead, -1);
+        Assert.Equal(["candidate DriveRead 0x00000005", "candidate VolumeRead 0xFFFFFFFF"],
+            names.Select(name => TrialTrace.Describe(name + ".ok")).ToArray());
+    }
+
+    [Fact]
     public void MissingEvidenceIsDistinctFromBothPolicyValues()
     {
         var markers = new List<string>();

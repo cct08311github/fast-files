@@ -114,6 +114,13 @@
 - `RecycleContextFacts.Process.cs` 在沒有配對權杖時，使用 [SaferCreateLevel](https://learn.microsoft.com/en-us/windows/win32/api/winsafer/nf-winsafer-safercreatelevel) 開啟系統的一般使用者層級，以 [SaferComputeTokenFromLevel](https://learn.microsoft.com/en-us/windows/win32/api/winsafer/nf-winsafer-safercomputetokenfromlevel) 衍生同一人的受限副本。只使用 `SAFER_LEVELID_NORMALUSER`，不寫入政策，沿用停用額外特權及只調降完整性等級的檢查。父子程序都要拒絕管理員與進階使用者角色。維持 F123 原測試。
 - 父程序與子程序各自唯讀查詢本次磁碟代號，紀錄是否可查與系統錯誤碼，不記名稱。只使用測試執行檔、隔離磁碟與自建樣本。任一核對失敗不能進行檔案操作。無法建立受限副本時不得拿原身分代跑，不修改既有權限。執行全套測試與 Windows build，三案均需各自核對對應和原有見證。
 
+### 分開比對測試磁碟的代號與磁碟區名稱
+
+- [Windows 主檢查 52356917980](https://github.com/cct08311github/fast-files/actions/runs/52356917980/job/161938706953) 的 `eefe1c8` 共 5,032 項，5,028 項通過，3 項失敗，1 項留給 [Release 量測及獨立封裝](https://github.com/cct08311github/fast-files/actions/runs/52356917980/job/161938706418)並通過。F123 的受限副本未提升。F148 至 F150 的 Normal User 副本都未通過同一人、未提升及一般角色的聯合檢查，沒有進到測試磁碟。現有結果不能指出其中哪一項不符。
+- `RecycleContextFacts.Process.cs` 在沒有配對權杖時，恢復 F123 及 `22b72eb` 已實測的 [CreateRestrictedToken](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-createrestrictedtoken) 方式。沿用完整性與角色檢查，記錄各項是否符合。保留兩份副本及父程序未變的核對。無法確認就失敗，不能只靠層級名稱判定權限。
+- 在 `RecycleContextFacts.Folder.cs` 以 [QueryDosDeviceW](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-querydosdevicew) 分別查本次隔離磁碟的代號與磁碟區 GUID，與已核對的根目錄把手比對。只比較第一筆對應。父程序、以降權副本身分進行的唯讀觀察、子程序分開記錄，不傳遞裝置名稱或把手，不能以任一結果代替另一個。代號仍須通過正式程式的檢查。磁碟區名稱沒有對應、兩者不同或任一必要檢查失敗均不得操作樣本，也不能改用別的帳戶重試。
+- `TrialTrace.cs` 只增加數值觀察，以 `TrialTraceTests` 核對錯誤碼及固定欄位。不得更動既有權限、磁碟對應或正式程式。執行本機全套、Windows build、獨立封裝與 ZIP 量測，F148 至 F150 的操作見證和獨立讀回仍須全部通過。
+
 ### 容量警告的再次確認
 
 - F150 讀回大型樣本需要時間。核對前與核對後，`RecycleContextFacts.Warning.cs` 都必須從原來的視窗重新找一次。兩次都要有本次檔名、容量原因、永久刪除字樣，以及同一程序內唯一可見且啟用的否定按鈕。文字或狀態讀不到、視窗不明、檢查結束都不操作。

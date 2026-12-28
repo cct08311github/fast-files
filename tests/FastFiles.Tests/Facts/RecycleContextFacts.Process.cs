@@ -42,7 +42,7 @@ public sealed partial class RecycleContextFacts
         Assert.NotNull(identity.User);
         var parentLevel = Integrity(identity.AccessToken);
         using var pair = Paired(identity);
-        using var restricted = pair is null ? NormalUser(identity.AccessToken) : null;
+        using var restricted = pair is null ? Limited(identity.AccessToken, reduce: true) : null;
         var first = pair ?? restricted!;
         var display = NeedsDisplay(method);
         var before = Integrity(first);
@@ -50,7 +50,15 @@ public sealed partial class RecycleContextFacts
         if (privateDefaults) Assert.True(TrialAccountGate.IsTestJob(HostedRunner, Environment.GetEnvironmentVariable));
         var parentDefaults = privateDefaults ? ReadDefaults(identity.AccessToken) : null;
         var firstDefaults = privateDefaults ? ReadDefaults(first) : null;
-        using var lowered = privateDefaults && SameLimitedUser(first) ? MediumCopy(first, identity.User) : null;
+        using (var firstUser = new WindowsIdentity(first.DangerousGetHandle()))
+        {
+            var same = firstUser.User == identity.User;
+            var raised = Elevated(first);
+            var ordinary = OrdinaryRoles(firstUser);
+            Note("first limited copy", $"same user {same}, elevated {raised}, ordinary roles {ordinary}, level {before}");
+            Assert.True(same && !raised && ordinary);
+        }
+        using var lowered = privateDefaults ? MediumCopy(first, identity.User) : null;
         if (privateDefaults)
         {
             Assert.NotNull(lowered);
@@ -83,9 +91,13 @@ public sealed partial class RecycleContextFacts
         var sample = Path.Combine(disk.Root, "trial-" + nonce.ToString("N"));
         Assert.False(Path.Exists(sample));
         Expect("fresh disk", "separate fixed NTFS volume, same root through both paths", "checked", true);
-        var mapping = CheckDriveLetter(disk.Drive, direct);
-        Note("parent drive mapping", $"result {mapping}");
-        Assert.Equal(0, mapping);
+        var device = TestDevicePath(direct);
+        var mapping = CheckDriveNames(disk.Drive, volume, device);
+        Note("parent drive mapping", $"letter {mapping.Letter}, volume {mapping.Volume}");
+        Assert.Equal((0, 0), mapping);
+        var limited = WindowsIdentity.RunImpersonated(token, () => CheckDriveNames(disk.Drive, volume, device));
+        Note("limited drive mapping", $"letter {limited.Letter}, volume {limited.Volume}");
+        Assert.Equal((0, 0), limited);
 
         var expected = identity.User;
         if (display)
@@ -181,9 +193,11 @@ public sealed partial class RecycleContextFacts
             && FinalPath(parent) == FinalPath(root) + Path.GetFileName(sample));
         Mark(Sandbox.Marker);
         Mark("limited.ok");
-        var mapping = CheckDriveLetter(drive, root);
-        new TrialTrace("candidate", step => Mark(step + ".ok")).Record(TrialField.DriveRead, mapping);
-        Assert.Equal(0, mapping);
+        var mapping = CheckDriveNames(drive, volume, TestDevicePath(root));
+        var trace = new TrialTrace("candidate", step => Mark(step + ".ok"));
+        trace.Record(TrialField.DriveRead, mapping.Letter);
+        trace.Record(TrialField.VolumeRead, mapping.Volume);
+        Assert.Equal((0, 0), mapping);
         check(sample, volume, step => Mark(step + ".ok"));
         Mark("finished.ok");
 
@@ -238,36 +252,13 @@ public sealed partial class RecycleContextFacts
         using var user = new WindowsIdentity(pair.DangerousGetHandle());
         Assert.True(ElevationType(pair) == limited && !Elevated(pair) && user.User == identity.User
             && !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator));
-        return Limited(pair);
+        return Limited(pair, reduce: false);
     }
 
-    // Open the existing Normal User level. No policy is set and no program is accepted from outside.
-    private static SafeAccessTokenHandle NormalUser(SafeAccessTokenHandle original)
+    private static SafeAccessTokenHandle Limited(SafeAccessTokenHandle original, bool reduce)
     {
-        const uint machine = 1, normal = 0x20000, open = 1;
-        Assert.True(TrialAccountGate.IsTestJob(HostedRunner, Environment.GetEnvironmentVariable));
-        var ok = SaferCreateLevel(machine, normal, open, out var level, 0);
-        var error = Marshal.GetLastPInvokeError();
-        Assert.True(ok != 0 && level != 0, $"Normal User level unavailable ({error}).");
-        SafeAccessTokenHandle? copy = null;
-        try
-        {
-            try
-            {
-                ok = SaferComputeTokenFromLevel(level, original, out copy, 0, 0);
-                error = Marshal.GetLastPInvokeError();
-                Assert.True(ok != 0 && !copy.IsInvalid, $"Normal User copy unavailable ({error}).");
-            }
-            finally { Assert.NotEqual(0, SaferCloseLevel(level)); }
-            return Limited(copy);
-        }
-        finally { copy?.Dispose(); }
-    }
-
-    private static SafeAccessTokenHandle Limited(SafeAccessTokenHandle original)
-    {
-        const uint disableMaxPrivilege = 1;
-        var ok = CreateRestrictedToken(original, disableMaxPrivilege,
+        const uint disableMaxPrivilege = 1, limitedUser = 4;
+        var ok = CreateRestrictedToken(original, disableMaxPrivilege | (reduce ? limitedUser : 0),
             0, 0, 0, 0, 0, 0, out var result);
         if (ok != 0 && !result.IsInvalid) return result;
         var error = Marshal.GetLastPInvokeError();
@@ -324,19 +315,6 @@ public sealed partial class RecycleContextFacts
         internal nint Sid;
         internal uint Attributes;
     }
-
-    [LibraryImport("advapi32.dll", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial int SaferCreateLevel(uint scope, uint levelId, uint flags, out nint level, nint reserved);
-
-    [LibraryImport("advapi32.dll", SetLastError = true)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial int SaferComputeTokenFromLevel(nint level, SafeAccessTokenHandle input,
-        out SafeAccessTokenHandle output, uint flags, nint reserved);
-
-    [LibraryImport("advapi32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial int SaferCloseLevel(nint level);
 
     [LibraryImport("advapi32.dll", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
