@@ -3,7 +3,7 @@ using Xunit;
 
 namespace FastFiles.Tests;
 
-// These tests inject only strings and observations. They cannot create an account.
+// These tests use only strings, bytes and observations. They cannot create an account.
 public sealed class TrialAccountTests
 {
     private const uint InitializationFailure = 0xc0000142;
@@ -30,12 +30,16 @@ public sealed class TrialAccountTests
     {
         var job = HostedJob();
         Assert.False(TrialAccountGate.MayTry(InitializationFailure, false, job.GetValueOrDefault, Unexpected));
+        Assert.False(TrialAccountGate.IsTestJob(false, job.GetValueOrDefault));
+        Assert.True(TrialAccountGate.IsTestJob(true, job.GetValueOrDefault));
         foreach (var key in job.Keys.ToArray())
         {
             var original = job[key];
             job.Remove(key);
+            Assert.False(TrialAccountGate.IsTestJob(true, job.GetValueOrDefault));
             Assert.False(TrialAccountGate.MayTry(InitializationFailure, true, job.GetValueOrDefault, Unexpected));
             job[key] = original + "x";
+            Assert.False(TrialAccountGate.IsTestJob(true, job.GetValueOrDefault));
             Assert.False(TrialAccountGate.MayTry(InitializationFailure, true, job.GetValueOrDefault, Unexpected));
             job[key] = original;
         }
@@ -53,6 +57,26 @@ public sealed class TrialAccountTests
         Assert.Equal(2, reads);
         Assert.Throws<IOException>(() => TrialAccountGate.MayTry(InitializationFailure, true,
             job.GetValueOrDefault, () => throw new IOException()));
+    }
+
+    [Fact]
+    public void ReadOnlyACompleteAlignedListInsideTheReturnedBuffer()
+    {
+        var offset = IntPtr.Size;
+        var buffer = new byte[offset + 28];
+        buffer[offset + 2] = 28;
+        Assert.Equal(28, TrialAccountGate.AclLength(buffer, offset));
+        Assert.Equal(0, TrialAccountGate.AclLength(buffer.AsSpan(0, buffer.Length - 1), offset));
+        foreach (long position in new long[] { long.MinValue, -1, 0, offset - 4, offset + 1, buffer.Length - 4, long.MaxValue })
+            Assert.Equal(0, TrialAccountGate.AclLength(buffer, position));
+        foreach (byte length in new byte[] { 0, 4, 7, 13, 27, 32, 255 })
+        {
+            buffer[offset + 2] = length;
+            Assert.Equal(0, TrialAccountGate.AclLength(buffer, offset));
+        }
+        buffer[offset + 2] = 28;
+        buffer[offset + 3] = 1;
+        Assert.Equal(0, TrialAccountGate.AclLength(buffer, offset));
     }
 
     private static bool Unexpected() => throw new InvalidOperationException();

@@ -44,9 +44,21 @@ public sealed partial class RecycleContextFacts
         using var pair = Paired(identity);
         using var restricted = pair is null ? Limited(identity.AccessToken, true) : null;
         var first = pair ?? restricted!;
+        var display = NeedsDisplay(method);
         var before = Integrity(first);
+        var privateDefaults = display && restricted is not null && before == IntegrityLevel.High;
+        if (privateDefaults) Assert.True(TrialAccountGate.IsTestJob(HostedRunner, Environment.GetEnvironmentVariable));
+        var parentDefaults = privateDefaults ? ReadDefaults(identity.AccessToken) : null;
+        var firstDefaults = privateDefaults ? ReadDefaults(first) : null;
         using var lowered = restricted is not null && before == IntegrityLevel.High && SameLimitedUser(restricted)
-            ? MediumCopy(restricted) : null;
+            ? MediumCopy(restricted, privateDefaults ? identity.User : null) : null;
+        if (privateDefaults)
+        {
+            Assert.NotNull(lowered);
+            Assert.True(ReadDefaults(identity.AccessToken).AsSpan().SequenceEqual(parentDefaults));
+            Assert.True(ReadDefaults(first).AsSpan().SequenceEqual(firstDefaults));
+            Expect("original object defaults", "parent and first copy unchanged", "checked", true);
+        }
         var token = lowered ?? first;
         var unchanged = Elevated(identity.AccessToken) && Integrity(identity.AccessToken) == parentLevel
             && Integrity(first) == before && SameLimitedUser(first);
@@ -74,7 +86,6 @@ public sealed partial class RecycleContextFacts
         Expect("fresh disk", "separate fixed NTFS volume, same root through both paths", "checked", true);
 
         var expected = identity.User;
-        var display = NeedsDisplay(method);
         if (display)
         {
             var read = WindowsIdentity.RunImpersonated(token, StationReadAccess);
@@ -231,7 +242,7 @@ public sealed partial class RecycleContextFacts
     }
 
     // Only this second copy receives adjustment access. Never set a label on the parent or a linked token.
-    private static unsafe SafeAccessTokenHandle MediumCopy(SafeAccessTokenHandle restricted)
+    private unsafe SafeAccessTokenHandle MediumCopy(SafeAccessTokenHandle restricted, SecurityIdentifier? trialUser)
     {
         const int impersonation = 2, primary = 1, integrity = 25;
         const TokenAccessLevels access = TokenAccessLevels.AssignPrimary | TokenAccessLevels.Query
@@ -256,6 +267,7 @@ public sealed partial class RecycleContextFacts
                 Assert.True(ok != 0, $"Could not lower the test copy's integrity ({error}).");
             }
             Assert.Equal(IntegrityLevel.Medium, Integrity(copy));
+            if (trialUser is not null) PrepareDefaults(copy, trialUser);
             return copy;
         }
         catch
@@ -280,7 +292,7 @@ public sealed partial class RecycleContextFacts
     [LibraryImport("advapi32.dll", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static unsafe partial int SetTokenInformation(SafeAccessTokenHandle token, int kind,
-        MandatoryLabel* label, int size);
+        void* data, int size);
 
     [LibraryImport("advapi32.dll", EntryPoint = "GetTokenInformation")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

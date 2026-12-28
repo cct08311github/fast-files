@@ -88,6 +88,13 @@
 - 恢復使用 CreateProcessAsUserW。只有 F149、F150 在建立全新測試程序與主執行緒時，明確指定僅本身身分與系統的存取描述，沿用新桌面的不可繼承設定及一般完整性。依 [Windows 程序安全說明](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights) 分開驗證預設存取的影響。這是實驗，尚未確定初始化錯誤原因。只用已降權副本，不能更改執行機原有的程序、權杖、桌面或視窗站。
 - 在 `RecycleContextFacts.Station.cs` 僅於建立期間提供存取描述，`Desktop.cs` 核對目標，`Process.cs` 在受限副本的身分下檢查視窗站讀取權，不記名稱。F148 保留原啟動與清理檢查。因一般帳戶的視窗站讀取已受阻，F149、F150 不再建立無法使用的帳戶。啟動失敗、缺少任何執行證據仍須失敗。F163、F164 核對隔離物件的存取描述存在並可釋放，執行全套測試與 Windows build。
 
+### 測試副本新建的同步物件
+
+- [Windows build 52342376456](https://github.com/cct08311github/fast-files/actions/runs/52342376456/job/161888776866) 的 `70cbaec` 跑齊 164 組、462 案。F148 和隔離桌面測試通過。F149、F150 的降權副本能讀取視窗站，明確指定新程序與主執行緒的存取範圍後仍以 `0xC0000142` 結束。兩者都沒有建立樣本的證據。
+- [同步物件](https://learn.microsoft.com/en-us/windows/win32/sync/synchronization-object-security-and-access-rights)預設依建立者的權杖決定存取範圍。先查降權副本能否重新開啟自己剛建立的本機事件。使用單次隨機名稱，遇到同名就停止，結束即關閉，不向其他程序送訊號。
+- 僅在本庫指定的 Windows build 工作，F149、F150 的第二份降權副本初始化時，為這份副本之後新建的物件限定[預設存取清單](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-token_default_dacl)，只列本身與系統。拒絕空白、不完整或含拒絕條目的來源，不能移除既有拒絕限制。這不改變任何既有物件的權限。不得改動父程序、第一份副本、配對權杖、帳戶或視窗站。F148 保留原路徑。
+- 在 `RecycleContextFacts.Process.cs` 和 `RecycleContextFacts.Defaults.cs` 核對身分、讀回新清單、比對原本兩份清單未變。副本須能重新開啟另一個新事件。只記成功與否，不記身分和名稱。讀回、隔離或一般權限檢查失敗時在建立磁碟前停止。以 `TrialAccountTests` 核對 `TrialAccountGate` 對錯誤工作和清單長度的拒絕，跑完整測試與 Windows build。啟動與實際回收仍分開判定。
+
 ### 容量警告的再次確認
 
 - F150 讀回大型樣本需要時間。核對前與核對後，`RecycleContextFacts.Warning.cs` 都必須從原來的視窗重新找一次。兩次都要有本次檔名、容量原因、永久刪除字樣，以及同一程序內唯一可見且啟用的否定按鈕。文字或狀態讀不到、視窗不明、檢查結束都不操作。
