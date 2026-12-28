@@ -200,8 +200,7 @@ internal sealed partial class ZipWindow : OperationWindow
         ZipNode? Current() => rows.SelectedItem as ZipNode;
         void Choices()
         {
-            var (files, bytes) = view.SelectedTotals;
-            count.Text = view.HasChecks ? ZipText.Checked(files, bytes, FileList.ShowSize) : "";
+            count.Text = ZipText.Checked(view, FileList.ShowSize);
             unpack.IsEnabled = view.HasChecks;
             clear.IsEnabled = view.HasChecks;
         }

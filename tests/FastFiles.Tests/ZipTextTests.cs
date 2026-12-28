@@ -37,6 +37,24 @@ public sealed class ZipTextTests
     [InlineData(200000, "已找到 200,000 個項目")]
     public void TheScanReportsItemsWithoutAPath(int found, string text) => Assert.Equal(text, ZipText.Found(found));
 
+    [Fact]
+    public void TheCountSaysWhenAnUnseenChoiceWillAlsoBeUnpacked()
+    {
+        var zip = new ZipBytes();
+        zip.Add("ash.txt", "green");
+        zip.Add("oak.txt", "red");
+        var view = new ZipView(ZipViewTests.Contents(zip));
+        Assert.Empty(ZipText.Checked(view, Size));
+        Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+        Assert.Equal("已勾選 2 個檔案，8 B", ZipText.Checked(view, Size));
+        view.Filter = "ash";
+        Assert.Equal("已勾選 2 個檔案，8 B，也會解壓縮目前未顯示的勾選項目。", ZipText.Checked(view, Size));
+        view.Filter = "TXT";
+        Assert.Equal("已勾選 2 個檔案，8 B", ZipText.Checked(view, Size));
+        view.ClearChecks();
+        Assert.Empty(ZipText.Checked(view, Size));
+    }
+
     private static void EveryValue<T>(Func<T, string> words) where T : struct, Enum
     {
         var all = Enum.GetValues<T>();

@@ -173,6 +173,30 @@ function Select-ZipCoding($Dialog, [string]$Name, [int]$Page) {
     return $next
 }
 
+function Set-ZipFilter($Dialog, [string]$Text) {
+    $value = (Find-Control $Dialog ZipFilter).GetCurrentPattern([ValuePattern]::Pattern)
+    Assert-Front $Dialog.Handle
+    $value.SetValue($Text)
+    Wait-Until { $value.Current.Value -ceq $Text } 'The ZIP filter did not change.'
+}
+
+# Use the accessible names in screen order. This also checks that a recycled row did not keep its old mark.
+function Wait-ZipFiles($Dialog, [string[]]$Names, [switch]$Checked) {
+    $prefix = if ($Checked) { '已勾選　檔案　' } else { '檔案　' }
+    Wait-Until {
+        $list = Find-Control $Dialog ZipRows
+        if (!$list) { return $false }
+        $rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
+        if ($rows.Count -ne $Names.Count) { return $false }
+        for ($i = 0; $i -lt $rows.Count; $i++) {
+            $row = $rows[$i].Current
+            if ($row.ProcessId -ne $app.Id -or $row.IsOffscreen -or
+                !$row.Name.StartsWith($prefix + $Names[$i] + '　', [StringComparison]::Ordinal)) { return $false }
+        }
+        return $true
+    } 'Unexpected order, filter or checks on ZIP rows.'
+}
+
 function Assert-ZipSource {
     foreach ($path in $Work, $folder, $source, $destination, $zipPath) { Assert-PlainPath $path }
     if (@(Get-ChildItem -LiteralPath $source -Force).Count -ne 1 -or
@@ -292,6 +316,86 @@ Invoke-Choice $result ZipResultClose '關閉'
 Close-ZipApp $result "1 個檔案，$($bytes.Length) B" '1 個資料夾、0 個檔案，0 B'
 Assert-ZipTree $destination $tree -Marked
 Write-Host 'ZIP extraction verified, both panes refreshed and the program closed.'
+
+# Checked extraction. The two checks will be hidden at the time of the final request.
+$folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Checked-' + [guid]::NewGuid().ToString('N')))).FullName
+$source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
+$destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
+foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
+$entries = [ordered]@{
+    'garden/ash.txt' = 'green'; 'garden/oak.txt' = 'red'; 'garden/pine.bin' = 'skip'
+    'root.txt' = 'root'; '../out.txt' = 'deny'
+}
+$bytes = New-ZipBytes $entries ([Text.Encoding]::ASCII)
+$zipPath = Join-Path $source 'picked.zip'
+$stream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+try { $stream.Write($bytes, 0, $bytes.Length) }
+finally { $stream.Dispose() }
+New-Sample ($zipPath + ':Zone.Identifier') $mark
+[IO.File]::SetLastWriteTimeUtc($zipPath, $time)
+$zipFacts = Get-FileFacts $zipPath
+Assert-ZipSource
+$app = Start-App ('"{0}" "{1}"' -f $source, $destination)
+$window = Get-Window $app
+Invoke-ZipCommand '查看與解壓縮 ZIP' "1 個檔案，$($bytes.Length) B" "1 個已選，$($bytes.Length) B"
+$zipTitle = 'ZIP：picked.zip'
+$dialog = Wait-Dialog $zipTitle ZipRows
+Wait-Label $dialog ZipSummary '4 個檔案，展開後 16 B，1 個項目不處理' 'Unexpected selection archive summary.'
+Wait-Label $dialog ZipDetail 'garden' 'Expected the first folder.'
+Wait-Until {
+    $list = Find-Control $dialog ZipRows
+    $rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
+    $rows.Count -gt 0 -and $rows[0].Current.ProcessId -eq $app.Id -and
+        $rows[0].Current.Name.StartsWith('資料夾　garden　', [StringComparison]::Ordinal) -and
+        ($list.Current.HasKeyboardFocus -or $rows[0].Current.HasKeyboardFocus)
+} 'The folder did not receive focus in the ZIP list.'
+Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+Wait-Label $dialog ZipPath 'ZIP 裡的 garden' 'Could not enter the ZIP folder.'
+Invoke-Choice $dialog ZipSortSize '依大小排序'
+Set-ZipFilter $dialog 'txt'
+Wait-ZipFiles $dialog @('oak.txt', 'ash.txt')
+Invoke-Choice $dialog ZipCheckShown '勾選目前顯示的項目'
+Wait-ZipFiles $dialog @('oak.txt', 'ash.txt') -Checked
+Invoke-Choice $dialog ZipClear '清除勾選'
+Wait-ZipFiles $dialog @('oak.txt', 'ash.txt')
+Wait-Until {
+    $checkedButton = Find-Control $dialog ZipUnpackChecked
+    $checkedButton -and !$checkedButton.Current.IsEnabled
+} 'Checked extraction stayed enabled with no checks.'
+Invoke-Choice $dialog ZipCheckShown '勾選目前顯示的項目'
+Wait-Label $dialog ZipChecked '已勾選 2 個檔案，8 B' 'The displayed files were not checked.'
+Invoke-Choice $dialog ZipUnpackChecked '解壓縮勾選的項目'
+$confirm = Wait-Dialog '確認解壓縮' ZipConfirmCancel
+Wait-Label $confirm ZipConfirmAmount '2 個檔案、0 個資料夾，展開後 8 B' 'Unexpected first selection plan.'
+Invoke-Choice $confirm ZipConfirmCancel '取消'
+$dialog = Wait-Dialog $zipTitle ZipRows
+Wait-Label $dialog ZipPath 'ZIP 裡的 garden' 'Cancellation changed the folder.'
+Wait-Label $dialog ZipChecked '已勾選 2 個檔案，8 B' 'Cancellation lost the checks.'
+Wait-ZipFiles $dialog @('oak.txt', 'ash.txt') -Checked
+if ((Find-Control $dialog ZipFilter).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -cne 'txt') {
+    throw 'Cancellation changed the ZIP filter.'
+}
+Assert-ZipSource
+Assert-ZipTree $destination @{}
+Set-ZipFilter $dialog 'pine'
+Wait-ZipFiles $dialog @('pine.bin')
+Wait-Label $dialog ZipChecked '已勾選 2 個檔案，8 B，也會解壓縮目前未顯示的勾選項目。' 'Missing notice about hidden checks.'
+Invoke-Choice $dialog ZipUnpackChecked '解壓縮勾選的項目'
+$confirm = Wait-Dialog '確認解壓縮' ZipConfirmProceed
+Wait-Label $confirm ZipConfirmAmount '2 個檔案、0 個資料夾，展開後 8 B' 'The filter changed what would be unpacked.'
+Assert-ZipTree $destination @{}
+Invoke-Choice $confirm ZipConfirmProceed '解壓縮'
+$result = Wait-Dialog '解壓縮結果' ZipResultTitle
+Wait-Label $result ZipResultTitle '解壓縮完成' 'Unexpected checked extraction result.'
+$tree = [ordered]@{ 'picked' = $null; 'picked\ash.txt' = 'green'; 'picked\oak.txt' = 'red' }
+Assert-ZipSource
+Assert-ZipTree $destination $tree -Marked
+Invoke-Choice $result ZipResultClose '關閉'
+Close-ZipApp $result "1 個檔案，$($bytes.Length) B" '1 個資料夾、0 個檔案，0 B'
+Assert-ZipSource
+Assert-ZipTree $destination $tree -Marked
+Write-Host 'ZIP checked extraction passed for folder, sort, filter, cancellation, hidden checks, contents and marks.'
 
 # Two identical stored DEFLATE blocks except for BFINAL. Both produce 'abc' with the expected CRC.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Deflate-' + [guid]::NewGuid().ToString('N')))).FullName

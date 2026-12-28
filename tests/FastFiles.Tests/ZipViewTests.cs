@@ -43,12 +43,15 @@ public sealed class ZipViewTests
         Assert.True(first.OfferCoding);
         Assert.Equal(ZipChecking.Done, first.Toggle(At(first, "い.txt")));
         Assert.True(first.HasChecks);
+        first.Filter = "absent";
+        Assert.True(first.HasHiddenChecks);
         var (next, error) = ZipView.Read(reader, ZipNameCoding.Big5, first.ToOther, default);
         Assert.Null(error);
         Assert.NotNull(next);
         Assert.True(next.OfferCoding);
         Assert.False(next.ToOther);
         Assert.False(next.HasChecks);
+        Assert.False(next.HasHiddenChecks);
         Assert.Equal(ZipNameCoding.Big5, next.Used);
         Assert.Equal(ZipNameCoding.Big5, next.Wanted);
         Assert.Equal("中.txt", Assert.Single(next.Rows).Name);
@@ -195,6 +198,38 @@ public sealed class ZipViewTests
     }
 
     [Fact]
+    public void OnlyTheExplicitlyCheckedRowsMustBeVisible()
+    {
+        var view = Sample();
+        var dir = At(view, "dir");
+        Assert.False(view.HasHiddenChecks);
+        Assert.True(view.Enter(dir));
+        Assert.Equal(ZipChecking.Done, view.Toggle(At(view, "one.txt")));
+        Assert.False(view.HasHiddenChecks);
+        Assert.True(view.Up());
+        Assert.Equal(ZipMark.Partial, view.MarkOf(dir));
+        Assert.True(view.HasHiddenChecks);
+        Assert.Equal(ZipChecking.Done, view.Toggle(dir));
+        Assert.False(view.HasHiddenChecks);
+        Assert.Equal(ZipChecking.Done, view.Toggle(At(view, "a2.txt")));
+        view.Sort(ZipSort.Time, true);
+        Assert.False(view.HasHiddenChecks);
+        view.Filter = "DIR";
+        Assert.True(view.HasHiddenChecks);
+        view.Filter = "";
+        Assert.False(view.HasHiddenChecks);
+        Assert.True(view.Enter(dir));
+        Assert.True(view.HasHiddenChecks);
+        view.ClearChecks();
+        Assert.False(view.HasHiddenChecks);
+        var one = At(view, "one.txt");
+        Assert.Equal(ZipChecking.Done, view.Toggle(one));
+        view.Filter = "missing";
+        Assert.True(view.HasHiddenChecks);
+        Assert.Same(one, Assert.Single(view.Selected));
+    }
+
+    [Fact]
     public void AnArchiveWithNothingToHandleSaysSo()
     {
         var zip = new ZipBytes();
@@ -233,7 +268,9 @@ public sealed class ZipViewSpeedTests(ITestOutputHelper output)
         Timed("clear filter", () => { view.Filter = ""; Assert.Equal(ZipReader.MostEntries, view.Rows.Count); });
         Timed("check all", () => view.CheckAllShown());
         Timed("totals", () => Assert.Equal(ZipReader.MostEntries, view.SelectedTotals.Files));
+        Timed("all shown", () => Assert.False(view.HasHiddenChecks));
         Timed("up", () => { view.Up(); Assert.Single(view.Rows); });
+        Timed("below this folder", () => Assert.True(view.HasHiddenChecks));
         Timed("check folder", () => view.Toggle(folder));
         Assert.Same(folder, Assert.Single(view.Selected));
     }

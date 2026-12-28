@@ -32,6 +32,12 @@
 - `OpenZip` 與 `CreateZip` 在等待期間保留原始清單及選取，送出前重新核對。規劃使用 `ReadOnlyJournal`，只有共用的 `RunZip` 會在確認後停用復原、通知 `FileWork` 已送出並開啟 `OperationJournal`。送出後發生例外由 `FileWork` 提醒核對。讀取、準備與執行都等背景工作結束，`OpenZip` 在 `finally` 釋放 `HeldArchive`。
 - 用 `dotnet test --project tests/FastFiles.Tests` 核對指令、讀取限制、進度及操作順序。Windows 封裝版由 `tools/check-zip.ps1` 實際切換字碼頁、取消與確認、核對來源未改、目的地範圍及網路來源標記，再讀回新建的 ZIP 核對名稱與內容。
 
+### 只解壓縮勾選的項目
+
+- 「勾選目前顯示的項目」只增加目前資料夾內符合篩選、可解出的列。「解壓縮勾選的項目」採用整份 ZIP 的勾選，包含其他資料夾和被篩選隱藏的項目。若有勾選項目不在目前清單，`ZipView` 以實際顯示的列判斷，由 `ZipText` 和 `ZipWindow` 在總數旁提示。已勾選資料夾的子項目不用重複計算。保留「解壓縮全部」、確認及取消的規則。
+- `ZipViewTests`、`ZipTextTests` 和 `ZipWindowTests` 驗證資料夾切換、篩選、排序、清除、改編碼及隱藏的勾選。用記憶體內的 ZIP 核對確認前沒有寫入，解出檔案只有勾選的兩項、路徑從最近的共同資料夾算起，內容與網路來源標記相符。保留二十萬項的速度檢查。
+- `tools/check-zip.ps1` 在一次性 Windows 執行機的另一對空白窗格建立測試 ZIP。只操作自己啟動的程式，沿用前景和控制項檢查，不開啟解出的檔案執行。進入子資料夾，依大小排序和篩選，勾選顯示的檔案。取消確認後查位置、排序、篩選和勾選，再改篩選，核對提示及再次確認的筆數。驗收完整目錄、檔案位元組、區域、原始 ZIP、兩側筆數與焦點。不可寫出未勾選或路徑不合法的項目。執行 `dotnet test --project tests/FastFiles.Tests` 和 Windows 封裝檢查。
+
 ### 高對比下的 ZIP 清單
 
 - ZIP 視窗的「勾選」按鈕遵照[單列操作規則](design.md#buttons-that-act-on-one-row)。按住期間換列，放開時不得改動另一列。取消按下動作後，新的操作仍能勾選目前項目。由 `ZipContrastProbeWindow.cs` 在同一個量測視窗核對。

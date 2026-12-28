@@ -141,6 +141,60 @@ public sealed partial class ZipWindowTests
     }
 
     [Fact]
+    public void UnpackingUsesTheChecksEvenAfterShowingOnlyAnUncheckedFile()
+    {
+        static string Size(long bytes) => $"{bytes} B";
+        var zip = new ZipBytes();
+        zip.Add("garden/ash.txt", "green");
+        zip.Add("garden/oak.txt", "red");
+        zip.Add("garden/pine.bin", "skip");
+        zip.Add("root.txt", "root");
+        zip.Add("../out.txt", "deny");
+        var rig = new ExtractRig(zip, "picked.zip", ExtractRig.Mark);
+        var reads = new MemoryJournal();
+        var checking = rig.Engine(journal: reads);
+        using (var archive = rig.Open(checking).Archive)
+        {
+            Assert.NotNull(archive);
+            var (view, problem) = ZipView.Read(archive.Reader, ZipNameCoding.Automatic, true, default);
+            Assert.Null(problem);
+            Assert.NotNull(view);
+            Assert.Equal("4 個檔案，展開後 16 B，1 個項目不處理", ZipText.Summary(view.Files, view.Bytes, view.LeftOut, Size));
+            Assert.True(view.Enter(view.Rows[0]));
+            Assert.Equal("ZIP 裡的 garden", ZipText.CurrentPath(view.Path));
+            view.Sort(ZipSort.Size, false);
+            view.Filter = "txt";
+            Assert.Equal(["oak.txt", "ash.txt"], view.Rows.Select(n => n.Name));
+            Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+            Assert.Equal((2L, 8L), view.SelectedTotals);
+            ExtractPlan Plan() => checking.PrepareExtract(archive, view.Contents, view.Selected, ExtractRig.Out, default);
+            var first = Plan();
+            Assert.Equal("2 個檔案、0 個資料夾，展開後 8 B", ZipText.Amount(first, Size));
+            Assert.Null(rig.Made);
+            Assert.Empty(rig.Journal.Records);
+
+            view.Filter = "pine";
+            Assert.Equal("pine.bin", Assert.Single(view.Rows).Name);
+            var plan = Plan();
+            Assert.Equal(Reason.None, plan.Refused);
+            Assert.False(plan.Whole);
+            Assert.Equal(ZipText.Amount(first, Size), ZipText.Amount(plan, Size));
+            Assert.Empty(plan.LeftOut);
+            Assert.Empty(reads.Records);
+            var result = rig.Engine().RunExtract(plan, null, default);
+            Assert.Equal("解壓縮完成", ZipText.Title(result));
+            var files = ExtractRig.Below(rig.Made!);
+            Assert.Equal(["ash.txt", "oak.txt"], files.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal("green"u8.ToArray(), files["ash.txt"].Data);
+            Assert.Equal("red"u8.ToArray(), files["oak.txt"].Data);
+            Assert.All(files.Values, file => Assert.Equal(ExtractRig.Mark,
+                System.Text.Encoding.ASCII.GetString(file.Streams[ExtractRig.Stream])));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
     public void PlanningAndWritingTheNewArchiveUseDifferentJournals()
     {
         var rig = PackRig.Tree();

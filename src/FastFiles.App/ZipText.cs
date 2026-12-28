@@ -159,8 +159,13 @@ internal static class ZipText
 
     internal static string CurrentPath(string path) => path.Length == 0 ? "ZIP 的最上層" : "ZIP 裡的 " + Name(path);
 
-    internal static string Checked(long files, long bytes, Func<long, string> size) =>
-        $"已勾選 {files:N0} 個檔案，{size(bytes)}";
+    internal static string Checked(ZipView view, Func<long, string> size)
+    {
+        if (!view.HasChecks) return "";
+        var (files, bytes) = view.SelectedTotals;
+        return $"已勾選 {files:N0} 個檔案，{size(bytes)}"
+            + (view.HasHiddenChecks ? "，也會解壓縮目前未顯示的勾選項目。" : "");
+    }
 
     internal static string Destination(bool other, bool stacked, string folder) =>
         (stacked ? other ? "另一個窗格" : "目前的窗格" : other ? "另一側" : "這一側") + "　" + Name(folder);

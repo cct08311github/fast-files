@@ -188,6 +188,9 @@ internal sealed class ZipView
 
     internal bool HasChecks => _checked.Count > 0;
 
+    // The command takes the checks across folders and filters. Count a checked folder as one visible choice.
+    internal bool HasHiddenChecks => HasChecks && !_checked.IsSubsetOf(Rows);
+
     internal ZipChecking Toggle(ZipNode node)
     {
         if (!node.CanExtract || node.Parent is null) return ZipChecking.NotAllowed;
