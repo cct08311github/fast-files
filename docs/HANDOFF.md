@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒：** 進行中：Codex（2026-12-28 13:35 UTC+8）。從 `claude/project-thread-mg5att` 接手，在 `codex/zip` 進行下一步第 1 項，把 ZIP 接到主畫面。追蹤 #6。主工作分支為 `claude/project-thread-sxvr5v`（草稿 PR #1，目標 main），資料夾同步已由 PR #11 併回。ZIP 來源為 `claude/project-thread-4xsubg`。
+**接力棒：** 可接手（Codex，2026-12-28 14:47 UTC+8）。請在 `codex/zip` 接續第 2 項，追蹤 #6。主工作分支仍是 `claude/project-thread-sxvr5v`（草稿 PR #1，目標 main）。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，做事方式見 [workflow.md](workflow.md)。逐次的審查與測試紀錄在 [history.md](history.md)，查證時才讀。
 
@@ -8,12 +8,12 @@
 
 - 已接到畫面：雙窗格、頁籤、版本疊、Ctrl+K、複製、搬移、改名、新增資料夾、貼上、復原、操作紀錄、位元組預覽、兩個檔案比對、工作區、批次改名（Ctrl+M）、兩側資料夾差異比對（Shift+F2）、拖入複製、搜尋檔案名稱與內容（Alt+F7）、找重複檔案（Ctrl+K）。
 - 2026-12-28 接到畫面：同步兩側資料夾（Ctrl+K）。單向或兩側補齊，先列差異，確認後才新增或覆寫，永遠不刪除。設計、限制與量測見 [sync.md](sync.md)。
-- ZIP（分支 `claude/project-thread-4xsubg`，`bf85a1b`）：讀取、解壓縮、建立的核心與六個視窗都寫好了，**還沒接到主畫面，使用者還用不到**，也還沒開 PR。設計、量測與限制看該分支的 `docs/zip.md`。
-  - `2a84a46` 的 Windows `build`（52181866315）全部通過，含超過 4 GB 的檔案與共用資料夾上的 ZIP；Linux 4,165 項通過、0 失敗、423 項限 Windows 而略過。之後只改文件。
-  - 還沒驗證：視窗在 Windows 上的樣子與操作、高對比；Native AOT 程式解開 Big5 名稱的 ZIP；程式檔增加的大小。
-  - 待審：這個分支從 `a665550` 之後的全部程式都還沒送 `ai-review`。
-- 還沒做完：資源回收、ZIP 接到主畫面、文字與圖片預覽、Office 內容。
-- 主工作分支 `3bf9c84` 的 Windows `build` 通過。逐項數字：`e9d47ee` 的 Windows `build`（52179890209）4,211 項通過、0 失敗、0 略過，封裝版的操作檢查全部通過；Linux 同一套有 406 項限 Windows 而略過。
+- 2026-12-28 已將 `claude/project-thread-4xsubg` 的 `bf85a1b` 合入 `codex/zip`。按 Ctrl+K 可「查看與解壓縮 ZIP」及「建立 ZIP」。支援勾選、改名稱編碼及取消，確認後才寫入新資料夾或新檔。見 [ZIP 設計與驗證](zip.md)。
+  - `d215c33` 的 Linux ARM64 與 macOS 各 4,218 項通過、0 失敗、423 項限 Windows 略過。[Windows build 52238317815](https://github.com/cct08311github/fast-files/actions/runs/52238317815) 共 4,641 項，4,640 項通過、0 失敗、1 項 ZIP 量測另以 Release 執行並通過。147 組系統驗證、421 個案例相符。
+  - 封裝版已驗證 GBK、Shift-JIS、Big5、取消保留勾選、拒絕上層路徑、網路來源標記、來源檔釋放、混合選取建立 ZIP 與讀回。高對比尚未驗證。
+  - ZIP 程式與操作檢查仍待獨立審查，含來源分支自 `a665550` 以來的變更。尚未開 ZIP 的 PR，也未併回主工作分支。
+- 還沒做完：資源回收、文字與圖片預覽、Office 內容。
+- 主工作分支 `3bf9c84` 已由 PR #11 合入資料夾同步。接手時本機基準為 4,217 項（比舊紀錄 `e9d47ee` 多 6 項），含 406 項限 Windows 的測試。
 
 ### 審查與交付
 
@@ -26,11 +26,8 @@
 
 ## 下一步
 
-1. 把 ZIP 接到主畫面。
-   - 從 `claude/project-thread-mg5att` 開 `codex/zip`，合併 `origin/claude/project-thread-4xsubg`。`docs/zip.md` 會衝突：解壓縮步驟 5、6 兩邊都改成先寫標記、最後設時間，手動合併。`docs/HANDOFF.md` 若衝突，以這一份為準，但保留那邊「已查過的問題」多出的兩條。
-   - 合併後先跑一次測試，再照該分支的 `docs/zip-wiring.md` 接線、加操作檢查與使用說明。
-   - Linux 與 Windows 檢查都過後先不送審，和第 2 項同一批一起送；再開 PR 併回 `claude/project-thread-sxvr5v`。
 2. 資源回收仍須驗證一般權限下的候選與封包比對、容量與系統警告、實際操作前後的身分及取消保證。驗證和審查前不開放回收或永久刪除。
+   - 在 `codex/zip` 累積同一階段變更。第 2 項完成後重跑 Linux 與 Windows，確認通過、凍結提交，再連同 ZIP 整批送 `ai-review`。核對全部收據後才開 PR，目標為 `claude/project-thread-sxvr5v`。
 3. 同步的後續：量測一萬個小檔與真實磁碟上的大量項目；要由伺服器端參與的同步是另一項設計，目前只支援本機 NTFS。
 4. fast-common 定案後，把使用的提交換成定案版。定案的提交編號會寫在 [fast-common PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明（2026-12-28 還在審查），一定要換到 `cc4c323` 之後：更早的版本會讓工具之間的互相呼叫失效，要重開程式才恢復。
 5. Office 內容的預覽與比對：隔離讀取已在目標電腦證實可用，等第 4 項換版後才接。只用最嚴格的隔離；啟動失敗就不提供該功能，不可改在主程式裡讀。
@@ -39,6 +36,7 @@
 
 ## 已查過的問題，不要重查
 
+- ZIP 視窗的下拉清單展開時，Esc 應先收起清單。封裝檢查關閉結果後，要等主視窗可操作、兩側清單更新、焦點回到來源再關閉程式（`d215c33`）。
 - 封裝版檢查偶發的「Unexpected confirmation item」與「The example was not the first selected file」同一個原因：窗格預設依修改時間由新到舊，連續建立的測試檔跨過時鐘刻度時順序會變。新的檢查若依賴順序，要替測試檔設定固定時間。
 - 拖入後按「複製」沒有動作：只切換作用中窗格、沒有移動鍵盤焦點，確認視窗關閉後焦點還給另一側，複製因此被拒絕。要同時移動焦點，不可放寬檢查。
 - Windows 檢查不必先開 PR：已推送的分支可以手動執行 `Windows build`（workflow_dispatch）。送審前先跑，有些問題只在 Windows 才會失敗。
