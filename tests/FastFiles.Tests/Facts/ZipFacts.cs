@@ -608,6 +608,68 @@ public sealed class ZipFacts : WindowsFacts
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void F155_TheSourceZoneIsCheckedDuringPackingAndExtraction(bool pack, bool marked)
+    {
+        var from = Box.Folder("in");
+        var to = Box.Folder("out");
+        var source = Path.Combine(from, "one.bin");
+        if (pack) File.WriteAllBytes(source, Random(155, 260_000));
+        else
+        {
+            var zip = new ZipBytes();
+            zip.Add("one.bin", "one");
+            source = Zip(from, "sample.zip", zip);
+        }
+        var before = File.ReadAllBytes(source);
+        var stream = source + ":Zone.Identifier";
+        if (marked) File.WriteAllText(stream, HostMark);
+        var ready = false;
+        var write = -1;
+        var progress = new Progress(() =>
+        {
+            if (ready) return;
+            if (marked) write = Other.TryOpen(stream, Native.FileWriteData);
+            else
+            {
+                using var added = File.Open(stream, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                added.Write(Encoding.ASCII.GetBytes(HostMark));
+            }
+            ready = true;
+        });
+        var engine = Engine();
+        string? output;
+        if (pack)
+        {
+            var plan = engine.PreparePack(Choose(from, "one.bin"), to, "sample.zip", null, Stop);
+            Assert.Equal(Reason.None, plan.Refused);
+            var result = engine.RunPack(plan, progress, Stop);
+            Expect("pack result", marked ? "complete" : "source changed", $"{result.Outcome}, {result.Reason}",
+                marked ? result.Outcome == PackOutcome.Complete : result.Outcome == PackOutcome.Failed
+                && result.Reason == Reason.SourceChanged && result.Location is null && result.Left is null);
+            output = result.Location;
+        }
+        else
+        {
+            var result = Unpack(engine, from, "sample.zip", to, progress: progress).Result;
+            Expect("unpack result", marked ? "complete" : "source changed", Describe(result),
+                marked ? result.Outcome == ExtractOutcome.Complete : result.Outcome == ExtractOutcome.Failed
+                && result.Reason == Reason.SourceChanged && result.Location is null && result.Left is null);
+            output = result.Location is null ? null : Path.Combine(result.Location, "one.bin");
+        }
+        Expect("source mark", marked ? "write excluded" : "added", "checked", ready && (!marked || write == 32));
+        Assert.True(ready);
+        Expect("source bytes and full mark", "intact", "checked",
+            before.SequenceEqual(File.ReadAllBytes(source)) && Zone(source) == HostMark);
+        ExpectError("source mark released", 0, Other.TryOpen(stream, Native.FileWriteData));
+        if (marked) Expect("output zone", "zone only", "checked", output is not null && Zone(output) == Mark);
+        else Expect("temporary output", "cleaned up", "checked", output is null && Names(to) == "[]");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void F143_AFileOpenInTheTemporaryFolderHoldsBackItsName(bool released)

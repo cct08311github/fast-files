@@ -502,7 +502,8 @@ public sealed partial class FileOperations
             using (item)
             {
                 RequirePackFile(stamp);
-                Mark(made, folder, item);
+                using var sourceZone = engine.ReadZone(item, folder.OnServer);
+                Mark(made, folder, item, sourceZone);
                 var error = _files.OpenContent(item, "", pastCache: false, noWriters: true, out var content);
                 if (!error.Ok) throw Fail(error, listed.Name, false);
                 using (content)
@@ -537,6 +538,10 @@ public sealed partial class FileOperations
                     var after = engine.Read(item, listed.Name, false);
                     if (total != stamp.Size || after != stamp || after.Id.OnServer != stamp.Id.OnServer)
                         throw new Halt(Outcome.Failed, Reason.SourceChanged);
+                    Cancelled();
+                    using var latest = engine.ReadZone(item, folder.OnServer);
+                    if (latest.State != sourceZone.State || latest.Id >= InternetZone && latest.Id > _zone)
+                        throw new Halt(Outcome.Failed, Reason.SourceChanged);
                     _packed.Add(new(name, total, crc.Value));
                     _count++;
                     _bytes += total;
@@ -547,10 +552,10 @@ public sealed partial class FileOperations
 
         // The archive carries the internet mark of what goes into it, set before that content is written: else packing
         // and unpacking would take the warning away. A mark that cannot be read refuses, as for an archive.
-        private void Mark(IHeld made, Folder folder, IHeld item)
+        private void Mark(IHeld made, Folder folder, IHeld item, ZoneReading source)
         {
-            var (state, zone) = engine.ReadZone(folder, item);
-            if (state != ZoneState.Marked || zone < InternetZone || zone <= _zone) return;
+            var zone = source.Id;
+            if (source.State != ZoneState.Marked || zone < InternetZone || zone <= _zone) return;
             // Never replace a stream. A stronger mark that appeared since the look ahead stops the run.
             if (_mark is not null) throw new Halt(Outcome.Failed, Reason.SourceChanged);
             if (zone == InternetZone && _count + 1 < plan.Files)
@@ -558,10 +563,11 @@ public sealed partial class FileOperations
                 var here = _item;
                 zone = IncludingLaterFiles();
                 _item = here;
-                // The main file stayed open, but not its separate zone stream during the look ahead.
+                // Recheck the name as well as holding the stream we started with.
                 Cancelled();
-                var (_, current) = engine.ReadZone(folder, item);
-                zone = Math.Max(zone, current);
+                using var current = engine.ReadZone(item, folder.OnServer);
+                if (current.State != source.State) throw new Halt(Outcome.Failed, Reason.SourceChanged);
+                zone = Math.Max(zone, current.Id);
             }
             Cancelled();
             var mark = ZipMark(zone);
@@ -597,8 +603,8 @@ public sealed partial class FileOperations
                     using (item)
                     {
                         RequirePackFile(stamp);
-                        var (state, zone) = engine.ReadZone(held, item);
-                        if (state == ZoneState.Marked && zone > InternetZone) return zone;
+                        using var zone = engine.ReadZone(item, held.OnServer);
+                        if (zone.State == ZoneState.Marked && zone.Id > InternetZone) return zone.Id;
                     }
                 }
                 skip = 0;

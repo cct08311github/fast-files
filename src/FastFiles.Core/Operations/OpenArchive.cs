@@ -16,6 +16,7 @@ internal sealed class HeldArchive(FolderRef folder, string name, ItemStamp stamp
     private int _busy;
 
     public FolderRef Folder => folder;
+    internal IHeld Item => item;
     public string Name => name;
     public ItemStamp Stamp => stamp;
     public ZipReader Reader => reader;
@@ -74,7 +75,8 @@ public sealed partial class FileOperations
                 if (stamp.IsLink || !stamp.IsOrdinary) throw Refuse(Reason.UnsupportedLink);
                 if (stamp.IsFolder) throw Refuse(Reason.NotSupported);
                 StillLocal(stamp);
-                (zone, zoneId) = ReadZone(folder, item);
+                using var sourceZone = ReadZone(item, onServer);
+                (zone, zoneId) = (sourceZone.State, sourceZone.Id);
             }
             var error = _files.OpenContent(item, "", pastCache: false, noWriters: true, out var bytes);
             if (!error.Ok) throw Fail(error, name, onServer);
@@ -102,35 +104,56 @@ public sealed partial class FileOperations
         }
     }
 
-    // A mark that may be there and cannot be read refuses the archive: it is never taken as absent.
-    private (ZoneState, int) ReadZone(Folder folder, IHeld item)
+    // A separate stream has its own sharing rules. The file handle alone cannot exclude its writers.
+    private readonly record struct ZoneReading(ZoneState State, int Id, IContent? Reader = null) : IDisposable
     {
-        var error = _files.KeepsStreams(folder.Held, out var keeps);
-        if (!error.Ok) throw Fail(error, "", folder.OnServer);
-        if (!keeps) return (ZoneState.NotKept, 0);
+        public void Dispose() => Reader?.Dispose();
+    }
+
+    private ZoneReading CheckSourceZone(HeldArchive archive)
+    {
+        var current = ReadZone(archive.Item, archive.Folder.Id.OnServer);
+        if (current.State == archive.Zone && current.Id == archive.ZoneId) return current;
+        current.Dispose();
+        throw Refuse(Reason.SourceChanged);
+    }
+
+    // Query the volume of the open file itself. Its old path may no longer reach the same folder.
+    private ZoneReading ReadZone(IHeld item, bool onServer)
+    {
+        var error = _files.KeepsStreams(item, out var keeps);
+        if (!error.Ok) throw Fail(error, "", onServer);
+        if (!keeps) return new(ZoneState.NotKept, 0);
         error = _files.Streams(item, out var streams);
-        if (!error.Ok) throw Fail(error, "", folder.OnServer);
+        if (!error.Ok) throw Fail(error, "", onServer);
         foreach (var stream in streams)
         {
             if (!stream.Name.Equals(ZoneStream, StringComparison.OrdinalIgnoreCase)) continue;
-            if (stream.Size is < 0 or > LargestZone) return (ZoneState.Marked, InternetZone);
             error = _files.OpenContent(item, stream.Name, pastCache: false, noWriters: true, out var content);
-            if (!error.Ok) throw Fail(error, "", folder.OnServer);
-            using (content)
+            if (!error.Ok) throw Fail(error, "", onServer);
+            if (content is null) throw Refuse(Reason.CannotKeepStreams);
+            try
             {
+                if (stream.Size is < 0 or > LargestZone) return new(ZoneState.Marked, InternetZone, content);
                 var bytes = new byte[LargestZone + 1];
                 var total = 0;
                 while (total < bytes.Length)
                 {
-                    error = content!.Read(total, bytes.AsSpan(total), out var read);
-                    if (!error.Ok) throw Fail(error, "", folder.OnServer);
+                    error = content.Read(total, bytes.AsSpan(total), out var read);
+                    if (!error.Ok) throw Fail(error, "", onServer);
                     if (read == 0) break;
                     total += read;
                 }
-                return (ZoneState.Marked, total == stream.Size ? ParseZone(bytes.AsSpan(0, total)) : InternetZone);
+                var id = total == stream.Size ? ParseZone(bytes.AsSpan(0, total)) : InternetZone;
+                return new(ZoneState.Marked, id, content);
+            }
+            catch
+            {
+                content.Dispose();
+                throw;
             }
         }
-        return (ZoneState.None, 0);
+        return new(ZoneState.None, 0);
     }
 
     /// <summary>The zone that a mark names. Whatever cannot be read in one way only is the internet.</summary>

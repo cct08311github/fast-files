@@ -333,8 +333,10 @@ public sealed partial class FileOperations
                 if (free < plan.Bytes) throw new Halt(Outcome.Refused, Reason.DiskFull);
                 Cancelled();
 
-                var temp = $"~ff-{Guid.NewGuid():N}.tmp";
                 var archive = plan.Archive;
+                using var sourceZone = engine.CheckSourceZone(archive);
+                Cancelled();
+                var temp = $"~ff-{Guid.NewGuid():N}.tmp";
                 var record = new JournalRecord(Guid.NewGuid(), 0, JournalStep.Intended, default, archive.Folder, target.Ref,
                     archive.Name, plan.Name, temp, archive.Stamp, null, null, false,
                     archive.Folder.Id.Volume != 0 && archive.Folder.Id.Volume == target.Ref.Id.Volume);
@@ -415,6 +417,9 @@ public sealed partial class FileOperations
                     Fill(made!, plan.Root, tree, "");
                     Cancelled();
                     CheckOutputs(made!, tree, "");
+                    Cancelled();
+                    // A new mark could have appeared where there was no stream to hold.
+                    using var sourceZone = engine.CheckSourceZone(plan.Archive);
                     Cancelled();
                     return Place(target, made!, stamp, path);
                 }

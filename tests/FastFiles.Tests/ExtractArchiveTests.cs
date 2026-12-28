@@ -357,6 +357,112 @@ public sealed class ExtractArchiveTests
         Assert.Equal(3, FileOperations.ParseZone(Encoding.Unicode.GetBytes("[ZoneTransfer]\nZoneId=0")));
     }
 
+    [Theory]
+    [InlineData("new mark")]
+    [InlineData("zone zero")]
+    [InlineData("restricted")]
+    [InlineData("absent")]
+    [InlineData("no support")]
+    [InlineData("server")]
+    [InlineData("unknown")]
+    public void RecheckTheSourceZoneAfterConfirmationBeforeStarting(string change)
+    {
+        var marked = change is not ("new mark" or "zone zero" or "server");
+        var rig = new ExtractRig(Zip("one.txt"), mark: marked ? ExtractRig.Mark : null);
+        if (change is "server" or "no support") rig.Disk.MakeServer(ExtractRig.In);
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        var checking = rig.Engine();
+        using (var archive = rig.Open(checking).Archive!)
+        {
+            var plan = Plan(rig, checking, archive);
+            switch (change)
+            {
+                case "new mark" or "server": rig.Zip.Streams[Stream] = Encoding.ASCII.GetBytes(ExtractRig.Mark); break;
+                case "zone zero": rig.Zip.Streams[Stream] = "[ZoneTransfer]\r\nZoneId=0\r\n"u8.ToArray(); break;
+                case "restricted": rig.Zip.Streams[Stream][^3] = (byte)'4'; break;
+                case "absent": rig.Zip.Streams.Clear(); break;
+                case "no support": rig.Zip.Volume.KeepsStreams = false; break;
+                case "unknown": faulty.Busy = call => call == "OpenContent"; break;
+            }
+            rig.Remember();
+            var result = rig.Engine(faulty, faulty).RunExtract(plan, null, default);
+            Assert.Equal(ExtractOutcome.Refused, result.Outcome);
+            Assert.Equal(change == "unknown" ? Reason.InUse : Reason.SourceChanged, result.Reason);
+            Assert.Null(result.Location);
+            Assert.Null(result.Left);
+            Assert.Empty(rig.Journal.Records);
+            Assert.DoesNotContain("CreateFolder", faulty.Names);
+            Assert.Null(rig.Made);
+            rig.Kept();
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANewSourceMarkDuringExtractionStopsPlacement(bool leaveModifiedOutput)
+    {
+        var rig = new ExtractRig(Zip("one.txt"));
+        var changed = false;
+        var result = rig.Extract(rig.Engine(), progress: new Listener(value =>
+        {
+            if (value is not { Phase: OperationPhase.Copying, Files: 1 }) return;
+            rig.Zip.Streams.Add(Stream, Encoding.ASCII.GetBytes(ExtractRig.Mark));
+            if (leaveModifiedOutput) rig.Made!.Children.Single().Streams.Add(":extra:$DATA", [9]);
+            changed = true;
+        }));
+        Assert.True(changed);
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Failed, result.Outcome);
+        Assert.Equal(leaveModifiedOutput ? Reason.CannotKeepStreams : Reason.SourceChanged, result.Reason);
+        Assert.Null(result.Location);
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(rig.Zip.Streams[Stream]));
+        if (leaveModifiedOutput)
+        {
+            Assert.Equal(rig.Made!.Path, result.Left);
+            Assert.Equal((byte)9, Assert.Single(Assert.Single(rig.Made.Children).Streams[":extra:$DATA"]));
+        }
+        else
+        {
+            Assert.Null(result.Left);
+            Assert.Null(rig.Made);
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void KeepTheSourceZoneReaderThroughTheRunOnly(bool cancel, bool oversized)
+    {
+        var mark = oversized ? new string('z', 4100) : ExtractRig.Mark + "HostUrl=https://example.invalid/source\r\n";
+        var rig = new ExtractRig(Zip("one.txt"), mark: mark);
+        var blocked = false;
+        using var stop = new CancellationTokenSource();
+        var engine = rig.Engine();
+        using (var archive = rig.Open(engine).Archive!)
+        {
+            Assert.True(rig.Disk.MayWrite(rig.Zip.Path, Stream));
+            var result = engine.RunExtract(Plan(rig, engine, archive), new Listener(value =>
+            {
+                if (value.Phase != OperationPhase.Copying) return;
+                blocked = !rig.Disk.MayWrite(rig.Zip.Path, Stream);
+                if (cancel) stop.Cancel();
+            }), stop.Token);
+            Assert.True(blocked);
+            Assert.Equal(cancel ? ExtractOutcome.Cancelled : ExtractOutcome.Complete, result.Outcome);
+            Assert.True(rig.Disk.MayWrite(rig.Zip.Path, Stream));
+            Assert.False(rig.Disk.MayWrite(rig.Zip.Path));
+            if (cancel) Assert.Null(rig.Made);
+            else Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(Assert.Single(rig.Made!.Children).Streams[Stream]));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
     // Opening.
 
     [Fact]

@@ -741,6 +741,63 @@ public sealed class CreateArchiveTests
         }
     }
 
+    [Theory]
+    [InlineData("new")]
+    [InlineData("stronger")]
+    [InlineData("missing")]
+    [InlineData("unreadable")]
+    [InlineData("cancelled")]
+    [InlineData("unchanged")]
+    public void CheckTheSourceZoneThroughReadingTheMainStream(string scenario)
+    {
+        var rig = PackRig.Tree();
+        var source = rig.Disk.Find(In + @"\a.txt")!;
+        if (scenario != "new") source.Streams[Stream] = Mark(3);
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        using var stop = new CancellationTokenSource();
+        var reached = false;
+        var blocked = false;
+        faulty.Meanwhile = n =>
+        {
+            if (faulty.Names[n - 1] != "Read" || !source.Open.Any(h => h.ReaderOf is not null && h.Stream == "")) return;
+            faulty.Meanwhile = null;
+            reached = true;
+            blocked = !rig.Disk.MayWrite(source.Path, Stream);
+            switch (scenario)
+            {
+                case "new" or "stronger": source.Streams[Stream] = Mark(4); break;
+                case "missing": source.Streams.Clear(); break;
+                case "unreadable": faulty.Busy = call => call == "Streams" && source.Open.Count > 0; break;
+                case "cancelled": stop.Cancel(); break;
+            }
+        };
+        var result = rig.Pack(rig.Engine(faulty, faulty), stop.Token, items: rig.Choose("a.txt")).Result!;
+        Assert.True(reached);
+        Assert.Equal(scenario != "new", blocked);
+        Assert.True(rig.Disk.MayWrite(source.Path, Stream));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.Equal("first content", rig.Disk.Text(source));
+        if (scenario == "missing") Assert.Empty(source.Streams);
+        else Assert.Equal(Mark(scenario is "new" or "stronger" ? 4 : 3), source.Streams[Stream]);
+        if (scenario == "unchanged")
+        {
+            Assert.Equal(PackOutcome.Complete, result.Outcome);
+            Assert.Equal(Mark(3), Assert.Single(rig.Made).Streams[Stream]);
+            return;
+        }
+        var expected = scenario switch
+        {
+            "cancelled" => (PackOutcome.Cancelled, Reason.Cancelled),
+            "unreadable" => (PackOutcome.Refused, Reason.InUse),
+            _ => (PackOutcome.Failed, Reason.SourceChanged),
+        };
+        Assert.Equal(expected, (result.Outcome, result.Reason));
+        Assert.Null(result.Left);
+        Assert.Null(result.Location);
+        Assert.Empty(rig.Made);
+        Assert.DoesNotContain("Rename", faulty.Names);
+    }
+
     [Fact]
     public void ASourceThatChangesWhileItIsReadStopsTheRun()
     {
