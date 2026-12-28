@@ -35,31 +35,39 @@ public sealed partial class RecycleContextFacts
         return result with { WarningDeclined = true };
     }
 
-    private static unsafe bool ObserveWarning(TrialFile file, ManualResetEventSlim done, Action<string> mark) =>
+    private static bool ObserveWarning(TrialFile file, ManualResetEventSlim done, Action<string> mark) =>
         WithAutomation((automation, condition) =>
         {
-            var windows = stackalloc nint[33];
             var observed = false;
             while (!done.Wait(200))
             {
-                windows[0] = 0;
-                using var process = Process.GetCurrentProcess();
-                foreach (ProcessThread thread in process.Threads)
+                var windows = VisibleWindows();
+                if (windows.Length == 0) continue;
+                if (!observed)
                 {
-                    using (thread) EnumThreadWindows((uint)thread.Id, &RememberVisibleWindow, (nint)windows);
+                    mark("window");
+                    observed = true;
                 }
-                for (var i = 1; i <= (int)windows[0]; i++)
-                {
-                    if (!observed)
-                    {
-                        mark("window");
-                        observed = true;
-                    }
-                    if (DeclineWarning(automation, condition, windows[i], file, done, mark)) return true;
-                }
+                using var first = ReadOneWarning(automation, condition, windows, out var choice);
+                if (choice == TrialChoice.Ambiguous || done.IsSet) return false;
+                if (first is not null) return DeclineWarning(automation, condition, first, file, done, mark);
             }
             return false;
         });
+
+    private static unsafe nint[] VisibleWindows()
+    {
+        var windows = stackalloc nint[TrialWarningText.MaxWindows + 1];
+        windows[0] = 0;
+        using var process = Process.GetCurrentProcess();
+        foreach (ProcessThread thread in process.Threads)
+        {
+            // A thread with no windows also returns zero. The callback reports overflow separately.
+            using (thread) EnumThreadWindows((uint)thread.Id, &RememberVisibleWindow, (nint)windows);
+            if (windows[0] > TrialWarningText.MaxWindows) throw new InvalidOperationException("Too many trial windows.");
+        }
+        return new ReadOnlySpan<nint>(windows + 1, (int)windows[0]).ToArray();
+    }
 
     private static unsafe bool WithAutomation(Func<nint, nint, bool> read)
     {
@@ -88,16 +96,18 @@ public sealed partial class RecycleContextFacts
     private static unsafe int RememberVisibleWindow(nint window, nint data)
     {
         var windows = (nint*)data;
-        if (windows[0] >= 32) return 0;
-        if (OurWindow(window)) windows[(int)++windows[0]] = window;
+        if (!OurWindow(window)) return 1;
+        if (++windows[0] > TrialWarningText.MaxWindows) return 0;
+        windows[(int)windows[0]] = window;
         return 1;
     }
 
     private static bool OurWindow(nint window) =>
         GetWindowThreadProcessId(window, out var process) != 0 && process == Environment.ProcessId && IsWindowVisible(window) != 0;
 
-    private sealed class WarningControls(nint root, nint button, string label) : IDisposable
+    private sealed class WarningControls(nint window, nint root, nint button, string label) : IDisposable
     {
+        internal nint Window => window;
         internal nint Root => root;
         internal nint Button => button;
         internal string Label => label;
@@ -107,6 +117,26 @@ public sealed partial class RecycleContextFacts
             Marshal.Release(button);
             Marshal.Release(root);
         }
+    }
+
+    private static WarningControls? ReadOneWarning(nint automation, nint condition, ReadOnlySpan<nint> windows,
+        out TrialChoice choice)
+    {
+        choice = TrialChoice.Incomplete;
+        if (windows.Length is < 1 or > TrialWarningText.MaxWindows) return null;
+        var controls = new WarningControls?[windows.Length];
+        Span<TrialChoice> views = stackalloc TrialChoice[windows.Length];
+        try
+        {
+            for (var i = 0; i < windows.Length; i++)
+                controls[i] = ReadWarning(automation, condition, windows[i], out views[i]);
+            var index = TrialWarningText.Window(views, out choice);
+            if (index < 0) return null;
+            var result = controls[index];
+            controls[index] = null;
+            return result;
+        }
+        finally { foreach (var control in controls) control?.Dispose(); }
     }
 
     // Returns two owned references. Keep only the verified negative caption, never the dialog text.
@@ -151,7 +181,7 @@ public sealed partial class RecycleContextFacts
             if (get(children, index, &button) != 0 || button == 0) return null;
             var label = controls[index].Caption!;
             if (!OurWindow(window) || !Negative(button, label)) return null;
-            var result = new WarningControls(root, button, label);
+            var result = new WarningControls(window, root, button, label);
             choice = TrialChoice.Matched;
             root = button = 0; // ownership passed to result
             return result;
@@ -176,11 +206,9 @@ public sealed partial class RecycleContextFacts
         TrialWarningText.SameChoice(first.Label, second.Label, SameElement(automation, first.Root, second.Root),
             SameElement(automation, first.Button, second.Button));
 
-    private static unsafe bool DeclineWarning(nint automation, nint condition, nint window, TrialFile file,
+    private static bool DeclineWarning(nint automation, nint condition, WarningControls first, TrialFile file,
         ManualResetEventSlim done, Action<string> mark)
     {
-        using var first = ReadWarning(automation, condition, window, out _);
-        if (first is null || done.IsSet) return false;
         file.WarningSeen = true;
         mark("size-warning");
         Assert.True(file.InspectSource() == RecycleSource.Unchanged);
@@ -189,18 +217,19 @@ public sealed partial class RecycleContextFacts
         mark("intact-during-warning");
 
         // The file check can take time. Never act on a stale element or search for a substitute.
-        Assert.True(TryDecline(automation, condition, window, first, done, out _));
+        Assert.True(TryDecline(automation, condition, VisibleWindows(), first, done, out _));
         mark("declined");
         return true;
     }
 
-    private static unsafe bool TryDecline(nint automation, nint condition, nint window, WarningControls first,
+    private static unsafe bool TryDecline(nint automation, nint condition, ReadOnlySpan<nint> windows, WarningControls first,
         ManualResetEventSlim done, out TrialChoice choice)
     {
         choice = TrialChoice.Incomplete;
         if (done.IsSet) return false;
-        using var current = ReadWarning(automation, condition, window, out choice);
-        if (current is null || !SameWarning(automation, first, current) || done.IsSet) return false;
+        using var current = ReadOneWarning(automation, condition, windows, out choice);
+        if (current is null || first.Window != current.Window || !SameWarning(automation, first, current) || done.IsSet)
+            return false;
         var button = current.Button;
         nint invoke = 0;
         try
@@ -209,7 +238,7 @@ public sealed partial class RecycleContextFacts
             var iid = new Guid("fb377fbe-8ea6-46d5-9c73-6499642d3059");
             var pattern = (delegate* unmanaged[Stdcall]<nint, int, Guid*, nint*, int>)(*(nint**)button)[14];
             Assert.Equal(0, pattern(button, 10000, &iid, &invoke));
-            Assert.True(invoke != 0 && OurWindow(window) && Negative(button, current.Label) && !done.IsSet);
+            Assert.True(invoke != 0 && OurWindow(current.Window) && Negative(button, current.Label) && !done.IsSet);
             var decline = (delegate* unmanaged[Stdcall]<nint, int>)(*(nint**)invoke)[3];
             Assert.Equal(0, decline(invoke));
             return true;

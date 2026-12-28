@@ -12,39 +12,70 @@ public sealed partial class RecycleContextFacts
     {
         var clicks = new TrialClicks();
         var before = -1;
-        OnExampleDesktop((one, two, duplicate, _) =>
+        OnExampleDesktop((one, two, duplicate, unrelated) =>
         {
             WithAutomation((automation, condition) =>
             {
-                using var first = ReadWarning(automation, condition, one, out var initial);
-                using var second = ReadWarning(automation, condition, two, out var other);
+                using var first = ReadOneWarning(automation, condition, [one, unrelated], out var initial);
+                using var second = ReadOneWarning(automation, condition, [unrelated, two], out var other);
                 Assert.True(initial == TrialChoice.Matched && first is not null);
                 Assert.True(other == TrialChoice.Matched && second is not null);
                 using var finished = new ManualResetEventSlim(true);
                 using var pending = new ManualResetEventSlim(false);
 
-                Assert.False(TryDecline(automation, condition, one, first, finished, out var stopped));
+                Assert.False(TryDecline(automation, condition, [one], first, finished, out var stopped));
                 Assert.Equal(TrialChoice.Incomplete, stopped);
-                Assert.False(TryDecline(automation, condition, two, first, pending, out var replaced));
+                Assert.False(TryDecline(automation, condition, [two], first, pending, out var replaced));
                 Assert.Equal(TrialChoice.Matched, replaced);
-                Assert.False(TryDecline(automation, condition, duplicate, first, pending, out var extra));
+                Assert.False(TryDecline(automation, condition, [duplicate], first, pending, out var extra));
                 Assert.Equal(TrialChoice.Ambiguous, extra);
+                Assert.False(TryDecline(automation, condition, [one, two], first, pending, out var both));
+                Assert.Equal(TrialChoice.Ambiguous, both);
+                Assert.False(TryDecline(automation, condition, [duplicate, one], first, pending, out var ambiguous));
+                Assert.Equal(TrialChoice.Ambiguous, ambiguous);
+                Assert.False(TryDecline(automation, condition, [two, 0], second, pending, out var missing));
+                Assert.Equal(TrialChoice.NoRoot, missing);
+                nint[] All() => ExampleWindows(one, two, duplicate, unrelated);
+                Assert.False(TryDecline(automation, condition, All(), second, pending, out var several));
+                Assert.Equal(TrialChoice.Ambiguous, several);
                 Assert.True(OurWindow(one) && SetWindowTextW(one, "Continue?") != 0);
-                Assert.False(TryDecline(automation, condition, one, first, pending, out var changed));
+                Assert.True(OurWindow(duplicate) && SetWindowTextW(duplicate, "Continue?") != 0);
+                Assert.False(TryDecline(automation, condition, [one], first, pending, out var changed));
                 Assert.Equal(TrialChoice.Unrelated, changed);
                 before = clicks.Count;
                 Assert.Equal(0, before);
 
-                Assert.True(TryDecline(automation, condition, two, second, pending, out var accepted));
+                Assert.True(TryDecline(automation, condition, All(), second, pending, out var accepted));
                 Assert.Equal(TrialChoice.Matched, accepted);
                 // An Invoke provider can return before the owner has received the command.
                 Assert.True(SpinWait.SpinUntil(() => clicks.Count != 0, TimeSpan.FromSeconds(3)));
                 return true;
             });
         }, clicks);
-        Expect("finished, replaced, ambiguous and changed warnings", "no command", $"commands {before}", before == 0);
+        Expect("finished, replaced, duplicate, unreadable and changed warnings", "no command", $"commands {before}", before == 0);
         Expect("original No button", "one command", $"commands {clicks.Count}, expected control {clicks.Correct}",
             clicks.Count == 1 && clicks.Correct);
+    }
+
+    private static unsafe nint[] ExampleWindows(nint one, nint two, nint duplicate, nint unrelated)
+    {
+        var thread = GetWindowThreadProcessId(one, out var process);
+        Assert.True(thread != 0 && process == Environment.ProcessId);
+        const int limit = TrialWarningText.MaxWindows;
+        var windows = stackalloc nint[limit + 2];
+        windows[0] = 0;
+        Assert.NotEqual(0, EnumThreadWindows(thread, &RememberVisibleWindow, (nint)windows));
+        Assert.Equal(4, windows[0]);
+        var found = new ReadOnlySpan<nint>(windows + 1, 4).ToArray();
+        Assert.True(found.ToHashSet().SetEquals([one, two, duplicate, unrelated]));
+
+        // Only three slots left. The fourth window must stop enumeration without being stored.
+        windows[0] = limit - 3;
+        windows[limit + 1] = -1;
+        Assert.Equal(0, EnumThreadWindows(thread, &RememberVisibleWindow, (nint)windows));
+        Assert.Equal(limit + 1, windows[0]);
+        Assert.Equal(-1, windows[limit + 1]);
+        return found;
     }
 
     // SetWindowSubclass and its removal run on the creating thread. Never retain pointers to managed objects.

@@ -9,7 +9,31 @@ internal readonly record struct TrialControl(string? Caption, bool Own, bool? Vi
 // Only the English dialog of the disposable runner is a test target. Never retain its text.
 internal static class TrialWarningText
 {
-    internal const int MaxControls = 128, MaxCaption = 1024;
+    internal const int MaxWindows = 32, MaxControls = 128, MaxCaption = 1024;
+
+    // Never take the first of two identical warnings, or a match from a partly readable set.
+    internal static int Window(ReadOnlySpan<TrialChoice> views, out TrialChoice choice)
+    {
+        choice = TrialChoice.Incomplete;
+        if (views.Length is < 1 or > MaxWindows) return -1;
+        var selected = -1;
+        choice = TrialChoice.Unrelated;
+        for (var i = 0; i < views.Length; i++)
+        {
+            var view = views[i];
+            if (view == TrialChoice.Unrelated) continue;
+            if (view == TrialChoice.Ambiguous || view == TrialChoice.Matched && selected >= 0)
+            {
+                choice = TrialChoice.Ambiguous;
+                return -1;
+            }
+            if (view == TrialChoice.Matched) selected = i;
+            else choice = view;
+        }
+        if (choice != TrialChoice.Unrelated || selected < 0) return -1;
+        choice = TrialChoice.Matched;
+        return selected;
+    }
 
     // A failed property read must not hide a second eligible button.
     internal static int Button(string? title, string leaf, IReadOnlyList<TrialControl> controls) =>
@@ -35,8 +59,8 @@ internal static class TrialWarningText
             if (selected >= 0) multiple = true;
             selected = i;
         }
-        if (selected < 0) choice = TrialChoice.NoButton;
-        else if (!AboutThisFile(message.ToString(), leaf)) choice = TrialChoice.Unrelated;
+        if (!AboutThisFile(message.ToString(), leaf)) choice = TrialChoice.Unrelated;
+        else if (selected < 0) choice = TrialChoice.NoButton;
         else choice = multiple ? TrialChoice.Ambiguous : TrialChoice.Matched;
         return choice == TrialChoice.Matched ? selected : -1;
     }

@@ -45,6 +45,8 @@ public sealed class TrialWarningTextTests
         Assert.Equal(TrialChoice.Ambiguous, two);
         Assert.Equal(-1, TrialWarningText.Button("Continue?", Leaf, [Label, No], out var unrelated));
         Assert.Equal(TrialChoice.Unrelated, unrelated);
+        Assert.Equal(-1, TrialWarningText.Button("Copying", Leaf, [Label], out var progress));
+        Assert.Equal(TrialChoice.Unrelated, progress);
         Assert.Equal(-1, TrialWarningText.Button(Warning, Leaf, [Label, No, other, No with { Visible = null }],
             out var incomplete));
         Assert.Equal(TrialChoice.Incomplete, incomplete);
@@ -52,6 +54,41 @@ public sealed class TrialWarningTextTests
         Assert.Equal(TrialChoice.NoButton, noButton);
         Assert.Equal(1, TrialWarningText.Button(Warning, Leaf, [Label, No], out var matched));
         Assert.Equal(TrialChoice.Matched, matched);
+    }
+
+    [Fact]
+    public void OnlyOneCompleteWarningMayBePresentInEitherOrder()
+    {
+        const TrialChoice match = TrialChoice.Matched, other = TrialChoice.Unrelated;
+        Assert.Equal(0, TrialWarningText.Window([match, other], out var only));
+        Assert.Equal(match, only);
+        Assert.Equal(1, TrialWarningText.Window([other, match, other], out only));
+        Assert.Equal(match, only);
+        Assert.Equal(-1, TrialWarningText.Window([other], out var none));
+        Assert.Equal(other, none);
+        Assert.Equal(-1, TrialWarningText.Window([match, other, match], out var two));
+        Assert.Equal(TrialChoice.Ambiguous, two);
+        Assert.Equal(-1, TrialWarningText.Window([TrialChoice.NoRoot, match, match], out two));
+        Assert.Equal(TrialChoice.Ambiguous, two);
+        foreach (var uncertain in new[] { TrialChoice.Incomplete, TrialChoice.NoButton, TrialChoice.NoControls,
+                     TrialChoice.NoRoot, TrialChoice.Ambiguous, (TrialChoice)999 })
+        {
+            Assert.Equal(-1, TrialWarningText.Window([other, match, uncertain], out _));
+            Assert.Equal(-1, TrialWarningText.Window([uncertain, match], out _));
+        }
+    }
+
+    [Fact]
+    public void AnEmptyOrOverfullSetCannotBeUsedEvenIfTheFirstWindowMatches()
+    {
+        Assert.Equal(-1, TrialWarningText.Window([], out var empty));
+        Assert.Equal(TrialChoice.Incomplete, empty);
+        var many = Enumerable.Repeat(TrialChoice.Unrelated, TrialWarningText.MaxWindows + 1).ToArray();
+        many[0] = TrialChoice.Matched;
+        Assert.Equal(0, TrialWarningText.Window(many.AsSpan(0, TrialWarningText.MaxWindows), out var exact));
+        Assert.Equal(TrialChoice.Matched, exact);
+        Assert.Equal(-1, TrialWarningText.Window(many, out var extra));
+        Assert.Equal(TrialChoice.Incomplete, extra);
     }
 
     [Fact]
