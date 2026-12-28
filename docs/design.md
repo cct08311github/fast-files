@@ -74,5 +74,29 @@ Copying names, showing a Windows menu and dragging out use the visible choice. S
 
 Run `dotnet test --project tests/FastFiles.Tests`. Test real selections with a collapsed stack, empty and partial transfers, late results on the same pane, dismissal, errors and a second independent pane. Verify the connection to the displayed notice in the measurement build's `DropProbeWindow` using an in-memory selection. No clipboard, file, external program or system input is needed for this additional check.
 
+### Dragging files out
+
+The window may prepare one drag or have one with Windows. Both states block an incoming drop, including a drop
+from the other pane of this window. Before handoff, release, lost capture, navigation to the other pane, hiding
+or closing cancels preparation. A late storage provider reply must release its item without changing the next
+drag or starting an operation. Recheck the folder visit and the window after each wait. Keep the original
+selection, path checks and copy-only effect. Never ask for a move.
+
+`OutgoingDrag.cs` tracks each attempt and the storage items it owns. `MainWindow.cs` builds the Avalonia transfer
+only when ready. Once handed to `DragDrop.DoDragDropAsync`, Avalonia owns the transfer and may release pointer
+capture immediately. Keep the storage items alive until the operation ends. Dispose them individually on every
+exit, including provider errors, and report only the existing diagnostic category. One failed release cannot
+prevent another. `MainWindow.Drop.cs` uses the same state to refuse incoming drops. Closing the window also
+cancels a pending preparation in `MainWindow.Background.cs`. `PaneView.cs` signals invalidation on refresh
+and pause so that the active pane can release items even while another reply is outstanding. A workspace change
+in `MainWindow.Workspaces.cs` must wait throughout preparation and handoff.
+
+Run `dotnet test --project tests/FastFiles.Tests` for late replies, cancellation, a second press, disposal
+failures and the interval before and after handoff. `DragTests` uses the same visit and visibility check as
+the error handler. Verify that a different attempt for the same folder cannot inherit the message of the
+previous one. Use test objects without actual files or operating system
+input. Check the packaged program with `tools/check-windows.ps1`. Receiving a drop from another application
+and dragging out to one are separate checks.
+
 ## One family
 These colours, sizes and spaces are the base for all tools of the family. In the program they are defined in **one file** and nowhere else; later that file is made from shared data. Ctrl K opens the commands, and Ctrl Shift P does the same.

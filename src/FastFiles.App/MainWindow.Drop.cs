@@ -84,7 +84,7 @@ internal sealed partial class MainWindow
     }
 
     private bool CanReceive(PaneView pane) =>
-        FilesAllowed() && pane.ReadyForFiles && _dragging is null && !_draggingOut && PreviewFile.LocalPath(pane.Folder);
+        FilesAllowed() && pane.ReadyForFiles && !_outgoing.Busy && PreviewFile.LocalPath(pane.Folder);
 
     private void ShowDrop(DropArea area)
     {

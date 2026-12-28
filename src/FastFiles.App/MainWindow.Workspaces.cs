@@ -8,7 +8,7 @@ internal sealed partial class MainWindow
     private bool _managingWorkspaces;
 
     private bool CanManageWorkspaces() => !_closed && !_hidden && !_measuring && !_options.Measuring &&
-        !_managingWorkspaces && _fileStop is null && !_history.Busy && _dragging is null && !_comparing &&
+        !_managingWorkspaces && _fileStop is null && !_history.Busy && !_outgoing.Busy && !_comparing &&
         !DialogOpen && _left.Folder.Length != 0 && _right.Folder.Length != 0;
 
     private async Task ManageWorkspaces()
@@ -30,7 +30,7 @@ internal sealed partial class MainWindow
             if (_closed || _hidden || DialogOpen) return;
             _active.Filter.Focus();
             if (choice is null) return;
-            if (_fileStop is not null || _history.Busy || _comparing || _dragging is not null || _active != active
+            if (_fileStop is not null || _history.Busy || _comparing || _outgoing.Busy || _active != active
                 || !ReferenceEquals(_store, store) || !ReferenceEquals(_workspaces, views) ||
                 visits != (_left.Visit, _right.Visit))
             {
