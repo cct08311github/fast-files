@@ -11,8 +11,8 @@
   - 一萬個小檔全部新增兩次均通過。`5190519` 在 Windows 虛擬機 NTFS 以 Native AOT 掃描百萬項六次皆相符，耗時 1.495 至 2.012 秒，整個程序工作集峰值 205.88 MiB。
 - 2026-12-28 已將 `claude/project-thread-4xsubg` 的 `bf85a1b` 合入 `codex/zip`。按 Ctrl+K 可「查看與解壓縮 ZIP」及「建立 ZIP」。支援勾選、改名稱編碼及取消，確認後才寫入新資料夾或新檔。見 [ZIP 設計與驗證](zip.md)。
   - `d215c33` 的 Linux ARM64 與 macOS 各 4,218 項通過、0 失敗、423 項限 Windows 略過。[Windows build 52238317815](https://github.com/cct08311github/fast-files/actions/runs/52238317815) 共 4,641 項，4,640 項通過、0 失敗、1 項 ZIP 量測另以 Release 執行並通過。147 組系統驗證、421 個案例相符。
-  - 封裝版已驗證 GBK、Shift-JIS、Big5、取消保留勾選、拒絕上層路徑、網路來源標記、來源檔釋放、混合選取建立 ZIP 與讀回。`e07817b` 的高對比列色彩通過 Windows JIT 檢查，尚未切換系統主題或複驗封裝版。
-  - `7e39e05` 加強解壓取消時的清理。`5f78fa1` 的 Windows F151 四案通過，核對保留位置須用磁碟區 GUID 路徑。後續變更仍待全套驗收與審查。
+  - 封裝版已驗證 GBK、Shift-JIS、Big5、取消保留勾選、拒絕上層路徑、網路來源標記、來源檔釋放、混合選取建立 ZIP 與讀回。`44c58dd` 的高對比列色彩、桌面操作與 Release ZIP 量測通過[獨立封裝檢查](https://github.com/cct08311github/fast-files/actions/runs/52261201719/job/161615229729)，仍待實際切換 Windows 主題驗收。
+  - `44c58dd` 已驗證解壓與建立時取消、保留變動的檔案或資料流。Windows F151 至 F153 共 12 案、45 項觀察相符，核對保留位置須用磁碟區 GUID 路徑。主檢查 4,713 項通過、3 項回收前提失敗、1 項另跑量測。
   - ZIP 程式與操作檢查仍待獨立審查，含來源分支自 `a665550` 以來的變更。尚未開 ZIP 的 PR，也未併回主工作分支。
 - 還沒做完：資源回收、文字與圖片預覽、Office 內容。
 - 主工作分支 `3bf9c84` 已由 PR #11 合入資料夾同步。接手時本機基準為 4,217 項（比舊紀錄 `e9d47ee` 多 6 項），含 406 項限 Windows 的測試。
@@ -71,7 +71,7 @@
   - `possible` 包括 `notes (2).txt` 與 `notes.txt`、`甲乙(v1_8).jpg` 與 `甲乙(v2_8).jpg`、`甲乙_v2025.docx` 與 `甲乙_v2026.docx`。
   - `different` 包括 `leaf.copy.docx` 與 `leaf.docx`、`甲乙(a【b】).txt` 與 `甲乙.txt`、`甲乙_v 1.txt` 與 `甲乙.txt`、`Copy of notes.searchconnector-ms` 與 `notes.searchconnector-ms`。
 
-- 接手前留下、還沒查完的兩項：預覽或操作的讀取模式還原失敗後，該執行緒不可再用於其他工作（預覽已有測試，其他呼叫端尚未逐一核對）；使用者按下中止按鈕後換列的行為（批次改名與資料夾比對的按鈕已處理，其他視窗尚未核對）。
+- 預覽或操作的讀取模式還原失敗後，該執行緒不可再用於其他工作。續查內容搜尋與同步同一輪的多批讀取。按住按鈕時換列，批次改名與資料夾比對已有防護，ZIP、復原與工作區已補上單列操作測試，尚待 Windows 複驗。
 - 只能在實機驗證：檔案伺服器速度、防毒影響、注音與倉頡、拖到 Outlook、和 Total Commander 比較。
 - 還沒驗證：檔案操作途中斷電後的狀態、實體檔案伺服器（目前只測過同一台電腦的共用資料夾）、區分大小寫的 NTFS 資料夾。
 - 前往 FastPdf 的比較、合併、轉 Word 等動作還沒接。FastPdf 1.8 起已有 `--request` 與 `--capabilities`，格式見 fast-common 的 `protocol/SPEC.md`；等「下一步」第 4 項換版後一起接。

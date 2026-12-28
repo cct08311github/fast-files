@@ -282,9 +282,8 @@ internal sealed partial class ZipWindow : OperationWindow
         {
             if (view.Up()) Moved();
         }
-        void Toggle()
+        void Toggle(ZipNode node)
         {
-            if (Current() is not { } node) return;
             var done = view.Toggle(node);
             note.Text = done == ZipChecking.AncestorChecked ? ZipText.AncestorChecked : "";
             Refresh();
@@ -296,7 +295,7 @@ internal sealed partial class ZipWindow : OperationWindow
                 Fill();
             };
         up.Click += (_, _) => Up();
-        toggle.Click += (_, _) => Toggle();
+        OnRowClick(toggle, Current, Toggle);
         all.Click += (_, _) =>
         {
             note.Text = view.CheckAllShown() == ZipChecking.AncestorChecked ? ZipText.AncestorChecked : "";
@@ -365,7 +364,7 @@ internal sealed partial class ZipWindow : OperationWindow
                 e.Handled = true;
                 if (held) return;
                 held = true;
-                Toggle();
+                if (Current() is { } node) Toggle(node);
             }
         }, RoutingStrategies.Tunnel);
         AddHandler(KeyUpEvent, (_, e) => { if (e.Key == Key.Space) held = false; }, RoutingStrategies.Tunnel);

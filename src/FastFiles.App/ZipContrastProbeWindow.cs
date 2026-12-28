@@ -1,6 +1,9 @@
 #if FASTFILES_MEASURE
 using System.IO.Compression;
+using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Threading;
 using FastFiles.Core;
 using FastFiles.Core.Archives;
@@ -72,13 +75,43 @@ internal sealed partial class ZipWindow
                 }
                 if (checkedRows < 2 || view.MarkOf(view.Rows[0]) != ZipMark.Checked) return false;
             }
-            return true;
+            return window.CheckRowPress(list, view);
         }
         finally
         {
             window.Close(null);
             await shown;
         }
+    }
+
+    // Raise events only on this window's own button. No OS input or actual files are needed.
+    private bool CheckRowPress(ListBox rows, ZipView view)
+    {
+        var toggle = Body.Children.OfType<WrapPanel>().SelectMany(panel => panel.Children).OfType<Button>()
+            .Single(button => AutomationProperties.GetAutomationId(button) == "ZipToggle");
+        using var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true);
+        var down = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+        var first = view.Rows[0];
+        var second = view.Rows[1];
+        rows.SelectedIndex = 0;
+        pointer.Capture(toggle);
+        toggle.RaiseEvent(new PointerPressedEventArgs(toggle, pointer, toggle, new(1, 1), 1, down, KeyModifiers.None, 1));
+        try
+        {
+            rows.SelectedIndex = 1;
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (view.MarkOf(first) != ZipMark.Checked || view.MarkOf(second) != ZipMark.None) return false;
+        }
+        finally { pointer.Capture(null); }
+
+        // A cancelled press must not prevent the next direct invocation.
+        rows.SelectedIndex = 0;
+        pointer.Capture(toggle);
+        toggle.RaiseEvent(new PointerPressedEventArgs(toggle, pointer, toggle, new(1, 1), 2, down, KeyModifiers.None, 1));
+        pointer.Capture(null);
+        rows.SelectedIndex = 1;
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        return view.MarkOf(first) == ZipMark.Checked && view.MarkOf(second) == ZipMark.Checked;
     }
 
     private bool Matches(ListBoxItem item, bool selected, ZipMark state)

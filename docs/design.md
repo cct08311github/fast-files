@@ -60,5 +60,11 @@ Added and removed also differ by a sign, selected rows also by a mark at the edg
 - Things move only as an answer to an action and only to show where something went (a stack opening), under 120 ms, and not at all when Windows says so.
 - Messages say what happened and what to do next. A command has the same name in the list, on the bar and in the question before it runs.
 
+### Buttons that act on one row
+
+In the ZIP, undo and workspace windows, a press belongs to the object shown when the button was pressed. The display name and list index can be reused. A click after the row changes must leave the new row alone. Losing pointer capture ends a pointer press. Releasing Space or moving keyboard focus ends a key press. The two kinds of press are independent. An accessibility client may invoke a button directly, subject to the same current-row and availability checks. Undo and workspace removal still recheck the reviewed choice.
+
+Keep the input state per button in `RowPress.cs` and wire the events through `OperationWindow.cs`. Run `dotnet test --project tests/FastFiles.Tests` for row identity, cancelled input, repeated Space and direct invocation. In the Windows measurement build, exercise the actual ZIP button across a selection change and a lost capture using only routed events inside the test window. The probe must never move the system pointer, send global keys or write an archive.
+
 ## One family
 These colours, sizes and spaces are the base for all tools of the family. In the program they are defined in **one file** and nowhere else; later that file is made from shared data. Ctrl K opens the commands, and Ctrl Shift P does the same.

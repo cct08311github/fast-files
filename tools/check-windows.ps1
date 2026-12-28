@@ -166,8 +166,8 @@ if ($comparisonCheck -cne 'CANCELLED') { throw 'The comparison dialog accepted a
 'Comparison dialog passed for Esc during a pending read, changed selection, failed refresh and late completion.' |
     Tee-Object "$Results/startup.txt" -Append
 $contrastCheck = Invoke-PipedMeasurement $measure '--check-zip-contrast' @() 20
-if ($contrastCheck -cne 'CHECKED') { throw 'The ZIP high contrast list did not keep the Windows colour pairs.' }
-'ZIP list passed for system colours in high contrast code, selection, scrolling, warnings and unavailable entries.' |
+if ($contrastCheck -cne 'CHECKED') { throw 'The ZIP high contrast list or row button check failed.' }
+'ZIP list passed for system colours in high contrast code, selection, scrolling, warnings, unavailable entries and changing rows during a press.' |
     Tee-Object "$Results/startup.txt" -Append
 $frames = Invoke-Measurement '--drawing' "$Results/drawing.txt" @() 60
 if ($frames -notmatch '\A([0-9]+\.[0-9] ){8}[0-9]+\.[0-9]\n([0-9]+\.[0-9] ){2}[0-9]+\.[0-9]\z') {

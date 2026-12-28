@@ -34,10 +34,12 @@
 
 ### 高對比下的 ZIP 清單
 
+- ZIP 視窗的「勾選」按鈕遵照[單列操作規則](design.md#buttons-that-act-on-one-row)。按住期間換列，放開時不得改動另一列。取消按下動作後，新的操作仍能勾選目前項目。由 `ZipContrastProbeWindow.cs` 在同一個量測視窗核對。
+
 - `ZipWindow` 的選取列沿用 Windows 的醒目提示底色與文字色，其他列使用視窗底色與文字色。文字、前端標記與圖示依同一列的選取狀態更新，包含不處理的項目、已勾選項目及副檔名警告。選取和勾選各自獨立。清單重建或捲動後仍要核對新容器，離開視覺樹時解除事件。不更改亮色與暗色設定。
 - 將是否提供名稱編碼選單的判斷移到 `ZipView.Read`，在背景判斷，視窗只拿到顯示用的樹狀清單。純 ASCII 或已標 UTF-8 的名稱不需要切換，已手動選過編碼或有未標 UTF-8 的非 ASCII 名稱則要保留選單。實際讀取與寫入仍由主視窗握住原 ZIP。
 - 測試名稱編碼與一般版拒絕測試指令。另用 `FastFiles.Measure` 的 `--check-zip-contrast` 開啟真正的 ZIP 視窗，只在自己的程序啟用高對比配色程式碼，沿用目前 Windows 系統色。記憶體內產生名稱，不讀取或寫入檔案、不改系統主題、不送出桌面按鍵、不截取螢幕。只允許無參數且標準輸出為管線，輸出固定的通過或失敗代號。檢查實際顯示的列及選取變更。這項檢查不能取代在 Windows 開啟高對比主題的人工驗收。
-- [Windows build 52257867582](https://github.com/cct08311github/fast-files/actions/runs/52257867582) 的獨立檢查（Release JIT）已通過選取、捲動、警告及不處理的項目。回收驗證未通過，封裝後仍須由 `tools/check-windows.ps1` 驗證一般版拒絕與量測版執行（Native AOT）。
+- [Windows build 52257867582](https://github.com/cct08311github/fast-files/actions/runs/52257867582) 的獨立檢查（Release JIT）已通過選取、捲動、警告及不處理的項目。`44c58dd` 的[獨立封裝檢查](https://github.com/cct08311github/fast-files/actions/runs/52261201719/job/161615229729) 通過 Native AOT 一般版拒絕指令、量測版清單檢查、桌面操作與 Release ZIP 量測。當時尚未加入按住時換列的檢查。主工作 F151 至 F153 的 12 個 NTFS 案例共 45 項觀察相符，F148 至 F150 尚未通過回收驗證，整體檢查失敗。
 
 - 手動執行 Windows build 時，可勾選 `check_package` 在另一台一次性執行機用相同的 `tools/pack.ps1` 和 `tools/check-windows.ps1` 獨立核對 Native AOT 封裝與桌面操作，另跑 Release ZIP 量測。這台只記錄檢查結果，不上傳程式或下載包。主檢查的測試、失敗條件和下載門檻全部沿用，任一工作失敗整體仍是失敗。
 

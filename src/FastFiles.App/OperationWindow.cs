@@ -63,6 +63,34 @@ internal abstract class OperationWindow : Window
         return button;
     }
 
+    // A press belongs to the row that was shown then. The button may also be invoked without a press.
+    protected void OnRowClick<T>(Button button, Func<T?> current, Action<T> choose, Action? changed = null)
+        where T : class
+    {
+        var press = new RowPress<T>();
+        button.AddHandler(PointerPressedEvent, (_, e) =>
+        {
+            if (e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) press.PointerDown(current());
+        }, RoutingStrategies.Tunnel);
+        button.PointerCaptureLost += (_, _) => press.PointerLost();
+        button.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Space) press.SpaceDown(current());
+        }, RoutingStrategies.Tunnel);
+        // Let the button deliver its click first. Releasing outside, or moving focus, can cancel it.
+        AddHandler(KeyUpEvent, (_, e) =>
+        {
+            if (e.Key == Key.Space) press.SpaceEnded();
+        }, RoutingStrategies.Bubble, handledEventsToo: true);
+        button.LostFocus += (_, _) => press.SpaceEnded();
+        button.Click += (_, _) =>
+        {
+            var row = current();
+            if (button.IsEffectivelyEnabled && row is not null && press.Matches(row)) choose(row);
+            else changed?.Invoke();
+        };
+    }
+
     /// <summary>A list of seven whole rows. The theme pads a row to far more than that, and a row out of sight has no
     /// control, so a screen reader would not find it.</summary>
     protected static ListBox SevenRows()

@@ -33,22 +33,18 @@ internal sealed class UndoWindow : OperationWindow
             return view.Detail(i);
         }, view.Attention, view.Start);
 
-        // Alt+Left/Right can change the preview between a pointer press and release.
-        int? pressed = null;
-        confirm.AddHandler(PointerPressedEvent, (_, _) => pressed = index, RoutingStrategies.Tunnel);
-        confirm.Click += (_, _) =>
+        // Recheck availability as well as the row shown at the start of the press.
+        OnRowClick(confirm, () => reviewed, row =>
         {
-            if (pressed is { } started && started != index) { pressed = null; cancel.Focus(); return; }
-            if (reviewed is not null && ReferenceEquals(reviewed, view.Choice(index))) Close(reviewed);
+            if (ReferenceEquals(row, view.Choice(index))) Close(row);
             else Close(null);
-        };
+        }, () => cancel.Focus());
         // Start on Cancel. Confirm by click or by Space on the focused button, never a stray Enter.
         Actions(cancel, confirm);
         AddHandler(KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Escape) { e.Handled = true; Close(null); }
             else if (e.Key == Key.Enter && confirm.IsKeyboardFocusWithin) e.Handled = true;
-            else if (e.Key == Key.Space && confirm.IsKeyboardFocusWithin) pressed = index;
         }, RoutingStrategies.Tunnel);
     }
 }
