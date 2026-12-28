@@ -819,6 +819,63 @@ public sealed class ExtractArchiveTests
         Assert.Equal([100, 200, 400], rig.Waits.Select(w => (int)w.TotalMilliseconds));
     }
 
+    [Theory]
+    [InlineData("source", 1, Reason.SourceChanged)]
+    [InlineData("stream", 2, Reason.CannotKeepStreams)]
+    [InlineData("identity", 3, Reason.TargetChanged)]
+    [InlineData("unreadable", 4, Reason.CannotKeepStreams)]
+    [InlineData("cancel", 5, Reason.Cancelled)]
+    public void CheckAgainAfterWaitingAndLeaveEveryFileIfStopped(string change, int at, Reason reason)
+    {
+        var rig = new ExtractRig(Zip("x.txt", "dir/y.txt"));
+        using var stop = new CancellationTokenSource();
+        var tries = 0;
+        var faulty = new Faulty(rig.Disk, rig.Journal) { Busy = call => call == "Rename" && ++tries <= at };
+        var engine = new FileOperations(faulty, faulty)
+        {
+            Pause = delay =>
+            {
+                rig.Waits.Add(delay);
+                if (rig.Waits.Count != at) return;
+                var file = ExtractRig.Below(rig.Made!)[@"dir\y.txt"];
+                switch (change)
+                {
+                    case "source":
+                        rig.Zip.Streams.Add(Stream, Encoding.ASCII.GetBytes(ExtractRig.Mark));
+                        rig.Remember();
+                        break;
+                    case "stream": file.Streams.Add(":note:$DATA", [7]); break;
+                    case "identity": file.Id++; break;
+                    case "unreadable": faulty.Busy = call => call == "Streams" && file.Open.Count != 0; break;
+                    case "cancel": stop.Cancel(); break;
+                }
+            },
+        };
+        var result = rig.Extract(engine, stop.Token)!;
+        Assert.Equal(change == "cancel" ? ExtractOutcome.Cancelled : ExtractOutcome.Failed, result.Outcome);
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(at, rig.Waits.Count);
+        Assert.Equal(at, faulty.Names.Count(name => name == "Rename"));
+        Assert.Null(result.Location);
+        Assert.NotNull(result.Left);
+        Assert.StartsWith(Out + @"\~ff-", result.Left);
+        var made = rig.Disk.Find(result.Left)!;
+        Assert.Equal(["dir\\", @"dir\y.txt", "x.txt"], Tree(made));
+        var kept = ExtractRig.Below(made);
+        Assert.Equal("content of x.txt", rig.Disk.Text(kept["x.txt"]));
+        Assert.Equal("content of dir/y.txt", rig.Disk.Text(kept[@"dir\y.txt"]));
+        if (change == "stream") Assert.Equal((byte)7, Assert.Single(kept[@"dir\y.txt"].Streams[":note:$DATA"]));
+        if (change is "source" or "cancel") Assert.Empty(result.Failures);
+        else
+        {
+            var failure = Assert.Single(result.Failures);
+            Assert.Equal((@"dir\y.txt", true, reason), (failure.Path, failure.Verification, failure.Reason));
+        }
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
     [Fact]
     public void AFolderThatCannotBeRenamedIsKeptWhole()
     {

@@ -670,6 +670,67 @@ public sealed class ZipFacts : WindowsFacts
     }
 
     [Theory]
+    [InlineData("source")]
+    [InlineData("stream")]
+    [InlineData("cancel")]
+    public void F157_WaitingToRenameDoesNotLoseAChangeOrCancellation(string change)
+    {
+        var zip = new ZipBytes();
+        zip.Add("a.txt", "one");
+        zip.Add("dir/b.txt", "two");
+        var from = Box.Folder("in");
+        var to = Box.Folder("out");
+        var source = Zip(from, "sample.zip", zip);
+        var before = File.ReadAllBytes(source);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Stop);
+        FileStream? held = null;
+        var waits = 0;
+        var changed = false;
+        var engine = new FileOperations(new WindowsFileSystem(), new MemoryJournal())
+        {
+            Pause = _ =>
+            {
+                if (++waits != 2 || held is null) return;
+                held.Dispose();
+                if (change == "cancel") stop.Cancel();
+                else
+                {
+                    var folder = Directory.GetDirectories(to, "~ff-*").Single();
+                    var name = change == "source" ? source + ":Zone.Identifier" : Path.Combine(folder, @"dir\b.txt:note");
+                    using var data = File.Open(name, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                    data.Write(Encoding.ASCII.GetBytes(change == "source" ? HostMark : "kept"));
+                }
+                changed = true;
+            },
+        };
+        var result = Unpack(engine, from, "sample.zip", to, cancel: stop.Token, progress: new Progress(() =>
+        {
+            if (held is not null) return;
+            var path = Path.Combine(Directory.GetDirectories(to, "~ff-*").Single(), "a.txt");
+            held = Keep(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        })).Result;
+        held?.Dispose();
+        Expect("change at the second wait", "observed", $"{changed}, {waits}", changed && waits == 2);
+        Expect("stop before the next rename", change, Describe(result), result.Location is null && (change switch
+        {
+            "cancel" => result is { Outcome: ExtractOutcome.Cancelled, Reason: Reason.Cancelled, Failures.Count: 0 },
+            "source" => result is { Outcome: ExtractOutcome.Failed, Reason: Reason.SourceChanged, Failures.Count: 0 },
+            _ => result is { Outcome: ExtractOutcome.Failed, Reason: Reason.TargetChanged or Reason.CannotKeepStreams,
+                Failures: [{ Path: @"dir\b.txt", Verification: true }] },
+        }));
+        var left = Assert.Single(Directory.GetDirectories(to));
+        Assert.Equal(0, WindowsFiles.FinalPath(Hold(left), Native.VolumeNameGuid, out var physical));
+        Expect("retained folder", "same temporary folder", "checked",
+            result.Left == physical && Path.GetFileName(left).StartsWith("~ff-", StringComparison.Ordinal));
+        Assert.Equal(physical, result.Left);
+        ExpectText("first file", Path.Combine(physical, "a.txt"), "one");
+        ExpectText("second file", Path.Combine(physical, @"dir\b.txt"), "two");
+        if (change == "stream") Expect("new stream", "intact", "checked", File.ReadAllText(Path.Combine(physical, @"dir\b.txt:note")) == "kept");
+        Expect("archive bytes and zone after the wait", "intact", "checked",
+            before.SequenceEqual(File.ReadAllBytes(source)) && Zone(source) == (change == "source" ? HostMark : "none"));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void F143_AFileOpenInTheTemporaryFolderHoldsBackItsName(bool released)

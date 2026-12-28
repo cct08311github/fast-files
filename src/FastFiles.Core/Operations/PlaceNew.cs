@@ -6,17 +6,17 @@ public sealed partial class FileOperations
     private static readonly TimeSpan[] PlaceWaits =
         [.. new[] { 100, 200, 400, 800, 1500 }.Select(n => TimeSpan.FromMilliseconds(n))];
 
-    private enum Placing { Done, NotRenamed, Unknown }
+    private enum Placing { Done, NotRenamed, Stopped, Unknown }
 
     /// <summary>Name and stamp are those of the finished item, only when it is done.</summary>
     private readonly record struct Placement(Placing How, Reason Reason = Reason.None, int Code = 0, string Name = "",
         ItemStamp? Stamp = null);
 
     /// <summary>
-    /// The content of the item is complete: it is never removed here, and cancelling no longer counts. When it cannot
-    /// be renamed it stays under its temporary name.
+    /// Keep the temporary item on failure. Only after a definite refusal can a retry be stopped.
     /// </summary>
-    private Placement PlaceNew(Step step, Folder target, IHeld made, ItemStamp ours, int first, Func<int, string?> candidate)
+    private Placement PlaceNew(Step step, Folder target, IHeld made, ItemStamp ours, int first,
+        Func<int, string?> candidate, Action checkAfterWait)
     {
         var waited = 0;
         var error = new FsError(FsKind.NameTaken);
@@ -40,6 +40,9 @@ public sealed partial class FileOperations
                     {
                         if (waited == PlaceWaits.Length) return NotRenamed();
                         Pause(PlaceWaits[waited++]);
+                        // The handles do not protect closed children or newly added streams during a wait.
+                        try { checkAfterWait(); }
+                        catch (Halt halt) { return new(Placing.Stopped, halt.Reason, halt.Code); }
                         continue;
                     }
                     var there = LookedAt(target, name);

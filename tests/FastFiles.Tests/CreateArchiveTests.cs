@@ -875,6 +875,54 @@ public sealed class CreateArchiveTests
         Assert.Equal(JournalStep.Failed, rig.Journal.Records[^1].Step);
     }
 
+    [Theory]
+    [InlineData("stream", 1, Reason.CannotKeepStreams)]
+    [InlineData("unreadable", 2, Reason.CannotKeepStreams)]
+    [InlineData("identity", 3, Reason.TargetChanged)]
+    [InlineData("link", 4, Reason.TargetChanged)]
+    [InlineData("cancel", 5, Reason.Cancelled)]
+    public void AStoppedRetryKeepsTheArchiveAndAnyAdditionalData(string change, int at, Reason reason)
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams.Add(Stream, Encoding.ASCII.GetBytes(ExtractRig.Mark));
+        rig.Remember();
+        using var stop = new CancellationTokenSource();
+        var tries = 0;
+        var faulty = new Faulty(rig.Disk, rig.Journal) { Busy = call => call == "Rename" && ++tries <= at };
+        var engine = new FileOperations(faulty, faulty)
+        {
+            Pause = delay =>
+            {
+                rig.Waits.Add(delay);
+                if (rig.Waits.Count != at) return;
+                var zip = rig.Made.Single();
+                switch (change)
+                {
+                    case "stream": zip.Streams.Add(":note:$DATA", [7]); break;
+                    case "unreadable": faulty.Busy = call => call == "Streams"; break;
+                    case "identity": zip.Id++; break;
+                    case "link": zip.Body.Links++; break;
+                    case "cancel": stop.Cancel(); break;
+                }
+            },
+        };
+        var result = rig.Pack(engine, stop.Token).Result!;
+        Assert.Equal(change == "cancel" ? PackOutcome.Cancelled : PackOutcome.Failed, result.Outcome);
+        Assert.Equal(reason, result.Reason);
+        Assert.Equal(at, rig.Waits.Count);
+        Assert.Equal(at, faulty.Names.Count(name => name == "Rename"));
+        Assert.Null(result.Location);
+        var temp = Assert.Single(rig.Made);
+        Assert.Equal(temp.Path, result.Left);
+        Assert.StartsWith("~ff-", temp.Name);
+        Same(PackRig.TreeEntries, PackRig.Entries(temp));
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(temp.Streams[Stream]));
+        if (change == "stream") Assert.Equal((byte)7, Assert.Single(temp.Streams[":note:$DATA"]));
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
     // The other two are answers of a server, and a server is never packed to.
     private static readonly Fault[] Faults =
         [.. Enum.GetValues<Fault>().Where(f => f is not (Fault.OtherAfter or Fault.TakenAfter))];

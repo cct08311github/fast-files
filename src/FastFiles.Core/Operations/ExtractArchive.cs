@@ -415,13 +415,18 @@ public sealed partial class FileOperations
                     tree = new Made(temp, stamp);
                     Verify(plan.Root, plan.Root.Name);
                     Fill(made!, plan.Root, tree, "");
-                    Cancelled();
-                    CheckOutputs(made!, tree, "");
-                    Cancelled();
-                    // A new mark could have appeared where there was no stream to hold.
-                    using var sourceZone = engine.CheckSourceZone(plan.Archive);
-                    Cancelled();
-                    return Place(target, made!, stamp, path);
+                    CheckReady();
+                    return Place(target, made!, stamp, path, CheckReady);
+
+                    void CheckReady()
+                    {
+                        Cancelled();
+                        CheckOutputs(made!, tree, "");
+                        Cancelled();
+                        // Run holds the original mark. A new one could appear where there was none.
+                        using var sourceZone = engine.CheckSourceZone(plan.Archive);
+                        Cancelled();
+                    }
                 }
                 catch (Halt halt)
                 {
@@ -683,11 +688,14 @@ public sealed partial class FileOperations
             }
         }
 
-        private ExtractResult Place(Folder target, IHeld made, ItemStamp ours, string temp)
+        private ExtractResult Place(Folder target, IHeld made, ItemStamp ours, string temp, Action checkAfterWait)
         {
             var mark = _failures.Count > 0 ? Unfinished : "";
             var placed = engine.PlaceNew(_step, target, made, ours, plan.Number,
-                number => Candidate(plan.BaseName, mark, number));
+                number => Candidate(plan.BaseName, mark, number), checkAfterWait);
+            if (placed.How == Placing.Stopped)
+                return new(placed.Reason == Reason.Cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed,
+                    placed.Reason, placed.Code) { Left = temp };
             if (placed.How != Placing.Done)
                 return new(placed.How == Placing.NotRenamed ? ExtractOutcome.NotRenamed : ExtractOutcome.Unknown,
                     placed.Reason, placed.Code) { Left = temp };

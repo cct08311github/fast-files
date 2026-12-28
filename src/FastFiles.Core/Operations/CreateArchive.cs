@@ -391,10 +391,21 @@ public sealed partial class FileOperations
                     Check(made!);
                     Cancelled();
                     using var mark = engine.HoldZipMark(made!, _mark);
-                    engine.CheckZipStreams(made!, _mark);
-                    Cancelled();
+                    CheckReady();
                     whole = true;
-                    return Place(target, made!, ours, path);
+                    return Place(target, made!, ours, path, CheckReady);
+
+                    void CheckReady()
+                    {
+                        Cancelled();
+                        var error = _files.Stamp(made!, out var now);
+                        if (!error.Ok || now is not { Id.OnServer: false, Links: 1, IsFolder: false, ReparseTag: 0 }
+                            || !now.Id.IsSameAs(ours.Id) || now.Size != _size
+                            || !made!.KeepsWritersOut || !PreviewFile.Ordinary(now.Attributes))
+                            throw new Halt(Outcome.Failed, Reason.TargetChanged, error.Code);
+                        engine.CheckZipStreams(made, _mark);
+                        Cancelled();
+                    }
                 }
                 catch (Halt halt) { stopped = Stopped(halt); }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested)
@@ -660,10 +671,13 @@ public sealed partial class FileOperations
         }
 
         // Numbered before its ending, when another program has taken the name meanwhile.
-        private PackResult Place(Folder target, IHeld made, ItemStamp ours, string temp)
+        private PackResult Place(Folder target, IHeld made, ItemStamp ours, string temp, Action checkAfterWait)
         {
             var placed = engine.PlaceNew(_step, target, made, ours, 1, number => number == 1
-                ? plan.Name : SpareNames.Numbered(plan.Name, SafeNames.EndingOf(plan.Name), number));
+                ? plan.Name : SpareNames.Numbered(plan.Name, SafeNames.EndingOf(plan.Name), number), checkAfterWait);
+            if (placed.How == Placing.Stopped)
+                return new(placed.Reason == Reason.Cancelled ? PackOutcome.Cancelled : PackOutcome.Failed,
+                    placed.Reason, placed.Code) { Left = temp };
             if (placed.How != Placing.Done)
                 return new(placed.How == Placing.NotRenamed ? PackOutcome.NotRenamed : PackOutcome.Unknown,
                     placed.Reason, placed.Code) { Left = temp };
