@@ -19,6 +19,8 @@ internal sealed class PackOptionsWindow : OperationWindow
         : base("建立 ZIP")
     {
         AutomationProperties.SetAutomationId(this, "PackOptionsWindow");
+        if (items.SaysLeftOut is { } hidden)
+            Body.Children.Add(Label("PackHidden", hidden, Palette.Warning, true));
         var name = new TextBox { Text = ZipText.DefaultName(items.Folder, items.Items) };
         AutomationProperties.SetAutomationId(name, "PackName");
         AutomationProperties.SetName(name, "ZIP 名稱");

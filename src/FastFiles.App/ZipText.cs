@@ -329,7 +329,7 @@ internal static class ZipText
         var reason => OperationText.ReasonText(reason),
     } + Code(plan.WindowsError);
 
-    private static bool Whole(PackPlan plan) => plan.LeftOut.Count == 0;
+    private static bool Whole(PackPlan plan) => plan.LeftOut.Count == 0 && plan.Items.SaysLeftOut is null;
 
     internal static string Title(PackPlan plan, PackResult result) => result.Outcome switch
     {
@@ -352,7 +352,8 @@ internal static class ZipText
         void Add(string line) => text.Append(text.Length > 0 ? "\n" : "").Append(line);
         var made = result.Outcome is PackOutcome.Complete or PackOutcome.NotRenamed;
         if (made) Add($"放入 {result.Files:N0} 個檔案，原大小 {size(result.Bytes)}，ZIP 大小 {size(result.Size)}");
-        if (!Whole(plan)) Add($"{plan.LeftOut.Count:N0} 個項目沒有放進 ZIP。");
+        if (plan.LeftOut.Count > 0) Add($"{plan.LeftOut.Count:N0} 個項目沒有放進 ZIP。");
+        if (plan.Items.SaysLeftOut is { } hidden) Add(hidden);
         if (result.Reason != Reason.None && result.Outcome != PackOutcome.Cancelled)
             Add("原因：" + (result.Reason == Reason.NotSupported
                 ? result.Item is null ? "來源與目的地" + LocalOnly : Encrypted

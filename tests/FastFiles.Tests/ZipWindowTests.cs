@@ -42,7 +42,8 @@ public sealed partial class ZipWindowTests
             "ZipWindow", "ZipRows", "ZipFilter", "ZipCoding", "ZipTarget", "ZipUp", "ZipToggle", "ZipCheckShown", "ZipClear",
             "ZipUnpackAll", "ZipUnpackChecked", "ZipClose", "ZipConfirmWindow", "ZipConfirmProceed", "ZipConfirmCancel",
             "ZipExpandsWindow", "ZipExpandsProceed", "ZipExpandsCancel", "PackOptionsWindow", "PackName", "PackTarget",
-            "PackContinue", "PackCancel", "PackConfirmWindow", "PackProceed", "PackConfirmCancel", "ZipResultWindow",
+            "PackHidden", "PackContinue", "PackCancel", "PackConfirmWindow", "PackConfirmHidden", "PackProceed",
+            "PackConfirmCancel", "ZipResultWindow",
             "ZipResultClose", "PackResultWindow", "PackResultClose",
         ]) Assert.Contains(id, found);
     }
@@ -234,6 +235,45 @@ public sealed partial class ZipWindowTests
             Assert.Equal("garden", garden.Name);
             Assert.Empty(garden.Children);
         }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData("a.txt", false)]
+    [InlineData("dir", true)]
+    public void PackingOnlyTheVisibleCheckAlsoReportsTheHiddenOne(string shown, bool containsLink)
+    {
+        const string hidden = "另有 1 個已選取但沒有顯示，這次沒有包含。";
+        var rig = PackRig.Tree();
+        var listing = rig.Disk.List(PackRig.In);
+        var item = listing.Entries.ToArray().Single(entry => entry.Name == shown);
+        var items = Selection.FromChoice(listing, new([item], 1), out var why);
+        Assert.Equal(Reason.None, why);
+        Assert.NotNull(items);
+        Assert.Equal(hidden, items.SaysLeftOut);
+        var reads = new MemoryJournal();
+        var plan = rig.Plan(rig.Engine(journal: reads), items);
+        Assert.Equal(Reason.None, plan.Refused);
+        Assert.Equal(hidden, plan.Items.SaysLeftOut);
+        Assert.Equal(containsLink ? 1 : 0, plan.LeftOut.Count);
+        Assert.Empty(rig.Made);
+        Assert.Empty(rig.Journal.Records);
+
+        var result = rig.Engine().RunPack(plan, null, default);
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        var kept = PackRig.TreeEntries.Where(pair => pair.Key == shown || pair.Key.StartsWith(shown + "/", StringComparison.Ordinal));
+        var packed = PackRig.Entries(Assert.Single(rig.Made));
+        Assert.Equal(kept.OrderBy(p => p.Key, StringComparer.Ordinal), packed.OrderBy(p => p.Key, StringComparer.Ordinal));
+        Assert.Equal("已建立 ZIP，有項目未放入", ZipText.Title(plan, result));
+        Assert.True(ZipText.Warns(plan, result));
+        var summary = ZipText.Summary(plan, result, n => $"{n} B");
+        Assert.Equal(1, summary.Split('\n').Count(line => line == hidden));
+        Assert.Equal(containsLink, summary.Contains("1 個項目沒有放進 ZIP。", StringComparison.Ordinal));
+        Assert.DoesNotContain("0 個項目沒有放進 ZIP。", summary);
+        Assert.DoesNotContain("2 個項目沒有放進 ZIP。", summary);
+        Assert.Empty(reads.Records);
+        Assert.NotEmpty(rig.Journal.Records);
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
     }

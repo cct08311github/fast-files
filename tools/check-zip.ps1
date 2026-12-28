@@ -89,11 +89,16 @@ function New-ZipBytes($Entries, $Encoding, [hashtable]$Blocks = @{}) {
 }
 
 # Start with exactly the items to be selected. Wait for the command and its own window before using any control.
-function Invoke-ZipCommand([string]$Name, [string]$Total, [string]$Selected) {
+function Invoke-ZipCommand([string]$Name, [string]$Total, [string]$Selected, [switch]$FilterTextFiles) {
     Wait-Views $source $Total '0 個檔案，0 B'
     Assert-Front $window
     [System.Windows.Forms.SendKeys]::SendWait('^a')
     Wait-Views $source $Total '0 個檔案，0 B' $Selected
+    if ($FilterTextFiles) {
+        Assert-Front $window
+        [System.Windows.Forms.SendKeys]::SendWait('txt')
+        Wait-Views $source '1 個檔案，4 B（共 2 項）' '0 個檔案，0 B' -ExpectedFilter 'txt'
+    }
     Assert-Front $window
     [System.Windows.Forms.SendKeys]::SendWait('^k')
     $view = [AutomationElement]::FromHandle($window)
@@ -232,7 +237,32 @@ function Assert-ZipTree([string]$Root, $Expected, [switch]$Marked) {
     }
 }
 
-function Close-ZipApp($ResultDialog, [string]$Left, [string]$Right) {
+function Assert-PackedFiles([string]$Path, [hashtable]$Files) {
+    Assert-PlainPath $Path
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $remaining = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+        foreach ($name in $Files.Keys) { $remaining.Add($name, $Files[$name]) }
+        foreach ($entry in $archive.Entries) {
+            if (!$remaining.ContainsKey($entry.FullName)) { throw 'Unexpected or repeated entry in the new ZIP.' }
+            $expected = [Text.Encoding]::ASCII.GetBytes($remaining[$entry.FullName])
+            if ($entry.Length -ne $expected.Length) { throw 'Unexpected length in the new ZIP.' }
+            $inputStream = $entry.Open()
+            try {
+                foreach ($byte in $expected) {
+                    if ($inputStream.ReadByte() -ne $byte) { throw 'Wrong content in the new ZIP.' }
+                }
+                if ($inputStream.ReadByte() -ne -1) { throw 'Extra content in the new ZIP.' }
+            }
+            finally { $inputStream.Dispose() }
+            $null = $remaining.Remove($entry.FullName)
+        }
+        if ($remaining.Count) { throw 'An entry was missing from the new ZIP.' }
+    }
+    finally { $archive.Dispose() }
+}
+
+function Close-ZipApp($ResultDialog, [string]$Left, [string]$Right, [string]$Note = '', [string]$ExpectedFilter = '') {
     # The owner can be in front before the modal close has finished. Require the result to be gone,
     # both refreshed totals and the focus back in the source pane before asking the owner to close.
     Wait-Until {
@@ -240,7 +270,7 @@ function Close-ZipApp($ResultDialog, [string]$Left, [string]$Right) {
             [FastFilesCheck.Input]::Front($app.Id) -eq $window -and
             [AutomationElement]::FromHandle($window).Current.IsEnabled
     } 'The ZIP result did not return control to the main window.'
-    Wait-Views $source $Left $Right
+    Wait-Views $source $Left $Right -Note $Note -ExpectedFilter $ExpectedFilter
     Assert-Front $window
     Close-Window $app
     if (!$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'The ZIP test window did not close normally.' }
@@ -493,27 +523,51 @@ if ([IO.File]::ReadAllText($created + ':Zone.Identifier') -cne $restricted) {
 }
 Write-Host 'ZIP mixed marks verified, both sources unchanged and restricted zone retained.'
 if (@(Get-ChildItem -LiteralPath $destination -Force).Count -ne 1) { throw 'Unexpected file beside the new ZIP.' }
-$archive = [IO.Compression.ZipFile]::OpenRead($created)
-try {
-    $remaining = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
-    $remaining.Add('sub/inner.txt', 'leaf')
-    $remaining.Add('note.txt', 'seed')
-    foreach ($entry in $archive.Entries) {
-        if (!$remaining.ContainsKey($entry.FullName)) { throw 'Unexpected or repeated entry in the new ZIP.' }
-        $expected = [Text.Encoding]::ASCII.GetBytes($remaining[$entry.FullName])
-        if ($entry.Length -ne $expected.Length) { throw 'Unexpected length in the new ZIP.' }
-        $inputStream = $entry.Open()
-        try {
-            foreach ($byte in $expected) {
-                if ($inputStream.ReadByte() -ne $byte) { throw 'Wrong content in the new ZIP.' }
-            }
-            if ($inputStream.ReadByte() -ne -1) { throw 'Extra content in the new ZIP.' }
-        }
-        finally { $inputStream.Dispose() }
-        $null = $remaining.Remove($entry.FullName)
-    }
-    if ($remaining.Count) { throw 'An entry was missing from the new ZIP.' }
+Assert-PackedFiles $created @{ 'sub/inner.txt' = 'leaf'; 'note.txt' = 'seed' }
+
+# Marks in the pane are different from checks inside an archive. Only the visible file is packed.
+$folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('FilteredPack-' + [guid]::NewGuid().ToString('N')))).FullName
+$source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
+$destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
+foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
+$samples = [ordered]@{ 'leaf.txt' = 'seed'; 'pond.bin' = 'reed' }
+$facts = @{}
+foreach ($name in $samples.Keys) {
+    $path = Join-Path $source $name
+    New-Sample $path $samples[$name]
+    $facts[$path] = Get-FileFacts $path
 }
-finally { $archive.Dispose() }
+Assert-ZipTree $source $samples
+$app = Start-App ('"{0}" "{1}"' -f $source, $destination)
+$window = Get-Window $app
+$omitted = '另有 1 個已選取但沒有顯示，這次沒有包含。'
+Invoke-ZipCommand '建立 ZIP' '2 個檔案，8 B' '2 個已選，8 B' -FilterTextFiles
+$dialog = Wait-Dialog '建立 ZIP' PackName
+Wait-Label $dialog PackHidden $omitted 'The first question did not account for the filtered mark.'
+$value = (Find-Control $dialog PackName).GetCurrentPattern([ValuePattern]::Pattern)
+if ($value.Current.Value -cne 'leaf.zip') { throw 'The hidden file affected the proposed ZIP name.' }
+Invoke-Choice $dialog PackContinue '繼續'
+$confirm = Wait-Dialog '確認建立 ZIP' PackConfirmCancel
+Wait-Label $confirm PackConfirmHidden $omitted 'The confirmation did not account for the filtered mark.'
+Wait-Label $confirm PackAmount '1 個檔案、0 個資料夾，共 4 B' 'The hidden file affected the ZIP plan.'
+Assert-ZipTree $destination @{}
+Invoke-Choice $confirm PackProceed '建立 ZIP'
+$result = Wait-Dialog '建立 ZIP 結果' PackResultTitle
+Wait-Label $result PackResultTitle '已建立 ZIP，有項目未放入' 'The filtered mark was not reported.'
+$lines = (Read-Label $result PackResultSummary).Split([char]10)
+if (@($lines | Where-Object { $_ -ceq $omitted }).Count -ne 1) { throw 'Unexpected filtered count in the result.' }
+$created = Join-Path $destination 'leaf.zip'
+Assert-PlainPath $created
+$length = (Get-Item -LiteralPath $created -Force).Length
+if ($length -le 0 -or $length -ge 1000) { throw 'Unexpected size for the filtered ZIP.' }
+Invoke-Choice $result PackResultClose '關閉'
+Close-ZipApp $result '1 個檔案，4 B（共 2 項）' "1 個檔案，$length B" -Note $omitted -ExpectedFilter 'txt'
+Assert-ZipTree $source $samples
+foreach ($path in $facts.Keys) {
+    if ((Get-FileFacts $path) -cne $facts[$path]) { throw 'A source of the filtered selection changed.' }
+}
+if (@(Get-ChildItem -LiteralPath $destination -Force).Count -ne 1) { throw 'Unexpected item beside the filtered ZIP.' }
+Assert-PackedFiles $created @{ 'leaf.txt' = 'seed' }
+Write-Host 'ZIP filtered packing passed for early notices, confirmation, result, pane, exact contents and both sources.'
 Assert-PlainPath $log
 'ZIP passed: GBK, Shift-JIS, Big5, Escape, cancellation, safe extraction, internet marks, source release, packing and readback.' | Tee-Object -FilePath $log -Append

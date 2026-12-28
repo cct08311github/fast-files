@@ -19,6 +19,8 @@ internal sealed class PackConfirmWindow : OperationWindow
         if (refused) Body.Children.Add(Label("PackRefused", ZipText.Refused(plan), Palette.Warning, true));
         else if (plan.LeftOut.Count > 0)
             Body.Children.Add(Label("PackLeftOut", ZipText.NotPacked(plan.LeftOut.Count), Palette.Warning, true));
+        if (plan.Items.SaysLeftOut is { } hidden)
+            Body.Children.Add(Label("PackConfirmHidden", hidden, Palette.Warning, true));
         var places = ZipText.Sources(plan) + "\n" + ZipText.Target(plan);
         var paths = Label("PackPaths", places, Palette.Ink);
         paths.FontFamily = Look.FaceOf(places).FontFamily;
