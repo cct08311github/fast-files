@@ -313,7 +313,7 @@ public sealed class FileFinderTests
     }
 
     [Fact]
-    public void A_name_search_never_changes_the_read_mode()
+    public void A_name_search_never_changes_the_file_read_mode()
     {
         var tree = Flat();
         var source = tree.Source with { Mode = _ => throw new InvalidOperationException() };
@@ -321,6 +321,98 @@ public sealed class FileFinderTests
         Assert.Equal(State.Complete, result.Status);
         Assert.Equal("g", Assert.Single(found).Entry.Name);
         Assert.Empty(tree.Opened);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void A_failed_directory_restore_rejects_that_listing_and_stops_the_search(bool content, bool denied)
+    {
+        var tree = Sample();
+        var next = Path.Join(Root, "apple");
+        if (denied) tree.Throwing.Add(next);
+        var settings = new List<sbyte>();
+        var source = tree.Source with
+        {
+            DirectoryMode = value =>
+            {
+                settings.Add(value);
+                return (sbyte)(value == 2 ? 1 : settings.Count == 4 ? -1 : 2);
+            },
+        };
+        var (result, found) = Run(tree, "txt", content ? "nothing" : null, source: source);
+        Assert.Equal(new(State.RestoreFailed, Limits.None, new(1, 1, 0, 0, 0, 0)), result);
+        Assert.Equal("root seed.txt", Assert.Single(found).Entry.Name);
+        Assert.Equal([Root, next], tree.Read);
+        Assert.Equal<sbyte>([2, 1, 2, 1], settings);
+        if (content) Assert.Equal(["root seed.txt"], tree.Opened);
+        else Assert.Empty(tree.Opened);
+    }
+
+    [Theory]
+    [InlineData("read", State.Complete)]
+    [InlineData("cancel", State.Cancelled)]
+    [InlineData("denied", State.Unavailable)]
+    [InlineData("restore throws", State.RestoreFailed)]
+    public void Directory_mode_ends_before_reading_files_or_reporting(string step, State expected)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var tree = new Tree();
+        tree.File(Root, "sample");
+        var read = tree.Source.Read;
+        var open = tree.Source.Open;
+        Assert.NotNull(read);
+        Assert.NotNull(open);
+        var active = false;
+        var changes = new List<sbyte>();
+        var source = tree.Source with
+        {
+            DirectoryMode = value =>
+            {
+                changes.Add(value);
+                active = value == 2;
+                if (!active && step == "restore throws") throw new EntryPointNotFoundException();
+                return (sbyte)(active ? 1 : 2);
+            },
+            Read = (folder, order, token) =>
+            {
+                Assert.True(active);
+                if (step == "cancel") stop.Cancel();
+                if (step == "denied") throw new IOException();
+                return read(folder, order, token);
+            },
+            Open = (folder, name) => { Assert.False(active); return open(folder, name); },
+        };
+        var hits = 0;
+        var reports = 0;
+        var result = Find(Root, new(null, TextQuery.Create("seed", false), true), default,
+            new Sink<Found[]>(batch => { Assert.False(active); hits += batch.Length; }),
+            new Sink<Counts>(_ => { Assert.False(active); reports++; }), stop.Token, source);
+        Assert.Equal(expected, result.Status);
+        Assert.Equal<sbyte>([2, 1], changes);
+        Assert.Equal(step == "read" ? 1 : 0, hits);
+        Assert.Equal(hits, tree.Opened.Count);
+        Assert.True(reports > 0);
+        tree.AssertClosed();
+    }
+
+    [Fact]
+    public void One_directory_that_cannot_enter_read_mode_does_not_hide_the_next_one()
+    {
+        var tree = Sample();
+        var enters = 0;
+        var source = tree.Source with
+        {
+            DirectoryMode = value => (sbyte)(value == 2 ? ++enters == 2 ? -1 : 0 : 2),
+        };
+        var (result, found) = Run(tree, "txt", source: source);
+        Assert.Equal(new(State.Complete, Limits.None, new(2, 2, 0, 0, 1, 0)), result);
+        Assert.Equal(["root seed.txt", "two.txt"], found.Select(hit => hit.Entry.Name));
+        Assert.Equal([Root, Path.Join(Root, "berry")], tree.Read);
+        Assert.Empty(tree.Opened);
+        Assert.Equal(3, enters);
     }
 
     [Fact]
@@ -448,6 +540,7 @@ public sealed class FileFinderTests
         using var stop = new CancellationTokenSource();
         var tree = Sample();
         var read = tree.Source.Read;
+        Assert.NotNull(read);
         var (apple, berry) = (Path.Join(Root, "apple"), Path.Join(Root, "berry"));
         // Only the first folder is reported on the way: what apple has waits in its batch until berry stops the search.
         var source = tree.Source with
@@ -478,6 +571,7 @@ public sealed class FileFinderTests
         var tree = Sample();
         var source = tree.Source;
         var read = source.Read;
+        Assert.NotNull(read);
         var open = source.Open!;
         source = source with
         {

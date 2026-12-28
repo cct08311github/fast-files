@@ -330,6 +330,38 @@ public sealed class DuplicateFilesTests
         Assert.Equal(["a", "b"], tree.Opened);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Failing_to_restore_a_directory_stops_before_any_comparison(bool readFailed)
+    {
+        var tree = new Tree();
+        tree.File(Root, "a", Filled(5));
+        tree.File(Root, "b", Filled(5));
+        var first = tree.Folder(Root, "apple");
+        tree.Folder(Root, "berry");
+        var entered = new List<string>();
+        var read = tree.Source.Read;
+        Assert.NotNull(read);
+        var restores = 0;
+        var source = tree.Source with
+        {
+            DirectoryMode = value => (sbyte)(value == 2 ? 1 : ++restores == 2 ? -1 : 2),
+            Read = (folder, order, stop) =>
+            {
+                entered.Add(folder);
+                if (folder == first && readFailed) throw new IOException();
+                return read(folder, order, stop);
+            },
+        };
+        var result = tree.Find(source: source);
+        Assert.Equal((State.Unavailable, 1), (result.Status, result.Counts.Folders));
+        Assert.Empty(result.Groups);
+        Assert.Empty(tree.Opened);
+        Assert.Equal([Root, first], entered);
+        Assert.Equal(2, restores);
+    }
+
     [Fact]
     public void Links_and_unreadable_folders_are_counted_and_limits_are_said()
     {

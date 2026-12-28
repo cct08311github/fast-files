@@ -40,17 +40,18 @@ public static class DuplicateFiles
     internal const int HeadSize = 65536;
 
     internal sealed record Source(
-        Func<string, SortOrder, CancellationToken, Listing> Read,
+        Func<string, SortOrder, CancellationToken, Listing>? Read,
         Func<string, string, FileComparison.IInput?>? Open)
     {
         internal TimeSpan Interval { get; init; } = TimeSpan.FromMilliseconds(100);
         internal int Folders { get; init; } = FileFinder.FolderLimit;
         internal int Depth { get; init; } = FileFinder.DepthLimit;
+        internal Func<sbyte, sbyte>? DirectoryMode { get; init; }
         // Between finding candidates and confirming them, so that a test can change a file there.
         internal Action? Confirming { get; init; }
     }
 
-    internal static readonly Source Disk = new((folder, order, stop) => FolderReader.Read(folder, order, null, stop), null);
+    internal static readonly Source Disk = new(null, null);
 
     private readonly record struct Fingerprint(UInt128 First, UInt128 Last);
     private readonly record struct Candidate(Item File, ItemStamp Stamp);
@@ -81,11 +82,11 @@ public static class DuplicateFiles
                 () => counts = counts with { NotEntered = counts.NotEntered + 1 },
                 () => { if (watch.Elapsed >= due) Report(false, 0, 0); },
                 () => full);
-            FolderWalk.Run(root, source.Read, new(SortColumn.Name, false), subfolders, source.Folders, source.Depth,
-                visitor, ref reached, stop);
+            var restored = FolderWalk.Run(root, source.Read, new(SortColumn.Name, false), subfolders, source.Folders,
+                source.Depth, visitor, ref reached, stop, source.DirectoryMode, localOnly: true);
             stop.ThrowIfCancellationRequested();
             // Nothing is known when not even the start folder could be read.
-            if (counts is { Folders: 0, Unreadable: > 0 }) return new(State.Unavailable, counts, []);
+            if (!restored || counts is { Folders: 0, Unreadable: > 0 }) return new(State.Unavailable, counts, []);
             Report(false, 0, 0);
 
             // Only files that share their size with another one are opened.
