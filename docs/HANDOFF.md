@@ -28,7 +28,7 @@
 
 ## 下一步
 
-2. [資源回收](recycle.md) 的 F148 先前以臨時一般帳戶通過。[`22b72eb` 的 Windows 測試](https://github.com/cct08311github/fast-files/actions/runs/52352824428/job/161924627135) 三個降權副本都已啟動，F148 至 F150 查詢新磁碟機的裝置對應時均遭拒。保留原判準，先查測試環境。仍須驗證實際回收、容量警告及獨立讀回。驗證和審查前不開放回收或永久刪除。
+2. [資源回收](recycle.md) 的 F148 先前以臨時一般帳戶通過。[`22b72eb` 的 Windows 測試](https://github.com/cct08311github/fast-files/actions/runs/52352824428/job/161924627135) 三個降權副本都已啟動，F148 至 F150 查詢新磁碟機的裝置對應時均遭拒。先以 Windows 一般使用者層級重新驗證對應，不能替代子程序查詢。仍須驗證實際回收、容量警告及獨立讀回。驗證和審查前不開放回收或永久刪除。
    - 第 2 項與 [ZIP](zip.md) 在同一階段驗收。重跑 Linux 與 Windows、凍結、整批審查並核對收據後，#6 的工作 PR 先併入 `claude/project-thread-sxvr5v`。整體驗收、全版審查與必要檢查通過後，再由 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 併入 `main`。已合併的分支不重建。
 3. 同步已量測一萬個小檔與百萬項 NTFS 掃描。實體外接磁碟另見第 6 項。要由伺服器端參與的同步是另一項設計，目前只支援本機 NTFS。
 4. fast-common [PR #15](https://github.com/cct08311github/fast-common/pull/15) 已於 2026-12-28 合併。該版 `1b4d7cf` 仍待完整審查，不能用於發佈。待共用程式定案後，依[共用程式交接](https://github.com/cct08311github/fast-common/blob/main/docs/HANDOFF.md)核對版本並更新到 `cc4c323` 之後的定案提交，以免工具互相呼叫失效。

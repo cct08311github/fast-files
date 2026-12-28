@@ -7,6 +7,20 @@ namespace FastFiles.Tests.Facts;
 
 public sealed partial class RecycleContextFacts
 {
+    private static unsafe int CheckDriveLetter(string drive, SafeFileHandle root)
+    {
+        if (drive is not [>= 'G' and <= 'Z', ':', '\\']) return -1;
+        if (WindowsFiles.DeviceDirectory(drive) is not { } physical)
+        {
+            var buffer = stackalloc char[512];
+            var size = ReadMapping(drive[..2], buffer, 512);
+            var error = Marshal.GetLastPInvokeError();
+            return size == 0 && error != 0 ? error : -2;
+        }
+        var status = WindowsFiles.FinalPath(root, Native.VolumeNameNt, out var actual);
+        return TrialTrace.Result(status, actual == physical);
+    }
+
     // A single read-only observation after rejection, never an alternate way to admit a folder.
     // No returned path is passed on to an open. Compare names here, emit only numbers.
     private static unsafe void ObserveRejectedFolder(string folder, Guid volume, TrialTrace trace, CancellationToken stop)

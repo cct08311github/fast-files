@@ -107,6 +107,13 @@
 - 在 `RecycleContextFacts.Candidate.cs`、`Operation.cs` 僅於上述失敗時由新檔 `RecycleContextFacts.Folder.cs` 做一次唯讀查證。沿用 `WindowsFiles`，只查已驗證磁碟上剛建立的測試目錄。區分裝置對應、NTFS、固定磁碟、檔案身分、三種最終路徑、第二次開啟、時間或屬性變化。只讀回把手資料，拒絕重解析，不跟隨傳回的名稱，不從字串推定通過。
 - `TrialTrace.cs` 只傳遞固定欄位的比對結果與系統狀態碼。`TrialTraceTests.cs` 檢查路徑不符、未取得、系統錯誤與相符能分開。查證不重試檔案操作、不改權限，不能改變原本的失敗判定。正式程式與 `FixedDirectory` 不變。重跑本機、Linux 及完整 Windows build。
 
+### 查證同一人降權後的磁碟機對應
+
+- [Windows build 52352824428](https://github.com/cct08311github/fast-files/actions/runs/52352824428/job/161924627135) 的 `22b72eb` 在 F148、F149、F150 均已由一般完整性的副本核對新磁碟，未收到取消。三案查詢測試磁碟機代號時，`QueryDosDeviceW` 均傳回錯誤 5，尚未驗證實際回收。這與先前另一帳戶的視窗站讀取遭拒是兩種檢查。
+- [磁碟機名稱](https://learn.microsoft.com/en-us/windows/win32/fileio/defining-an-ms-dos-device-name)可以因登入工作階段不同而有不同對應。依舊必須查詢目前的對應。不得另設磁碟代號、直接假定全域對應、把目錄路徑交由提升權限的程序判定，或用父程序的結果授權子程序操作。
+- `RecycleContextFacts.Process.cs` 在沒有配對權杖時，使用 [SaferCreateLevel](https://learn.microsoft.com/en-us/windows/win32/api/winsafer/nf-winsafer-safercreatelevel) 開啟系統的一般使用者層級，以 [SaferComputeTokenFromLevel](https://learn.microsoft.com/en-us/windows/win32/api/winsafer/nf-winsafer-safercomputetokenfromlevel) 衍生同一人的受限副本。只使用 `SAFER_LEVELID_NORMALUSER`，不寫入政策，沿用停用額外特權及只調降完整性等級的檢查。父子程序都要拒絕管理員與進階使用者角色。維持 F123 原測試。
+- 父程序與子程序各自唯讀查詢本次磁碟代號，紀錄是否可查與系統錯誤碼，不記名稱。只使用測試執行檔、隔離磁碟與自建樣本。任一核對失敗不能進行檔案操作。無法建立受限副本時不得拿原身分代跑，不修改既有權限。執行全套測試與 Windows build，三案均需各自核對對應和原有見證。
+
 ### 容量警告的再次確認
 
 - F150 讀回大型樣本需要時間。核對前與核對後，`RecycleContextFacts.Warning.cs` 都必須從原來的視窗重新找一次。兩次都要有本次檔名、容量原因、永久刪除字樣，以及同一程序內唯一可見且啟用的否定按鈕。文字或狀態讀不到、視窗不明、檢查結束都不操作。

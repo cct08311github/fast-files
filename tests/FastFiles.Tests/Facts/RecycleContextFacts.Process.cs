@@ -42,16 +42,15 @@ public sealed partial class RecycleContextFacts
         Assert.NotNull(identity.User);
         var parentLevel = Integrity(identity.AccessToken);
         using var pair = Paired(identity);
-        using var restricted = pair is null ? Limited(identity.AccessToken, true) : null;
+        using var restricted = pair is null ? NormalUser(identity.AccessToken) : null;
         var first = pair ?? restricted!;
         var display = NeedsDisplay(method);
         var before = Integrity(first);
-        var privateDefaults = restricted is not null && before == IntegrityLevel.High;
+        var privateDefaults = restricted is not null && before is IntegrityLevel.Medium or IntegrityLevel.High;
         if (privateDefaults) Assert.True(TrialAccountGate.IsTestJob(HostedRunner, Environment.GetEnvironmentVariable));
         var parentDefaults = privateDefaults ? ReadDefaults(identity.AccessToken) : null;
         var firstDefaults = privateDefaults ? ReadDefaults(first) : null;
-        using var lowered = restricted is not null && before == IntegrityLevel.High && SameLimitedUser(restricted)
-            ? MediumCopy(restricted, privateDefaults ? identity.User : null) : null;
+        using var lowered = privateDefaults && SameLimitedUser(first) ? MediumCopy(first, identity.User) : null;
         if (privateDefaults)
         {
             Assert.NotNull(lowered);
@@ -84,6 +83,9 @@ public sealed partial class RecycleContextFacts
         var sample = Path.Combine(disk.Root, "trial-" + nonce.ToString("N"));
         Assert.False(Path.Exists(sample));
         Expect("fresh disk", "separate fixed NTFS volume, same root through both paths", "checked", true);
+        var mapping = CheckDriveLetter(disk.Drive, direct);
+        Note("parent drive mapping", $"result {mapping}");
+        Assert.Equal(0, mapping);
 
         var expected = identity.User;
         if (display)
@@ -140,9 +142,15 @@ public sealed partial class RecycleContextFacts
         bool SameLimitedUser(SafeAccessTokenHandle candidate)
         {
             using var user = new WindowsIdentity(candidate.DangerousGetHandle());
-            return user.User == identity.User && !Elevated(candidate)
-                && !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator);
+            return user.User == identity.User && !Elevated(candidate) && OrdinaryRoles(user);
         }
+    }
+
+    private static bool OrdinaryRoles(WindowsIdentity user)
+    {
+        var principal = new WindowsPrincipal(user);
+        return !principal.IsInRole(WindowsBuiltInRole.Administrator)
+            && !principal.IsInRole(WindowsBuiltInRole.PowerUser);
     }
 
     // Do not accept a path, an existing folder or an existing test file from the environment.
@@ -151,7 +159,7 @@ public sealed partial class RecycleContextFacts
         using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate);
         Assert.False(Elevated(identity.AccessToken));
         Assert.Equal(IntegrityLevel.Medium, Integrity(identity.AccessToken));
-        Assert.False(new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator));
+        Assert.True(OrdinaryRoles(identity));
         var parts = ticket.Split('|', 7);
         Assert.True(parts.Length == 6 && parts[0] is [>= 'G' and <= 'Z'] && identity.User?.Value == parts[5]);
         Assert.True(Guid.TryParseExact(parts[1], "N", out var volume) && volume != Guid.Empty);
@@ -173,6 +181,9 @@ public sealed partial class RecycleContextFacts
             && FinalPath(parent) == FinalPath(root) + Path.GetFileName(sample));
         Mark(Sandbox.Marker);
         Mark("limited.ok");
+        var mapping = CheckDriveLetter(drive, root);
+        new TrialTrace("candidate", step => Mark(step + ".ok")).Record(TrialField.DriveRead, mapping);
+        Assert.Equal(0, mapping);
         check(sample, volume, step => Mark(step + ".ok"));
         Mark("finished.ok");
 
@@ -227,13 +238,36 @@ public sealed partial class RecycleContextFacts
         using var user = new WindowsIdentity(pair.DangerousGetHandle());
         Assert.True(ElevationType(pair) == limited && !Elevated(pair) && user.User == identity.User
             && !new WindowsPrincipal(user).IsInRole(WindowsBuiltInRole.Administrator));
-        return Limited(pair, false);
+        return Limited(pair);
     }
 
-    private static SafeAccessTokenHandle Limited(SafeAccessTokenHandle original, bool reduce)
+    // Open the existing Normal User level. No policy is set and no program is accepted from outside.
+    private static SafeAccessTokenHandle NormalUser(SafeAccessTokenHandle original)
     {
-        const uint disableMaxPrivilege = 1, limitedUser = 4;
-        var ok = CreateRestrictedToken(original, disableMaxPrivilege | (reduce ? limitedUser : 0),
+        const uint machine = 1, normal = 0x20000, open = 1;
+        Assert.True(TrialAccountGate.IsTestJob(HostedRunner, Environment.GetEnvironmentVariable));
+        var ok = SaferCreateLevel(machine, normal, open, out var level, 0);
+        var error = Marshal.GetLastPInvokeError();
+        Assert.True(ok != 0 && level != 0, $"Normal User level unavailable ({error}).");
+        SafeAccessTokenHandle? copy = null;
+        try
+        {
+            try
+            {
+                ok = SaferComputeTokenFromLevel(level, original, out copy, 0, 0);
+                error = Marshal.GetLastPInvokeError();
+                Assert.True(ok != 0 && !copy.IsInvalid, $"Normal User copy unavailable ({error}).");
+            }
+            finally { Assert.NotEqual(0, SaferCloseLevel(level)); }
+            return Limited(copy);
+        }
+        finally { copy?.Dispose(); }
+    }
+
+    private static SafeAccessTokenHandle Limited(SafeAccessTokenHandle original)
+    {
+        const uint disableMaxPrivilege = 1;
+        var ok = CreateRestrictedToken(original, disableMaxPrivilege,
             0, 0, 0, 0, 0, 0, out var result);
         if (ok != 0 && !result.IsInvalid) return result;
         var error = Marshal.GetLastPInvokeError();
@@ -242,7 +276,7 @@ public sealed partial class RecycleContextFacts
     }
 
     // Only this second copy receives adjustment access. Never set a label on the parent or a linked token.
-    private unsafe SafeAccessTokenHandle MediumCopy(SafeAccessTokenHandle restricted, SecurityIdentifier? trialUser)
+    private unsafe SafeAccessTokenHandle MediumCopy(SafeAccessTokenHandle restricted, SecurityIdentifier trialUser)
     {
         const int impersonation = 2, primary = 1, integrity = 25;
         const TokenAccessLevels access = TokenAccessLevels.AssignPrimary | TokenAccessLevels.Query
@@ -252,7 +286,14 @@ public sealed partial class RecycleContextFacts
         try
         {
             Assert.True(ok != 0 && !copy.IsInvalid, $"Could not copy the restricted test identity ({error}).");
-            Assert.Equal(IntegrityLevel.High, Integrity(copy));
+            var existingLevel = Integrity(copy);
+            Assert.Equal(Integrity(restricted), existingLevel);
+            if (existingLevel == IntegrityLevel.Medium)
+            {
+                PrepareDefaults(copy, trialUser);
+                return copy;
+            }
+            Assert.Equal(IntegrityLevel.High, existingLevel);
             var medium = new SecurityIdentifier(WellKnownSidType.WinMediumLabelSid, null);
             var data = new byte[sizeof(MandatoryLabel) + medium.BinaryLength];
             medium.GetBinaryForm(data, sizeof(MandatoryLabel));
@@ -267,7 +308,7 @@ public sealed partial class RecycleContextFacts
                 Assert.True(ok != 0, $"Could not lower the test copy's integrity ({error}).");
             }
             Assert.Equal(IntegrityLevel.Medium, Integrity(copy));
-            if (trialUser is not null) PrepareDefaults(copy, trialUser);
+            PrepareDefaults(copy, trialUser);
             return copy;
         }
         catch
@@ -283,6 +324,19 @@ public sealed partial class RecycleContextFacts
         internal nint Sid;
         internal uint Attributes;
     }
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int SaferCreateLevel(uint scope, uint levelId, uint flags, out nint level, nint reserved);
+
+    [LibraryImport("advapi32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int SaferComputeTokenFromLevel(nint level, SafeAccessTokenHandle input,
+        out SafeAccessTokenHandle output, uint flags, nint reserved);
+
+    [LibraryImport("advapi32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int SaferCloseLevel(nint level);
 
     [LibraryImport("advapi32.dll", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

@@ -30,8 +30,7 @@ public sealed partial class RecycleContextFacts
     private unsafe void PrepareDefaults(SafeAccessTokenHandle copy, SecurityIdentifier user)
     {
         using var identity = new WindowsIdentity(copy.DangerousGetHandle());
-        Assert.True(user.IsAccountSid() && identity.User == user && !Elevated(copy)
-            && !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator));
+        Assert.True(user.IsAccountSid() && identity.User == user && !Elevated(copy) && OrdinaryRoles(identity));
         var original = new RawAcl(ReadDefaults(copy), 0);
         Assert.NotEmpty(original);
         foreach (var entry in original)

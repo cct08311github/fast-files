@@ -10,7 +10,7 @@ internal enum TrialField
     VisibleStyle, OwnerThread, ObserverThread, StationRead,
     FailedStep, Failure, Policy, Raised,
     Device, VolumeMap, Type, SystemName, Stamp, Standard, GuidPath, DosPath, NtPath, DriveType,
-    Reopen, SameStamp, SamePath, SameDevice, FolderError, Stopped,
+    Reopen, SameStamp, SamePath, SameDevice, FolderError, Stopped, DriveRead,
 }
 
 internal enum TrialStep
