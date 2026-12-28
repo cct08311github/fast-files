@@ -110,8 +110,9 @@ public sealed partial class RecycleContextFacts
     }
 
     // Returns two owned references. Keep only the verified negative caption, never the dialog text.
-    private static unsafe WarningControls? ReadWarning(nint automation, nint condition, nint window)
+    private static unsafe WarningControls? ReadWarning(nint automation, nint condition, nint window, out TrialChoice choice)
     {
+        choice = TrialChoice.NoRoot;
         if (!OurWindow(window)) return null;
         nint root = 0, children = 0, button = 0;
         try
@@ -120,12 +121,14 @@ public sealed partial class RecycleContextFacts
             if (element(automation, window, &root) != 0 || root == 0 || Property(root, 20) != Environment.ProcessId)
                 return null;
             var title = Caption(root);
+            choice = TrialChoice.NoControls;
             var find = (delegate* unmanaged[Stdcall]<nint, int, nint, nint*, int>)(*(nint**)root)[6];
             if (find(root, 4, condition, &children) != 0 || children == 0) return null;
             var count = Property(children, 3);
             if (count is not (>= 1 and <= TrialWarningText.MaxControls)) return null;
             var get = (delegate* unmanaged[Stdcall]<nint, int, nint*, int>)(*(nint**)children)[4];
             var controls = new TrialControl[count.Value];
+            choice = TrialChoice.Incomplete;
             for (var i = 0; i < controls.Length; i++)
             {
                 nint child = 0;
@@ -142,11 +145,14 @@ public sealed partial class RecycleContextFacts
                 }
                 finally { if (child != 0) Marshal.Release(child); }
             }
-            var index = TrialWarningText.Button(title, Leaf, controls);
-            if (index < 0 || get(children, index, &button) != 0 || button == 0) return null;
+            var index = TrialWarningText.Button(title, Leaf, controls, out choice);
+            if (index < 0) return null;
+            choice = TrialChoice.NoButton;
+            if (get(children, index, &button) != 0 || button == 0) return null;
             var label = controls[index].Caption!;
             if (!OurWindow(window) || !Negative(button, label)) return null;
             var result = new WarningControls(root, button, label);
+            choice = TrialChoice.Matched;
             root = button = 0; // ownership passed to result
             return result;
         }
@@ -173,7 +179,7 @@ public sealed partial class RecycleContextFacts
     private static unsafe bool DeclineWarning(nint automation, nint condition, nint window, TrialFile file,
         ManualResetEventSlim done, Action<string> mark)
     {
-        using var first = ReadWarning(automation, condition, window);
+        using var first = ReadWarning(automation, condition, window, out _);
         if (first is null || done.IsSet) return false;
         file.WarningSeen = true;
         mark("size-warning");
@@ -184,7 +190,7 @@ public sealed partial class RecycleContextFacts
 
         // The file check can take time. Never act on a stale element or search for a substitute.
         Assert.False(done.IsSet);
-        using var current = ReadWarning(automation, condition, window);
+        using var current = ReadWarning(automation, condition, window, out _);
         Assert.True(current is not null && SameWarning(automation, first, current));
         var button = current.Button;
         nint invoke = 0;

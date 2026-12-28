@@ -37,6 +37,9 @@
 - 以 `TrialWarningTextTests` 模擬按鈕重複、資料不明、程序不同、標題或提示缺漏和控制項變動。重跑回收相關與全套測試。這些檢查不操作磁碟，也不能代替 F148 到 F150。
 - Windows F156 單獨檢查讀取警告的介面。只在一次性 Windows 執行機，以 `NewDesktop` 建立不切換到前景的測試桌面，讓新的視窗執行緒及[獨立的 UI Automation 執行緒](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-threading)在該桌面測試。只讀取自己建立的視窗把手，核對同一個視窗、文字相同的另一個視窗、兩個否定按鈕和一般詢問。逾時或無法分辨都算失敗。
 - F156 不呼叫按鈕、不觸發 Shell 操作，不改權限、不操作檔案或使用者桌面。測試結束後關閉自建的視窗與桌面。這項檢查不判定一般權限、容量或實際回收結果。
+- `f430204` 的 [Windows 主檢查](https://github.com/cct08311github/fast-files/actions/runs/52283117984/job/161687988053) 在第一次查詢測試桌面名稱時停止，尚未核對警告。原來的判斷沒有區分讀取失敗與傳回格式不符。
+- `RecycleContextFacts.Desktop.cs` 在 F156 新建測試桌面的把手上要求[建立視窗與讀取桌面物件](https://learn.microsoft.com/en-us/windows/win32/winstation/desktop-security-and-access-rights)，仍使用預設安全描述元。以 [GetUserObjectInformationW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getuserobjectinformationw) 查名稱，區分系統錯誤與長度或終止字元異常。兩條執行緒都必須核對本次完整名稱才可繼續。失敗只記錄錯誤碼或步驟，不輸出名稱、視窗文字或畫面。
+- `RecycleContextFacts.Warning.cs` 和 `RecycleContextFacts.Dialog.cs` 區分讀取失敗及取得控制項後拒絕選擇的結果。F156 的兩個反例都必須確實走到選擇步驟，無法取得視窗、子項目或屬性不算通過。跑回收測試、全套測試和 Windows build，保留 F148 至 F150 的獨立判定。
 
 ### 回呼期間與結束時的查證
 

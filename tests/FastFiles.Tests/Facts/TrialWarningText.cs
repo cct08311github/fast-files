@@ -2,6 +2,8 @@ using System.Text;
 
 namespace FastFiles.Tests.Facts;
 
+internal enum TrialChoice { Incomplete, NoRoot, NoControls, NoButton, Unrelated, Ambiguous, Matched }
+
 internal readonly record struct TrialControl(string? Caption, bool Own, bool? Visible, bool? IsButton, bool? Enabled);
 
 // Only the English dialog of the disposable runner is a test target. Never retain its text.
@@ -10,11 +12,16 @@ internal static class TrialWarningText
     internal const int MaxControls = 128, MaxCaption = 1024;
 
     // A failed property read must not hide a second eligible button.
-    internal static int Button(string? title, string leaf, IReadOnlyList<TrialControl> controls)
+    internal static int Button(string? title, string leaf, IReadOnlyList<TrialControl> controls) =>
+        Button(title, leaf, controls, out _);
+
+    internal static int Button(string? title, string leaf, IReadOnlyList<TrialControl> controls, out TrialChoice choice)
     {
+        choice = TrialChoice.Incomplete;
         if (title is null or { Length: > MaxCaption } || controls.Count is < 1 or > MaxControls) return -1;
         var message = new StringBuilder(title);
         var selected = -1;
+        var multiple = false;
         for (var i = 0; i < controls.Count; i++)
         {
             var control = controls[i];
@@ -25,10 +32,13 @@ internal static class TrialWarningText
             if (!Negative(caption)) continue;
             if (control.IsButton is null || control.IsButton == true && control.Enabled is null) return -1;
             if (control.IsButton != true || control.Enabled != true) continue;
-            if (selected >= 0) return -1;
+            if (selected >= 0) multiple = true;
             selected = i;
         }
-        return selected >= 0 && AboutThisFile(message.ToString(), leaf) ? selected : -1;
+        if (selected < 0) choice = TrialChoice.NoButton;
+        else if (!AboutThisFile(message.ToString(), leaf)) choice = TrialChoice.Unrelated;
+        else choice = multiple ? TrialChoice.Ambiguous : TrialChoice.Matched;
+        return choice == TrialChoice.Matched ? selected : -1;
     }
 
     internal static bool SameChoice(string first, string second, bool? sameRoot, bool? sameButton) =>

@@ -38,6 +38,23 @@ public sealed class TrialWarningTextTests
     }
 
     [Fact]
+    public void DistinguishAReadFailureFromAnObservedRejection()
+    {
+        var other = No with { Caption = "Cancel" };
+        Assert.Equal(-1, TrialWarningText.Button(Warning, Leaf, [Label, No, other], out var two));
+        Assert.Equal(TrialChoice.Ambiguous, two);
+        Assert.Equal(-1, TrialWarningText.Button("Continue?", Leaf, [Label, No], out var unrelated));
+        Assert.Equal(TrialChoice.Unrelated, unrelated);
+        Assert.Equal(-1, TrialWarningText.Button(Warning, Leaf, [Label, No, other, No with { Visible = null }],
+            out var incomplete));
+        Assert.Equal(TrialChoice.Incomplete, incomplete);
+        Assert.Equal(-1, TrialWarningText.Button(Warning, Leaf, [Label], out var noButton));
+        Assert.Equal(TrialChoice.NoButton, noButton);
+        Assert.Equal(1, TrialWarningText.Button(Warning, Leaf, [Label, No], out var matched));
+        Assert.Equal(TrialChoice.Matched, matched);
+    }
+
+    [Fact]
     public void ASecondViewMustIdentifyTheSameWindowButtonAndCaption()
     {
         Assert.True(TrialWarningText.SameChoice("No", "No", true, true));

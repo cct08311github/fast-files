@@ -8,7 +8,7 @@ public sealed partial class RecycleContextFacts
 {
     private static string DesktopName(Guid nonce) => "FastFilesTrial-" + nonce.ToString("N");
 
-    private static nint NewDesktop(string name)
+    private static nint NewDesktop(string name, bool inspect = false)
     {
         // A new desktop in this station, with the default security descriptor. Create it on a
         // short-lived thread so that the test thread never attaches to the test desktop.
@@ -16,8 +16,8 @@ public sealed partial class RecycleContextFacts
         var error = 0;
         var worker = new Thread(() =>
         {
-            const uint createWindow = 2;
-            desktop = CreateDesktopW(name, 0, 0, 0, createWindow, 0);
+            const uint readObjects = 1, createWindow = 2;
+            desktop = CreateDesktopW(name, 0, 0, 0, inspect ? createWindow | readObjects : createWindow, 0);
             error = Marshal.GetLastPInvokeError();
         }) { IsBackground = true };
         worker.Start();
@@ -49,9 +49,13 @@ public sealed partial class RecycleContextFacts
         const int capacity = 256, name = 2;
         var buffer = stackalloc char[capacity];
         var ok = GetUserObjectInformationW(obj, name, buffer, capacity * sizeof(char), out var bytes);
-        Assert.True(ok != 0 && bytes >= 4 && bytes <= capacity * sizeof(char) && bytes % sizeof(char) == 0
-            && buffer[bytes / sizeof(char) - 1] == '\0');
-        return new string(buffer, 0, (int)bytes / sizeof(char) - 1);
+        var error = Marshal.GetLastPInvokeError();
+        Assert.True(ok != 0, $"Could not query the object name (error {error}).");
+        Assert.True(bytes is >= 4 and <= capacity * sizeof(char) && bytes % sizeof(char) == 0,
+            "Invalid object name size.");
+        var value = new ReadOnlySpan<char>(buffer, (int)bytes / sizeof(char));
+        Assert.True(value[^1] == '\0' && !value[..^1].Contains('\0'), "Invalid object name terminator.");
+        return new string(value[..^1]);
     }
 
     [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
@@ -74,7 +78,7 @@ public sealed partial class RecycleContextFacts
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial nint GetThreadDesktop(uint thread);
 
-    [LibraryImport("user32.dll")]
+    [LibraryImport("user32.dll", SetLastError = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static unsafe partial int GetUserObjectInformationW(nint obj, int index, char* value, int size, out uint needed);
 }
