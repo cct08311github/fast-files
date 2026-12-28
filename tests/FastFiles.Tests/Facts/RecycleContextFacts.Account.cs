@@ -13,6 +13,8 @@ public sealed partial class RecycleContextFacts
     private static unsafe (uint Exit, SecurityIdentifier User) RunWithTestAccount(
         string method, Guid nonce, string source, SecurityIdentifier parent)
     {
+        Assert.True(nonce != Guid.Empty && method == nameof(F148_LimitedUserComparesPacketsAndRejectsStaleAnswers)
+            && TrialAccountGate.IsTestJob(HostedRunner, Environment.GetEnvironmentVariable));
         const int length = 36;
         var name = "fftrial" + Guid.NewGuid().ToString("N")[..12];
         var marker = Guid.NewGuid().ToString("N");

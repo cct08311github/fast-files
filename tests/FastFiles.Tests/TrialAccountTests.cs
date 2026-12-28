@@ -60,6 +60,37 @@ public sealed class TrialAccountTests
     }
 
     [Fact]
+    public void OnlyBothPrelaunchDenialsQualifyOnAnUnusedPrivateDisk()
+    {
+        var job = HostedJob();
+        bool Ready((int, int) mapping, uint? exit = null, bool display = false, bool hosted = true,
+            Func<bool>? unused = null) =>
+            TrialAccountGate.CanStartPrivateTrial(display, mapping, exit, hosted,
+                job.GetValueOrDefault, unused ?? Unexpected);
+
+        foreach (var code in new[] { -2, -1, 0, 2, 87 })
+        {
+            Assert.False(Ready((code, 5)));
+            Assert.False(Ready((5, code)));
+            Assert.False(Ready((code, code)));
+        }
+        foreach (var exit in new uint[] { 0, 1, 5, 0xc0000005, InitializationFailure, uint.MaxValue })
+        {
+            Assert.False(Ready((5, 5), exit));
+            Assert.False(Ready((0, 0), exit, display: true));
+            if (exit != InitializationFailure) Assert.False(Ready((0, 0), exit));
+        }
+        Assert.True(Ready((0, 0), InitializationFailure, unused: () => true));
+        Assert.False(Ready((5, 5), display: true));
+        Assert.False(Ready((5, 5), hosted: false));
+        Assert.False(Ready((5, 5), unused: () => false));
+        Assert.Throws<IOException>(() => Ready((5, 5), unused: () => throw new IOException()));
+        Assert.True(Ready((5, 5), unused: () => true));
+        job["GITHUB_JOB"] = "check-package";
+        Assert.False(Ready((5, 5)));
+    }
+
+    [Fact]
     public void ReadOnlyACompleteAlignedListInsideTheReturnedBuffer()
     {
         var offset = IntPtr.Size;

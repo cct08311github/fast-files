@@ -2,7 +2,14 @@ namespace FastFiles.Tests.Facts;
 
 internal static class TrialAccountGate
 {
-    // STATUS_DLL_INIT_FAILED only. The original sample location must still be verifiably unused.
+    // No exit code means the copy could not be started. Once launched, only the existing
+    // STATUS_DLL_INIT_FAILED condition can apply, never an access error from the trial.
+    internal static bool CanStartPrivateTrial(bool display, (int Letter, int Volume) mapping, uint? exit,
+        bool hosted, Func<string, string?> read, Func<bool> unused) =>
+        !display && (exit is uint code
+            ? mapping == (0, 0) && MayTry(code, hosted, read, unused)
+            : mapping == (5, 5) && IsTestJob(hosted, read) && unused());
+
     internal static bool MayTry(uint exit, bool hosted, Func<string, string?> read, Func<bool> unused) =>
         exit == 0xc0000142 && IsTestJob(hosted, read) && unused();
 

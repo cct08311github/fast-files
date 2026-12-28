@@ -97,26 +97,38 @@ public sealed partial class RecycleContextFacts
         Assert.Equal((0, 0), mapping);
         var limited = WindowsIdentity.RunImpersonated(token, () => CheckDriveNames(disk.Drive, volume, device));
         Note("limited drive mapping", $"letter {limited.Letter}, volume {limited.Volume}");
-        Assert.Equal((0, 0), limited);
-
         var expected = identity.User;
-        if (display)
-        {
-            var read = WindowsIdentity.RunImpersonated(token, StationReadAccess);
-            Note("limited copy station read", $"result {read}");
-            Assert.Equal(0, read);
-        }
         var source = $"{disk.Drive[0]}|{volume:N}|{id.Volume:X16}|{id.File:X32}|";
-        var exit = RunIsolated(method, nonce, source, expected, sameUser: true,
-            (app, command, environment, target, security) =>
-                RunOnDesktop(token, app, command, environment, target, display, nonce, security));
-        if (!display && TrialAccountGate.MayTry(exit, HostedRunner, Environment.GetEnvironmentVariable, UnusedDisk))
+        uint? copyExit = null;
+        if (limited == (0, 0))
         {
-            Note("limited copy", "initialization failed (0xC0000142) before creating any sample");
+            if (display)
+            {
+                var read = WindowsIdentity.RunImpersonated(token, StationReadAccess);
+                Note("limited copy station read", $"result {read}");
+                Assert.Equal(0, read);
+            }
+            copyExit = RunIsolated(method, nonce, source, expected, sameUser: true,
+                (app, command, environment, target, security) =>
+                    RunOnDesktop(token, app, command, environment, target, display, nonce, security));
+        }
+        uint exit;
+        if (TrialAccountGate.CanStartPrivateTrial(display, limited, copyExit, HostedRunner,
+            Environment.GetEnvironmentVariable, UnusedDisk))
+        {
+            Note("limited copy", copyExit is null ? "both mapping checks denied before launch"
+                : "initialization failed (0xC0000142) before creating any sample");
             nonce = Guid.NewGuid();
             sample = Path.Combine(disk.Root, "trial-" + nonce.ToString("N"));
+            Assert.False(Path.Exists(sample));
             (exit, expected) = RunWithTestAccount(method, nonce, source, identity.User);
             Expect("temporary user", "different local identity, profile and account removed", "checked", true);
+        }
+        else
+        {
+            Assert.Equal((0, 0), limited);
+            Assert.NotNull(copyExit);
+            exit = copyExit.Value;
         }
         // Read only names that the parent chose, on the original mount. Never print the ticket or packet.
         Assert.True(Stamp(mounted).Id.IsSameAs(id) && Stamp(direct).Id.IsSameAs(id) && FinalPath(direct) == root);
@@ -146,6 +158,12 @@ public sealed partial class RecycleContextFacts
         {
             if (!Stamp(mounted).Id.IsSameAs(id) || !Stamp(direct).Id.IsSameAs(id)
                 || FinalPath(mounted) != root || FinalPath(direct) != root || !TestDrive(disk.Drive)) return false;
+            var currentMount = Hold(disk.Root);
+            var currentDrive = Hold(disk.Drive);
+            if (!Stamp(currentMount).Id.IsSameAs(id) || !Stamp(currentDrive).Id.IsSameAs(id)
+                || FinalPath(currentMount) != root || FinalPath(currentDrive) != root
+                || TestDevicePath(currentDrive) != device || CheckDriveNames(disk.Drive, volume, device) != (0, 0))
+                return false;
             var all = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false };
             return !Directory.EnumerateFileSystemEntries(disk.Root, "*", all)
                 .Any(p => Path.GetFileName(p).StartsWith("trial-", StringComparison.OrdinalIgnoreCase));
@@ -186,6 +204,8 @@ public sealed partial class RecycleContextFacts
             && path == FinalPath(root) && actual == volume
             && id.Volume != Stamp(Hold(AppContext.BaseDirectory.TrimEnd('\\'))).Id.Volume && TestDrive(drive));
 
+        var mapping = CheckDriveNames(drive, volume, TestDevicePath(root));
+        Assert.Equal((0, 0), mapping);
         var sample = Path.Combine(drive, "trial-" + nonce.ToString("N"));
         Assert.NotEqual(0, CreateDirectoryW(sample, 0));
         var parent = Hold(sample);
@@ -193,11 +213,10 @@ public sealed partial class RecycleContextFacts
             && FinalPath(parent) == FinalPath(root) + Path.GetFileName(sample));
         Mark(Sandbox.Marker);
         Mark("limited.ok");
-        var mapping = CheckDriveNames(drive, volume, TestDevicePath(root));
         var trace = new TrialTrace("candidate", step => Mark(step + ".ok"));
         trace.Record(TrialField.DriveRead, mapping.Letter);
         trace.Record(TrialField.VolumeRead, mapping.Volume);
-        Assert.Equal((0, 0), mapping);
+        Assert.Equal((0, 0), CheckDriveNames(drive, volume, TestDevicePath(root)));
         check(sample, volume, step => Mark(step + ".ok"));
         Mark("finished.ok");
 
