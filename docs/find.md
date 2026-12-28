@@ -22,6 +22,14 @@
 
 舊的單一編碼位元組搜尋（`LiteralBytes`）由解碼後搜尋取代：中文檔案有 UTF-8 與 Big5，逐一選編碼不實用；Big5 的第二個位元組可能和英文字母相同，直接比位元組會誤判。
 
+### 同一輪搜尋的讀取設定
+
+內容搜尋分批讀取。每一批在同一條專用執行緒上切換 Windows 讀取設定、關閉檔案並還原設定，確認還原後才能回報這一批。若無法確認還原，立即停止這輪搜尋，不再列舉下一個資料夾。保留先前核對過的結果，畫面顯示原因與結果不完整。只搜尋名稱時不切換設定。
+
+`FileComparison.ReadSession` 以 `PreviewFile.InReadMode` 在每次呼叫結束時核對還原，失敗後拒絕再讀。`FileFinder` 同一次搜尋的所有 `ContentSearch.FindPart` 共用這個狀態，以 `FolderWalk` 的停止條件結束，交給 `FindText` 說明。取消仍保留先前結果。不變更檔案、作業系統設定或其他工作的讀取方式。
+
+執行 `dotnet test --project tests/FastFiles.Tests`。`ReadModeTests` 驗證關閉與還原的順序、讀取例外及禁止再次使用。`FileFinderTests` 模擬第三批還原失敗，核對保留的命中項目、讀取次數、已關閉的檔案與尚未進入的子資料夾。另驗證單一資料夾無法讀取且設定正常時仍會搜尋其他資料夾。`FindTextTests` 核對畫面用字。
+
 ## 風險
 
 - 解碼與前後文字都來自不可信的檔案。只用 .NET 內建的 managed 解碼器，緩衝大小固定，畫面顯示前一律經 `SafeNames.Shown`。

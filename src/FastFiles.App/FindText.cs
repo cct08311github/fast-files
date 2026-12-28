@@ -39,6 +39,7 @@ internal static class FindText
         {
             FileFinder.State.Cancelled => "已停止，結果不完整。",
             FileFinder.State.Limited => "已達上限，結果不完整。",
+            FileFinder.State.RestoreFailed => "無法確認已還原檔案讀取設定，搜尋已停止，結果不完整。",
             _ when counts is { Skipped: 0, Unreadable: 0, NotEntered: 0 } => subfolders ? "全部看完。" : "這一層全部看完。",
             _ => "",
         };

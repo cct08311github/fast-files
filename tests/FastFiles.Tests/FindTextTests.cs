@@ -23,6 +23,14 @@ public sealed class FindTextTests
     }
 
     [Fact]
+    public void A_restore_failure_reports_only_the_earlier_results_and_says_the_search_stopped()
+    {
+        var counts = new FileFinder.Counts(0, 2, 0, 0, 0, 0);
+        Assert.Equal("找到 1 項，看過 2 個檔案、0 個資料夾。無法確認已還原檔案讀取設定，搜尋已停止，結果不完整。",
+            FindText.Done(Result(FileFinder.State.RestoreFailed, counts), 1, true));
+    }
+
+    [Fact]
     public void Everything_left_out_is_said()
     {
         var counts = new FileFinder.Counts(1_000, 2_000, 5, 3, 2, 4);

@@ -8,7 +8,7 @@ public sealed record SyncOptions(SyncDirection Direction, bool ReadAll);
 
 public enum SyncState { Unavailable, Cancelled, Limited, Complete }
 
-public enum SyncRefusal { None, Unreadable, NotLocalNtfs, SameFolder, Nested, ClonedVolumes }
+public enum SyncRefusal { None, Unreadable, NotLocalNtfs, SameFolder, Nested, ClonedVolumes, RestoreFailed }
 
 public enum SyncKind
 {

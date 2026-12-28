@@ -294,6 +294,36 @@ public sealed class FileFinderTests
     }
 
     [Fact]
+    public void A_failed_restore_keeps_earlier_parts_but_never_lists_the_next_folder()
+    {
+        var tree = Flat();
+        var restores = 0;
+        var source = tree.Source with
+        {
+            Slice = TimeSpan.Zero,
+            Mode = value => (sbyte)(value == 2 ? 1 : ++restores == 3 ? -1 : 2),
+        };
+        var (result, found) = Run(tree, null, "seed", source: source);
+        Assert.Equal(new(State.RestoreFailed, Limits.None, new(0, 2, 0, 0, 0, 0)), result);
+        Assert.Equal("b", Assert.Single(found).Entry.Name);
+        Assert.Equal(3, restores);
+        Assert.Equal(["a", "b", "c"], tree.Opened);
+        Assert.Equal([Root], tree.Read);
+        tree.AssertClosed();
+    }
+
+    [Fact]
+    public void A_name_search_never_changes_the_read_mode()
+    {
+        var tree = Flat();
+        var source = tree.Source with { Mode = _ => throw new InvalidOperationException() };
+        var (result, found) = Run(tree, "g", source: source);
+        Assert.Equal(State.Complete, result.Status);
+        Assert.Equal("g", Assert.Single(found).Entry.Name);
+        Assert.Empty(tree.Opened);
+    }
+
+    [Fact]
     public void A_lost_part_keeps_the_earlier_ones_and_counts_the_folder_as_unread()
     {
         var tree = Flat();

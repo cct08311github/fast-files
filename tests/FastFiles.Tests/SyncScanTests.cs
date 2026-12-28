@@ -232,6 +232,43 @@ public sealed class SyncScanTests
         Assert.Equal(0, Disk.OpenHandles);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AFailedRestoreDropsAllActionsAndStopsBeforeVisitingAnotherFolder(bool child, bool throws)
+    {
+        Disk.AddFolder(A, "sub");
+        Disk.AddFolder(B, "sub");
+        Disk.AddFile(A, "add", "a");
+        var left = child ? A + @"\sub" : A;
+        var right = child ? B + @"\sub" : B;
+        if (child) Disk.AddFolder(left, "later");
+        Disk.AddFile(left, "one", "left");
+        Disk.AddFile(right, "one", "also");
+        var before = Disk.Snapshot();
+        var listed = new List<string>();
+        var modes = new List<sbyte>();
+        var scan = _rig.Run.ScanFolders(A, B, new(SyncDirection.LeftToRight, true), null, default, _ => true,
+            (folder, stop) => { listed.Add(folder); return _rig.List(folder, stop); }, _rig.Open, mode: Change);
+        Assert.Equal((SyncState.Unavailable, SyncRefusal.RestoreFailed), (scan.State, scan.Refusal));
+        Assert.Equal(child ? new[] { A, B, left, right } : [A, B], listed);
+        Assert.Equal(new sbyte[] { 2, 1 }, modes);
+        Assert.True(_rig.Reads > 0);
+        Assert.Empty(scan.Rows);
+        Assert.Empty(scan.Folders);
+        Assert.Throws<InvalidOperationException>(() => _rig.Sync(scan, [0]));
+        Untouched(before);
+
+        sbyte Change(sbyte value)
+        {
+            modes.Add(value);
+            if (value == 2) return 1;
+            if (throws) throw new EntryPointNotFoundException();
+            return -1;
+        }
+    }
+
     [Fact]
     public void WhatCannotBeOpenedIsUnverified()
     {

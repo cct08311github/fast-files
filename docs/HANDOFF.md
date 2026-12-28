@@ -71,7 +71,7 @@
   - `possible` 包括 `notes (2).txt` 與 `notes.txt`、`甲乙(v1_8).jpg` 與 `甲乙(v2_8).jpg`、`甲乙_v2025.docx` 與 `甲乙_v2026.docx`。
   - `different` 包括 `leaf.copy.docx` 與 `leaf.docx`、`甲乙(a【b】).txt` 與 `甲乙.txt`、`甲乙_v 1.txt` 與 `甲乙.txt`、`Copy of notes.searchconnector-ms` 與 `notes.searchconnector-ms`。
 
-- 預覽或操作的讀取模式還原失敗後，該執行緒不可再用於其他工作。續查內容搜尋與同步同一輪的多批讀取。按住按鈕時換列，批次改名與資料夾比對已有防護，ZIP、復原與工作區已補上單列操作測試，尚待 Windows 複驗。
+- 讀取設定還原失敗時，內容搜尋只保留已核對的批次，同步掃描整份捨棄。例外篩選先於 `finally`，須在 `catch` 內才查還原狀態。批次改名、資料夾比對、ZIP、復原與工作區都已處理按住時換列，ZIP 尚待 Windows 複驗。
 - 只能在實機驗證：檔案伺服器速度、防毒影響、注音與倉頡、拖到 Outlook、和 Total Commander 比較。
 - 還沒驗證：檔案操作途中斷電後的狀態、實體檔案伺服器（目前只測過同一台電腦的共用資料夾）、區分大小寫的 NTFS 資料夾。
 - 前往 FastPdf 的比較、合併、轉 Word 等動作還沒接。FastPdf 1.8 起已有 `--request` 與 `--capabilities`，格式見 fast-common 的 `protocol/SPEC.md`；等「下一步」第 4 項換版後一起接。
