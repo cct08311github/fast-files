@@ -18,6 +18,9 @@ internal readonly record struct RecycleReport
     internal bool WarningDeclined { get; init; }
     internal RecycleSource Source { get; init; }
     internal RecycleTarget Target { get; init; }
+    // A rejected callback can still carry a warning. It cannot replace the first item's result.
+    internal bool UnexpectedDeleteWithoutTarget { get; init; }
+    internal bool ReportedDeleteWithoutTarget => UnexpectedDeleteWithoutTarget || Item == 0 && Target == RecycleTarget.None;
 
     internal RecycleOutcome Outcome
     {
@@ -25,8 +28,8 @@ internal readonly record struct RecycleReport
         {
             // PostDeleteItem succeeded without a result object and the source really is gone.
             // Even a later failure or cancellation of the overall operation must not mask this.
-            if (Item == 0 && Target == RecycleTarget.None && Source == RecycleSource.Missing)
-                return RecycleOutcome.PossiblePermanentDeletion;
+            if (ReportedDeleteWithoutTarget)
+                return Source == RecycleSource.Missing ? RecycleOutcome.PossiblePermanentDeletion : RecycleOutcome.Unknown;
             if (!CallbacksInOrder || Perform is null || Aborted is null) return RecycleOutcome.Unknown;
 
             if (!WarningDeclined && Source == RecycleSource.Missing && Target == RecycleTarget.Verified

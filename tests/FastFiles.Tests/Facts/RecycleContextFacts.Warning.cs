@@ -12,7 +12,7 @@ public sealed partial class RecycleContextFacts
 {
     // UI Automation runs in a separate MTA, never on the thread that can own the dialog.
     // No desktop search, global keys, focus change, default button, or affirmative input.
-    private static RecycleReport WatchWarning(TrialFile file, Func<RecycleReport> perform, Action<string> mark)
+    private static TrialCompletion WatchWarning(TrialFile file, Func<TrialCompletion> perform, Action<string> mark)
     {
         using var done = new ManualResetEventSlim();
         ExceptionDispatchInfo? failure = null;
@@ -24,7 +24,7 @@ public sealed partial class RecycleContextFacts
         }) { IsBackground = true };
         watch.SetApartmentState(ApartmentState.MTA);
         watch.Start();
-        RecycleReport result;
+        TrialCompletion result;
         try { result = perform(); }
         finally
         {

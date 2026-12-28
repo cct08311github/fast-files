@@ -126,11 +126,12 @@ public sealed partial class RecycleContextFacts
             mark(kind + "-object");
             return true;
         });
-        RecycleReport Submit() => Perform(file, progress, () => mark(kind + "-queued"));
-        var report = large ? WatchWarning(file, Submit, mark) : Submit();
+        TrialCompletion Submit() => Perform(file, progress, () => mark(kind + "-queued"));
+        var report = progress.Observe(() => large ? WatchWarning(file, Submit, mark) : Submit(),
+            file.InspectSource, () => mark(PossibleDeletion));
         Assert.NotNull(report.Aborted);
         mark(kind + "-query");
-        return report with { Source = file.InspectSource() };
+        return report;
     }
 
     private sealed class TrialFile(FixedDirectory parent, WindowsFileSystem.Held locked, SafeFileHandle track,

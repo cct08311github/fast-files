@@ -27,6 +27,8 @@ internal partial interface ITrialProgress
     [PreserveSig] int ResumeTimer();
 }
 
+internal readonly record struct TrialCompletion(int Perform, bool? Aborted, bool WarningDeclined = false);
+
 [GeneratedComClass]
 internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, Func<nint, nint, bool> after)
     : ITrialProgress
@@ -34,12 +36,15 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
     private const int Abort = unchecked((int)0x80004004);
     private const uint RecycleIfPossible = 0x80;
     private readonly int _thread = Environment.CurrentManagedThreadId;
-    private int _invalid;
-    private bool _started, _pre, _inside, _retired;
+    private int _invalid, _unexpectedDelete;
+    private enum Step { Queueing, Performing, Started, Deleting }
+    private Step _step;
+    private bool _submitted, _inside, _retired;
     private RecycleReport _report;
 
-    private bool Ready => Environment.CurrentManagedThreadId == _thread && Volatile.Read(ref _invalid) == 0
-        && !_retired && !_inside && _report.Finish is null;
+    private bool Uninterrupted => !_retired && Volatile.Read(ref _invalid) == 0;
+    private bool Ready => Environment.CurrentManagedThreadId == _thread && Uninterrupted
+        && !_inside && _report.Finish is null;
 
     private int Reject()
     {
@@ -47,38 +52,83 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
         return Abort;
     }
 
+    // Registration and DeleteItem queue work. Only PerformOperations may release the sample.
+    internal void BeginPerform()
+    {
+        if (!Ready || _step != Step.Queueing)
+        {
+            Reject();
+            throw new InvalidOperationException();
+        }
+        _step = Step.Performing;
+    }
+
+    // Close acceptance as soon as PerformOperations returns. Read the final evidence only after
+    // the aborted query, unregistration and cleanup, which may themselves deliver a late callback.
+    internal void Stop() => _retired = true;
+
     internal RecycleReport Retire()
     {
-        _retired = true;
+        Stop();
         return _report with
         {
-            CallbacksInOrder = _started && !_inside && _report.Finish.HasValue && Volatile.Read(ref _invalid) == 0,
+            CallbacksInOrder = _step is Step.Started or Step.Deleting && !_inside && _report.Finish.HasValue
+                && Volatile.Read(ref _invalid) == 0,
+            UnexpectedDeleteWithoutTarget = Volatile.Read(ref _unexpectedDelete) != 0,
         };
+    }
+
+    internal RecycleReport Observe(Func<TrialCompletion> submit, Func<RecycleSource> inspect, Action warn)
+    {
+        if (!Ready || _submitted || _step != Step.Queueing)
+        {
+            Reject();
+            throw new InvalidOperationException();
+        }
+        _submitted = true;
+        TrialCompletion? completion = null;
+        RecycleReport report;
+        try { completion = submit(); }
+        finally
+        {
+            report = Retire();
+            // Never let a later failure conceal evidence that the one sample may have been lost.
+            if (completion is { } call)
+                report = report with
+                {
+                    Perform = call.Perform, Aborted = call.Aborted, WarningDeclined = call.WarningDeclined,
+                    Source = inspect(),
+                };
+            else if (report.ReportedDeleteWithoutTarget) report = report with { Source = inspect() };
+            if (report.Outcome == RecycleOutcome.PossiblePermanentDeletion) warn();
+        }
+        return report;
     }
 
     public int StartOperations()
     {
-        if (!Ready || _started) return Reject();
-        _started = true;
+        if (!Ready || _step != Step.Performing) return Reject();
+        _step = Step.Started;
         return 0;
     }
 
     public int FinishOperations(int result)
     {
-        if (!Ready || !_started) return Reject();
+        if (!Ready || _step is not (Step.Started or Step.Deleting)) return Reject();
         _report = _report with { Finish = result };
         return 0;
     }
 
     public int PreDeleteItem(uint flags, nint item)
     {
-        if (!Ready || !_started || _pre || item == 0) return Reject();
-        _pre = _inside = true;
+        if (!Ready || _step != Step.Started || item == 0) return Reject();
+        _step = Step.Deleting;
+        _inside = true;
         try
         {
             var decision = (flags & RecycleIfPossible) == 0 ? RecycleDecision.Refused : before(item);
             _report = _report with { Decision = decision };
-            return decision == RecycleDecision.Allowed && Volatile.Read(ref _invalid) == 0 && !_retired ? 0 : Abort;
+            return decision == RecycleDecision.Allowed && Uninterrupted ? 0 : Abort;
         }
         catch (Exception) { return Reject(); }
         finally { _inside = false; }
@@ -86,7 +136,11 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
 
     public int PostDeleteItem(uint flags, nint item, int result, nint created)
     {
-        if (!Ready || !_pre || _report.Item.HasValue || item == 0) return Reject();
+        if (!Ready || _step != Step.Deleting || _report.Item.HasValue || item == 0)
+        {
+            if (result == 0 && created == 0) Interlocked.Exchange(ref _unexpectedDelete, 1);
+            return Reject();
+        }
         _inside = true;
         try
         {
@@ -94,9 +148,10 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
             {
                 Item = result, Target = created == 0 ? RecycleTarget.None : RecycleTarget.Unverified,
             };
-            if (result == 0 && created != 0 && _report.Decision == RecycleDecision.Allowed && after(item, created))
+            if (result == 0 && created != 0 && _report.Decision == RecycleDecision.Allowed
+                && after(item, created) && Uninterrupted)
                 _report = _report with { Target = RecycleTarget.Verified };
-            return Volatile.Read(ref _invalid) == 0 ? 0 : Abort;
+            return Uninterrupted ? 0 : Abort;
         }
         catch (Exception) { return Reject(); }
         finally { _inside = false; }

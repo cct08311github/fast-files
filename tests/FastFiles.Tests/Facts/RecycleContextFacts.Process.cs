@@ -11,6 +11,7 @@ namespace FastFiles.Tests.Facts;
 public sealed partial class RecycleContextFacts
 {
     private const string Trial = "FASTFILES_RECYCLE_TRIAL";
+    private const string PossibleDeletion = "possible-permanent-deletion";
 
     private void OnTestVolume(string method, Action<string, Guid, Action<string>> check, Action<string> verify,
         params string[] required)
@@ -64,6 +65,8 @@ public sealed partial class RecycleContextFacts
         // Read only names that the parent chose, on the original mount. Never print the ticket or packet.
         Assert.True(Stamp(mounted).Id.IsSameAs(id) && Stamp(direct).Id.IsSameAs(id) && FinalPath(direct) == root);
         var result = exit == uint.MaxValue ? "timed out" : $"exit 0x{exit:X8}";
+        if (File.Exists(Path.Combine(sample, PossibleDeletion + ".ok")))
+            Expect("sample recovery", "no indication of permanent deletion", "possible permanent deletion", false);
         Expect("limited test process", "normal exit", result, exit == 0);
         foreach (var step in required.Prepend("limited").Append("finished"))
         {

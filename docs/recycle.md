@@ -30,6 +30,15 @@
   - 在 512 MiB 磁碟實寫 352 MiB，另寫具名資料流。操作前、警告等待中、取消後與父程序讀回時都查驗內容。只接受同一程序、可見視窗、同一檔名、容量原因和永久刪除字樣同時出現的英文系統警告。只可對唯一可見且啟用的 No 或 Cancel 按鈕呼叫 UI Automation。缺一項就不輸入任何動作，逾時由父程序終止自己的測試子程序並判定失敗。
   - 取消後必須核對原檔身分、內容、具名資料流、回收筒統計和作業結果。保留大小檔案及系統環境的實測差異。一次實測不能推論其他容量、政策或 Windows 版本也會顯示警告。
 
+### 回呼期間與結束時的查證
+
+- `RecycleContextFacts.Shell.cs` 只在項目排入佇列、最後一次確認身分之後，緊接著呼叫 `PerformOperations` 之前才接受操作回呼。註冊或排入佇列期間收到提前的操作回呼，或重複要求開始時，一律停止，不得進入釋放讀取把手的步驟。用假回呼驗證前提，不改 Shell 旗標。
+
+- 依 [PostDeleteItem](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperationprogresssink-postdeleteitem) 判讀單項結果。遇到成功且沒有回收物件的回報，只有再確認原檔已消失才警告可能永久刪除。來源不明、改變或仍在時不能由此推定已刪除。略過或失敗時沒有物件也不算證據。
+- `TrialProgress.cs` 在單次操作結束後停止接受回呼，查詢中止狀態、取消註冊並釋放介面後再讀取最後紀錄。多餘、重入或遲到的回呼不得變成成功。若其中出現成功但沒有回收物件的回報，保留第一筆紀錄及額外的警示，交由 `RecycleReport.cs` 一起判讀。
+- `RecycleContextFacts` 在查詢失敗、監測視窗或釋放介面發生例外時，也要核對上述警示。用獨立的固定記號傳給父程序，即使子程序失敗也要回報。缺少必要證據仍須失敗。不得重試、紀錄來源內容、變更權限或開放刪除。
+- 用 `TrialProgressTests.cs`、`RecycleReportTests.cs` 模擬失序、重複、例外、查詢缺失與互相矛盾的回報。只用記憶體中的資料，不操作檔案。Windows 實測仍以 F148 至 F150 為準。
+
 ## 驗收
 
 `dotnet restore FastFiles.slnx --locked-mode`、`dotnet build FastFiles.slnx --no-restore`、`dotnet test --project tests/FastFiles.Tests`。非 Windows 測試核對判斷與失敗路徑。Windows build 需核對事實測試數、各項實測紀錄與操作結果。未實測不可僅憑建置成功放行。

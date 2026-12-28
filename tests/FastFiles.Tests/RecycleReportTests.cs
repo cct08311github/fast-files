@@ -54,6 +54,18 @@ public sealed class RecycleReportTests
     }
 
     [Fact]
+    public void AContradictoryDeleteSignalNeverProvesSuccessSkipOrCancellation()
+    {
+        foreach (var first in new[] { Success, Stayed with { Item = 0x00270005 }, Stayed with { WarningDeclined = true, Aborted = true } })
+        {
+            var conflict = first with { UnexpectedDeleteWithoutTarget = true };
+            Assert.Equal(RecycleOutcome.PossiblePermanentDeletion, (conflict with { Source = RecycleSource.Missing }).Outcome);
+            foreach (var source in new[] { RecycleSource.Unchanged, RecycleSource.Changed, RecycleSource.Unknown })
+                Assert.Equal(RecycleOutcome.Unknown, (conflict with { Source = source }).Outcome);
+        }
+    }
+
+    [Fact]
     public void SkippedCancelledAndFailedAllRequireAnUnchangedSource()
     {
         const int ignored = 0x00270005;
