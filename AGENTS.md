@@ -6,17 +6,19 @@ Codex 直接讀這份檔案；Claude Code 經由 `CLAUDE.md` 讀同一份。只�
 
 Windows 用的雙窗格檔案管理程式。.NET 10、Avalonia、Native AOT；檔案處理（`FastFiles.Core`）與畫面（`FastFiles.App`）分開，右鍵選單、開啟檔案與資源回收筒在獨立的 `FastFiles.Shell`。
 
-**主責：** Codex（2026-12-27 起額度用完，由 Claude 接手，直到使用者說 Codex 回來）
+**主責：** Codex（2026-12-28 起由 Codex 接回）
 
-**工作分支：** claude/project-thread-sxvr5v（草稿 PR 1，目標 main）
+**工作分支：** 從 `claude/project-thread-mg5att` 接手；它含主工作分支 `claude/project-thread-sxvr5v`（草稿 PR 1，目標 main）的全部內容，只多了交接文件。PR 的目標仍是 `claude/project-thread-sxvr5v`
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
+
+**工作方式：** [docs/workflow.md](docs/workflow.md)（分工、規格、審查、推送檢查，開工前先讀）
 
 ## 建置與測試
 
 - 測試：`dotnet test --project tests/FastFiles.Tests`（需要 .NET SDK 10.0.1xx）。
 - 還原套件：`dotnet restore FastFiles.slnx --locked-mode`。
-- 建置下載檔與操作檢查只能在 Windows：`./tools/pack.ps1`、`./tools/check-windows.ps1`；沒有 Windows 時靠 PR 的 GitHub Actions。
+- 建置下載檔與操作檢查只能在 Windows：`./tools/pack.ps1`、`./tools/check-windows.ps1`；沒有 Windows 時，用 GitHub Actions 手動執行 `Windows build`（workflow_dispatch），不必先開 PR。
 
 先讀的文件（工作分支上）：`docs/design.md`（外觀）、`docs/file-operations.md`（檔案操作）、`docs/document-view.md`（文件檢視）、`docs/programs.md`（和其他工具合作）、`docs/reviews/`（審查與處理決定）。
 
@@ -46,11 +48,11 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 **進行中**
 
 - 小步提交，每完成一段就推送。用量用完時，已推送的部分才接得下去。
-- 沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，PR 的目標設為工作分支，不是 `main`，並把分支名稱寫進接力棒。GitHub 上只有 PR 與 `main` 會跑檢查。
+- 沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，PR 的目標設為工作分支，不是 `main`，並把分支名稱寫進接力棒。公開內容檢查每次推送都會跑；`Windows build` 在 PR 與 `main` 會跑，也可以手動執行。
 - 不強制推送，不改寫已推送的歷史，不刪對方的分支。
 - 每個儲存庫有一個主責方，寫在本檔開頭。另一方不主動開工；主責方額度用完並交棒後，才可以接手。
 - 需要改 `fast-common` 時，Codex 把需求寫進自己儲存庫 `docs/HANDOFF.md` 的「未解決與待確認」，由 Claude 統一改。
-- 功能完成後，依下方規則安排獨立審查；Claude 與 Codex 都可用時，先互看對方的程式。合併到 `main` 與發佈仍須有使用者同意；合併到工作分支要先通過 `ai-review`。
+- 功能完成後，照 [docs/workflow.md](docs/workflow.md) 整批送審。合併到 `main` 與發佈仍須有使用者同意；合併到工作分支要先通過 `ai-review`。
 - 不同儲存庫可以同時由不同工具進行；同一個儲存庫一次只有一方。
 
 **交棒**
