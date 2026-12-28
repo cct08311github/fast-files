@@ -11,7 +11,7 @@
 - 父程序使用自己身分的受限副本啟動同一份測試執行檔，只執行指定的測試。禁止模擬他人、繼承可操作檔案的父程序把手或轉交任意命令。子程序先核對身分、實際未提升權限、沒有管理員角色及磁碟身分。失敗或逾時就停止，不能改由父程序代跑。
 - 一般權限測試使用本次建立的獨立桌面，沿用系統預設存取控制。依照 Windows 的[視窗站連線](https://learn.microsoft.com/en-us/windows/win32/winstation/process-connection-to-a-window-station)及[桌面連線](https://learn.microsoft.com/en-us/windows/win32/winstation/thread-connection-to-a-desktop)規則指定桌面，子程序也要核對名稱。禁止繼承把手、使用剪貼簿、讀取畫面、切換顯示中的桌面、變更既有權限或用提高權限的程序執行回收。父程序須關閉所有額外把手。
 - 排查期間手動 Windows build 先單獨執行回收測試。這次輸出不納入全套驗收，通過後仍須完整執行所有測試，逐組核對紀錄。
-- 排查啟動時，僅使用同一人的未提升、無管理員角色且停用額外特權的副本。先只讀核對可否開啟測試程式、視窗站與新桌面。啟動對照固定使用系統目錄的 `where.exe /?`（只列說明）和測試執行檔的 `-list tests`，不傳入樣本資訊、不執行案例、不接收任意命令。比較系統自選連線和指定私有桌面，皆禁止繼承把手。只記錄成功與否及錯誤碼，對照執行不加入驗收。實際案例仍須使用已驗證的私有桌面，失敗就停止。
+- 排查啟動時，只核對權杖類型與完整性等級，不記錄身分。若系統提供同一人的一般權限配對權杖，先核對身分與權限，再停用額外特權。另測原來的受限副本。以相同受限身分呼叫 [CreateProcessAsUserW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw) 及以 [CreateProcessWithTokenW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createprocesswithtokenw) 明確指定隔離桌面，僅列出測試名稱，不載入其他帳戶、變更權限或繼承把手。實際案例只可用未提升、無管理員角色、一般完整性等級、成功啟動的組合，子程序再查一次。沒有符合條件的組合就停止。
 - 子程序自己建立新的測試目錄和有具名資料流的樣本。用 `FolderReader.Read`、`RecycleInspection.Inspect`、`RecycleInput` 和 `RecycleConfirmation` 實測完整清單、合格封包、一次性確認、取消、同名同大小同修改時間的檔案及父目錄替換。替換期間保留原物件，避免檔案編號被重用。舊封包必須被拒絕，新候選必須相符。封包和觀察值只在記憶體內，比對失敗不顯示值。
 - 子程序成功退出還不夠，必須核對本次驗證的結束記號及樣本。報告只記錄固定的步驟名稱及結果。候選不可用、政策阻擋、缺一個案例、沒有執行或沒有證據都算未通過。
 

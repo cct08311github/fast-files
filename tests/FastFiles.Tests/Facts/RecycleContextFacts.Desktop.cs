@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 using Xunit;
 
@@ -26,54 +27,41 @@ public sealed partial class RecycleContextFacts
         return desktop;
     }
 
-    private static string Access(string station, string name, string program)
-    {
-        const uint read = 1, createWindow = 2, createMenu = 4, enumerate = 0x40, write = 0x80;
-        const uint readAttributes = 2, globalAtoms = 0x20;
-        var ws = OpenWindowStationW(station, 0, readAttributes | globalAtoms);
-        var stationError = ws == 0 ? Marshal.GetLastPInvokeError() : 0;
-        if (ws != 0) Assert.NotEqual(0, CloseWindowStation(ws));
-        var desktop = OpenDesktopW(name, 0, 0, read | createWindow | createMenu | enumerate | write);
-        var desktopError = desktop == 0 ? Marshal.GetLastPInvokeError() : 0;
-        if (desktop != 0) Assert.NotEqual(0, CloseDesktop(desktop));
-        const uint readExecute = 0xA0000000, share = 7, openExisting = 3;
-        using var file = CreateFileW(program, readExecute, share, 0, openExisting, 0, 0);
-        var fileError = file.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
-        return $"program {fileError}, station {stationError}, desktop {desktopError}";
-    }
+    private enum Launch { AsLimitedCaller, WithToken, AsUser }
 
-    private static unsafe uint RunOnDesktop(SafeAccessTokenHandle token, string program, string options,
-        string environment, string target)
+    private static uint RunOnDesktop(SafeAccessTokenHandle token, string program, string options,
+        string environment, string target, Launch mode)
     {
+        Assert.True(target.Contains('\\') && target.EndsWith(DesktopName(Guid.ParseExact(target[^32..], "N")),
+            StringComparison.Ordinal));
         var command = $"\"{program}\" {options}\0".ToCharArray();
-        const uint unicode = 0x400, noWindow = 0x08000000;
-        fixed (char* args = command, block = environment, name = target)
+        var launch = mode == Launch.AsLimitedCaller ? WindowsIdentity.RunImpersonated(token, Start) : Start();
+        var exit = launch.Error != 0 ? unchecked((uint)launch.Error) : WaitForChild(launch.Process);
+        using var other = WindowsIdentity.GetCurrent(ifImpersonating: true);
+        Assert.Null(other);
+        return exit;
+
+        unsafe (ProcessInfo Process, int Error) Start()
         {
-            var startup = new Startup { Size = (uint)sizeof(Startup), Desktop = (nint)name };
-            var ok = CreateProcessAsUserW(token, program, args, 0, 0, 0, unicode | noWindow,
-                block, Path.GetDirectoryName(program)!, in startup, out var info);
-            var error = Marshal.GetLastPInvokeError();
-            Assert.True(ok != 0, $"Could not start the limited test process ({error}).");
-            return WaitForChild(info);
+            const uint unicode = 0x400, noWindow = 0x08000000;
+            fixed (char* args = command, block = environment, name = target)
+            {
+                var startup = new Startup { Size = (uint)sizeof(Startup), Desktop = (nint)name };
+                var ok = mode == Launch.WithToken
+                    ? CreateProcessWithTokenW(token, 0, program, args, unicode | noWindow,
+                        block, AppContext.BaseDirectory, in startup, out var info)
+                    : CreateProcessAsUserW(token, program, args, 0, 0, 0, unicode | noWindow,
+                        block, AppContext.BaseDirectory, in startup, out info);
+                var error = Marshal.GetLastPInvokeError();
+                return (info, ok != 0 ? 0 : error == 0 ? -1 : error);
+            }
         }
     }
 
-    [LibraryImport("kernel32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [LibraryImport("advapi32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial SafeFileHandle CreateFileW(string path, uint access, uint share, nint security,
-        uint disposition, uint flags, nint template);
-
-    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial nint OpenWindowStationW(string name, int inherit, uint access);
-
-    [LibraryImport("user32.dll", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial nint OpenDesktopW(string name, uint flags, int inherit, uint access);
-
-    [LibraryImport("user32.dll")]
-    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-    private static partial int CloseWindowStation(nint station);
+    private static unsafe partial int CreateProcessWithTokenW(SafeAccessTokenHandle token, uint logon, string app,
+        char* args, uint flags, char* environment, string directory, in Startup startup, out ProcessInfo info);
 
     private static unsafe string ObjectName(nint obj)
     {
