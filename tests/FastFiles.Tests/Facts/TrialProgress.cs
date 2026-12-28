@@ -28,6 +28,8 @@ internal partial interface ITrialProgress
 }
 
 internal readonly record struct TrialCompletion(int Perform, bool? Aborted, bool WarningDeclined = false);
+internal enum TrialCallback { Other, Start, Finish, PreDelete, PostDelete }
+internal sealed record TrialRejection(TrialCallback Kind, int? Result);
 
 [GeneratedComClass]
 internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, Func<nint, nint, bool> after)
@@ -44,14 +46,17 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
     internal uint? PreFlags { get; private set; }
     internal uint? PostFlags { get; private set; }
     internal int? CallbackFailure { get; private set; }
+    private TrialRejection? _firstRejection;
+    internal TrialRejection? FirstRejection => Volatile.Read(ref _firstRejection);
 
     private bool Uninterrupted => !_retired && Volatile.Read(ref _invalid) == 0;
     private bool Ready => Environment.CurrentManagedThreadId == _thread && Uninterrupted
         && !_inside && _report.Finish is null;
 
-    private int Reject()
+    private int Reject(TrialCallback kind = TrialCallback.Other, int? result = null)
     {
         Interlocked.Exchange(ref _invalid, 1);
+        Interlocked.CompareExchange(ref _firstRejection, new TrialRejection(kind, result), null);
         return Abort;
     }
 
@@ -110,21 +115,21 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
 
     public int StartOperations()
     {
-        if (!Ready || _step != Step.Performing) return Reject();
+        if (!Ready || _step != Step.Performing) return Reject(TrialCallback.Start);
         _step = Step.Started;
         return 0;
     }
 
     public int FinishOperations(int result)
     {
-        if (!Ready || _step is not (Step.Started or Step.Deleting)) return Reject();
+        if (!Ready || _step is not (Step.Started or Step.Deleting)) return Reject(TrialCallback.Finish, result);
         _report = _report with { Finish = result };
         return 0;
     }
 
     public int PreDeleteItem(uint flags, nint item)
     {
-        if (!Ready || _step != Step.Started || item == 0) return Reject();
+        if (!Ready || _step != Step.Started || item == 0) return Reject(TrialCallback.PreDelete);
         _step = Step.Deleting;
         PreFlags = flags;
         _inside = true;
@@ -134,7 +139,7 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
             _report = _report with { Decision = decision };
             return decision == RecycleDecision.Allowed && Uninterrupted ? 0 : Abort;
         }
-        catch (Exception error) { CallbackFailure = error.HResult; return Reject(); }
+        catch (Exception error) { CallbackFailure = error.HResult; return Reject(TrialCallback.PreDelete); }
         finally { _inside = false; }
     }
 
@@ -143,7 +148,7 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
         if (!Ready || _step != Step.Deleting || _report.Item.HasValue || item == 0)
         {
             if (result == 0 && created == 0) Interlocked.Exchange(ref _unexpectedDelete, 1);
-            return Reject();
+            return Reject(TrialCallback.PostDelete, result);
         }
         PostFlags = flags;
         _inside = true;
@@ -158,7 +163,7 @@ internal sealed partial class TrialProgress(Func<nint, RecycleDecision> before, 
                 _report = _report with { Target = RecycleTarget.Verified };
             return Uninterrupted ? 0 : Abort;
         }
-        catch (Exception error) { CallbackFailure = error.HResult; return Reject(); }
+        catch (Exception error) { CallbackFailure = error.HResult; return Reject(TrialCallback.PostDelete, result); }
         finally { _inside = false; }
     }
 

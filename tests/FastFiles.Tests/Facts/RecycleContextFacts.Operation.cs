@@ -109,14 +109,17 @@ public sealed partial class RecycleContextFacts
         Assert.True(accepted);
         mark(kind + "-held");
 
+        var trace = new TrialTrace(kind, mark);
+        using var owner = new TrialOwner(trace);
         var progress = new TrialProgress(item =>
         {
+            trace.Record(TrialField.Before, 1);
             if (ItemPath(item) != path || !file.Current()) return RecycleDecision.Refused;
             mark(kind + "-pre");
             if (kind == "cancel" || stop.IsCancellationRequested || file.WarningSeen) return RecycleDecision.Cancelled;
             if (!file.Current()) return RecycleDecision.Refused;
             locked.Dispose(); // Until here the strict read handle excludes even rename.
-            return RecycleDecision.Allowed;
+            return file.CheckAccess(trace) ? RecycleDecision.Allowed : RecycleDecision.Refused;
         }, (source, target) =>
         {
             mark(kind + "-post");
@@ -124,12 +127,11 @@ public sealed partial class RecycleContextFacts
             mark(kind + "-object");
             return true;
         });
-        var trace = new TrialTrace(kind, mark);
-        TrialCompletion Submit() => Perform(file, progress, () => mark(kind + "-queued"), trace);
+        TrialCompletion Submit() => Perform(file, progress, () => mark(kind + "-queued"), trace, owner.Window);
         RecycleReport report;
         try
         {
-            report = progress.Observe(() => large ? WatchWarning(file, Submit, mark, trace) : Submit(),
+            report = progress.Observe(() => large ? WatchWarning(file, Submit, mark, trace, owner.Window) : Submit(),
                 file.InspectSource, () => mark(PossibleDeletion));
         }
         finally
@@ -138,6 +140,11 @@ public sealed partial class RecycleContextFacts
             trace.Record(TrialField.PreFlags, unchecked((int?)progress.PreFlags));
             trace.Record(TrialField.PostFlags, unchecked((int?)progress.PostFlags));
             trace.Record(TrialField.CallbackFailure, progress.CallbackFailure);
+            if (progress.FirstRejection is { } rejected)
+            {
+                trace.Record(TrialField.Rejected, (int)rejected.Kind);
+                trace.Record(TrialField.RejectedResult, rejected.Result);
+            }
             trace.Record(TrialField.Decision, (int)seenCallbacks.Decision);
             trace.Record(TrialField.Item, seenCallbacks.Item);
             trace.Record(TrialField.Target, (int)seenCallbacks.Target);
@@ -168,6 +175,21 @@ public sealed partial class RecycleContextFacts
         internal bool Current() => !stop.IsCancellationRequested && parent.Current() && parent.Volume == seen.VolumeId
             && parent.Original == seen.Folder && parent.Matches(locked, Leaf, seen.File)
             && Stamp(track) == seen.File && FinalPath(track) == FinalPath(locked.Handle);
+
+        // Probe only the newly written file relative to its held parent. No disposition or name change.
+        internal bool CheckAccess(TrialTrace trace)
+        {
+            var status = WindowsFiles.Open(parent.Handle, Leaf, Native.Delete | Native.FileReadAttributes,
+                Native.ShareRead | Native.ShareWrite | Native.ShareDelete, out var probe,
+                options: Native.NonDirectoryFile | Native.OpenNoRecall, refuseReparse: true);
+            using (probe)
+            {
+                trace.Record(TrialField.Access, unchecked((int)status));
+                return NtStatus.Ok(status) && parent.Current() && Stamp(probe) == seen.File
+                    && Stamp(track) == seen.File && FinalPath(probe) == FinalPath(track)
+                    && !WarningSeen && !stop.IsCancellationRequested;
+            }
+        }
 
         internal RecycleSource InspectSource()
         {

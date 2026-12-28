@@ -9,7 +9,8 @@ public sealed partial class RecycleContextFacts
 {
     // Available only inside the isolated Windows facts. All interfaces stay in this apartment.
     // The caller supplies its freshly created sample and keeps the checked directory and file held.
-    private static unsafe TrialCompletion Perform(TrialFile file, TrialProgress progress, Action queued, TrialTrace trace)
+    private static unsafe TrialCompletion Perform(TrialFile file, TrialProgress progress, Action queued,
+        TrialTrace trace, nint owner)
     {
         var operationClass = new Guid("3ad05575-8857-4850-9277-11b85bdb8e09");
         var operationId = new Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8");
@@ -28,11 +29,14 @@ public sealed partial class RecycleContextFacts
             var advise = (delegate* unmanaged[Stdcall]<nint, void*, uint*, int>)table[3];
             var unadvise = (delegate* unmanaged[Stdcall]<nint, uint, int>)table[4];
             var flags = (delegate* unmanaged[Stdcall]<nint, uint, int>)table[5];
+            var setOwner = (delegate* unmanaged[Stdcall]<nint, nint, int>)table[9];
             var enqueue = (delegate* unmanaged[Stdcall]<nint, nint, nint, int>)table[18];
             var perform = (delegate* unmanaged[Stdcall]<nint, int>)table[21];
             var aborted = (delegate* unmanaged[Stdcall]<nint, int*, int>)table[22];
             Assert.Equal(0, flags(operation,
                 recycleOnDelete | addUndoRecord | wantNukeWarning | noConnectedElements | noCopyHooks));
+            Assert.Equal(0, setOwner(operation, owner));
+            trace.Record(TrialField.Owner, 4);
             Assert.True(file.Current());
             fixed (char* path = file.NameFromHandle()) Assert.Equal(0, SHCreateItemFromParsingName(path, 0, &itemId, &item));
             Assert.True(item != 0 && ItemPath(item) == file.Path && file.Current());

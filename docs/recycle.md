@@ -57,6 +57,13 @@
 - 在 `tests/FastFiles.Tests/Facts` 的 `TrialTrace` 和 `RecycleContextFacts` 各部分記錄單次操作。沿用子程序在自建樣本下建立的空白記號檔，限固定操作、固定欄位和八位十六進位數字。父程序核對磁碟後只解讀符合格式的記號，不讀檔案內容，不輸出路徑、帳戶、介面文字或例外訊息。診斷紀錄不能代替任何原始證據。
 - 分開記錄回收旗標、項目、結束、執行與查詢結果，保留「未收到」與零的差別。警告監測先確認自有視窗列舉和自動化介面可用才允許送出，記錄讀取階段與判定類別。若監測失敗或逾時即停止，不再送出。仍須核對原本各案的操作前後、警告與父程序獨立讀回。用 `TrialTraceTests` 驗證結果碼、格式拒絕與重複觀察，重跑全套測試及 Windows build。
 
+### 等候中的項目與作業視窗
+
+- [Windows build 52323798100](https://github.com/cct08311github/fast-files/actions/runs/52323798100/job/161824950714) 在 `6b53506` 仍有 F149 與 F150 共 14 項不符。F149 取消的樣本未變，另一個樣本雖已通過操作前核對，單項結果是 `0x0027000B`，作業回傳 `0x80004004`，沒有完整結束紀錄。原檔未變，回收筒為空。依 [Windows SDK](https://github.com/microsoft/win32metadata/blob/main/generation/WinSDK/RecompiledIdlHeaders/um/sherrors.h)，這個單項結果是因錯誤排入等候的 `COPYENGINE_S_PENDING`，不能當成回收成功。F150 的監測已經能列舉視窗，仍未觀察到警告。
+- 在 `TrialProgress` 記錄首個遭拒的回呼種類與結果碼，保留最初的單項紀錄。用 `TrialProgressTests` 驗證等候後又收到操作要求、額外結果或結束通知都不會放行第二次操作或覆蓋第一次的證據。仍須回報可能遺失的情形。
+- 在 `RecycleContextFacts` 的 STA 只為這次作業建立一個無控制項的自有視窗。先驗證其身分與可見性，再隱藏並指定為 [Shell 作業視窗](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-setownerwindow)。限原本的隔離桌面，不切到前景，不使用其他視窗，結束後銷毀。監測仍只認本程序的可見警告及唯一的否定按鈕。
+- 釋放禁止改名的讀取把手後，從已核對的父目錄再開啟測試檔，確認關閉把手後具備改名所需的刪除存取權。只檢查權限、位置及原檔身分，不改權限，不寫入或刪除。開啟失敗、原檔變動或取消就拒絕。保留原有追蹤把手與所有結果檢查，重跑全套測試及 Windows build。
+
 ### 容量警告的再次確認
 
 - F150 讀回大型樣本需要時間。核對前與核對後，`RecycleContextFacts.Warning.cs` 都必須從原來的視窗重新找一次。兩次都要有本次檔名、容量原因、永久刪除字樣，以及同一程序內唯一可見且啟用的否定按鈕。文字或狀態讀不到、視窗不明、檢查結束都不操作。

@@ -12,7 +12,7 @@ public sealed partial class RecycleContextFacts
     // UI Automation runs in a separate MTA, never on the thread that can own the dialog.
     // No desktop search, global keys, focus change, default button, or affirmative input.
     private static TrialCompletion WatchWarning(TrialFile file, Func<TrialCompletion> perform, Action<string> mark,
-        TrialTrace trace)
+        TrialTrace trace, nint owner)
     {
         using var done = new ManualResetEventSlim();
         var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -20,7 +20,7 @@ public sealed partial class RecycleContextFacts
         var declined = false;
         var watch = new Thread(() =>
         {
-            try { declined = ObserveWarning(file, done, mark, trace, ready); }
+            try { declined = ObserveWarning(file, done, mark, trace, ready, owner); }
             catch (Exception error)
             {
                 failure = ExceptionDispatchInfo.Capture(error);
@@ -53,7 +53,7 @@ public sealed partial class RecycleContextFacts
     }
 
     private static bool ObserveWarning(TrialFile file, ManualResetEventSlim done, Action<string> mark,
-        TrialTrace trace, TaskCompletionSource<bool> ready)
+        TrialTrace trace, TaskCompletionSource<bool> ready, nint owner)
     {
         trace.Record(TrialField.Watch, 1);
         return WithAutomation((automation, condition) =>
@@ -67,6 +67,7 @@ public sealed partial class RecycleContextFacts
             {
                 var windows = VisibleWindows();
                 trace.Record(TrialField.Watch, 4);
+                trace.Record(TrialField.Modal, IsWindowEnabled(owner) == 0 ? 1 : 0);
                 if (windows.Length == 0) continue;
                 if (!observed)
                 {

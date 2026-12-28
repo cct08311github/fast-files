@@ -146,6 +146,36 @@ public sealed class TrialProgressTests
     }
 
     [Fact]
+    public void DeferredItemDoesNotGrantAnotherAttemptOrTakeAnotherResult()
+    {
+        const int pending = 0x0027000B;
+        var approved = 0;
+        foreach (var pre in new[] { true, false })
+        {
+            var sink = new TrialProgress(_ => { approved++; return RecycleDecision.Allowed; },
+                (_, _) => throw new InvalidOperationException());
+            Start(sink);
+            Assert.Equal(0, sink.PreDeleteItem(Recycle, 1));
+            Assert.Equal(0, sink.PostDeleteItem(Recycle, 1, pending, 0));
+            Assert.Null(sink.FirstRejection);
+            if (pre) Assert.Equal(Abort, sink.PreDeleteItem(Recycle, 1));
+            else Assert.Equal(Abort, sink.PostDeleteItem(Recycle, 1, Abort, 0));
+            Assert.Equal(Abort, sink.FinishOperations(0));
+            Assert.Equal(Abort, sink.PostDeleteItem(Recycle, 1, 0, 0));
+            Assert.Equal(pre ? TrialCallback.PreDelete : TrialCallback.PostDelete, sink.FirstRejection?.Kind);
+            Assert.Equal(pre ? (int?)null : Abort, sink.FirstRejection?.Result);
+            var observed = sink.Retire();
+            Assert.Equal(pending, observed.Item);
+            Assert.False(observed.CallbacksInOrder);
+            Assert.True(observed.UnexpectedDeleteWithoutTarget);
+            Assert.Equal(RecycleOutcome.Unknown, observed.Outcome);
+            Assert.Equal(RecycleOutcome.PossiblePermanentDeletion,
+                (observed with { Source = RecycleSource.Missing }).Outcome);
+        }
+        Assert.Equal(2, approved);
+    }
+
+    [Fact]
     public void ASecondSuccessWithoutAnObjectCannotHideBehindTheFirstReport()
     {
         var sink = new TrialProgress(_ => RecycleDecision.Allowed, (_, _) => true);
