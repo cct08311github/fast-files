@@ -8,7 +8,7 @@ Windows 用的雙窗格檔案管理程式。.NET 10、Avalonia、Native AOT；�
 
 **主責：** Codex，進度與接力棒見 [docs/HANDOFF.md](docs/HANDOFF.md)。
 
-**工作分支：** claude/project-thread-sxvr5v（草稿 PR 1，目標 main）
+**工作分支：** [PR #1](https://github.com/cct08311github/fast-files/pull/1) 合併前沿用 `claude/project-thread-sxvr5v`。合併後以 `main` 為準。
 
 **現況與下一步：** [docs/HANDOFF.md](docs/HANDOFF.md)
 
@@ -36,8 +36,8 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 **接手**
 
 1. 先執行一次 `git config core.hooksPath .githooks`，推送前會檢查有沒有私人內容；被擋下時改掉那個提交，不可用 `--no-verify` 跳過。
-2. `git fetch origin`，切到上面寫的工作分支。分支裡還沒有 `AGENTS.md` 時，先合併 `origin/main`。
-3. 讀工作分支上的 `docs/HANDOFF.md`。它和 `main` 上的不同時，以工作分支為準。
+2. `git fetch origin`，核對遠端的交接文件與開放 PR。接續同一任務時切到其工作分支並快轉到最新提交。新任務從最新的 `origin/main` 開議題分支。
+3. 讀工作分支上的 `docs/HANDOFF.md`。已合併的工作分支只供查閱歷史，接手時不重建舊分支。
 4. 看最上面的「接力棒」：
    - 「可接手」：把它改成「進行中」，寫上自己（Claude 或 Codex）與日期時間，單獨提交並立刻推送。推送被拒絕，代表對方先接了，停下來重讀。
    - 「進行中」而且不是自己：不要在這個分支提交。請使用者確認對方已停下，才可以接手。
@@ -46,11 +46,11 @@ Claude 與 Codex 輪流開發，只靠儲存庫內容交接。對話、記憶與
 **進行中**
 
 - 小步提交，每完成一段就推送。用量用完時，已推送的部分才接得下去。
-- 沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，PR 的目標設為工作分支，不是 `main`，並把分支名稱寫進接力棒。PR 與 `main` 自動跑 Windows 檢查，開 PR 前可手動執行 `Windows build`。內容檢查每次推送都會跑。
-- 不強制推送，不改寫已推送的歷史，不刪對方的分支。
+- 接續同一任務時沿用工作分支與它的 PR。工具只能推自己的分支時，從工作分支開 `codex/<主題>` 或 `claude/<主題>`，子任務 PR 先併回工作分支，並把分支名稱寫進接力棒。PR 與 `main` 自動跑 Windows 檢查，開 PR 前可手動執行 `Windows build`。內容檢查每次推送都會跑。
+- 不強制推送，不改寫已推送的歷史。只依[工作方式](docs/workflow.md)清理自己負責或獲准接手的任務分支。對方仍在使用或未交接的分支須保留。
 - 每個儲存庫有一個主責方，寫在本檔開頭。另一方不主動開工；主責方額度用完並交棒後，才可以接手。
 - 需要改 `fast-common` 時，Codex 把需求寫進自己儲存庫 `docs/HANDOFF.md` 的「未解決與待確認」，由 Claude 統一改。
-- 功能完成後依下方規則安排獨立審查。Claude 與 Codex 都可用時，先互看對方的程式。
+- 功能完成後依[工作方式](docs/workflow.md)整批送 `ai-review` 獨立審查。Claude 與 Codex 可相互檢查，無須雙方分別通過。
 - 合併與分支清理依 [工作方式](docs/workflow.md) 辦理。一般合併已有授權，發佈及會自動發佈的合併仍須另獲使用者同意。
 - 不同儲存庫可以同時由不同工具進行；同一個儲存庫一次只有一方。
 
