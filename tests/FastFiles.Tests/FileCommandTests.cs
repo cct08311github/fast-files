@@ -80,6 +80,46 @@ public sealed class FileCommandTests
     public void AProgramExtensionChangeNeedsAnExtraConfirmation(string source, string target, bool folder, bool warn) =>
         Assert.Equal(warn, OperationText.ChangesProgramEnding(source, target, folder));
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OneSelectionChecksTheEntireListingWithoutIndexingEveryName(bool fromChoice)
+    {
+        var rows = new FileEntry[50_001];
+        for (var i = 1; i < rows.Length - 1; i++) rows[i] = Second with { Name = $"fir{i}.bin" };
+        rows[0] = First;
+        rows[^1] = First with { Name = "OAK.bin" };
+        var listing = Rows(rows);
+        var choice = new Choice([First], 1);
+        Selection? Pick() => fromChoice ? Selection.FromChoice(listing, choice, out _)
+            : Selection.From(listing, [0, 0], out _);
+        Assert.NotNull(Pick());
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var selected = Pick();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        TestContext.Current.TestOutputHelper?.WriteLine($"50,001 rows, from choice {fromChoice}, allocated {allocated} bytes");
+        Assert.NotNull(selected);
+        var item = Assert.Single(selected.Items);
+        Assert.Equal(First.Name, item.Name);
+        Assert.True(item.HasCaseTwin);
+        Assert.Equal(fromChoice ? choice.SaysLeftOut : null, selected.SaysLeftOut);
+        Assert.InRange(allocated, 0, 64 * 1024 - 1);
+    }
+
+    [Fact]
+    public void CaseTwinsCountEvenBeforeTheChosenRowAndRegardlessOfChoiceOrder()
+    {
+        var twin = First with { Name = "OAK.bin" };
+        var listing = Rows(First, Second, twin);
+        var later = Selection.FromChoice(listing, new([twin], 0), out _);
+        Assert.True(Assert.Single(later!.Items).HasCaseTwin);
+        var both = Selection.FromChoice(listing, new([twin, Second, First], 0), out _);
+        Assert.Equal([twin.Name, Second.Name, First.Name], both!.Items.Select(i => i.Name));
+        Assert.Equal([true, false, true], both.Items.Select(i => i.HasCaseTwin));
+        Assert.True(Assert.Single(Selection.From(Rows(First, First), [0], out _)!.Items).HasCaseTwin);
+        Assert.False(Assert.Single(Selection.From(listing, [1, 1], out _)!.Items).HasCaseTwin);
+    }
+
     [Fact]
     public void SelectionPreservesOrderAndCaseAndReportsHiddenMarks()
     {

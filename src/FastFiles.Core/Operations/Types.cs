@@ -213,8 +213,15 @@ public sealed class Selection
             why = Reason.NothingSelected;
             return null;
         }
-        var spellings = new Dictionary<string, int>(listing.Count, StringComparer.OrdinalIgnoreCase);
-        foreach (var entry in listing.Entries) spellings[entry.Name] = spellings.GetValueOrDefault(entry.Name) + 1;
+        // Index only the chosen names, but check them against every row, including hidden ones.
+        // Store one chosen position per name, or -1 if another position has that spelling.
+        var positions = new Dictionary<string, int>(chosen.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (var index in chosen) positions.TryAdd(listing[index].Name, index);
+        for (var i = 0; i < listing.Count; i++)
+        {
+            var name = listing[i].Name;
+            if (positions.TryGetValue(name, out var at) && at >= 0 && at != i) positions[name] = -1;
+        }
 
         var items = ImmutableArray.CreateBuilder<SelectedItem>(chosen.Length);
         foreach (var index in chosen)
@@ -225,7 +232,7 @@ public sealed class Selection
                 why = Reason.InvalidName;
                 return null;
             }
-            items.Add(new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, spellings[entry.Name] > 1) { Created = entry.Created });
+            items.Add(new SelectedItem(entry.Name, entry.Size, entry.Modified, entry.Attributes, positions[entry.Name] < 0) { Created = entry.Created });
         }
         return new Selection(folder!, items.MoveToImmutable()) { SaysLeftOut = leftOut, FullListing = listing.Problem is null };
     }
