@@ -1,8 +1,6 @@
 # FastFiles 交接
 
-**接力棒：** 進行中（2026-12-30 00:00 UTC+8，Claude，分支 `claude/project-thread-weyth2`，[#13](https://github.com/cct08311github/fast-files/issues/13)）。只做「放寬覆寫與搬移的磁碟限制」：先用 `windows.yml` 的 `measure_transfer` 實測，通過的環境才改 `Operations` 的覆寫與搬移。ZIP 整合不在這裡做，不在 `codex/zip-integration` 提交。兩邊要改同一段程式時，先在 #13 登記。
-
-**ZIP 整合的接力棒：** 可接手（2026-12-29 21:42 UTC+8，Codex 已解除本次送審凍結）。先核對 [#6](https://github.com/cct08311github/fast-files/issues/6) 的交棒紀錄，從 `codex/zip-integration` 接續 [4f8dc75](https://github.com/cct08311github/fast-files/commit/4f8dc750671e1553f734ca90ae3532bb21a0b185)。驗收未完成，禁止合併與發佈。原分支 `codex/zip` 保留回收實驗。
+**接力棒：** 可接手（2026-12-30 03:21 UTC+8，Claude 交給 Codex）。目標是發佈正式版，範圍是「下一步」的全部項目，不限單一任務。從分支 `claude/project-thread-weyth2` 接續，它已包含 `codex/zip-integration`（到 `cb5790e`）的全部內容。先核對 [#13](https://github.com/cct08311github/fast-files/issues/13) 與 [#6](https://github.com/cct08311github/fast-files/issues/6) 的交棒紀錄。驗收未完成，禁止合併與發佈。原分支 `codex/zip` 保留回收實驗。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [工作方式](workflow.md#審查與交付)。#6 已超過三輪，再送審前先向使用者回報現況與選項。
 
@@ -18,7 +16,10 @@
   - 封裝版已驗證 GBK、Shift-JIS、Big5、取消保留勾選、拒絕上層路徑、網路來源標記、來源檔釋放、混合選取建立 ZIP 與讀回。`44c58dd` 的高對比列色彩、桌面操作與 Release ZIP 量測通過[獨立封裝檢查](https://github.com/cct08311github/fast-files/actions/runs/52261201719/job/161615229729)，仍待實際切換 Windows 主題驗收。
   - `44c58dd` 已驗證解壓與建立時取消、保留變動的檔案或資料流。當時 Windows 的 F151 至 F153（本版 ZIP 的 F148 至 F150）共 12 案、45 項觀察相符，核對保留位置須用磁碟區 GUID 路徑。主檢查 4,713 項通過、3 項回收前提失敗、1 項另跑量測。
   - `bbd95a7` 至 `4c896d5` 已核對改名前變動、來源區域、等待、完整目錄及準備紀錄後取消。`e65050f`、`83e4090` 的 [Windows 封裝檢查](zip.md#封裝版實測) 通過排序、篩選、取消與隱藏勾選提示。解壓依整份 ZIP 的勾選，建立只收可見勾選。`1cb2b62`、`f726ae8` 補上準備階段最後一刻取消，`d07d16e` 降低大目錄單選的配置量。本輪以 `293d372` 為基準，涵蓋 ZIP 核心、接線和操作檢查。
-- 還沒做完：資源回收、文字與圖片預覽、Office 內容。
+- 2026-12-30 覆寫與跨磁碟搬移不再用交易式檔案（[#13](https://github.com/cct08311github/fast-files/issues/13)）。本機與共用的 NTFS、exFAT、FAT32 和本機 ReFS 可以覆寫；後方是 ReFS 的共用只能搬進新名稱，不能覆寫。做法見 [file-operations.md](file-operations.md) 2.5 與 3.1，實測見 [transfer-measurements.md](transfer-measurements.md)。
+  - 實測：[52558359986](https://github.com/cct08311github/fast-files/actions/runs/52558359986) 與 [52563891590](https://github.com/cct08311github/fast-files/actions/runs/52563891590)。`8710e60` 的 [Windows build](https://github.com/cct08311github/fast-files/actions/runs/52586909120)：共 5,241 項，5,226 項通過、0 失敗、15 項需另外指定才執行（實測與量測），159 組、479 案相符，封裝檢查通過。
+  - 沒參與撰寫的審查者做了 Code Review 與安全檢查，涵蓋 `70e0b6a..8710e60` 的程式，修正後沒有剩下必修。這不是 `ai-review`，這一段仍**待審**。
+- 還沒做完：刪除（資源回收）、資料夾的複製與搬到別的磁碟、文字與圖片預覽、Office 內容、和其他工具互相呼叫。
 - [PR #11](https://github.com/cct08311github/fast-files/pull/11) 已合入資料夾同步（`3bf9c84`）。三庫流程維護由 [PR #12](https://github.com/cct08311github/fast-files/pull/12) 完成，`8814f06` 通過 Gemini 4 Neon Medium 獨立複審與 4,217 項 Windows 測試，整合提交 `293d372` 的檔案樹相同。
 
 ### 審查與交付
@@ -32,13 +33,25 @@
 
 ## 下一步
 
-1. 先私下向使用者核對 `4f8dc75` 第 5 段待辦及其餘審查狀態。查原始報告和待核實紀錄，勿重送。修正後在新提交上重跑完整驗收，先做 Code Review 與安全檢查，經使用者同意加開一輪後再整批送審。核對全部收據和必要檢查後先問使用者，同意後併回 `claude/project-thread-sxvr5v`，再對 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 做全版程式碼與安全審查、驗收，通過後先問使用者，同意後合併至 `main` 並清理已整合分支。這次不發佈。
-2. [回收實驗](https://github.com/cct08311github/fast-files/blob/01502be192b96b88c8c53d8a8bf6975096ee9c48/docs/recycle.md)單獨留在 `codex/zip` 的 `01502be`，本次不合併、不清理。原分支的 [Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52365544111/job/161968177063) 通過 F148，F149、F150 尚未驗證實際回收、容量警告和獨立讀回。接續時先核對與主線的差異及[測試編號](zip.md#本次整合的驗收範圍)。驗收與審查前不開放回收或永久刪除。
-3. 同步已量測一萬個小檔與百萬項 NTFS 掃描。實體外接磁碟另見第 6 項。要由伺服器端參與的同步是另一項設計，目前只支援本機 NTFS。
-4. fast-common [PR #15](https://github.com/cct08311github/fast-common/pull/15) 已於 2026-12-28 合併。該版 `1b4d7cf` 仍待完整審查，不能用於發佈。待共用程式定案後，依[共用程式交接](https://github.com/cct08311github/fast-common/blob/main/docs/HANDOFF.md)核對版本並更新到 `cc4c323` 之後的定案提交，以免工具互相呼叫失效。
-5. Office 內容的預覽與比對依 [FastProbe 於 2026-12-28 的紀錄](https://github.com/cct08311github/fast-common/blob/02655229976c54cdf868655e2909083eb0f610a9/docs/HANDOFF.md#L32)，最嚴格的隔離在當時的目標電腦可用。等第 4 項換版後重驗再接。隔離啟動失敗就不提供該功能，不可改在主程式裡讀。
-6. 發佈前在真實的外接 NTFS 磁碟測一次同步覆寫（[sync.md](sync.md) 已寫明未測）。
-7. 完整版本審查與整合驗收。
+依序做到發佈正式版。每一階段都照[審查與交付](workflow.md#審查與交付)：本機測試、Windows 檢查、Code Review、安全檢查、`ai-review`，合併前先問使用者。功能互不相依時可以調整順序，發佈條件不可省略。
+
+1. **ZIP 整合收尾（#6）。** 先私下向使用者核對 `4f8dc75` 第 5 段待辦及其餘審查狀態。查原始報告和待核實紀錄，勿重送。修正後在新提交上重跑完整驗收。#6 已超過三輪，要使用者同意加開一輪才再送。
+2. **換成 fast-common 定案版** `f60e38a`（已在它的 `main`，見 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明）。之後接上和其他工具的互相呼叫：前往 FastPdf 的比較、合併、轉 Word，以及回答啟動中心的搜尋。格式見 fast-common 的 `protocol/SPEC.md`。
+3. **刪除。** 先做資源回收，再做永久刪除，設計見 [file-operations.md](file-operations.md) 第 4 節。[回收實驗](https://github.com/cct08311github/fast-files/blob/01502be192b96b88c8c53d8a8bf6975096ee9c48/docs/recycle.md)單獨留在 `codex/zip` 的 `01502be`，驗收前不合併、不清理。原分支的 [Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52365544111/job/161968177063) 通過 F148，F149、F150 尚未驗證實際回收、容量警告和獨立讀回。接續時先核對與主線的差異及[測試編號](zip.md#本次整合的驗收範圍)。驗收與審查前不開放回收或永久刪除。
+4. **資料夾的複製，以及資料夾搬到別的磁碟。** 目前只處理檔案。設計見 [file-operations.md](file-operations.md)（資料夾樹、合併、連結一律不進入）。每個檔案沿用現有的複製、覆寫與核對，不另做一條路。
+5. **預覽。** 文字與圖片，再做 Office 內容。Office 內容的預覽與比對依 [FastProbe 於 2026-12-28 的紀錄](https://github.com/cct08311github/fast-common/blob/02655229976c54cdf868655e2909083eb0f610a9/docs/HANDOFF.md#L32)，最嚴格的隔離在當時的目標電腦可用。等第 2 項換版後重驗再接。隔離啟動失敗就不提供該功能，不可改在主程式裡讀。
+6. **整批審查與合併。** 上面各項在 Linux 與 Windows 都通過後，和覆寫與搬移的變更一起送 `ai-review`。核對全部收據後先問使用者，同意後併回 `claude/project-thread-sxvr5v`。
+7. **實機測試，發佈前要完成。** 只用自造的檔案。
+   - 實體 USB（FAT32、exFAT、NTFS）：覆寫、搬移，以及複製途中拔除。
+   - 真實檔案伺服器或 NAS：覆寫、搬移與中途斷線。含只給「變更」權限的共用；NAS 若不支援「擁有者權限」（S-1-3-4），覆寫應被拒絕而且舊檔完整。
+   - 外接 NTFS 磁碟的同步覆寫（[sync.md](sync.md)）。
+   - 搜尋與清單在伺服器上的速度、防毒影響、注音與倉頡、拖到 Outlook。
+   - 斷電只能說明限制，不可宣稱已驗證。
+8. **全版審查與驗收。** 對 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 做全部程式碼的 `ai-review`（含安全），核對收據、完整 Windows 檢查與封裝檢查。
+9. **請使用者試用一次，** 附短清單。問題修完並補審。
+10. **發佈正式版。** 先問使用者是否合併到 `main`，再取得該版本的發佈同意。發佈後驗證下載檔，清理已整合的分支。
+
+不列入第一個正式版：伺服器端參與的同步（另一項設計，目前只支援本機 NTFS）。
 
 ## 已查過的問題，不要重查
 
@@ -79,7 +92,7 @@
 - `cf6b3b3` 的 [Windows 搜尋](find.md) 驗證 F58、原 F161 和 F162（本版 F156、F157）及封裝檢查通過。子目錄只沿原父目錄把手開啟。還原讀取設定失敗要在 `catch` 內判斷，搜尋只保留已核對的批次，同步掃描捨棄整份結果。批次改名、資料夾比對、ZIP、復原與工作區都已處理按住時換列，`2757ab8` 的 ZIP 通過 Windows 封裝檢查。
 - 只能在實機驗證：檔案伺服器速度、防毒影響、注音與倉頡、拖到 Outlook、和 Total Commander 比較。
 - 還沒驗證：檔案操作途中斷電後的狀態、實體檔案伺服器（目前只測過同一台電腦的共用資料夾）、區分大小寫的 NTFS 資料夾。
-- 前往 FastPdf 的比較、合併、轉 Word 等動作還沒接。FastPdf 1.8 起已有 `--request` 與 `--capabilities`，格式見 fast-common 的 `protocol/SPEC.md`；等「下一步」第 4 項換版後一起接。
+- 前往 FastPdf 的比較、合併、轉 Word 等動作還沒接。FastPdf 1.8 起已有 `--request` 與 `--capabilities`，格式見 fast-common 的 `protocol/SPEC.md`；等「下一步」第 2 項換版後一起接。
 - 自動安全審查（2026-12-25，8a4d7f4）的兩項低風險已修正並通過封裝測試。正式版仍須完整審查。
   - 已在 `FastFiles.Shell` 另外檢查標準輸入。`43bf310` 封裝版通過 7 種不合規輸入的拒絕檢查與一般選單實測。未以外部程式實際開啟檔案。
   - 一般版拒絕 `--bench`、`--time-start`、`--drawing`、`--compare`。量測工具在封裝後獨立建置，不裝入下載檔。Ctrl+K「測量這個資料夾」保留，繪圖子程序改用有限長度和時間的管線，報告只在私人資料夾使用 16 個固定名稱中未占用的位置，不覆蓋或自動移除。
