@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒：** 進行中（送審凍結）：Codex（2026-12-29 UTC+8）。[#6](https://github.com/cct08311github/fast-files/issues/6) 的整合分支 `codex/zip-integration` 先併入 `claude/project-thread-sxvr5v`。核對含 [a857c85](https://github.com/cct08311github/fast-files/commit/a857c858bb28e1e76497d938afbce8c3b28286dc) 的整合 PR，合併後以 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 為準。PR #1 合併並確認完工後，本次整合在 `main` 視為可接手。`codex/zip` 保留回收實驗，進度見下一步第 2 項。
+**接力棒：** 可接手（2026-12-29 21:42 UTC+8，Codex 已解除本次送審凍結）。先核對 [#6](https://github.com/cct08311github/fast-files/issues/6) 的交棒紀錄，從 `codex/zip-integration` 接續 [4f8dc75](https://github.com/cct08311github/fast-files/commit/4f8dc750671e1553f734ca90ae3532bb21a0b185)。驗收未完成，禁止合併與發佈。原分支 `codex/zip` 保留回收實驗。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。逐次的審查與測試紀錄在 [history.md](history.md)，查證時才讀。
 
@@ -21,14 +21,14 @@
 
 - 這批只整合開發版，正式版的全版審查尚未開始。每個正式版本發佈前，要以 `ai-review` 技能審完全部程式碼（含安全）並通過，由哪一層模型審都算；寫程式的對話自己檢查不算。屬實的問題修正並複查，合併前以 `review_gate.py` 核對收據。
 - 舊差異 `4ae67a7..a357958` 已分 45 段全部審完並逐項查證，屬實的已修正；沒有查到會直接遺失檔案的問題。修正與資料夾同步（`a357958` 之後）的審查結果與收據記在 PR #11，`ai-review` 第五輪全過。
-- #6 本次整合 [ZIP 與同階段已完成的修正](zip.md#本次整合的驗收範圍)。`c43bd1e` 首輪十段已核對，`a618ebb` 完成修正。macOS 與 Linux ARM64 各通過 4,562 項，另 457 項略過。[Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52426857408)主測試通過 5,018 項，另跑的 Release 量測通過，157 組、455 案相符。`a2de04a` 與 `1d02f9a` 第二、三輪各十一段已核對。第三輪的 [Windows 主測試](https://github.com/cct08311github/fast-files/actions/runs/52440399707)通過 5,067 項，另跑的 Release 量測通過。處理結果與驗收範圍見 [ZIP 複查](zip.md#整合後的複查)。`49c574c` 第四輪十二段已核對，修正與複驗範圍見上述文件。`683897c` 第五輪十二段中有十一段取得報告，該版未通過交付關卡。修正後須重新審查完整差異。`4371678` 第六輪十三段均已核對，修正與測試見上述文件。`660c366` 第七輪十四段均已核對，修正及複驗範圍見上述文件。`10fd778` 第八輪十四段均已核對，修正及複驗範圍見上述文件。`a857c85` 驗收時發現鍵盤選單問題，未送審，修正與複驗範圍見上述文件。凍結後重驗並獨立複審，結果記在整合 PR。主線審查、合併與清理紀錄見 [PR #1](https://github.com/cct08311github/fast-files/pull/1)。
+- #6 本次整合 [ZIP 與同階段已完成的修正](zip.md#本次整合的驗收範圍)。`c43bd1e` 首輪十段已核對，`a618ebb` 完成修正。macOS 與 Linux ARM64 各通過 4,562 項，另 457 項略過。[Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52426857408)主測試通過 5,018 項，另跑的 Release 量測通過，157 組、455 案相符。`a2de04a` 與 `1d02f9a` 第二、三輪各十一段已核對。第三輪的 [Windows 主測試](https://github.com/cct08311github/fast-files/actions/runs/52440399707)通過 5,067 項，另跑的 Release 量測通過。處理結果與驗收範圍見 [ZIP 複查](zip.md#整合後的複查)。`49c574c` 第四輪十二段已核對，修正與複驗範圍見上述文件。`683897c` 第五輪十二段中有十一段取得報告，該版未通過交付關卡。修正後須重新審查完整差異。`4371678` 第六輪十三段均已核對，修正與測試見上述文件。`660c366` 第七輪十四段均已核對，修正及複驗範圍見上述文件。`10fd778` 第八輪十四段均已核對，修正及複驗範圍見上述文件。`a857c85` 驗收時發現鍵盤選單問題，未送審，修正與複驗範圍見上述文件。[4f8dc75 驗收](https://github.com/cct08311github/fast-files/actions/runs/52522915295) 的 Windows 主測試 5,274 項及另跑的 Release 量測通過，157 組、455 案、5,038 筆觀察相符。兩份封裝的選單和 ZIP 操作與六次 NTFS 量測通過。macOS、Linux ARM64 各 4,818 項通過，457 項限 Windows 略過。程式碼檢查後獨立審查共 14 段，交棒盤點時已收到第 1 至 12 段的報告（Claude Opus 5.6），第 13、14 段請先核對原始送審紀錄。未確認交付收據。驗收未完成，禁止合併與發佈。主線進度見 [PR #1](https://github.com/cct08311github/fast-files/pull/1)。
 - 同一階段的功能、修正與文件先累積，Linux 與 Windows 檢查都過、提交凍結後才整批送審；一輪的意見一次修完才送下一輪。
 - 確認後不改的事項：空檔案另外計數，不算漏看；代表檔中途變更時整組重複丟棄；UTF-8 命中後不再驗證檔案後段的編碼（理由見 [find.md](find.md)）。覆寫提交後來源再也打不開時回報「結果無法確認」，不改報完成。
 - 驗收和審查通過後，依[工作方式](workflow.md)主動合併並清理已整合的任務分支。合併前先核對發佈條件。正式發佈及會自動發佈的合併都須先取得該版本的同意，只交付完整的正式版。
 
 ## 下一步
 
-1. 先核對 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 與 #6 整合紀錄。原主責將本次整合併回工作分支後，PR #1 仍須通過整體驗收、全版程式碼與安全審查及主線必要檢查，才可合併到 `main` 並清理。這次不發佈，已合併的分支不重建。
+1. 先私下向使用者核對 `4f8dc75` 第 5 段待辦及其餘審查狀態。查原始報告和待核實紀錄，勿重送。修正後在新提交上重跑完整驗收，先做程式碼檢查與安全檢查，再整批送審。核對全部收據和必要檢查後依序併回 `claude/project-thread-sxvr5v`，再對 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 做全版程式碼與安全審查、驗收，通過後主動合併至 `main` 並清理已整合分支。這次不發佈。
 2. [回收實驗](https://github.com/cct08311github/fast-files/blob/01502be192b96b88c8c53d8a8bf6975096ee9c48/docs/recycle.md)單獨留在 `codex/zip` 的 `01502be`，本次不合併、不清理。原分支的 [Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52365544111/job/161968177063) 通過 F148，F149、F150 尚未驗證實際回收、容量警告和獨立讀回。接續時先核對與主線的差異及[測試編號](zip.md#本次整合的驗收範圍)。驗收與審查前不開放回收或永久刪除。
 3. 同步已量測一萬個小檔與百萬項 NTFS 掃描。實體外接磁碟另見第 6 項。要由伺服器端參與的同步是另一項設計，目前只支援本機 NTFS。
 4. fast-common [PR #15](https://github.com/cct08311github/fast-common/pull/15) 已於 2026-12-28 合併。該版 `1b4d7cf` 仍待完整審查，不能用於發佈。待共用程式定案後，依[共用程式交接](https://github.com/cct08311github/fast-common/blob/main/docs/HANDOFF.md)核對版本並更新到 `cc4c323` 之後的定案提交，以免工具互相呼叫失效。
