@@ -1,6 +1,8 @@
 # FastFiles 交接
 
-**接力棒：** 可接手（2026-12-29 21:42 UTC+8，Codex 已解除本次送審凍結）。先核對 [#6](https://github.com/cct08311github/fast-files/issues/6) 的交棒紀錄，從 `codex/zip-integration` 接續 [4f8dc75](https://github.com/cct08311github/fast-files/commit/4f8dc750671e1553f734ca90ae3532bb21a0b185)。驗收未完成，禁止合併與發佈。原分支 `codex/zip` 保留回收實驗。
+**接力棒：** 進行中（2026-12-30 00:00 UTC+8，Claude，分支 `claude/project-thread-weyth2`，[#13](https://github.com/cct08311github/fast-files/issues/13)）。只做「放寬覆寫與搬移的磁碟限制」：先用 `windows.yml` 的 `measure_transfer` 實測，通過的環境才改 `Operations` 的覆寫與搬移。ZIP 整合不在這裡做，不在 `codex/zip-integration` 提交。兩邊要改同一段程式時，先在 #13 登記。
+
+**ZIP 整合的接力棒：** 可接手（2026-12-29 21:42 UTC+8，Codex 已解除本次送審凍結）。先核對 [#6](https://github.com/cct08311github/fast-files/issues/6) 的交棒紀錄，從 `codex/zip-integration` 接續 [4f8dc75](https://github.com/cct08311github/fast-files/commit/4f8dc750671e1553f734ca90ae3532bb21a0b185)。驗收未完成，禁止合併與發佈。原分支 `codex/zip` 保留回收實驗。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。逐次的審查與測試紀錄在 [history.md](history.md)，查證時才讀。
 

@@ -164,6 +164,8 @@ internal sealed class TestDisk : IDisposable
 
     public string Root { get; }
     public string? Drive { get; }
+    /// <summary>The file of the disk, for a test that takes the disk away and brings it back.</summary>
+    public string Image => _file;
 
     private void DiskPart(params string[] lines)
     {

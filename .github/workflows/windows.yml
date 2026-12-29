@@ -14,13 +14,18 @@ on:
         description: Measure sync scans on one million NTFS names
         type: boolean
         default: false
+      measure_transfer:
+        description: Measure what a plain replace and move leave behind on several file systems
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   # Every commit on main is checked to the end. A shared group would also drop the one that waits.
-  group: windows-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  # A manual measurement has its own group, so that it cancels no build and no build cancels it.
+  group: windows-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.measure_transfer && '-measure-transfer' || '' }}
   cancel-in-progress: true
 
 env:
@@ -57,6 +62,46 @@ jobs:
         with:
           name: measure-sync
           path: artifacts/measure-sync.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  measure-transfer:
+    if: github.event_name == 'workflow_dispatch' && inputs.measure_transfer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [local, ntfs, refs, exfat, fat32, smb-ntfs, smb-exfat]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastFiles.slnx --locked-mode
+      - name: Measure a plain replace and move
+        shell: pwsh
+        env:
+          FASTFILES_MEASURE_TRANSFER: 1
+          FASTFILES_TRANSFER_ENV: ${{ matrix.environment }}
+          FASTFILES_TRANSFER_RESULTS: ${{ github.workspace }}/artifacts/results/transfer-${{ matrix.environment }}.txt
+        run: |
+          dotnet test --no-restore --project tests/FastFiles.Tests -- --filter-class FastFiles.Tests.Measurements.PlainTransferMeasurement
+          $failed = $LASTEXITCODE
+          $lines = @()
+          if (Test-Path -LiteralPath $env:FASTFILES_TRANSFER_RESULTS -PathType Leaf) {
+            $lines = @(Get-Content -LiteralPath $env:FASTFILES_TRANSFER_RESULTS -Encoding utf8)
+          }
+          $lines
+          if (!$lines.Count) { Write-Host '::error::No measurement results.'; exit 1 }
+          exit $failed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: measure-transfer-${{ matrix.environment }}
+          path: artifacts/results/transfer-${{ matrix.environment }}.txt
           retention-days: 14
           if-no-files-found: error
 
