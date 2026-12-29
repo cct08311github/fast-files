@@ -51,6 +51,57 @@ public sealed partial class ReplacementTests
         Originals();
     }
 
+    // A share with only the right to change refuses a new list, and a server may not honour the one for the owner.
+    // Either way the copy goes on only when it already has the list of the file that it will replace.
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public void WhereThePrivateListIsDeniedOnlyACopyWithTheSameListIsWritten(bool moving, bool ignored, bool same)
+    {
+        if (same)
+        {
+            _old.Access = FakeFiles.Everyone(
+                AccessList.ObjectInherit | AccessList.ContainerInherit | AccessList.Inherited);
+            _old.Protected = false;
+        }
+        if (ignored) _disk.IgnoresOwnerRights = true;
+        else _disk.PrivateFails = new FsError(FsKind.AccessDenied, 5);
+        var written = false;
+        _disk.WhileCopying = () => written = true;
+        var result = Run(Plan(moving));
+        Assert.Equal(same, written);
+        Assert.Null(result.TempLeft);
+        Assert.Single(_disk.Find(_to)!.Children);
+        if (same)
+        {
+            Assert.Equal((Outcome.Done, Reason.None), (result.Outcome, result.Reason));
+            Assert.Equal(_source.Data, _disk.Find(_final)!.Data);
+            return;
+        }
+        Assert.Equal((Outcome.Refused, Reason.CannotKeepPermissions), (result.Outcome, result.Reason));
+        Originals();
+    }
+
+    // Only a denial may be passed over.
+    [Fact]
+    public void AnotherFailureToMakeTheCopyPrivateRefusesAlsoWhenTheListsAreTheSame()
+    {
+        _old.Access = FakeFiles.Everyone(
+            AccessList.ObjectInherit | AccessList.ContainerInherit | AccessList.Inherited);
+        _old.Protected = false;
+        _disk.PrivateFails = new FsError(FsKind.Other, 1);
+        var result = Run(Plan());
+        Assert.Equal((Outcome.Refused, Reason.CannotKeepPermissions), (result.Outcome, result.Reason));
+        Assert.Single(_disk.Find(_to)!.Children);
+        Assert.Empty(_disk.Changes);
+    }
+
     [Theory]
     [InlineData("target", false)]
     [InlineData("target", true)]

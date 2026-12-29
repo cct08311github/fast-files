@@ -10,7 +10,8 @@ public sealed partial class FileOperations
     // by the handle that was compared. What another program writes to the source between the last look and the delete
     // is lost, which is accepted.
     private ItemResult RemoveSource(Run run, JournalRecord record, Folder source, Folder target, IHeld item, Temp temp,
-        long bytes, Writers writers, bool? keeps, Action? alsoLook = null)
+        long bytes, Writers writers, bool? keeps, Action? alsoLook = null,
+        bool losesRights = false)
     {
         var number = record.Number;
         var placed = temp.Held!;
@@ -80,7 +81,8 @@ public sealed partial class FileOperations
         record = record with { Result = left };
         var recorded = TryLog(run.Now, record, JournalStep.SourceRemoved)
             && TryLog(run.Now, record, JournalStep.Finished);
-        var undo = recorded && selected.RestoreName is null
+        // Undoing would not bring back a list that was the file's own.
+        var undo = recorded && !losesRights && selected.RestoreName is null
             ? VerifiedUndo(record, run.Plan.Items[number], proof.ComparedDigest) : null;
         return new(number, Outcome.Done, Reason.None, 0, undo);
 

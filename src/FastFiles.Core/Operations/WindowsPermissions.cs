@@ -104,10 +104,22 @@ internal sealed partial class WindowsFileSystem
             if (!opened.Ok) return opened;
             using (again)
             {
-                var error = SetDacl(again!, FileDacl.OwnerOnly);
+                var error = ReadDacl(again!, out var before);
+                if (!error.Ok) return error;
+                error = SetDacl(again!, FileDacl.OwnerOnly);
                 if (!error.Ok) return error;
                 error = ReadDacl(again!, out var now);
-                return !error.Ok || FileDacl.OwnerOnly.Matches(now) ? error : new(FsKind.Other);
+                if (!error.Ok) return error;
+                if (!FileDacl.OwnerOnly.Matches(now)) return new(FsKind.Other);
+                // A server may keep the line and not honour it. Then the file could not be finished or removed later.
+                const uint later = Native.Delete | Native.FileReadAttributes | Native.FileWriteAttributes;
+                error = Reopen(Of(copy), later, all, Native.OpenReparsePoint, out var probe);
+                probe?.Dispose();
+                // Any other refusal, such as for sharing, comes after the check of the rights.
+                if (error.Kind != FsKind.AccessDenied) return default;
+                // Through the handle that may still write the list. The answer stays the refusal.
+                SetDacl(again!, before!);
+                return error;
             }
         }
         catch (ObjectDisposedException) { return new(FsKind.Other); }

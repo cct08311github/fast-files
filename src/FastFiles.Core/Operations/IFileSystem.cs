@@ -225,7 +225,8 @@ internal partial interface IFileSystem
 
     /// <summary>
     /// Lets only the owner of a new copy at it, before it has content: it is made in a folder whose list may let more
-    /// people in than the list of the file that it will replace. Success means that the list was read back.
+    /// people in than the list of the file that it will replace. Success means that the list was read back and the
+    /// file can still be opened to rename and remove it. Where it cannot, the list it had is put back.
     /// </summary>
     FsError MakePrivate(IHeld copy);
 

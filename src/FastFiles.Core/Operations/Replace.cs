@@ -43,7 +43,7 @@ public sealed partial class FileOperations
         var keeps = run.Streams ??= KeepsStreams(target);
         if (planned.TransferStreams.Length > 0 && keeps != true) throw Refuse(Reason.CannotKeepStreams);
         Cancelled(run);
-        var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp") { Private = targetRights };
+        var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
         var record = Record(plan.Id, number, source, target, name, destination, planned.Source)
             with { TempName = temp.Name, Replaced = conflict.Target };
         var published = false;
@@ -65,7 +65,7 @@ public sealed partial class FileOperations
             if (sourceRights && _files.ReadAccess(source.Held) is null
                 || targetRights && _files.ReadAccess(target.Held) is null) throw Refuse(Reason.CannotKeepPermissions);
             // The list of the old file as it is now, byte for byte. The new file must have it in the end.
-            wanted = targetRights ? ExactAccess(guard) : null;
+            wanted = temp.Wanted = targetRights ? ExactAccess(guard) : null;
             Anchored(run, target);
             Cancelled(run);
             Log(run.Now, record, JournalStep.Intended);

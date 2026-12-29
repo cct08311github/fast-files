@@ -180,8 +180,11 @@ public sealed partial class FileOperations
         /// <summary>Where the copy went when that was not the target folder.</summary>
         public string? Elsewhere;
         public IHeld? Held;
-        /// <summary>Set for a copy that will replace a file: while written, only its owner may get at it.</summary>
-        public bool Private;
+        /// <summary>
+        /// The list of the file that the copy will replace, when it has one to keep. While the copy is written, only
+        /// its owner may get at it, or those whom that list lets in.
+        /// </summary>
+        public FileDacl? Wanted;
     }
 
     private sealed class Watch(IFileSystem files, ItemStamp expected, Temp temp, Run run, int number) : ICopyWatch
@@ -207,8 +210,17 @@ public sealed partial class FileOperations
             }
             // Nothing is written yet.
             if (temp.Elsewhere is not null) return false;
-            if (temp.Private && !(NotPrivate = files.MakePrivate(borrowedCopy)).Ok) return false;
+            if (temp.Wanted is { } wanted && !(NotPrivate = Guard(borrowedCopy, wanted)).Ok) return false;
             return StreamStarted(source);
+        }
+
+        private FsError Guard(IHeld copy, FileDacl wanted)
+        {
+            var error = files.MakePrivate(copy);
+            // A share that gives only the right to change refuses a new list. A copy that already has the list of the
+            // file it will replace lets in nobody who could not read that one.
+            return error.Kind == FsKind.AccessDenied && files.ReadExactAccess(copy, out var now).Ok
+                && wanted.Matches(now) ? default : error;
         }
 
         public bool StreamStarted(ItemStamp? source)
@@ -280,8 +292,8 @@ public sealed partial class FileOperations
             if (moving && keeps != true && streams.Count > 0) throw Refuse(Reason.CannotKeepStreams);
             if (keeps != true && streams.Count > 0 && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
-            if (moving && HasOwnRights(source, item)
-                && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesPermissions))
+            var losesRights = moving && HasOwnRights(source, item);
+            if (losesRights && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesPermissions))
                 throw Refuse(Reason.NotConfirmed);
 
             if (moving && !SameStreams(planned.TransferStreams, streams)) throw Refuse(Reason.SourceChanged);
@@ -310,7 +322,7 @@ public sealed partial class FileOperations
                 {
                     published = true;
                     return ReadBack(run, source, target, item, record, temp, planned.TransferBytes, writers, keeps,
-                        prepared!);
+                        prepared!, losesRights);
                 }
                 run.Bytes += stamp.Size;
                 run.Files++;

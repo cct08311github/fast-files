@@ -43,6 +43,8 @@ public sealed partial class VerifiedMoveTests
         var answers = Answers.ForPlan(plan, new Dictionary<int, ConflictChoice>(), Confirmed.LosesPermissions);
         var item = Assert.Single(new FileOperations(_disk, _journal).Execute(plan, answers, null, default).Items);
         Assert.Equal((Outcome.Done, Reason.None), (item.Outcome, item.Reason));
+        // Undoing would not bring back what was set on the file.
+        Assert.Equal(asked, item.Undo is null);
         Assert.Null(_disk.Find(Start));
         Assert.Equal(0, _disk.OpenHandles);
     }

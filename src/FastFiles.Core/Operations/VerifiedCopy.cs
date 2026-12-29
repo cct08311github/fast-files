@@ -143,7 +143,7 @@ public sealed partial class FileOperations
 
     // The copy of a move to another volume has just been given its name by the handle that is still open.
     private ItemResult ReadBack(Run run, Folder source, Folder target, IHeld item, JournalRecord record,
-        Temp temp, long bytes, Writers writers, bool? keeps, ItemStamp prepared)
+        Temp temp, long bytes, Writers writers, bool? keeps, ItemStamp prepared, bool losesRights)
     {
         run.Bytes += bytes;
         KeepCreated(temp.Held!, record.TargetName, prepared, target.OnServer);
@@ -151,6 +151,6 @@ public sealed partial class FileOperations
         var after = RequireTransferCopy(target, temp.Held!, temp.Made!.Id, record.Source, record.TargetName, keeps, moving: true);
         record = record with { Result = after };
         Log(run.Now, record, JournalStep.Committed);
-        return RemoveSource(run, record, source, target, item, temp, bytes, writers, keeps);
+        return RemoveSource(run, record, source, target, item, temp, bytes, writers, keeps, losesRights: losesRights);
     }
 }

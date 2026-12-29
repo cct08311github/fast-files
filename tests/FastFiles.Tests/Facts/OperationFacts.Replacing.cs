@@ -196,6 +196,43 @@ public sealed partial class OperationFacts
         }
     }
 
+    // The usual share of a company gives the right to change and not to set access lists.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void F159_AnOverwriteThroughAChangeOnlyShare(bool move, bool ownList)
+    {
+        var from = Box.Folder("from");
+        var disk = Keep(new TestDisk(Box, "ntfs", 256));
+        var local = Directory.CreateDirectory(Path.Combine(disk.Root, "there")).FullName;
+        var seen = Share(disk.Root, true).Of(local);
+        var data = Payload(159);
+        var source = Path.Combine(from, Alder);
+        var target = Path.Combine(local, Alder);
+        NewStream(source, data);
+        NewStream(target, [3, 5, 7]);
+        if (ownList) RestrictFixture(target, true);
+        var request = move ? Moving(from, seen, Alder) : Copying(from, seen, Alder);
+        var (planned, item) = Transfer(request, ConflictChoice.Overwrite);
+        Expect("overwrite offered", "yes", $"{planned.Conflict?.WhyNot}", planned.Conflict is { MayOverwrite: true });
+        if (ownList)
+        {
+            ExpectResult(item, Outcome.Refused, Reason.CannotKeepPermissions);
+            ExpectContent("old file", target, [3, 5, 7]);
+            ExpectContent("source", source, data);
+        }
+        else
+        {
+            ExpectResult(item, Outcome.Done, Reason.None);
+            ExpectContent("new file", target, data);
+            if (move) ExpectNames("source removed", from);
+            else ExpectContent("source", source, data);
+        }
+        ExpectNames("no temporary file", local, Alder);
+    }
+
     [Theory]
     [InlineData("ntfs", false)]
     [InlineData("ntfs", true)]

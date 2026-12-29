@@ -631,12 +631,15 @@ internal sealed partial class FakeFiles : IFileSystem
 
     public static readonly string OwnerRights = Convert.ToHexString([1, 1, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0]);
     public FsError? PrivateFails;
+    /// <summary>A server that keeps a line for OWNER RIGHTS and does not honour it; the list is put back.</summary>
+    public bool IgnoresOwnerRights;
 
     public FsError MakePrivate(IHeld copy)
     {
         if (Lost(copy)) return Error(FsKind.Other);
         var node = Of(copy);
         if (PrivateFails is { } failed) return failed;
+        if (IgnoresOwnerRights) return Error(FsKind.AccessDenied);
         if (!node.Volume.KeepsPermissions || node.Access is not { } before) return Error(FsKind.Other);
         node.Access = new AccessList(before.Owner, [new Ace(false, 0, 0x001F_01FF, OwnerRights)]);
         node.Protected = true;
