@@ -17,6 +17,8 @@ internal sealed class PackFolder(PackFolder? parent, string path, FolderRef abou
     public string Path => path;
     public FolderRef Ref => about;
     public string Prefix => prefix;
+    // The folder of the selected items has no entry of its own.
+    public string? EntryPath => prefix.Length == 0 ? null : prefix.TrimEnd('/').Replace('/', '\\');
     /// <summary>Includes all parents up to the root of the archive.</summary>
     public bool CanRestorePath { get; init; } = true;
     public List<SelectedItem> Files { get; } = [];
@@ -90,7 +92,7 @@ public sealed partial class FileOperations
         var plan = new PackPlan { Items = items, TargetPath = targetFolder, Name = name };
         try
         {
-            if (!SafeNames.IsNewName(name)) throw Refuse(Reason.InvalidName);
+            if (!SafeNames.IsNewName(name) || SafeNames.Shown(name) != name) throw Refuse(Reason.InvalidName);
             if (!ReferenceEquals(_drop, items.Drop)) throw Refuse(Reason.NotSupported);
             if (items.Items.Count == 0) throw Refuse(Reason.NothingSelected);
             using var source = HoldSource(items.Folder);
@@ -472,7 +474,7 @@ public sealed partial class FileOperations
                     // The folder of the chosen items has no entry of its own.
                     var isEmpty = folder.Prefix.Length > 0 && !folder.HasContent && folder.Files.Count == 0;
                     if (folder.Files.Count == 0 && !isEmpty) continue;
-                    _item = folder.Prefix.Length > 0 ? folder.Prefix.TrimEnd('/').Replace('/', '\\') : null;
+                    _item = folder.EntryPath;
                     using var held = engine.Hold(folder.Path, folder.Ref, Reason.SourceChanged);
                     if (isEmpty)
                     {
@@ -611,9 +613,7 @@ public sealed partial class FileOperations
             Cancelled();
             var mark = ZipMark(zone);
             var error = _files.WriteStream(made, ZoneStream, mark);
-            if (!error.Ok)
-                throw new Halt(Outcome.Failed, error.Kind == FsKind.DiskFull ? Reason.DiskFull : Reason.CannotKeepStreams,
-                    error.Code);
+            if (!error.Ok) throw ZipMarkFailure(error);
             _mark = mark;
             _zone = zone;
         }
@@ -631,7 +631,7 @@ public sealed partial class FileOperations
                     skip -= folder.Files.Count;
                     continue;
                 }
-                _item = folder.Prefix.TrimEnd('/').Replace('/', '\\');
+                _item = folder.EntryPath;
                 using var held = engine.Hold(folder.Path, folder.Ref, Reason.SourceChanged);
                 for (var i = (int)skip; i < folder.Files.Count; i++)
                 {

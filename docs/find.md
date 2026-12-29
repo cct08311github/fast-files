@@ -32,7 +32,7 @@
 
 ### 走訪時使用已開啟的資料夾
 
-1. 先驗證 Windows 讀取方式。用 `WindowsFiles` 的 `DeviceDirectory` 解析本機代號，內容搜尋與找重複檔案只接受本機磁碟。只有名稱搜尋可使用使用者指定的共用資料夾或網路磁碟作為起點。起點只解析一次。下層只用原父目錄的把手和一個明確的名稱開啟，禁止退回完整路徑。保留讀寫與改名共享，不能持有刪除權。
+1. 先驗證 Windows 讀取方式。用 `WindowsFiles` 的 `DeviceDirectory` 解析本機代號，內容搜尋與找重複檔案只接受本機磁碟。只有名稱搜尋可使用使用者指定的共用資料夾或網路磁碟作為起點。首次開啟時 Windows 可解析通往這個起點的上層路徑，程式會核對起點本身。本機路徑被拒時不改走網路方式重試。下層只用原父目錄的把手和一個明確的名稱開啟，禁止退回完整路徑。保留讀寫與改名共享，不能持有刪除權。
 2. `WindowsFiles.OpenSearchFolder` 使用 [NtCreateFile](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-ntcreatefile) 的不跟隨重解析點和不喚回選項，讀取清單前核對是一般資料夾。本機實體路徑及子項目都要禁止重新導向。若資料夾變成連結、離線項目或無法確認就不進入。實際伺服器仍能決定它提供的內容。
 3. `SearchListing.cs` 用 `DirectoryEntries.ReadPage` 和 `TryEntry` 讀 [FILE_FULL_DIR_INFO](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_full_dir_info)，保留原始名稱、屬性、大小、建立和修改時間。無法表示的時間沿用零。分頁中斷或格式錯誤不得取用部分結果。保留 `Listing.Create` 的排序和同名處理，不能把看得到但無法安全開啟的名稱消掉。
 4. `SearchListingTests` 驗證分頁、截斷、特殊名稱、損壞欄位與中止。Windows F155 比對整批清單、正常子目錄、同一個名稱後來改指連結與釋放把手。F58 利用既有的同機共用資料夾核對名稱與內容搜尋的不同限制，不新增連線目標。執行 `dotnet test --project tests/FastFiles.Tests` 和 Windows build，先確認事實再接到走訪流程。

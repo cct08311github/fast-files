@@ -8,6 +8,14 @@ public sealed partial class FileOperations
 {
     private static byte[] ZipMark(int zone) => Encoding.ASCII.GetBytes($"[ZoneTransfer]\r\nZoneId={zone}\r\n");
 
+    // A missing capability affects one file. Cancellation, loss of the connection or a full disk stops the run.
+    private static Halt ZipMarkFailure(FsError error) => error.Kind switch
+    {
+        FsKind.Cancelled => new(Outcome.Cancelled, Reason.Cancelled, error.Code),
+        FsKind.ConnectionLost or FsKind.DiskFull => new(Outcome.Failed, Why(error, "", false), error.Code),
+        _ => new(Outcome.Failed, Reason.CannotKeepStreams, error.Code),
+    };
+
     // We always create this exact spelling. A change in case on an output is not ours to discard.
     private static bool ExpectedZipStreams(IReadOnlyList<NamedStream> streams, byte[]? mark) => mark is null
         ? streams.Count == 0 : streams is [{ Name: ZoneStream } one] && one.Size == mark.Length;

@@ -52,6 +52,27 @@ public class DirectoryEntriesTests
     }
 
     [Theory]
+    [InlineData("x")]
+    [InlineData("𠮷")]
+    public void AnExpectedNameCannotAppearTwiceOnOnePage(string name)
+    {
+        HashSet<string> expected = new(StringComparer.Ordinal) { name };
+        var error = new DirectoryEntries().Read([.. Entry(name, 72), .. Entry(name)], expected);
+        Assert.Equal(FsKind.ProofLost, error.Kind);
+        Assert.Empty(expected);
+    }
+
+    [Fact]
+    public void JustTheTwoDotsMatchAnEmptySet()
+    {
+        HashSet<string> expected = new(StringComparer.Ordinal);
+        var scan = new DirectoryEntries();
+        Assert.True(scan.Read([.. Entry(".", 72), .. Entry("..")], expected).Ok);
+        Assert.Empty(expected);
+        Assert.Equal(FsKind.ProofLost, scan.Read(Entry("x"), expected).Kind);
+    }
+
+    [Theory]
     [InlineData("X")]
     [InlineData("．")]
     [InlineData("xx")]

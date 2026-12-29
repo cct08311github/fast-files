@@ -22,14 +22,24 @@ internal static class Run
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var errors = process.StandardError.ReadToEndAsync();
+        // Either pipe can still be in use by a descendant. Observe late read failures independently
+        // without waiting for the other pipe or replacing the timeout with a disposal error.
+        InvalidOperationException TimedOut(string reason, Exception? failure = null)
+        {
+            foreach (var read in new[] { output, errors })
+                _ = read.ContinueWith(static done => { _ = done.Exception; }, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return new InvalidOperationException($"{file} {reason}", failure);
+        }
         if (!process.WaitForExit(milliseconds))
         {
-            process.Kill(true);
-            throw new InvalidOperationException($"{file} did not finish.");
+            try { process.Kill(true); }
+            catch (Exception error) { throw TimedOut("did not finish.", error); }
+            throw TimedOut("did not finish.");
         }
         // A program it started can keep the pipes open long after it has ended.
         if (!Task.WaitAll([output, errors], 30_000))
-            throw new InvalidOperationException($"{file} ended and left its output open.");
+            throw TimedOut("ended and left its output open.");
         var text = output.Result + errors.Result;
         return process.ExitCode == 0 ? text : throw new InvalidOperationException($"{file} failed ({process.ExitCode}): {text}");
     }

@@ -458,7 +458,7 @@ internal sealed partial class MainWindow : Window
         var button = e.GetCurrentPoint(pane.List).Properties;
         var right = button.IsRightButtonPressed;
         var row = pane.List.RowAt(at);
-        if (right && row >= 0 && pane.List.CurrentEntry is not null && pane.RefuseMenu())
+        if (right && pane.List.IsEntryRow(row) && pane.RefuseMenu())
         {
             _press.Cancel();
             e.Handled = true;
@@ -484,15 +484,16 @@ internal sealed partial class MainWindow : Window
         if (drag.Source.Visit != pane.Visit || _hidden || _closed || pane.ReadFailed) return;
         using var data = _outgoing.Begin(drag.Source.Visit);
         if (data is null) return;
-        var (folder, choice) = (drag.Folder, drag.Chosen.Value);
-        var note = pane.Describe(choice);
-        if (!Launching.CanSendFolder(folder))
-        {
-            note.Finish("無法原樣傳送資料夾路徑，已取消拖曳。");
-            return;
-        }
+        PaneNotes.Selection? note = null;
         try
         {
+            var (folder, choice) = (drag.Folder, drag.Chosen.Value);
+            note = pane.Describe(choice);
+            if (!Launching.CanSendFolder(folder))
+            {
+                note.Finish("無法原樣傳送資料夾路徑，已取消拖曳。");
+                return;
+            }
             foreach (var entry in choice.Items)
             {
                 // Windows would give the other program a different file.
@@ -522,7 +523,7 @@ internal sealed partial class MainWindow : Window
         {
             Program.Reports?.Report(DiagnosticStage.Interface, error);
             if (data.CurrentAt(pane.Visit, _hidden, _closed))
-                note.Finish("無法拖曳這些項目。");
+                note?.Finish("無法拖曳這些項目。");
         }
     }
 

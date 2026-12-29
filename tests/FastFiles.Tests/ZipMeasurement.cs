@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -37,7 +38,7 @@ public sealed class ZipMeasurement
     private sealed record Data(string Name, string Source, string Zip, int Files, long Bytes);
 
     private readonly Stopwatch _watch = Stopwatch.StartNew();
-    private string _results = "";
+    private StreamWriter _results = null!;
     private Sandbox _box = null!;
     private int _runs;
 
@@ -46,10 +47,7 @@ public sealed class ZipMeasurement
     {
         Assert.SkipUnless(OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTFILES_MEASURE_ZIP") == "1",
             "Runs on Windows with FASTFILES_MEASURE_ZIP=1.");
-        _results = Environment.GetEnvironmentVariable("FASTFILES_MEASURE_ZIP_RESULTS") is { Length: > 0 } named
-            ? named : Path.Combine(AppContext.BaseDirectory, "measure-zip.txt");
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_results))!);
-        File.WriteAllText(_results, "");
+        using var results = _results = NewResults();
 #if DEBUG
         const string configuration = "Debug";
 #else
@@ -96,9 +94,39 @@ public sealed class ZipMeasurement
         Say($"whole measurement {_watch.Elapsed.TotalSeconds:F0} s");
     }
 
+    // Use only the test build's own folder or the results folder already prepared by the Windows check.
+    private static StreamWriter NewResults()
+    {
+        const string name = "measure-zip.txt";
+        var folder = AppContext.BaseDirectory;
+        var requested = Environment.GetEnvironmentVariable("FASTFILES_MEASURE_ZIP_RESULTS")?.Replace('/', '\\');
+        if (requested is not null && !requested.Equals(Path.Combine(folder, name), StringComparison.OrdinalIgnoreCase))
+        {
+            var workspace = Environment.GetEnvironmentVariable("GITHUB_WORKSPACE");
+            if (string.IsNullOrWhiteSpace(workspace) ||
+                !folder.StartsWith(Path.TrimEndingDirectorySeparator(workspace) + '\\', StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The ZIP measurement build is not in the requested workspace.");
+            folder = Path.Combine(workspace, "artifacts", "results");
+            if (!requested.Equals(Path.Combine(folder, name), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected ZIP measurement results path.");
+        }
+        if (folder is not [_, ':', '\\', ..] || !char.IsAsciiLetter(folder[0]))
+            throw new InvalidOperationException("ZIP measurement results require an absolute drive path.");
+        CheckFolder(new DirectoryInfo(folder));
+        return new StreamWriter(new FileStream(Path.Combine(folder, name), FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+            { AutoFlush = true };
+
+        static void CheckFolder(DirectoryInfo directory)
+        {
+            if (directory.Parent is { } parent) CheckFolder(parent);
+            if ((directory.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new InvalidOperationException("Expected a plain ZIP measurement results directory.");
+        }
+    }
+
     private void Say(string line)
     {
-        File.AppendAllText(_results, line + Environment.NewLine);
+        _results.WriteLine(line);
         TestContext.Current.TestOutputHelper?.WriteLine(line);
     }
 
@@ -195,6 +223,23 @@ public sealed class ZipMeasurement
             throw new InvalidOperationException($"Not all was unpacked: {files.Length} files.");
     }
 
+    // Inspect the finished ZIP after timing. Both samples have unique file names and no empty files.
+    private static void AllPacked(Data data, string path)
+    {
+        using var zip = ZipFile.OpenRead(path);
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        long bytes = 0;
+        foreach (var entry in zip.Entries)
+        {
+            if (entry.FullName is [.., '/' or '\\']) continue;
+            if (entry.Name.Length == 0 || entry.Length <= 0 || !names.Add(entry.Name))
+                throw new InvalidOperationException("Unexpected empty or repeated file in the ZIP.");
+            bytes = checked(bytes + entry.Length);
+        }
+        if (names.Count != data.Files || bytes != data.Bytes)
+            throw new InvalidOperationException($"Not all was packed: {names.Count} files, {bytes} bytes.");
+    }
+
     private static double Pack(string source, string to, string name, CancellationToken stop)
     {
         var listing = FolderReader.Read(Path.GetDirectoryName(source)!, new SortOrder(SortColumn.Name, false), null, stop);
@@ -250,7 +295,9 @@ public sealed class ZipMeasurement
     private Entry Packing(Data data) => FastFilesRun($"{data.Name}, pack", (folder, stop) =>
     {
         var time = Pack(data.Source, folder, "a.zip", stop);
-        if (!File.Exists(data.Zip)) File.Move(Path.Combine(folder, "a.zip"), data.Zip);
+        var zip = Path.Combine(folder, "a.zip");
+        AllPacked(data, zip);
+        if (!File.Exists(data.Zip)) File.Move(zip, data.Zip);
         return time;
     });
 
@@ -278,8 +325,13 @@ public sealed class ZipMeasurement
         return time;
     }));
 
-    private Entry Compressing(Data data) => new($"{data.Name}, pack, Compress-Archive", limit =>
-        InNewFolder(folder => ZipShell.Compress(data.Source, Path.Combine(folder, "a.zip"), limit)));
+    private Entry Compressing(Data data) => new($"{data.Name}, pack, Compress-Archive", limit => InNewFolder(folder =>
+    {
+        var zip = Path.Combine(folder, "a.zip");
+        var time = ZipShell.Compress(data.Source, zip, limit);
+        AllPacked(data, zip);
+        return time;
+    }));
 
     private Entry ExplorerUnpacking(Data data) => new($"{data.Name}, unpack, Explorer CopyHere", limit => InNewFolder(folder =>
     {
@@ -291,8 +343,12 @@ public sealed class ZipMeasurement
     }));
 
     private Entry ExplorerPacking(Data data) => new($"{data.Name}, pack, Explorer CopyHere", limit => InNewFolder(folder =>
-        Milliseconds(ZipShell.ExplorerCreate(data.Source, Path.Combine(folder, "a.zip"), data.Files,
-            Math.Max(1000, limit - 15_000)))));
+    {
+        var zip = Path.Combine(folder, "a.zip");
+        var time = Milliseconds(ZipShell.ExplorerCreate(data.Source, zip, data.Files, Math.Max(1000, limit - 15_000)));
+        AllPacked(data, zip);
+        return time;
+    }));
 
     private static double Milliseconds(string result) => result.StartsWith("done ", StringComparison.Ordinal)
         ? double.Parse(result[5..], CultureInfo.InvariantCulture) : throw new InvalidOperationException(result);

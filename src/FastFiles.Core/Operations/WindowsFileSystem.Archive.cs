@@ -16,15 +16,17 @@ internal sealed partial class WindowsFileSystem
         return Give(status, handle, out made, access, Native.ShareRead);
     }
 
+    // An empty write makes no system call and a new named stream has its own access check.
+    // Both still require the same exclusive writer as a nonempty write.
+    private bool CanWriteArchive(IHeld file) =>
+        _folders is null && file is Held { Transferring: false } held && held.HeldFor(Use.Finish);
+
     public FsError Write(IHeld file, long at, ReadOnlySpan<byte> bytes) =>
-        _folders is not null || file is Held { Transferring: true }
-            ? new(FsKind.AccessDenied) : WindowsFiles.Write(Of(file), at, bytes);
+        CanWriteArchive(file) ? WindowsFiles.Write(Of(file), at, bytes) : new(FsKind.AccessDenied);
 
     public FsError WriteStream(IHeld file, string stream, ReadOnlySpan<byte> bytes)
     {
-        // Opening a new named stream has its own access check. Do not use a read handle as a writer.
-        if (_folders is not null || file is not Held { Transferring: false } held || !held.HeldFor(Use.Finish))
-            return new(FsKind.AccessDenied);
+        if (!CanWriteArchive(file)) return new(FsKind.AccessDenied);
         var status = WindowsFiles.CreateStream(Of(file), stream, out var content);
         using (content) return NtStatus.Ok(status) ? WindowsFiles.Write(content, 0, bytes) : FsError.OfStatus(status);
     }

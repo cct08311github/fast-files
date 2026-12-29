@@ -647,7 +647,7 @@ public sealed class CreateArchiveTests
     [Fact]
     public void RefusedBeforeAnythingIsMade()
     {
-        foreach (var name in (string[])["a:b.zip", @"..\a.zip", "sub/a.zip", "NUL.zip"])
+        foreach (var name in (string[])["a:b.zip", @"..\a.zip", "sub/a.zip", "NUL.zip", "\u200C.zip", "\uFE0F.zip"])
             Refused(Reason.InvalidName, rig => rig.Plan(rig.Engine(), name: name));
         Refused(Reason.NameTaken, rig => rig.Plan(rig.Engine(), name: "kept.txt"));
         Refused(Reason.NameTaken, rig => rig.Plan(rig.Engine(), name: "Kept"));
@@ -847,6 +847,29 @@ public sealed class CreateArchiveTests
     }
 
     [Fact]
+    public void AnUnavailableRootDuringLookAheadHasNoEntryName()
+    {
+        var rig = new PackRig();
+        var first = rig.Disk.AddFile(In, "a.txt", "first");
+        first.Streams[Stream] = Mark(3);
+        rig.Disk.AddFile(In, "b.txt", "second");
+        rig.Remember();
+        var calls = new Faulty(rig.Disk, rig.Journal)
+        {
+            Busy = name => name == "HoldFolder" && first.Open.Any(h => h.Stream == Stream),
+        };
+        var result = rig.Pack(rig.Engine(calls, calls)).Result!;
+        Assert.Equal((PackOutcome.Refused, Reason.InUse, 32), (result.Outcome, result.Reason, result.WindowsError));
+        Assert.Null(result.Item);
+        Assert.Null(result.Location);
+        Assert.DoesNotContain("WriteStream", calls.Names);
+        Assert.DoesNotContain("Write", calls.Names);
+        Assert.Empty(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
     public void NeitherExcludedNorUnselectedFilesDecideTheMark()
     {
         var rig = PackRig.Tree();
@@ -951,20 +974,44 @@ public sealed class CreateArchiveTests
     }
 
     [Fact]
-    public void AMarkThatCannotBeWrittenLeavesNoArchive()
+    public void AFailedMarkWritePreventsPackingAndOnlyAnUnconfirmedStreamStays()
     {
-        foreach (var fault in (Fault[])[Fault.Refused, Fault.DiskFull])
+        var probe = PackRig.Tree(marked: true);
+        var counting = new Faulty(probe.Disk, probe.Journal);
+        Assert.Equal(PackOutcome.Complete, probe.Pack(probe.Engine(counting, counting)).Result!.Outcome);
+        var at = counting.Names.IndexOf("WriteStream") + 1;
+        Assert.True(at > 0);
+        Check(Fault.Refused, Reason.CannotKeepStreams, 5);
+        Check(Fault.DiskFull, Reason.DiskFull, 112);
+        Check(Fault.Lost, Reason.ConnectionLost, 59);
+        Check(Fault.LostAfter, Reason.ConnectionLost, 59);
+        Check(null, Reason.Cancelled, 1235);
+
+        void Check(Fault? fault, Reason reason, int code)
         {
-            var probe = PackRig.Tree(marked: true);
-            var counting = new Faulty(probe.Disk, probe.Journal);
-            probe.Pack(probe.Engine(counting, counting));
-            Assert.Contains("WriteStream", counting.Names);
             var rig = PackRig.Tree(marked: true);
-            var faulty = new Faulty(rig.Disk, rig.Journal, counting.Names.IndexOf("WriteStream") + 1, fault);
+            var faulty = fault.HasValue ? new Faulty(rig.Disk, rig.Journal, at, fault.Value)
+                : new Faulty(rig.Disk, rig.Journal) { CancelCall = call => call == "WriteStream" };
             var result = rig.Pack(rig.Engine(faulty, faulty)).Result!;
-            Assert.Equal((PackOutcome.Failed, fault == Fault.DiskFull ? Reason.DiskFull : Reason.CannotKeepStreams,
-                @"a.txt"), (result.Outcome, result.Reason, result.Item));
-            Assert.Empty(rig.Made);
+            Assert.Equal(fault.HasValue ? PackOutcome.Failed : PackOutcome.Cancelled, result.Outcome);
+            Assert.Equal((reason, code, fault.HasValue ? "a.txt" : null), (result.Reason, result.WindowsError, result.Item));
+            Assert.Null(result.Location);
+            Assert.DoesNotContain("Write", faulty.Names);
+            Assert.DoesNotContain("Rename", faulty.Names);
+            if (fault == Fault.LostAfter)
+            {
+                var left = Assert.Single(rig.Made);
+                Assert.Equal(left.Path, result.Left);
+                Assert.StartsWith("~ff-", left.Name);
+                Assert.Empty(left.Data);
+                Assert.Equal(Mark(3), left.Streams[Stream]);
+            }
+            else
+            {
+                Assert.Empty(rig.Made);
+                Assert.Null(result.Left);
+            }
+            Assert.Equal(0, rig.Disk.OpenHandles);
             rig.Kept();
         }
     }

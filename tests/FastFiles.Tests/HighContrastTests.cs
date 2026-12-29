@@ -101,18 +101,40 @@ public class DragTests
         Assert.False(first.CurrentAt(3, false, false));
         Assert.True(next.CurrentAt(3, false, false));
 
-        var text = File.ReadAllText(Path.Combine(Source.App, "MainWindow.cs"));
+        var text = Source.Method(File.ReadAllText(Path.Combine(Source.App, "MainWindow.cs")), "private async void Moved(");
         var said = text.IndexOf("無法拖曳這些項目", StringComparison.Ordinal);
-        var from = text.LastIndexOf("catch", said, StringComparison.Ordinal);
+        Assert.True(said >= 0);
+        var from = text.LastIndexOf("catch (Exception error)", said, StringComparison.Ordinal);
+        Assert.True(from >= 0);
         var block = text[from..said];
-        Assert.Contains("_outgoing.Begin(drag.Source.Visit)", text);
+        var begin = text.IndexOf("_outgoing.Begin(drag.Source.Visit)", StringComparison.Ordinal);
+        var guard = text.IndexOf("try\n", StringComparison.Ordinal);
+        var choose = text.IndexOf("drag.Chosen.Value", StringComparison.Ordinal);
+        var describe = text.IndexOf("pane.Describe(choice)", StringComparison.Ordinal);
+        Assert.True(0 <= begin && begin < guard && guard < choose && choose < describe && describe < from);
+        Assert.Contains("Program.Reports?.Report(DiagnosticStage.Interface, error);", block);
         Assert.Contains("if (data.CurrentAt(pane.Visit, _hidden, _closed))", block);
+        Assert.Contains("note?.Finish(", block);
+        Assert.DoesNotContain("_active", block);
     }
 }
 
 /// <summary>The source of the program, for what no test can ask a window that is not there.</summary>
 internal static class Source
 {
+    // A block-bodied method ends at the closing brace with the same indentation as its declaration.
+    public static string Method(string source, string signature)
+    {
+        source = source.ReplaceLineEndings("\n");
+        var start = source.IndexOf(signature, StringComparison.Ordinal);
+        Assert.True(start >= 0, signature);
+        var indent = source[(source.LastIndexOf('\n', start) + 1)..start];
+        Assert.True(string.IsNullOrWhiteSpace(indent), signature);
+        var end = source.IndexOf("\n" + indent + "}", start, StringComparison.Ordinal);
+        Assert.True(end > start, signature);
+        return source[start..(end + indent.Length + 2)];
+    }
+
     public static string App
     {
         get

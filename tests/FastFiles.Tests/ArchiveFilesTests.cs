@@ -74,6 +74,16 @@ public sealed class ArchiveFilesTests
     }
 
     [Fact]
+    public void AFileCannotBeUsedAsTheParent()
+    {
+        using var folder = Held();
+        using var file = Made(folder, "new.txt");
+        Assert.Equal(FsKind.AccessDenied, _files.CreateFile(file, "child", out var child).Kind);
+        Assert.Null(child);
+        Assert.Empty(Assert.Single(_work.Children).Children);
+    }
+
+    [Fact]
     public void WritingPutsBytesAtTheirPlaceAndTheTimeOnClosing()
     {
         using var folder = Held();
@@ -110,6 +120,7 @@ public sealed class ArchiveFilesTests
         Assert.True(_files.Open(folder, "there.txt", Use.Read, out var reading).Ok);
         using (reading)
         {
+            Assert.Equal(FsKind.AccessDenied, _files.Write(reading!, 0, []).Kind);
             Assert.Equal(FsKind.AccessDenied, _files.Write(reading!, 0, "x"u8).Kind);
             Assert.Equal(FsKind.AccessDenied, _files.WriteStream(reading!, ":zone:$DATA", "x"u8).Kind);
             Assert.Empty(_files.Find(_work.Path + @"\there.txt")!.Streams);
@@ -121,7 +132,11 @@ public sealed class ArchiveFilesTests
         Assert.True(_files.Write(file, 0, "1234"u8).Ok);
         Assert.Equal(FsKind.DiskFull, _files.Write(file, 4, "5"u8).Kind);
         Assert.Equal(FsKind.DiskFull, _files.Write(file, long.MaxValue, "5"u8).Kind);
+        Assert.Equal(FsKind.DiskFull, _files.Write(file, long.MaxValue - 1, "56"u8).Kind);
+        Assert.True(_files.Write(file, long.MaxValue, []).Ok);
         Assert.Equal("1234", _files.Text(_files.Find(_work.Path + @"\a.txt")!));
+        file.Dispose();
+        Assert.False(_files.Write(file, 0, []).Ok);
     }
 
     [Fact]
@@ -182,6 +197,33 @@ public sealed class ArchiveFilesTests
         Assert.Throws<ArgumentException>(() => _files.WriteStream(file, "", "x"u8));
         _work.Volume.KeepsStreams = false;
         Assert.Equal(FsKind.NameInvalid, _files.WriteStream(file, ":other:$DATA", "x"u8).Kind);
+    }
+
+    [Fact]
+    public void TheMarkAndContentUseTheSameSpaceUntilTheFileIsRemoved()
+    {
+        const string stream = ":Zone.Identifier:$DATA";
+        using var folder = Held();
+        using var file = Made(folder, "new.txt");
+        var node = Assert.Single(_work.Children);
+        var before = node.Changed;
+        _work.Volume.Free = 5;
+        Assert.True(_files.Write(file, 0, "x"u8).Ok);
+        Assert.Equal(FsKind.DiskFull, _files.WriteStream(file, stream, "large"u8).Kind);
+        Assert.Equal(4, _work.Volume.Free);
+        Assert.Empty(node.Streams);
+        Assert.Equal(before, node.Changed);
+        Assert.True(_files.WriteStream(file, stream, "mark"u8).Ok);
+        var changed = node.Changed;
+        Assert.True(changed > before);
+        Assert.Equal(0, _work.Volume.Free);
+        Assert.Equal(FsKind.NameTaken, _files.WriteStream(file, stream, "other"u8).Kind);
+        Assert.Equal(FsKind.DiskFull, _files.Write(file, 1, "y"u8).Kind);
+        Assert.Equal(0, _work.Volume.Free);
+        Assert.Equal(changed, node.Changed);
+        Assert.Equal("mark"u8.ToArray(), node.Streams[stream]);
+        Assert.True(_files.Delete(file).Ok);
+        Assert.Equal(5, _work.Volume.Free);
     }
 
     [Fact]

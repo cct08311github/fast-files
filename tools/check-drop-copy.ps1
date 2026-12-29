@@ -176,14 +176,15 @@ function Assert-Outgoing([string[]]$Names, [switch]$Leave) {
         if (![FastFilesCheck.Place]::SetWindowPos($receiver.Handle, [IntPtr]::new(-1), 100, 220, 200, 140, 0x50)) {
             throw 'Could not show the test drop receiver.'
         }
+        $drain = [Action]{ [System.Windows.Forms.Application]::DoEvents() }
         $pump = [Func[int]]{
-            [System.Windows.Forms.Application]::DoEvents()
+            $drain.Invoke()
             # A second enter or a drop on the refusal path must never stand in for DragLeave.
             if ($seen.Bad -or $seen.Entered -gt 1 -or $seen.Left -gt [int]$Leave.IsPresent -or
                 $seen.Drops -gt [int](!$Leave)) { throw 'Unexpected event during the outgoing drag.' }
             $seen.Entered + $seen.Left + $seen.Drops
         }
-        [FastFilesCheck.DropDriver]::DragOut($window, $app.Id, $receiver.Handle, $pump, $Leave)
+        [FastFilesCheck.DropDriver]::DragOut($window, $app.Id, $receiver.Handle, $pump, $drain, $Leave)
         if ($seen.Bad -or $seen.Entered -ne 1 -or $seen.Left -ne [int]$Leave.IsPresent -or
             $seen.Drops -ne [int](!$Leave)) {
             throw "Incorrect outgoing offer or payload. Entered $($seen.Entered), left $($seen.Left), dropped $($seen.Drops)."
@@ -277,6 +278,20 @@ try {
     Wait-Ready
     Assert-RightActive
     [System.Windows.Forms.SendKeys]::SendWait('^a')
+    Wait-Until {
+        if ((Get-Front) -ne $window) { return $false }
+        $root = [AutomationElement]::FromHandle($window)
+        $bounds = $root.Current.BoundingRectangle
+        # An optional version suggestion can follow the exact selection on the same line.
+        $labels = $root.FindAll([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneSelectionState'))
+        foreach ($label in $labels) {
+            $info = $label.Current
+            if ($info.ProcessId -eq $app.Id -and !$info.IsOffscreen -and $info.Name -cmatch '^3 個已選，13 B(?:　|$)' -and
+                $info.BoundingRectangle.Left -ge $bounds.Left + $bounds.Width / 2) { return $true }
+        }
+        return $false
+    } 'Expected all three files marked in the right pane before dragging.'
     Assert-Outgoing @() -Leave
     Wait-Ready
     [System.Windows.Forms.SendKeys]::SendWait('txt')

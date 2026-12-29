@@ -68,6 +68,7 @@ internal sealed partial class PaneView : Border
         DockPanel.SetDock(_totals, Dock.Right);
         // What is typed shows at the left, where the line about it begins.
         DockPanel.SetDock(Filter, Dock.Left);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_state, "PaneSelectionState");
         foot.Children.AddRange([_totals, Filter, _state]);
         var body = new DockPanel();
         DockPanel.SetDock(_strip, Dock.Top);

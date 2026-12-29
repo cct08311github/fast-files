@@ -118,13 +118,25 @@ public sealed class ArchiveFacts : WindowsFacts
         new Random(1).NextBytes(content);
         Put(file, 0, content[..(1 << 20)]);
         Put(file, 1 << 20, content[(1 << 20)..]);
+        Assert.True(Assert.IsType<WindowsFileSystem.Held>(file).HeldFor(Use.Finish));
+        // The end would exceed Int64. The whole write must be refused before the first byte.
+        var overflow = _files.Write(file, long.MaxValue - 1, "ab"u8);
+        Expect("write beyond the largest file", "DiskFull before Windows", $"{overflow.Kind} {overflow.Code}",
+            overflow == new FsError(FsKind.DiskFull));
 
         var modified = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc).Ticks;
         ExpectKind("modification time set", FsKind.None, _files.SetBasic(file, FileAttributes.Archive, modified));
         var read = _files.Stamp(file, out var before);
         Assert.True(read.Ok, $"No stamp: {read}");
+        Assert.Equal(content.LongLength, before!.Size);
         file.Dispose();
 
+        using (var reader = Opened(folder, "made.bin", Use.Read))
+        {
+            Assert.True(Assert.IsType<WindowsFileSystem.Held>(reader).HeldFor(Use.Read));
+            ExpectKind("empty write through a reader", FsKind.AccessDenied, _files.Write(reader, 0, []));
+            ExpectKind("write through a reader", FsKind.AccessDenied, _files.Write(reader, 0, "x"u8));
+        }
         read = _files.Stamp(Opened(folder, "made.bin", Use.Look), out var after);
         Assert.True(read.Ok, $"No stamp: {read}");
         Expect("modification time after closing", $"{modified}", $"{after!.Modified}", after.Modified == modified);

@@ -105,6 +105,10 @@ public sealed partial class FileOperations
             var error = _files.OpenContent(item, "", pastCache: false, noWriters: true, out var bytes);
             if (!error.Ok) throw Fail(error, name, onServer);
             content = new BufferedStream(new ContentStream(bytes!, stamp.Size), 65536);
+            // Check the original handle again before trusting its size for the new reader.
+            stop.ThrowIfCancellationRequested();
+            var current = Read(item, name, onServer);
+            if (current != stamp || current.Id.OnServer != stamp.Id.OnServer) throw Refuse(Reason.SourceChanged);
             var reader = ZipReader.Open(content, TimeZoneInfo.Local, stop);
             opened = new HeldArchive(about, name, stamp, reader, zone, zoneId, item, content);
             return new(opened, Reason.None, 0, ZipProblem.None);
@@ -122,8 +126,8 @@ public sealed partial class FileOperations
         {
             if (opened is null)
             {
-                content?.Dispose();
-                item?.Dispose();
+                try { content?.Dispose(); }
+                finally { item?.Dispose(); }
             }
         }
     }

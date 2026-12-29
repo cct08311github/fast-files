@@ -322,6 +322,42 @@ public sealed class ZipTextTests
     }
 
     [Fact]
+    public void EveryPackRefusalExplainsWhyTheArchiveCannotBeCreated()
+    {
+        var plan = Pack();
+        foreach (var reason in Enum.GetValues<Reason>().Where(r => r != Reason.None))
+        {
+            var text = ZipText.Refused(plan with { Refused = reason });
+            Assert.StartsWith("無法建立 ZIP。", text);
+            Assert.True(text.Length > "無法建立 ZIP。".Length, reason.ToString());
+            Assert.DoesNotContain("原因不明", text);
+            Harmless(text);
+        }
+        Assert.Equal("無法建立 ZIP。沒有可放進 ZIP 的項目。", ZipText.Refused(plan with { Refused = Reason.NothingSelected }));
+        Assert.Equal("無法建立 ZIP。系統發生錯誤。（代碼 0x00000005）",
+            ZipText.Refused(plan with { Refused = Reason.SystemError, WindowsError = 5 }));
+    }
+
+    [Fact]
+    public void SuccessfulResultsAndTheirDestinationsReplaceInvisibleCharacters()
+    {
+        const string folder = @"C:\out\" + Hostile;
+        var pack = Pack() with { TargetPath = folder };
+        var unpack = Plan() with { TargetPath = folder };
+        var location = folder + @"\a.zip";
+        var made = new PackResult(PackOutcome.Complete, Reason.None, 0) { Location = location, Files = 1 };
+        var extracted = Result(ExtractOutcome.Complete) with { Location = folder + @"\new", Files = 1 };
+        var archive = ZipText.Summary(pack, made, Size);
+        var files = ZipText.Summary(unpack, extracted, Size);
+        Harmless(ZipText.Target(pack));
+        Harmless(ZipText.NewFolder(unpack));
+        Harmless(archive, 2);
+        Harmless(files, 2);
+        Assert.EndsWith("位置　「" + FastFiles.Core.SafeNames.Shown(location) + "」", archive);
+        Assert.EndsWith("位置　「" + FastFiles.Core.SafeNames.Shown(extracted.Location!) + "」", files);
+    }
+
+    [Fact]
     public void NoTextCarriesAHostileCharacterAndADisguisedProgramIsMarked()
     {
         var zip = new ZipBytes();
@@ -385,6 +421,9 @@ public sealed class ZipTextTests
     [Theory]
     [InlineData("a", "a.zip")]
     [InlineData("a.ZIP", "a.ZIP")]
+    [InlineData("a b.ZiP", "a b.ZiP")]
+    [InlineData("月 結", "月 結.zip")]
+    [InlineData(".gitignore", ".gitignore.zip")]
     [InlineData("v1.2", "v1.2.zip")]
     public void TheEndingIsAddedWhereItIsMissing(string typed, string name)
     {
@@ -394,7 +433,24 @@ public sealed class ZipTextTests
 
     [Theory]
     [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("　")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("a.")]
+    [InlineData("a ")]
+    [InlineData("a\u00a0")]
     [InlineData(".zip")]
+    [InlineData(".ZIP")]
+    [InlineData("  .zip")]
+    [InlineData("　.ZIP")]
+    [InlineData("..zip")]
+    [InlineData("...zip")]
+    [InlineData("a..zip")]
+    [InlineData("a .ZiP")]
+    [InlineData("a　.zip")]
+    [InlineData("foo.zip ")]
+    [InlineData("foo.zip.")]
     [InlineData("a:b")]
     [InlineData(@"a\b")]
     [InlineData("a/b")]
@@ -404,5 +460,13 @@ public sealed class ZipTextTests
     public void ABadNameIsExplained(string typed) => Assert.False(string.IsNullOrEmpty(ZipText.NameProblem(typed)));
 
     [Fact]
-    public void ATooLongNameIsRefused() => Assert.Equal("名稱太長。", ZipText.NameProblem(new string('a', 252)));
+    public void TheLengthLimitCountsTheExtensionExactlyOnce()
+    {
+        var stem = new string('a', 251);
+        Assert.Null(ZipText.NameProblem(stem));
+        Assert.Equal(255, ZipText.ArchiveName(stem).Length);
+        Assert.Null(ZipText.NameProblem(stem + ".ZIP"));
+        Assert.Equal("名稱太長。", ZipText.NameProblem(stem + "a"));
+        Assert.Equal("名稱太長。", ZipText.NameProblem(stem + "a.zip"));
+    }
 }

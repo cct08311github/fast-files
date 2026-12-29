@@ -340,6 +340,8 @@ internal sealed class FileList : Control
 
     public int RowAt(Point point) => ListRows.RowAt(point.X, point.Y, Bounds.Width, HeadHeight, RowHeight, _offset, Brief, VisibleRows, ColumnWidth, Rows);
 
+    internal bool IsEntryRow(int row) => row >= Parents && row < Rows;
+
     private Point PlaceOf(int row) => Brief
         ? new Point(row / VisibleRows * ColumnWidth - _offset, HeadHeight + row % VisibleRows * RowHeight)
         : new Point(0, HeadHeight + row * RowHeight - _offset);

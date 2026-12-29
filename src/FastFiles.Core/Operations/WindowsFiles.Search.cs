@@ -9,8 +9,9 @@ internal static partial class WindowsFiles
     {
         if (DeviceDirectory(folder) is { } physical)
             return OpenSearchFolder(null, physical, localOnly, physicalRoot: true);
-        // A user can explicitly request names on a share or mapped drive. Only this initial open
-        // may resolve the drive letter or UNC prefix. Never retry a refused local open this way.
+        // A user can explicitly request names on a share or mapped drive. Windows can resolve the
+        // components leading to that starting directory. We check the directory itself and always
+        // guard relative opens below it. Never retry a refused local open this way.
         if (localOnly || SafeNames.NtPath(folder) is not { } path) return null;
         return OpenSearchFolder(null, path, localOnly: false);
     }

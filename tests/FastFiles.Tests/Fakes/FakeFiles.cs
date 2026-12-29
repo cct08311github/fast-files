@@ -37,7 +37,7 @@ internal sealed partial class FakeFiles : IFileSystem
         public FileAttributes Attributes;
         public uint Tag, Links = 1;
         public byte[] Data = [];
-        // Only growth charged by Write, shared across all names of this file.
+        // Only growth charged by Write and WriteStream, shared across all names of this file.
         public long ChargedBytes;
         public readonly Dictionary<string, byte[]> Streams = new(StringComparer.OrdinalIgnoreCase);
         public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);

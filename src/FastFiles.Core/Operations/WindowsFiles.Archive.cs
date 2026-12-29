@@ -12,6 +12,9 @@ internal static unsafe partial class WindowsFiles
     {
         // Windows reads a place of -1 as "at the end".
         ArgumentOutOfRangeException.ThrowIfNegative(at);
+        RequireOpen(file);
+        // Reject the whole range before the first chunk could be written.
+        if (bytes.Length > long.MaxValue - at) return new(FsKind.DiskFull);
         while (!bytes.IsEmpty)
         {
             uint written = 0;

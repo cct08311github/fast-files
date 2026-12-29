@@ -57,6 +57,20 @@ public sealed class DiagnosticsTests
             + @"code=0x00000005 exception=FileNotFoundException hresult=0x[0-9A-F]{8} reportLine=31\n\z", report);
     }
 
+    [Fact]
+    public void InterfaceErrorsWhileClosingAZipDoNotReportItsPathOrName()
+    {
+        var reports = new Reports();
+        var error = new IOException(@"Cannot close C:\Orchard\private-harvest.zip", unchecked((int)0x80070020));
+        Assert.True(reports.Start().TryWrite(DiagnosticStage.Interface, error));
+        var text = reports.Read("error-001.log");
+        Assert.Contains("kind=error stage=Interface", text);
+        Assert.Contains("code=0x80070020 exception=IOException", text);
+        Assert.DoesNotContain("Orchard", text);
+        Assert.DoesNotContain("private-harvest", text);
+        Assert.DoesNotContain(".zip", text);
+    }
+
     private sealed class SecretName : Exception
     {
         public override string Message => throw new InvalidOperationException();

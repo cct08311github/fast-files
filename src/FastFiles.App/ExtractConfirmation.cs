@@ -22,7 +22,12 @@ internal sealed class ExtractConfirmation
         {
             _done = true;
             _failure = ExceptionDispatchInfo.Capture(error);
-            close(false);
+            try { close(false); }
+            catch (Exception closeError)
+            {
+                // The click does not await us. Return both errors, in order, through Result when the dialog ends.
+                _failure = ExceptionDispatchInfo.Capture(new AggregateException(error, closeError));
+            }
         }
         finally { _asking = false; }
     }

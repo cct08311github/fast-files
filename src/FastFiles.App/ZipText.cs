@@ -296,7 +296,11 @@ internal static class ZipText
     /// <summary>Why what was typed cannot be the name of the archive, or null.</summary>
     internal static string? NameProblem(string typed)
     {
-        if (typed.Length == 0 || typed.Equals(".zip", StringComparison.OrdinalIgnoreCase)) return "請輸入名稱。";
+        // Appending the extension must not hide a trailing dot or space in the requested name.
+        var stem = typed.AsSpan();
+        if (stem.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) stem = stem[..^4];
+        if (stem.IsWhiteSpace()) return "請輸入名稱。";
+        if (stem[^1] == '.' || char.IsWhiteSpace(stem[^1])) return "名稱不能以點號或空白結尾。";
         var name = ArchiveName(typed);
         if (name.Length > 255) return "名稱太長。";
         return SafeNames.IsNewName(name) && !Changed(name) ? null

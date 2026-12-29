@@ -447,7 +447,7 @@ namespace FastFilesCheck
 
         // Only retry a failed up. Moving back to the saved point while still dragging could offer
         // the files to a different window. Leave the pointer in place and fail the desktop check.
-        static void FinishOutgoing(Exception? failure, Action? up, Action<bool> waitForEnd, Func<bool> restore)
+        static void FinishOutgoing(Exception? failure, Action? up, Action waitForEnd, Action drain, Func<bool> restore)
         {
             if (up != null)
             {
@@ -466,10 +466,15 @@ namespace FastFilesCheck
                         Thread.Sleep(20);
                     }
                 }
-                try { waitForEnd(failure != null); }
-                catch (Exception error)
+                if (failure == null)
                 {
-                    failure = failure == null ? error : new AggregateException("Drag and message pump failed.", failure, error);
+                    try { waitForEnd(); }
+                    catch (Exception error) { failure = error; }
+                }
+                if (failure != null)
+                {
+                    try { drain(); }
+                    catch (Exception error) { failure = new AggregateException("Drag and message drain failed.", failure, error); }
                 }
             }
             Finish(true, failure, restore());
@@ -478,52 +483,60 @@ namespace FastFilesCheck
         // No desktop input. Exercise recovery and check that no restoration precedes the end of the drag.
         static void CheckRelease()
         {
-            int attempts = 0, waits = 0, restores = 0;
-            void Wait(bool failed)
-            {
-                if (failed) throw new InvalidOperationException("Unexpected failed drag.");
-                waits++;
-            }
+            int attempts = 0, waits = 0, drains = 0, restores = 0;
+            void Wait() => waits++;
+            void Drain() => drains++;
             bool Restore() { restores++; return true; }
             void Retry() { if (++attempts < 3) throw new InvalidOperationException(); }
-            FinishOutgoing(null, Retry, Wait, Restore);
-            if (attempts != 3 || waits != 1 || restores != 1)
+            FinishOutgoing(null, Retry, Wait, Drain, Restore);
+            if (attempts != 3 || waits != 1 || drains != 0 || restores != 1)
                 throw new InvalidOperationException("Incorrect release retry.");
 
-            attempts = waits = restores = 0;
+            attempts = waits = drains = restores = 0;
             var original = new InvalidOperationException("drag");
-            var pumpError = new InvalidOperationException("pump");
-            foreach (var failPump in new[] { false, true })
+            var drainError = new InvalidOperationException("drain");
+            foreach (var alreadyFailed in new[] { false, true })
+            foreach (var failDrain in new[] { false, true })
             {
                 var order = "";
+                var expected = alreadyFailed ? "up drain restore" : "up wait drain restore";
                 void Up() => order += "up ";
-                void Pump(bool failed)
+                void WaitFails() { order += "wait "; throw original; }
+                void DrainOnce()
                 {
-                    if (!failed) throw new InvalidOperationException("Expected a failed drag.");
-                    order += "pump ";
-                    if (failPump) throw pumpError;
+                    order += "drain ";
+                    if (failDrain) throw drainError;
                 }
                 bool ReturnCursor() { order += "restore"; return true; }
-                try { FinishOutgoing(original, Up, Pump, ReturnCursor); }
-                catch (InvalidOperationException error) when (!failPump && error == original && order == "up pump restore")
+                try { FinishOutgoing(alreadyFailed ? original : null, Up, WaitFails, DrainOnce, ReturnCursor); }
+                catch (InvalidOperationException error) when (!failDrain && error == original && order == expected)
                 { continue; }
-                catch (AggregateException error) when (failPump && order == "up pump restore" && error.InnerExceptions.Count == 2
-                    && error.InnerExceptions[0] == original && error.InnerExceptions[1] == pumpError) { continue; }
-                throw new InvalidOperationException("A failed drag skipped the message pump or lost its error.");
+                catch (AggregateException error) when (failDrain && order == expected && error.InnerExceptions.Count == 2
+                    && error.InnerExceptions[0] == original && error.InnerExceptions[1] == drainError) { continue; }
+                throw new InvalidOperationException("A failed drag skipped the drain or lost its error.");
             }
             void Fail() { attempts++; throw new InvalidOperationException("release"); }
-            try { FinishOutgoing(original, Fail, Wait, Restore); }
-            catch (AggregateException error) when (attempts == 3 && waits == 0 && restores == 0
+            try { FinishOutgoing(original, Fail, Wait, Drain, Restore); }
+            catch (AggregateException error) when (attempts == 3 && waits == 0 && drains == 0 && restores == 0
                 && error.InnerExceptions.Count == 4 && error.InnerExceptions[0] == original) { return; }
             throw new InvalidOperationException("A failed release lost the drag error or moved the cursor.");
         }
 
         // The receiver belongs to this check. It covers part of the other pane, never the row being dragged.
-        public static void DragOut(IntPtr root, uint process, IntPtr receiver, Func<int> pump, bool leave)
+        public static void DragOut(IntPtr root, uint process, IntPtr receiver, Func<int> pump, Action drain, bool leave)
         {
             var self = (uint)Environment.ProcessId;
+            bool InLeftPane()
+            {
+                var origin = new Point();
+                return GetClientRect(root, out var area) && ClientToScreen(root, ref origin) && GetWindowRect(receiver, out var bounds)
+                    && bounds.Right - bounds.Left == 200 && bounds.Bottom - bounds.Top == 140
+                    && bounds.Left >= origin.X && bounds.Right <= origin.X + area.Right / 2
+                    && bounds.Top >= origin.Y && bounds.Bottom <= origin.Y + area.Bottom;
+            }
             bool Ready() => GetForegroundWindow() == root && Belongs(root, process) && Belongs(receiver, self)
-                && IsWindowVisible(root) && IsWindowEnabled(root) && IsWindowVisible(receiver) && IsWindowEnabled(receiver);
+                && IsWindowVisible(root) && IsWindowEnabled(root) && IsWindowVisible(receiver) && IsWindowEnabled(receiver)
+                && InLeftPane();
             if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
                 Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
                 Environment.GetEnvironmentVariable("CI") != "true" || self == process || !Ready() || !Idle()
@@ -601,17 +614,16 @@ namespace FastFilesCheck
             }
             catch (Exception error) { failure = error; }
 
-            void WaitForEnd(bool failed)
+            void Drain()
+            {
+                // Service pending calls on this STA without rechecking a failed offer or event count.
+                var finish = Stopwatch.StartNew();
+                do { drain(); Thread.Sleep(20); } while (finish.ElapsedMilliseconds < 300);
+            }
+            void WaitForEnd()
             {
                 // Keep pumping this STA while the source calls the receiver synchronously.
                 var finish = Stopwatch.StartNew();
-                if (failed)
-                {
-                    // An aborted drag may never have reached the receiver. Drain pending calls briefly
-                    // without waiting for a drop or leave count that would be impossible in that case.
-                    do { pump(); Thread.Sleep(20); } while (finish.ElapsedMilliseconds < 300);
-                    return;
-                }
                 while (pump() < 2 || finish.ElapsedMilliseconds < 700)
                 {
                     if (finish.ElapsedMilliseconds > 4000)
@@ -622,7 +634,7 @@ namespace FastFilesCheck
             // On a failed check, aim at our own row before releasing if it is still available.
             if (buttonDown && failure != null && Belongs(root, process) && WindowFromPoint(from) == root)
                 SetCursorPos(from.X, from.Y);
-            FinishOutgoing(failure, buttonDown ? () => Button(4) : null, WaitForEnd, () => SetCursorPos(saved.X, saved.Y));
+            FinishOutgoing(failure, buttonDown ? () => Button(4) : null, WaitForEnd, Drain, () => SetCursorPos(saved.X, saved.Y));
             if (!Ready() || !Idle() || sequence != GetClipboardSequenceNumber())
                 throw new InvalidOperationException("The foreground, input or clipboard changed during the drag.");
         }

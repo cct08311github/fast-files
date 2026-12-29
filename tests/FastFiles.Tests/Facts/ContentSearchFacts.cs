@@ -199,8 +199,13 @@ public sealed class ContentSearchFacts : WindowsFacts
                 Expect("relative child", "one original entry", $"{inside.Count} rows",
                     inside.Complete && inside.Count == 1 && inside[0].Name == Path.GetFileName(branch));
             }
-            using var escape = WindowsFiles.OpenSearchChild(root, @"..\outside", localOnly);
-            Expect("outside component", "no handle", escape is null ? "none" : "opened", escape is null);
+            // Each destination exists. The child call must accept just one component.
+            Box.Folder("garden", "grove", "cedar");
+            foreach (var path in new[] { @"..\outside", @"grove\..\grove", @"grove\cedar", "grove/cedar" })
+            {
+                using var escape = WindowsFiles.OpenSearchChild(root, path, localOnly);
+                Expect($"refused child {path}", "no handle", escape is null ? "none" : "opened", escape is null);
+            }
             Directory.Move(nested, nested + ".kept");
             Other.Junction(nested, other);
             using var redirect = WindowsFiles.OpenSearchChild(root, "grove", localOnly);

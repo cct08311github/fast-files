@@ -1,4 +1,5 @@
 using System.Text;
+using FastFiles.Core.Archives;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Archives;
 using FastFiles.Tests.Fakes;
@@ -14,7 +15,7 @@ public sealed class ExtractFaultTests
         ["a.txt"] = "first content",
         [@"dir\b.txt"] = "second content, longer",
         [@"dir\deep\c.txt"] = "third",
-        ["empty.txt"] = "",
+        [@"dir\deep\empty.txt"] = "",
     };
 
     private static ExtractRig Rig()
@@ -25,7 +26,8 @@ public sealed class ExtractFaultTests
         zip.Add("dir/");
         zip.Add("dir/b.txt", "second content, longer", method: 8).Descriptor = true;
         zip.Add("dir/deep/c.txt", "third");
-        zip.Add("empty.txt", method: 8).Descriptor = true;
+        // Each folder's files precede its subfolders. Keep the last file after the last Write.
+        zip.Add("dir/deep/empty.txt", method: 8).Descriptor = true;
         return new ExtractRig(zip, mark: ExtractRig.Mark);
     }
 
@@ -33,19 +35,46 @@ public sealed class ExtractFaultTests
     private static readonly Fault[] Faults =
         [.. Enum.GetValues<Fault>().Where(f => f is not (Fault.OtherAfter or Fault.TakenAfter))];
 
-    private static void Whole(FakeFiles disk, FakeFiles.Node file, string path)
+    private static readonly byte[] Mark = Encoding.UTF8.GetBytes(ExtractRig.Mark);
+
+    private static void Whole(FakeFiles disk, FakeFiles.Node file, string path, string? changed = null)
     {
         Assert.True(Expected.TryGetValue(path, out var content), "not of the archive: " + path);
-        Assert.Equal(content, disk.Text(file));
-        Assert.Equal(ExtractRig.Mark, Encoding.UTF8.GetString(file.Streams[ExtractRig.Stream]));
+        Assert.Equal(changed ?? content, disk.Text(file));
+        Assert.Equal(ExtractRig.Stream, Assert.Single(file.Streams.Keys));
+        Assert.Equal(Mark, file.Streams[ExtractRig.Stream]);
+    }
+
+    private static void WholeTree(ExtractRig rig, FakeFiles.Node folder, FakeFiles.Node? added = null,
+        (FakeFiles.Node Node, string Content)? changed = null)
+    {
+        Assert.True(folder.IsFolder);
+        var dir = Assert.Single(folder.Children, c => c.IsFolder);
+        var deep = Assert.Single(dir.Children, c => c.IsFolder);
+        Assert.Equal(("dir", "deep"), (dir.Name, deep.Name));
+        Assert.DoesNotContain(deep.Children, c => c.IsFolder);
+        Assert.Empty(folder.Streams);
+        Assert.Empty(dir.Streams);
+        Assert.Empty(deep.Streams);
+        var below = ExtractRig.Below(folder);
+        if (added is not null)
+        {
+            Assert.True(below.Remove("theirs.txt", out var other));
+            Assert.Same(added, other);
+            Assert.Empty(added.Streams);
+        }
+        Assert.Equal(Expected.Keys.Order(), below.Keys.Order());
+        foreach (var (path, file) in below)
+            Whole(rig.Disk, file, path, changed is { } edit && edit.Node == file ? edit.Content : null);
     }
 
     // Holds at every moment, also when the program ended or the connection was lost.
-    private static string? Unmarked(ExtractRig rig, IReadOnlyList<FakeFiles.Node>? theirs = null)
+    private static string? Unmarked(ExtractRig rig, FakeFiles.Node? added = null)
     {
         foreach (var made in rig.Disk.Find(ExtractRig.Out)!.Children.Where(c => c.IsFolder && c.Name != "kept"))
             foreach (var file in ExtractRig.Below(made).Values)
-                if (file.Data.Length > 0 && theirs?.Contains(file) != true && !file.Streams.ContainsKey(ExtractRig.Stream))
+                if (file != added && (file.Data.Length > 0 || file.Streams.Count > 0)
+                    && (!file.Streams.TryGetValue(ExtractRig.Stream, out var mark) || !mark.AsSpan().SequenceEqual(Mark)))
                     return file.Path;
         return null;
     }
@@ -68,27 +97,43 @@ public sealed class ExtractFaultTests
             if (!interrupted) Assert.Null(made);
             return;
         }
+        if (result.Outcome is ExtractOutcome.Complete or ExtractOutcome.Partial) Assert.Equal(Reason.None, result.Reason);
+        else Assert.NotEqual(Reason.None, result.Reason);
+        Assert.All(result.Failures, f => Assert.True(f.Reason != Reason.None || f.Fault != ZipFault.None));
+        if (result.Outcome == ExtractOutcome.Unknown)
+        {
+            // The temporary path is a place to check. The rename may have succeeded.
+            Assert.Null(result.Location);
+            var intended = Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended);
+            Assert.Equal(ExtractRig.Out + "\\" + intended.TempName, result.Left);
+            if (made is not null) Assert.Contains(made.Name, new[] { intended.TempName, intended.TargetName });
+            return;
+        }
         if (made is not null) Assert.Contains(made.Path, new[] { result.Left, result.Location });
-        var below = made is null ? [] : ExtractRig.Below(made);
         switch (result.Outcome)
         {
             case ExtractOutcome.Complete:
-                Assert.Equal(result.Location, made!.Path);
-                Assert.Equal(Expected.Keys.Order(), below.Keys.Order());
-                foreach (var (path, file) in below) Whole(rig.Disk, file, path);
+                Assert.NotNull(made);
+                Assert.Equal(result.Location, made.Path);
+                Assert.Null(result.Left);
+                Assert.Empty(result.Failures);
+                WholeTree(rig, made);
                 break;
             case ExtractOutcome.Partial:
             case ExtractOutcome.NotRenamed:
+                Assert.NotNull(made);
                 if (result.Outcome == ExtractOutcome.Partial)
                 {
-                    Assert.Equal(result.Location, made!.Path);
+                    Assert.Equal(result.Location, made.Path);
+                    Assert.NotEmpty(result.Failures);
                     Assert.EndsWith("（解壓縮未完成）", made.Name);
                 }
                 else
                 {
                     Assert.Null(result.Location);
-                    Assert.Equal(result.Left, made!.Path);
+                    Assert.Equal(result.Left, made.Path);
                 }
+                var below = ExtractRig.Below(made);
                 foreach (var (path, file) in below) Whole(rig.Disk, file, path);
                 Assert.Equal(Expected.Keys.Order(),
                     below.Keys.Concat(result.Failures.Where(f => !f.IsFolder).Select(f => f.Path)).Order());
@@ -106,6 +151,7 @@ public sealed class ExtractFaultTests
         var result = rig.Extract(rig.Engine(counting, counting));
         Assert.Equal(ExtractOutcome.Complete, result!.Outcome);
         Check(rig, result, false);
+        Assert.True(counting.Names.LastIndexOf("WriteStream") > counting.Names.LastIndexOf("Write"));
         return counting.Calls;
     }
 
@@ -528,6 +574,32 @@ public sealed class ExtractFaultTests
 
     public enum Meddling { AddFile, Change, ChangeSameSize, HoldOpen, TakeName }
 
+    // The last file report precedes verification, including when that file had no Write.
+    // Record only calls strictly before the intervention, while there is no fault or cancellation.
+    private sealed class FinalChecks : IProgress<OperationProgress>
+    {
+        private bool _written;
+        public readonly HashSet<FakeFiles.Node> Checked = [];
+
+        public void Report(OperationProgress value)
+        {
+            if (value.Phase == OperationPhase.Copying && value.Files == Expected.Count) _written = true;
+        }
+
+        public void Observe(ExtractRig rig, string call)
+        {
+            if (!_written || call is not ("Streams" or "CheckNames") || rig.Made is not { } folder) return;
+            if (call == "CheckNames")
+            {
+                if (folder.Open.Any(h => h.Use == Use.ListFolder)) Checked.Add(folder);
+                return;
+            }
+            // The stream listing is the last check while this file is held against writers.
+            foreach (var file in ExtractRig.Below(folder).Values)
+                if (file.Open.Any(h => h.Use == Use.Read)) Checked.Add(file);
+        }
+    }
+
     [Theory]
     [InlineData(Meddling.AddFile, false), InlineData(Meddling.AddFile, true)]
     [InlineData(Meddling.Change, false), InlineData(Meddling.Change, true)]
@@ -547,19 +619,22 @@ public sealed class ExtractFaultTests
                 var theirs = new List<(FakeFiles.Node Node, string Content)>();
                 FakeFiles.Handle? open = null;
                 var faulty = new Faulty(rig.Disk, rig.Journal);
+                var checks = new FinalChecks();
                 faulty.Meanwhile = n =>
                 {
-                    if (n == at) Meddle();
+                    if (n < at) checks.Observe(rig, faulty.Names[^1]);
+                    else if (n == at) Meddle();
                     if (thenCancel && n == cancelAt) stop.Cancel();
                 };
                 ExtractResult? result = null;
-                try { result = rig.Extract(rig.Engine(faulty, faulty), stop.Token); }
+                try { result = rig.Extract(rig.Engine(faulty, faulty), stop.Token, progress: checks); }
                 catch (OperationCanceledException) { }
                 open?.Dispose();
                 try
                 {
                     Assert.Equal(0, rig.Disk.OpenHandles);
-                    Assert.Null(Unmarked(rig, what == Meddling.HoldOpen ? null : [.. theirs.Select(t => t.Node)]));
+                    var added = what == Meddling.AddFile && theirs.Count > 0 ? theirs[0].Node : null;
+                    Assert.Null(Unmarked(rig, added));
                     var ours = rig.Disk.Find(ExtractRig.Out)!.Children.Where(child =>
                         child.Name is not ("kept.txt" or "kept") && !theirs.Any(t => t.Node == child)).ToArray();
                     if (what == Meddling.TakeName && !thenCancel) Assert.Equal(ExtractOutcome.Complete, result?.Outcome);
@@ -573,12 +648,14 @@ public sealed class ExtractFaultTests
                         Assert.Equal(ExtractOutcome.Complete, result.Outcome);
                         var taken = what == Meddling.TakeName && theirs.Count > 0;
                         Assert.Equal(taken ? "a (2)" : "a", folder.Name);
-                        if (what == Meddling.TakeName)
-                        {
-                            var below = ExtractRig.Below(folder);
-                            Assert.Equal(Expected.Keys.Order(), below.Keys.Order());
-                            foreach (var (path, file) in below) Whole(rig.Disk, file, path);
-                        }
+                        Assert.Equal(Reason.None, result.Reason);
+                        Assert.Empty(result.Failures);
+                        // A new entry must have arrived after the root listing. A changed file must
+                        // have been checked already. Neither check protects it through the rename.
+                        if (added is not null) Assert.Contains(folder, checks.Checked);
+                        var changed = theirs.Count > 0 && what is Meddling.Change or Meddling.ChangeSameSize;
+                        if (changed) Assert.Contains(theirs[0].Node, checks.Checked);
+                        WholeTree(rig, folder, added, changed ? theirs[0] : null);
                     }
                     else if (result?.Left is { } left)
                     {
@@ -589,11 +666,6 @@ public sealed class ExtractFaultTests
                         Assert.Equal(Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended).TempName, temp.Name);
                     }
                     else Assert.Empty(ours);
-                    // Changes before the last write are visible to the final verification. An
-                    // intervention after a particular check has finished need not be observable.
-                    if (theirs.Count > 0 && what is Meddling.AddFile or Meddling.Change or Meddling.ChangeSameSize
-                        && at <= faulty.Names.LastIndexOf("Write") + 1)
-                        Assert.NotEqual(ExtractOutcome.Complete, result?.Outcome);
                     rig.Kept();
                     foreach (var (node, content) in theirs)
                     {

@@ -299,7 +299,8 @@ public sealed class ZipFacts : WindowsFacts
             try { _ = File.GetAttributes(atRoot); return false; }
             catch (FileNotFoundException) { return true; }
         }
-        string[] refused = [@"..\x", atRoot, "a:b", "CON", "x.", "tail ", "A/x", "a/y"];
+        string[] refused = [@"..\x", atRoot, "a:b", "CON", "x.", "tail ", "A/x", "a/y",
+            "inner/../up.txt", @"inner\..\back.txt", "inner//empty.txt", @"inner\/mixed.txt"];
         var zip = new ZipBytes();
         foreach (var name in refused) zip.Add(name, "refused");
         zip.Add("good.txt", "good");

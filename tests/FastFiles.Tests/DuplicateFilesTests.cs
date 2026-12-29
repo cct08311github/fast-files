@@ -241,6 +241,7 @@ public sealed class DuplicateFilesTests
     [InlineData("comparison")]
     [InlineData("restore")]
     [InlineData("restore throws")]
+    [InlineData("after success")]
     public void A_failed_restore_discards_every_group_even_when_cancelled(string step)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -263,8 +264,10 @@ public sealed class DuplicateFilesTests
             DirectoryMode = step == "directory" ? FailRestore : null,
             Mode = FailRestore,
         };
-        var result = DuplicateFiles.Find(Root, true, null, stop.Token, source);
-        Assert.True(stop.IsCancellationRequested);
+        Progress last = default;
+        var result = DuplicateFiles.Find(Root, true, new Sink(value => last = value), stop.Token, source);
+        Assert.Equal(step != "after success", stop.IsCancellationRequested);
+        if (step == "after success") Assert.Equal(new Progress(true, 1, 2, 4, 4), last);
         Assert.Equal(State.Unavailable, result.Status);
         Assert.Empty(result.Groups);
         Assert.Equal(step switch { "directory" => 0, "comparison" => 1, _ => 4 }, inputs.Count);

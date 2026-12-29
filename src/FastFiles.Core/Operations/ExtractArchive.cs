@@ -608,13 +608,14 @@ public sealed partial class FileOperations
                         var marked = _files.WriteStream(held!, ZoneStream, _mark);
                         if (!marked.Ok)
                         {
-                            _failures.Add(new(path, false, ZipFault.None, Reason.CannotKeepStreams, marked.Code));
+                            var failure = ZipMarkFailure(marked);
+                            if (failure.Outcome != Outcome.Cancelled)
+                                _failures.Add(new(path, false, ZipFault.None, failure.Reason, failure.Code));
                             settled = true;
                             var lost = marked.Kind == FsKind.ConnectionLost;
                             var removed = engine.RemoveZipOutput(held!, lost ? _mark : null, markUncertain: lost);
                             if (removed.Ok) made.UnverifiedChild = null;
-                            if (marked.Kind is FsKind.DiskFull or FsKind.ConnectionLost or FsKind.Cancelled) throw Ends(marked);
-                            if (!removed.Ok) throw new Halt(Outcome.Failed, Reason.CannotKeepStreams, marked.Code);
+                            if (!removed.Ok || failure.Reason != Reason.CannotKeepStreams) throw failure;
                             return;
                         }
                         writtenMark = _mark;
