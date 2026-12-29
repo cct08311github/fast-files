@@ -326,7 +326,7 @@ public sealed class FileFinderTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void A_failed_content_restore_outweighs_cancellation_and_preserves_only_verified_hits(bool cancelDuringRead)
+    public void A_failed_content_restore_keeps_only_verified_hits_even_when_cancelled(bool cancelDuringRead)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var tree = Flat();

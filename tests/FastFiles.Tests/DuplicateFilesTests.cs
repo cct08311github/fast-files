@@ -241,7 +241,7 @@ public sealed class DuplicateFilesTests
     [InlineData("comparison")]
     [InlineData("restore")]
     [InlineData("restore throws")]
-    public void A_failed_restore_outweighs_cancellation_and_discards_every_group(string step)
+    public void A_failed_restore_discards_every_group_even_when_cancelled(string step)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var inputs = new List<Input>();
