@@ -23,8 +23,9 @@ internal sealed partial class FakeFiles
         if (node.Body.InTransfer) return Error(FsKind.InUse);
         if (!handle.Access.HasFlag(Right.Write)) return Error(FsKind.AccessDenied);
         if (bytes.IsEmpty) return default;
+        if (at > Array.MaxLength - bytes.Length) return Error(FsKind.DiskFull);
         var length = Math.Max(node.Data.Length, at + bytes.Length);
-        if (length > node.Volume.Free || length > Array.MaxLength) return Error(FsKind.DiskFull);
+        if (length > node.Volume.Free) return Error(FsKind.DiskFull);
         var data = new byte[length];
         node.Data.CopyTo(data, 0);
         bytes.CopyTo(data.AsSpan((int)at));
@@ -49,6 +50,8 @@ internal sealed partial class FakeFiles
         if (Lost(file)) return Error(FsKind.Other);
         var node = Of(file);
         if (node.Body.InTransfer) return Error(FsKind.InUse);
+        if (file is not Handle { Use: Use.Finish, KeepsWritersOut: true } writer || !writer.Access.HasFlag(Right.Write))
+            return Error(FsKind.AccessDenied);
         if (!node.Volume.KeepsStreams) return Error(FsKind.NameInvalid);
         return node.Streams.TryAdd(stream, bytes.ToArray()) ? default : Error(FsKind.NameTaken);
     }

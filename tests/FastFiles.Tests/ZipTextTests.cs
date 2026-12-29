@@ -1,5 +1,3 @@
-using System.Collections.Immutable;
-using System.Reflection;
 using FastFiles.App;
 using FastFiles.Core;
 using FastFiles.Core.Archives;
@@ -257,16 +255,21 @@ public sealed class ZipTextTests
         Assert.Contains($"暫存檔留在「{file}」", ZipText.Summary(plan, result, Size));
     }
 
-    private static Selection Chosen(string folder, params SelectedItem[] items) =>
-        (Selection)typeof(Selection).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)[0]
-            .Invoke([folder, items.ToImmutableArray()]);
+    private static Selection Chosen()
+    {
+        var listing = Listing.Create([new("a", 0, 0, FileAttributes.Archive)], default, true, folder: @"C:\in");
+        var items = Selection.From(listing, [0], out var why);
+        Assert.Equal(Reason.None, why);
+        Assert.NotNull(items);
+        return items;
+    }
 
     private static SelectedItem Item(string name, bool folder = false) =>
         new(name, 0, 0, folder ? FileAttributes.Directory : FileAttributes.Archive, false);
 
     private static PackPlan Pack(params PackLeftOut[] leftOut) => new()
     {
-        Items = Chosen(@"C:\in", Item("a")), TargetPath = @"C:\out", Name = "a.zip", Files = 1, Bytes = 10, LeftOut = leftOut,
+        Items = Chosen(), TargetPath = @"C:\out", Name = "a.zip", Files = 1, Bytes = 10, LeftOut = leftOut,
     };
 
     [Fact]

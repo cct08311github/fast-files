@@ -210,10 +210,11 @@ public sealed partial class FileOperations
 
         ExtractFolder Layout(ZipNode node, bool isMade)
         {
-            var own = node is { Entry: { } entry, Refusal: ZipRefusal.None } ? Own(entry) : null;
-            if (node.Entry is { } any) seen.Add(any.Index);
             // The common parent is not made, unless it stands for the new folder, so its own entry is not checked.
-            return new ExtractFolder(node == root ? "" : Checked(node), isMade ? own : null);
+            var folder = node == root ? "" : Checked(node);
+            if (!isMade || node.Entry is not { } entry) return new ExtractFolder(folder, null);
+            seen.Add(entry.Index);
+            return new ExtractFolder(folder, node.Refusal == ZipRefusal.None ? Own(entry) : null);
         }
 
         ExtractFolder Into(ZipNode node)
@@ -322,7 +323,6 @@ public sealed partial class FileOperations
     internal ExtractResult RunExtract(ExtractPlan plan, IProgress<OperationProgress>? progress, CancellationToken stop)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        ObjectDisposedException.ThrowIf(plan.Archive.Disposed, plan.Archive);
         plan.Archive.Enter();
         try
         {
@@ -343,7 +343,7 @@ public sealed partial class FileOperations
         public List<(string Name, ItemStamp Stamp, byte[] Digest)> Files { get; } = [];
         public List<Made> Folders { get; } = [];
         // Created but not yet verified. Its name belongs to the listing, never to cleanup or traversal.
-        public string? UnverifiedFolder { get; set; }
+        public string? UnverifiedChild { get; set; }
     }
 
     private sealed class WriteFailed(FsError error) : Exception
@@ -534,11 +534,11 @@ public sealed partial class FileOperations
                 }
                 using (held)
                 {
-                    made.UnverifiedFolder = child.Name;
+                    made.UnverifiedChild = child.Name;
                     var stamp = NewFolder(held!, made.Stamp.Id.Volume);
                     var below = new Made(child.Name, stamp);
                     made.Folders.Add(below);
-                    made.UnverifiedFolder = null;
+                    made.UnverifiedChild = null;
                     Verify(child, path + child.Name);
                     Fill(held!, child, below, path + child.Name + '\\');
                 }
@@ -566,6 +566,9 @@ public sealed partial class FileOperations
             FileIdentity id;
             byte[] digest;
             long time = 0;
+            // Until verified or removed, only its name is known. A failed stream write can leave
+            // unexpected data here. Preserve that item without abandoning verified siblings.
+            made.UnverifiedChild = name;
             using (held)
             {
                 // Never claim a stream that was already there when we tried to mark this file.
@@ -583,6 +586,7 @@ public sealed partial class FileOperations
                             settled = true;
                             var lost = marked.Kind == FsKind.ConnectionLost;
                             var removed = engine.RemoveZipOutput(held!, lost ? _mark : null, markUncertain: lost);
+                            if (removed.Ok) made.UnverifiedChild = null;
                             if (marked.Kind is FsKind.DiskFull or FsKind.ConnectionLost or FsKind.Cancelled) throw Ends(marked);
                             if (!removed.Ok) throw new Halt(Outcome.Failed, Reason.CannotKeepStreams, marked.Code);
                             return;
@@ -612,6 +616,7 @@ public sealed partial class FileOperations
                         var removed = engine.RemoveZipOutput(held!, writtenMark);
                         if (!removed.Ok) throw removed.Kind == FsKind.ProofLost
                             ? new Halt(Outcome.Failed, Reason.TargetChanged) : Ends(removed);
+                        made.UnverifiedChild = null;
                         return;
                     }
                     // Last of the changes, as writing moves the time. A time that cannot be set is left.
@@ -627,7 +632,7 @@ public sealed partial class FileOperations
                 }
                 finally
                 {
-                    if (!settled) engine.RemoveZipOutput(held!, writtenMark);
+                    if (!settled && engine.RemoveZipOutput(held!, writtenMark).Ok) made.UnverifiedChild = null;
                 }
             }
             // The times are final only once it is closed. Another time than the one set means somebody else wrote.
@@ -638,6 +643,7 @@ public sealed partial class FileOperations
                 || !PreviewFile.Ordinary(stamp.Attributes) || time != 0 && stamp.Modified != time)
                 throw CheckFailed(path, false, Reason.TargetChanged, error.Code);
             made.Files.Add((name, stamp, digest));
+            made.UnverifiedChild = null;
             _count++;
             _bytes += entry.Size;
         }
@@ -712,7 +718,7 @@ public sealed partial class FileOperations
                     if (!remaining.Add(name)) return new(FsKind.ProofLost);
                 foreach (var child in made.Folders)
                     if (!remaining.Add(child.Name)) return new(FsKind.ProofLost);
-                if (made.UnverifiedFolder is { } pending && !remaining.Add(pending)) return new(FsKind.ProofLost);
+                if (made.UnverifiedChild is { } pending && !remaining.Add(pending)) return new(FsKind.ProofLost);
                 return _files.CheckNames(list, remaining, cancel);
             }
         }
@@ -731,7 +737,7 @@ public sealed partial class FileOperations
             {
                 if (!Ours() || !CheckNames(parent, made, CancellationToken.None).Ok) return false;
                 CleanChildren(folder, made);
-                if (made.UnverifiedFolder is not null) return false;
+                if (made.UnverifiedChild is not null) return false;
                 // An empty directory can still carry data. NTFS also refuses to remove one with children.
                 return Ours() && _files.Streams(folder, out var streams).Ok && streams.Count == 0
                     && _files.Delete(folder).Ok;
@@ -767,7 +773,7 @@ public sealed partial class FileOperations
         {
             var mark = _failures.Count > 0 ? Unfinished : "";
             var placed = engine.PlaceNew(_step, target, made, ours, plan.Number,
-                number => Candidate(plan.BaseName, mark, number), checkAfterWait);
+                number => Candidate(plan.BaseName, mark, number), checkAfterWait, stop);
             if (placed.How == Placing.Stopped)
                 return new(placed.Reason == Reason.Cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed,
                     placed.Reason, placed.Code) { Left = temp };

@@ -16,15 +16,19 @@ public sealed partial class FileOperations
     /// Keep the temporary item on failure. Only after a definite refusal can a retry be stopped.
     /// </summary>
     private Placement PlaceNew(Step step, Folder target, IHeld made, ItemStamp ours, int first,
-        Func<int, string?> candidate, Action checkAfterWait)
+        Func<int, string?> candidate, Action checkAfterWait, CancellationToken stop)
     {
         var waited = 0;
         var error = new FsError(FsKind.NameTaken);
         try
         {
-            for (int number = first, tried = 0; tried < 10_000; number++, tried++)
+            var last = Math.Min((long)first + 9_999, int.MaxValue);
+            for (long index = first; index <= last; index++)
             {
-                if (candidate(number) is not { } name) return new(Placing.NotRenamed, Reason.InvalidName);
+                // The first look and rename form one attempt. Stop between candidates, never in the
+                // middle of an attempt whose result we still have to resolve.
+                if (index > first && stop.IsCancellationRequested) return new(Placing.Stopped, Reason.Cancelled);
+                if (candidate((int)index) is not { } name) return new(Placing.NotRenamed, Reason.InvalidName);
                 while (true)
                 {
                     // A look that fails decides nothing: the rename never replaces.

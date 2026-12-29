@@ -8,6 +8,28 @@ namespace FastFiles.Tests;
 
 public sealed class SearchListingTests
 {
+    [Fact]
+    public void ContentNeedsAKnownLocalDirectoryEvenOnAnEmptyNameReopen()
+    {
+        var folder = new ItemStamp(new(7, 1), 0, 0, 0, FileAttributes.Directory, 0, 1);
+        Assert.True(SearchListing.CanList(folder, localOnly: true, physicalRoot: true));
+        foreach (var id in new FileIdentity[] { default, new(0, 1), new(7, 0), new(7, UInt128.MaxValue) })
+        {
+            var unknown = folder with { Id = id };
+            Assert.False(SearchListing.CanList(unknown, localOnly: true, physicalRoot: true));
+            Assert.False(SearchListing.CanList(unknown, localOnly: true, physicalRoot: false));
+            Assert.True(SearchListing.CanList(unknown, localOnly: false, physicalRoot: true));
+            var remote = folder with { Id = id with { OnServer = true } };
+            Assert.True(SearchListing.CanList(remote, localOnly: false, physicalRoot: false));
+            Assert.False(SearchListing.CanList(remote, localOnly: false, physicalRoot: true));
+        }
+        var server = folder with { Id = folder.Id with { OnServer = true } };
+        Assert.False(SearchListing.CanList(server, localOnly: true, physicalRoot: false));
+        Assert.False(SearchListing.CanList(folder with { ReparseTag = 1 }, localOnly: false, physicalRoot: false));
+        Assert.False(SearchListing.CanList(folder with { Attributes = FileAttributes.Directory | FileAttributes.Offline },
+            localOnly: false, physicalRoot: false));
+    }
+
     private static byte[] Entry(string name, FileAttributes attributes = FileAttributes.Archive, long size = 123,
         long written = 987, long created = 456, bool more = false)
     {
@@ -56,6 +78,32 @@ public sealed class SearchListingTests
     }
 
     [Fact]
+    public void ANameEndingAtThePageBoundaryKeepsItsRawCodeUnitsAndFileTimes()
+    {
+        const long last = 2_650_467_743_999_999_999;
+        var scan = new SearchListing();
+        var name = new string('葉', 253) + "𠮷";
+        var page = Entry(name, size: long.MaxValue, written: last, created: 0);
+        scan.Add(page.AsSpan(0, DirectoryEntries.NameOffset + name.Length * sizeof(char)), default);
+        scan.Add(Entry("xy", size: 0, written: last + 1, created: -1), default);
+        var listing = scan.Finish("folder", new(SortColumn.Unsorted, false));
+        Assert.Equal(new FileEntry(name, long.MaxValue, DateTime.MaxValue.Ticks, FileAttributes.Archive)
+            { Created = ItemStamp.Ticks(0) }, listing[0]);
+        Assert.Equal(new FileEntry("xy", 0, 0, FileAttributes.Archive) { Created = 0 }, listing[1]);
+    }
+
+    [Fact]
+    public void NamesThatCannotBeOpenedStillBelongToTheListing()
+    {
+        var names = new[] { "NUL", "end ", "x:y", "*?", "a\uD800" };
+        var scan = new SearchListing();
+        foreach (var name in names) scan.Add(Entry(name), default);
+        var listing = scan.Finish("folder", new(SortColumn.Unsorted, false));
+        Assert.Equal(names, listing.Entries.ToArray().Select(row => row.Name));
+        Assert.All(names, name => Assert.False(SafeNames.IsReachable(name)));
+    }
+
+    [Fact]
     public void NoPrefixOfTwoRecordsPublishesTheFirstOne()
     {
         byte[] full = [.. Entry("first", more: true), .. Entry("xy")];
@@ -78,6 +126,29 @@ public sealed class SearchListingTests
         var scan = new SearchListing();
         scan.Add([.. Entry(".", more: true), .. Entry("..", more: true), .. Entry("valid")], default);
         Assert.Throws<IOException>(() => scan.Add(Entry(malformed), default));
+        Assert.Throws<InvalidOperationException>(() => scan.Finish("folder", default));
+    }
+
+    [Theory]
+    [InlineData(0, 8)]
+    [InlineData(0, 72)]
+    [InlineData(0, 81)]
+    [InlineData(0, 88)]
+    [InlineData(0, -8)]
+    [InlineData(60, 0)]
+    [InlineData(60, 5)]
+    [InlineData(60, 14)]
+    [InlineData(60, 86)]
+    [InlineData(60, -2)]
+    public void ACorruptOffsetOrLengthOnTheSecondPageInvalidatesAllPages(int field, int value)
+    {
+        var scan = new SearchListing();
+        scan.Add(Entry("valid"), default);
+        // First record occupies 80 bytes, followed by a 72-byte record.
+        byte[] page = [.. Entry("abc", more: true), .. Entry("xy")];
+        BinaryPrimitives.WriteInt32LittleEndian(page.AsSpan(field), value);
+        Assert.Throws<IOException>(() => scan.Add(page, default));
+        Assert.Throws<InvalidOperationException>(() => scan.Add(Entry("more"), default));
         Assert.Throws<InvalidOperationException>(() => scan.Finish("folder", default));
     }
 

@@ -489,6 +489,7 @@ namespace FastFilesCheck
             }
 
             var sequence = GetClipboardSequenceNumber();
+            Exception? failure = null;
             try
             {
                 Move(root, from, false);
@@ -496,7 +497,6 @@ namespace FastFilesCheck
                 if (!At(root, from, false) || WindowFromPoint(to) != receiver || sequence == 0)
                     throw new InvalidOperationException("The drag source, receiver or clipboard is unavailable.");
                 Button(2);
-                var release = false;
                 try
                 {
                     Thread.Sleep(100);
@@ -510,17 +510,36 @@ namespace FastFilesCheck
                             throw new InvalidOperationException("No outgoing drag reached the test receiver.");
                         Thread.Sleep(20);
                     }
-                    if (leave) Move(root, near, true);
+                    if (leave)
+                    {
+                        // Observe DragLeave while still holding the button. A refused release can also cause it.
+                        Move(root, near, true);
+                        clock.Restart();
+                        while (pump() < 2)
+                        {
+                            if (clock.ElapsedMilliseconds > 4000 || !At(root, near, true))
+                                throw new InvalidOperationException("No DragLeave before release.");
+                            Thread.Sleep(20);
+                        }
+                    }
                     if (!(leave ? At(root, near, true) : At(receiver, to, true)))
                         throw new InvalidOperationException("The drag target changed before release.");
-                    release = true;
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                    throw;
                 }
                 finally
                 {
                     // If a check failed mid-drag, return to the original row when still available.
-                    if (!release && Belongs(root, process) && WindowFromPoint(from) == root)
+                    if (failure != null && Belongs(root, process) && WindowFromPoint(from) == root)
                         SetCursorPos(from.X, from.Y);
-                    Button(4);
+                    try { Button(4); }
+                    catch (Exception release) when (failure != null)
+                    {
+                        throw new AggregateException("Drag and button release failed.", failure, release);
+                    }
                 }
                 // Keep pumping this STA while the source calls the receiver synchronously.
                 var finish = Stopwatch.StartNew();
@@ -531,10 +550,8 @@ namespace FastFilesCheck
                     Thread.Sleep(20);
                 }
             }
-            finally
-            {
-                if (!SetCursorPos(saved.X, saved.Y)) throw new InvalidOperationException("Cannot restore cursor.");
-            }
+            catch (Exception error) { failure = error; }
+            Finish(true, failure, SetCursorPos(saved.X, saved.Y));
             if (!Ready() || !Idle() || sequence != GetClipboardSequenceNumber())
                 throw new InvalidOperationException("The foreground, input or clipboard changed during the drag.");
         }

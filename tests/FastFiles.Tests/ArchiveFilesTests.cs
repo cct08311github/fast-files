@@ -108,14 +108,32 @@ public sealed class ArchiveFilesTests
         _files.AddFile(_work.Path, "there.txt", "there");
         using var folder = Held();
         Assert.True(_files.Open(folder, "there.txt", Use.Read, out var reading).Ok);
-        using (reading) Assert.Equal(FsKind.AccessDenied, _files.Write(reading!, 0, "x"u8).Kind);
+        using (reading)
+        {
+            Assert.Equal(FsKind.AccessDenied, _files.Write(reading!, 0, "x"u8).Kind);
+            Assert.Equal(FsKind.AccessDenied, _files.WriteStream(reading!, ":zone:$DATA", "x"u8).Kind);
+            Assert.Empty(_files.Find(_work.Path + @"\there.txt")!.Streams);
+        }
         using var file = Made(folder, "a.txt");
         _work.Volume.Free = 4;
         Assert.True(_files.FreeSpace(folder, out var free).Ok);
         Assert.Equal(4, free);
         Assert.True(_files.Write(file, 0, "1234"u8).Ok);
         Assert.Equal(FsKind.DiskFull, _files.Write(file, 4, "5"u8).Kind);
+        Assert.Equal(FsKind.DiskFull, _files.Write(file, long.MaxValue, "5"u8).Kind);
         Assert.Equal("1234", _files.Text(_files.Find(_work.Path + @"\a.txt")!));
+    }
+
+    [Fact]
+    public void EvenAnEmptyListingChecksCancellation()
+    {
+        using var folder = Held();
+        Assert.True(_files.Reopen(folder, Use.ListFolder, out var listing).Ok);
+        using (listing)
+        {
+            Assert.True(_files.CheckNames(listing!, [], default).Ok);
+            Assert.Equal(FsKind.Cancelled, _files.CheckNames(listing!, [], new CancellationToken(true)).Kind);
+        }
     }
 
     [Fact]

@@ -8,6 +8,7 @@ public sealed partial class FileOperations
 {
     private static byte[] ZipMark(int zone) => Encoding.ASCII.GetBytes($"[ZoneTransfer]\r\nZoneId={zone}\r\n");
 
+    // We always create this exact spelling. A change in case on an output is not ours to discard.
     private static bool ExpectedZipStreams(IReadOnlyList<NamedStream> streams, byte[]? mark) => mark is null
         ? streams.Count == 0 : streams is [{ Name: ZoneStream } one] && one.Size == mark.Length;
 

@@ -27,6 +27,7 @@ public sealed class ExtractFaultTests
         return new ExtractRig(zip, mark: ExtractRig.Mark);
     }
 
+    // OtherAfter and TakenAfter model server-side replay. Extraction only writes to a local NTFS target.
     private static readonly Fault[] Faults =
         [.. Enum.GetValues<Fault>().Where(f => f is not (Fault.OtherAfter or Fault.TakenAfter))];
 
@@ -439,6 +440,34 @@ public sealed class ExtractFaultTests
     }
 
     [Fact]
+    public void AClosedFileThatCannotBeVerifiedDoesNotHideVerifiedSiblings()
+    {
+        var zip = new ZipBytes();
+        zip.Add("first.txt", "one");
+        zip.Add("next.txt", "two");
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var faulty = new Faulty(rig.Disk, rig.Journal);
+        FakeFiles.Node? changed = null;
+        faulty.Meanwhile = _ =>
+        {
+            if (faulty.Names[^1] != "Open Look" || rig.Made?.Children.Count != 2) return;
+            faulty.Meanwhile = null;
+            changed = rig.Made.Children.Single(c => c.Name == "next.txt");
+            changed.Id++;
+        };
+        var result = rig.Extract(rig.Engine(faulty, faulty))!;
+        Assert.NotNull(changed);
+        Assert.Equal((ExtractOutcome.Failed, Reason.TargetChanged, 1L), (result.Outcome, result.Reason, result.Files));
+        Assert.Equal("next.txt", Assert.Single(result.Failures).Path);
+        Assert.Equal(rig.Made!.Path, result.Left);
+        Assert.Null(result.Location);
+        Assert.Same(changed, Assert.Single(rig.Made.Children));
+        Assert.Equal("two", rig.Disk.Text(changed));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
     public void CancellingAtEveryCallRemovesEverythingOrFinishes()
     {
         var calls = Count();
@@ -512,7 +541,12 @@ public sealed class ExtractFaultTests
                 try
                 {
                     Assert.Equal(0, rig.Disk.OpenHandles);
-                    NoContentWithoutMark(rig, [.. theirs.Select(t => t.Node)]);
+                    NoContentWithoutMark(rig, what == Meddling.HoldOpen ? null : [.. theirs.Select(t => t.Node)]);
+                    // Changes before the last write are visible to the final verification. An
+                    // intervention after a particular check has finished need not be observable.
+                    if (theirs.Count > 0 && what is Meddling.AddFile or Meddling.Change or Meddling.ChangeSameSize
+                        && at <= faulty.Names.LastIndexOf("Write") + 1)
+                        Assert.NotEqual(ExtractOutcome.Complete, result?.Outcome);
                     rig.Kept();
                     foreach (var (node, content) in theirs)
                     {
@@ -544,8 +578,7 @@ public sealed class ExtractFaultTests
                         if (what == Meddling.HoldOpen)
                         {
                             open = new FakeFiles.Handle(file, FakeFiles.Right.Read, FakeFiles.Right.Read);
-                            // Only a cancelled run has any reason to remove it.
-                            if (thenCancel) theirs.Add((file, rig.Disk.Text(file)));
+                            theirs.Add((file, rig.Disk.Text(file)));
                         }
                         else
                         {

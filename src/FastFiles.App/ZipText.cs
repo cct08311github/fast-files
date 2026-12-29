@@ -154,9 +154,11 @@ internal static class ZipText
         return text.ToString();
     }
 
-    internal static string Summary(ZipView view, Func<long, string> size) =>
+    // The source pane's hidden marks are separate from any checks made inside the ZIP.
+    internal static string Summary(ZipView view, Func<long, string> size, string? sourceLeftOut = null) =>
         (view.Files == 0 && view.CanUnpack ? "只有資料夾可以解壓縮" : $"{view.Files:N0} 個檔案，展開後 {size(view.Bytes)}")
-        + (view.LeftOut > 0 ? $"，{view.LeftOut:N0} 個項目不處理" : "");
+        + (view.LeftOut > 0 ? $"，{view.LeftOut:N0} 個項目不處理" : "")
+        + (sourceLeftOut is null ? "" : "。來源窗格" + sourceLeftOut);
 
     internal static string CurrentPath(string path) => path.Length == 0 ? "ZIP 的最上層" : "ZIP 裡的 " + Name(path);
 

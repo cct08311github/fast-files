@@ -70,9 +70,15 @@ internal abstract class OperationWindow : Window
         var press = new RowPress<T>();
         button.AddHandler(PointerPressedEvent, (_, e) =>
         {
-            if (e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) press.PointerDown(current());
+            if (e.GetCurrentPoint(button).Properties.IsLeftButtonPressed) press.PointerDown(current(), e.Pointer.Id);
         }, RoutingStrategies.Tunnel);
-        button.PointerCaptureLost += (_, _) => press.PointerLost();
+        // Button.OnPointerReleased raises Click synchronously before the bubble handler, even when
+        // the button handles the release. Explicit capture can outlive the release.
+        button.AddHandler(PointerReleasedEvent, (_, e) =>
+        {
+            if (e.InitialPressMouseButton == MouseButton.Left) press.PointerEnded(e.Pointer.Id);
+        }, RoutingStrategies.Bubble, handledEventsToo: true);
+        button.PointerCaptureLost += (_, e) => press.PointerEnded(e.Pointer.Id);
         button.AddHandler(KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Space) press.SpaceDown(current());

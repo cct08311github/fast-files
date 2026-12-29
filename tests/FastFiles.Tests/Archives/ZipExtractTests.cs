@@ -121,6 +121,26 @@ public sealed class ZipExtractTests
     }
 
     [Theory]
+    [InlineData(false, 18)]
+    [InlineData(false, 22)]
+    [InlineData(true, 18)]
+    [InlineData(true, 22)]
+    [InlineData(true, 0)]
+    public void ExtraLocalSizesAreAmbiguousEvenWhenTheyAgree(bool descriptor, int sentinel)
+    {
+        var size = U64((ulong)Text.Length);
+        var (fault, _) = Run(item =>
+        {
+            item.LocalExtra = Field(1, [.. size, .. size]);
+            item.Descriptor = descriptor;
+        }, method: 0, patch: (zip, bytes) =>
+        {
+            if (sentinel != 0) Put(bytes, zip.Items[0].LocalAt + sentinel, U32(uint.MaxValue));
+        });
+        Assert.Equal(ZipFault.HeadersDiffer, fault);
+    }
+
+    [Theory]
     [InlineData(true, false, false, false)]
     [InlineData(false, false, false, false)]
     [InlineData(true, true, false, false)]

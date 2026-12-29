@@ -43,7 +43,11 @@ internal sealed partial class MainWindow
 
         if (_closed || _hidden) return;
         // Whatever a cancelled scan had found is dropped.
-        if (stop.IsCancellationRequested || scan.State == SyncState.Cancelled) { pane.Note = SyncText.Cancelled; return; }
+        if (scan.State == SyncState.Cancelled || stop.IsCancellationRequested && scan.Refusal != SyncRefusal.RestoreFailed)
+        {
+            pane.Note = SyncText.Cancelled;
+            return;
+        }
         if (scan.State == SyncState.Unavailable) { pane.Note = SyncText.Refusal(scan.Refusal); return; }
         if (view is null) { pane.Note = SyncText.Nothing(scan); return; }
 

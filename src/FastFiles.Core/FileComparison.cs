@@ -28,18 +28,19 @@ public static class FileComparison
     }
 
     internal static ComparisonResult Compare(PreviewTarget left, PreviewTarget right, CancellationToken stop,
-        IProgress<long>? progress, Func<string, string, IInput?>? open)
+        IProgress<long>? progress, Func<string, string, IInput?>? open, Func<sbyte, sbyte>? mode = null)
     {
+        var inputs = new ReadSession(open, mode);
         ComparisonResult result;
         try
         {
             stop.ThrowIfCancellationRequested();
             if (!Valid(left) || !Valid(right)) result = default;
-            else if (open is not null) result = Held(open);
-            else result = WithLocalInputs(Held);
+            else result = inputs.Inspect(Held);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { result = default; }
         catch (Exception error) when (Unreadable(error)) { result = default; }
+        if (inputs.RestoreFailed) return default;
         return stop.IsCancellationRequested ? new(ComparisonKind.Cancelled) : result;
 
         bool Valid(PreviewTarget target) => target.Problem is null && target.File is { } file

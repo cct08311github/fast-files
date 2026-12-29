@@ -236,6 +236,49 @@ public sealed class DuplicateFilesTests
         }
     }
 
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("comparison")]
+    [InlineData("restore")]
+    [InlineData("restore throws")]
+    public void A_failed_restore_outweighs_cancellation_and_discards_every_group(string step)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var inputs = new List<Input>();
+        var listing = List(new Input("a", 3, 1).Entry, new Input("b", 3, 2).Entry);
+        var source = new DuplicateFiles.Source((_, _, token) =>
+        {
+            if (step == "directory") stop.Cancel();
+            token.ThrowIfCancellationRequested();
+            return listing;
+        }, (_, name) =>
+        {
+            var input = new Input(name, 3, name == "a" ? 1u : 2u);
+            if (step == "comparison") input.OnRead = _ => stop.Cancel();
+            inputs.Add(input);
+            return input;
+        })
+        {
+            DirectoryMode = step == "directory" ? FailRestore : null,
+            Mode = FailRestore,
+        };
+        var result = DuplicateFiles.Find(Root, true, null, stop.Token, source);
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal(State.Unavailable, result.Status);
+        Assert.Empty(result.Groups);
+        Assert.Equal(step switch { "directory" => 0, "comparison" => 1, _ => 4 }, inputs.Count);
+        Assert.All(inputs, input => Assert.True(input.Closed));
+
+        sbyte FailRestore(sbyte value)
+        {
+            if (value == 2) return 1;
+            Assert.All(inputs, input => Assert.True(input.Closed));
+            if (step is "restore" or "restore throws") stop.Cancel();
+            if (step == "restore throws") throw new EntryPointNotFoundException();
+            return -1;
+        }
+    }
+
     private sealed class Tree
     {
         private readonly Dictionary<string, List<FileEntry>> _folders = new() { [Root] = [] };

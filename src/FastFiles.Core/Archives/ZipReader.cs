@@ -218,10 +218,15 @@ internal sealed class ZipReader
             if (i % 4096 == 0) stop.ThrowIfCancellationRequested();
             var entry = order[i];
             entry.Bound = i + 1 < order.Length ? Math.Min(order[i + 1].Offset, directory) : directory;
-            var room = entry.Bound - entry.Offset - LocalLength - entry.RawName.Length;
-            if (room < 0 || entry.CompressedSize > room) throw new ZipException(ZipProblem.Overlapping);
+            if (!FitsLocal(entry.Offset, entry.Bound, entry.RawName.Length, 0, entry.CompressedSize))
+                throw new ZipException(ZipProblem.Overlapping);
         }
     }
+
+    // Check the order before subtracting the header lengths. Zip64 offsets can span the whole positive long range.
+    internal static bool FitsLocal(long offset, long bound, int nameLength, int extraLength, long compressedSize) =>
+        offset >= 0 && offset <= bound && nameLength >= 0 && extraLength >= 0 && compressedSize >= 0
+        && compressedSize <= bound - offset - LocalLength - nameLength - extraLength;
 
     /// <summary>
     /// Gives the content of an entry that has no refusal to the sink, never more of it than declared. What was given
@@ -237,7 +242,7 @@ internal sealed class ZipReader
         int nameLength = U16(head, 26), extraLength = U16(head, 28);
         if (U32(head, 0) != 0x04034B50 || U16(head, 6) != entry.Flags || U16(head, 8) != entry.Method
             || nameLength != entry.RawName.Length
-            || entry.CompressedSize > entry.Bound - entry.Offset - LocalLength - nameLength - extraLength)
+            || !FitsLocal(entry.Offset, entry.Bound, nameLength, extraLength, entry.CompressedSize))
             return ZipFault.HeadersDiffer;
         var rest = new byte[nameLength + extraLength];
         ReadAt(archive, entry.Offset + LocalLength, rest, stop);
@@ -260,6 +265,7 @@ internal sealed class ZipReader
         uint crc = U32(head, 14), compressed32 = U32(head, 18), size32 = U32(head, 22);
         ulong size = size32, compressed = compressed32;
         var needed = (size32 == AllOnes32 ? 8 : 0) + (compressed32 == AllOnes32 ? 8 : 0);
+        // As in the directory, allow exactly one source for each size, also with a descriptor.
         if (extra.Broken || extra.Zip64Count != (needed > 0 ? 1 : 0)) return false;
         if (needed > 0)
         {
@@ -300,6 +306,7 @@ internal sealed class ZipReader
             : crc.Value != entry.Crc ? ZipFault.Crc
             // A complete raw DEFLATE stream stops on its own. Asking for more input after the last byte
             // means a block was cut short even if it had already produced every expected byte.
+            // Keep supporting empty entries with no blocks at all, after checking size and CRC above.
             : inflate is not null && entry.CompressedSize > 0 && packed.AskedPastEnd ? ZipFault.Data
             : ZipFault.None;
     }

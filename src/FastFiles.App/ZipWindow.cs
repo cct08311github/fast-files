@@ -55,13 +55,14 @@ internal sealed partial class ZipWindow : OperationWindow
 
     private const int RowsShown = 12;
 
-    internal ZipWindow(string name, ZipView view, string activeFolder, string otherFolder, bool stacked)
+    internal ZipWindow(string name, ZipView view, string activeFolder, string otherFolder, bool stacked, string? sourceLeftOut)
         : base("ZIP：" + ZipText.Name(name), Tokens.ResultWidth, Tokens.WindowHigh)
     {
         AutomationProperties.SetAutomationId(this, "ZipWindow");
         var title = Label("ZipName", ZipText.Name(name), Palette.Ink, true);
         title.FontFamily = Look.FaceOf(title.Text!).FontFamily;
-        var summary = Label("ZipSummary", ZipText.Summary(view, FileList.ShowSize), Palette.Quiet);
+        var summary = Label("ZipSummary", ZipText.Summary(view, FileList.ShowSize, sourceLeftOut),
+            sourceLeftOut is null ? Palette.Quiet : Palette.Warning);
         var path = Label("ZipPath", "", Palette.Ink);
         var detail = Label("ZipDetail", "", Palette.Ink);
         var note = Label("ZipNote", "", Palette.Warning, true);

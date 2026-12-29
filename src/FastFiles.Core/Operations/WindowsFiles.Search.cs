@@ -8,7 +8,7 @@ internal static partial class WindowsFiles
     internal static SafeFileHandle? OpenSearchRoot(string folder, bool localOnly)
     {
         if (DeviceDirectory(folder) is { } physical)
-            return OpenSearchFolder(null, physical, localOnly: true);
+            return OpenSearchFolder(null, physical, localOnly, physicalRoot: true);
         // A user can explicitly request names on a share or mapped drive. Only this initial open
         // may resolve the drive letter or UNC prefix. Never retry a refused local open this way.
         if (localOnly || SafeNames.NtPath(folder) is not { } path) return null;
@@ -18,19 +18,21 @@ internal static partial class WindowsFiles
     internal static SafeFileHandle? OpenSearchChild(SafeFileHandle parent, string name, bool localOnly) =>
         SafeNames.IsReachable(name) ? OpenSearchFolder(parent, name, localOnly) : null;
 
-    private static SafeFileHandle? OpenSearchFolder(SafeFileHandle? parent, string path, bool localOnly)
+    private static SafeFileHandle? OpenSearchFolder(SafeFileHandle? parent, string path, bool localOnly,
+        bool physicalRoot = false)
     {
         const uint metadata = Native.FileReadAttributes | Native.Synchronize;
         const uint share = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
         const uint options = Native.OpenReparsePoint | Native.OpenNoRecall;
         const uint guarded = Native.ObjectCaseInsensitive | Native.ObjectDontReparse;
-        var attributes = localOnly || parent is not null ? guarded : Native.ObjectCaseInsensitive;
+        var attributes = physicalRoot || localOnly || parent is not null ? guarded : Native.ObjectCaseInsensitive;
         var status = Create(parent, path, metadata, share, Native.FileOpen, options, attributes, out var first);
         using (first)
         {
             if (!NtStatus.Ok(status) || Inspect(first) is not { } before) return null;
             // Directory-list access has the same numeric value as file-data access. Request it only
-            // on the directory just checked, through its handle and an empty relative name.
+            // on the directory just checked, through its handle and an empty relative name. Name-only
+            // searches can rely on that reopen even on a server that supplies no file IDs.
             status = Create(first, string.Empty, metadata | Native.FileListDirectory, share, Native.FileOpen,
                 options, guarded, out var listing);
             var keep = false;
@@ -48,8 +50,7 @@ internal static partial class WindowsFiles
         {
             const uint disk = 1;
             return Native.GetFileType(handle) == disk && ReadStamp(handle, out var stamp) == 0
-                && stamp is { IsFolder: true, ReparseTag: 0 } && PreviewFile.Ordinary(stamp.Attributes)
-                && (!localOnly || !stamp.Id.OnServer) ? stamp : null;
+                && SearchListing.CanList(stamp, localOnly, physicalRoot) ? stamp : null;
         }
     }
 }

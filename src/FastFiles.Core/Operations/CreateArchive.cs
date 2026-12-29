@@ -698,7 +698,7 @@ public sealed partial class FileOperations
         private PackResult Place(Folder target, IHeld made, ItemStamp ours, string temp, Action checkAfterWait)
         {
             var placed = engine.PlaceNew(_step, target, made, ours, 1, number => number == 1
-                ? plan.Name : SpareNames.Numbered(plan.Name, SafeNames.EndingOf(plan.Name), number), checkAfterWait);
+                ? plan.Name : SpareNames.Numbered(plan.Name, SafeNames.EndingOf(plan.Name), number), checkAfterWait, stop);
             if (placed.How == Placing.Stopped)
                 return new(placed.Reason == Reason.Cancelled ? PackOutcome.Cancelled : PackOutcome.Failed,
                     placed.Reason, placed.Code) { Left = temp };

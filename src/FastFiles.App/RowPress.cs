@@ -1,13 +1,17 @@
 namespace FastFiles.App;
 
-// One button. A direct invocation has no press. Losing capture or focus clears only that input.
+// One button. A direct invocation has no press. A release clears only the input that started it.
 internal sealed class RowPress<T> where T : class
 {
-    private sealed record Press(T? Row);
+    private sealed record Press(T? Row, int? PointerId = null);
     private Press? _pointer, _space;
 
-    internal void PointerDown(T? row) => _pointer ??= new(row);
-    internal void PointerLost() => _pointer = null;
+    internal void PointerDown(T? row, int id) => _pointer ??= new(row, id);
+    internal void PointerEnded(int id)
+    {
+        if (_pointer?.PointerId == id) _pointer = null;
+    }
+
     internal void SpaceDown(T? row) => _space ??= new(row);
     internal void SpaceEnded() => _space = null;
 

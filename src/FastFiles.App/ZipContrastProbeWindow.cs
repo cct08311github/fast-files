@@ -1,10 +1,12 @@
 #if FASTFILES_MEASURE
 using System.IO.Compression;
+using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FastFiles.Core;
 using FastFiles.Core.Archives;
 
@@ -53,7 +55,7 @@ internal sealed partial class ZipWindow
         if (view is null || view.Rows.Count != RowsShown * 3 + 4 || view.Rows[0].Name != "a.txt"
             || !ZipText.Disguised(view.Rows[1]) || view.MarkOf(view.Rows[2]) != ZipMark.Refused
             || view.Toggle(view.Rows[0]) != ZipChecking.Done) return false;
-        var window = new ZipWindow("sample.zip", view, @"C:\Left", @"C:\Right", false);
+        var window = new ZipWindow("sample.zip", view, @"C:\Left", @"C:\Right", false, null);
         var list = window.Body.Children.OfType<ListBox>().Single();
         var shown = window.ShowDialog<ZipRequest?>(owner);
         try
@@ -75,7 +77,7 @@ internal sealed partial class ZipWindow
                 }
                 if (checkedRows < 2 || view.MarkOf(view.Rows[0]) != ZipMark.Checked) return false;
             }
-            return window.CheckRowPress(list, view);
+            return await window.CheckRowPress(list, view);
         }
         finally
         {
@@ -85,29 +87,59 @@ internal sealed partial class ZipWindow
     }
 
     // Raise events only on this window's own button. No OS input or actual files are needed.
-    private bool CheckRowPress(ListBox rows, ZipView view)
+    private async Task<bool> CheckRowPress(ListBox rows, ZipView view)
     {
         var toggle = Body.Children.OfType<WrapPanel>().SelectMany(panel => panel.Children).OfType<Button>()
             .Single(button => AutomationProperties.GetAutomationId(button) == "ZipToggle");
         using var pointer = new Pointer(Pointer.GetNextFreeId(), PointerType.Mouse, true);
         var down = new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed);
+        var up = new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased);
         var first = view.Rows[0];
         var second = view.Rows[1];
         rows.SelectedIndex = 0;
+        toggle.BringIntoView();
+        await Dispatcher.UIThread.InvokeAsync(toggle.UpdateLayout, DispatcherPriority.Background);
+        // Routed pointer coordinates are relative to the presentation root, including any window decoration.
+        if (toggle.GetPresentationSource()?.RootVisual is not { } root
+            || toggle.TranslatePoint(new(toggle.Bounds.Width / 2, toggle.Bounds.Height / 2), root) is not { } middle)
+            return false;
+        var clicks = 0;
+        toggle.Click += (_, _) => clicks++;
+        ulong time = 0;
+        void Down() => toggle.RaiseEvent(new PointerPressedEventArgs(toggle, pointer, root, middle, ++time, down,
+            KeyModifiers.None, 1));
+        void Up(Point point) => toggle.RaiseEvent(new PointerReleasedEventArgs(toggle, pointer, root, point, ++time, up,
+            KeyModifiers.None, MouseButton.Left));
+
         pointer.Capture(toggle);
-        toggle.RaiseEvent(new PointerPressedEventArgs(toggle, pointer, toggle, new(1, 1), 1, down, KeyModifiers.None, 1));
         try
         {
+            Down();
             rows.SelectedIndex = 1;
             toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             if (view.MarkOf(first) != ZipMark.Checked || view.MarkOf(second) != ZipMark.None) return false;
+            // The real release must deliver a click too, still guarded by the original row.
+            Up(middle);
+            if (clicks != 2 || pointer.Captured != toggle
+                || view.MarkOf(first) != ZipMark.Checked || view.MarkOf(second) != ZipMark.None) return false;
+            // Keep capture so only the release can have ended the previous press.
+            Down();
+            Up(middle);
+            if (clicks != 3 || view.MarkOf(first) != ZipMark.Checked || view.MarkOf(second) != ZipMark.Checked) return false;
+
+            rows.SelectedIndex = 0;
+            Down();
+            Up(new(-1, -1));
+            rows.SelectedIndex = 1;
+            toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (clicks != 4 || view.MarkOf(first) != ZipMark.Checked || view.MarkOf(second) != ZipMark.None) return false;
         }
         finally { pointer.Capture(null); }
 
         // A cancelled press must not prevent the next direct invocation.
         rows.SelectedIndex = 0;
         pointer.Capture(toggle);
-        toggle.RaiseEvent(new PointerPressedEventArgs(toggle, pointer, toggle, new(1, 1), 2, down, KeyModifiers.None, 1));
+        Down();
         pointer.Capture(null);
         rows.SelectedIndex = 1;
         toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

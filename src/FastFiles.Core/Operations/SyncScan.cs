@@ -8,47 +8,59 @@ public sealed partial class FileOperations
     /// <summary>Lists what differs below two folders. Run it on a worker.</summary>
     public SyncScan ScanFolders(string left, string right, SyncOptions options, IProgress<SyncProgress>? progress,
         CancellationToken stop) =>
-        ScanFolders(left, right, options, progress, stop, folder => PlainFolder(folder, stop),
+        ScanFolders(left, right, options, progress, stop, null,
             (folder, cancel) => FolderReader.Read(folder, new SortOrder(SortColumn.Name, false), null, cancel, _reports),
             null);
 
     internal SyncScan ScanFolders(string left, string right, SyncOptions options, IProgress<SyncProgress>? progress,
-        CancellationToken stop, Func<string, bool> plain, Func<string, CancellationToken, Listing> list,
-        Func<string, string, FileComparison.IInput?>? open, SyncLimits? limits = null, Func<sbyte, sbyte>? mode = null)
+        CancellationToken stop, Func<string, bool>? plain, Func<string, CancellationToken, Listing> list,
+        Func<string, string, FileComparison.IInput?>? open, SyncLimits? limits = null, Func<sbyte, sbyte>? mode = null,
+        Func<sbyte, sbyte>? rootMode = null)
     {
         (left, right) = (TrimFolder(left), TrimFolder(right));
         var inputs = new FileComparison.ReadSession(open, mode);
+        var rootRestoreFailed = false;
         var scanner = new Scanner(this, left, right, options, progress, list, inputs, limits ?? new(), stop);
         try
         {
             stop.ThrowIfCancellationRequested();
             if (options.Direction is not (SyncDirection.LeftToRight or SyncDirection.RightToLeft or SyncDirection.Both))
                 return scanner.Unavailable(SyncRefusal.None);
-            var refusal = CheckRoots(left, right, plain, out var from, out var to);
+            var refusal = CheckRoots(left, right, PlainFolder, out var from, out var to);
+            if (rootRestoreFailed) return scanner.Unavailable(SyncRefusal.RestoreFailed);
             stop.ThrowIfCancellationRequested();
             return refusal != SyncRefusal.None ? scanner.Unavailable(refusal) : scanner.Run(from!, to!);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
+            if (rootRestoreFailed || inputs.RestoreFailed) return scanner.Unavailable(SyncRefusal.RestoreFailed);
             return new(SyncState.Cancelled, SyncRefusal.None, left, right, [], [], options.Direction);
         }
         catch (Exception error) when (FileComparison.Unreadable(error))
         {
             // Exception filters run before the finally that records a failed restore.
-            if (!inputs.RestoreFailed) throw;
+            if (!rootRestoreFailed && !inputs.RestoreFailed) throw;
             return scanner.Unavailable(SyncRefusal.RestoreFailed);
         }
-    }
 
-    private static bool PlainFolder(string folder, CancellationToken stop)
-    {
-        if (!OperatingSystem.IsWindows()) return false;
-        return PreviewFile.InReadMode(Native.RtlSetThreadPlaceholderCompatibilityMode, () =>
+        bool PlainFolder(string folder)
         {
-            if (!OperatingSystem.IsWindows()) return false;
-            using var held = FixedDirectory.Open(folder, stop);
-            return held is not null;
-        }, false);
+            var change = rootMode;
+            if (plain is null)
+            {
+                if (!OperatingSystem.IsWindows()) return false;
+                change = Native.RtlSetThreadPlaceholderCompatibilityMode;
+            }
+            return change is null ? Read() : PreviewFile.InReadMode(change, Read, false, () => rootRestoreFailed = true);
+
+            bool Read()
+            {
+                if (plain is not null) return plain(folder);
+                if (!OperatingSystem.IsWindows()) return false;
+                using var held = FixedDirectory.Open(folder, stop);
+                return held is not null;
+            }
+        }
     }
 
     // The root of a disk keeps its separator.

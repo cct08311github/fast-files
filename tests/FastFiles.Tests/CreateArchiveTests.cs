@@ -359,7 +359,7 @@ public sealed class CreateArchiveTests
     }
 
     [Fact]
-    public void WhatIsPackedComesBackByOurOwnUnpackingAndByOthers()
+    public async Task WhatIsPackedComesBackByOurOwnUnpackingAndByOthers()
     {
         var rig = new PackRig();
         var expected = new Dictionary<string, string>
@@ -401,7 +401,7 @@ public sealed class CreateArchiveTests
             foreach (var name in (string[])["早.txt", "晚.txt"])
                 Assert.Equal(new DateTime(1980, 1, 1), archive.GetEntry(name)!.LastWriteTime.DateTime);
         }
-        ReadByPython(zip.Data, expected);
+        await ReadByPython(zip.Data, expected);
 
         var engine = rig.Engine();
         var opening = engine.OpenArchive(rig.Disk.Choose(Out, "a.zip"), default);
@@ -432,32 +432,60 @@ public sealed class CreateArchiveTests
         }
     }
 
-    // Only where there is a python3; another reader of the format than the two of .NET and ours.
-    private static void ReadByPython(byte[] zip, Dictionary<string, string> expected)
+    // Python is optional. Establish availability without a ZIP, then require the reader to succeed.
+    private static async Task ReadByPython(byte[] zip, Dictionary<string, string> expected)
     {
         const string script = "import sys,io,zipfile,json\nz=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))\n"
             + "assert z.testzip() is None\nprint(json.dumps({n:z.read(n).decode('utf-8') for n in z.namelist()}))";
-        Process python;
-        try
+        string[] commands = OperatingSystem.IsWindows() ? ["python.exe", "python3.exe"] : ["python3"];
+        foreach (var command in commands)
         {
-            python = Process.Start(new ProcessStartInfo("python3", ["-I", "-c", script])
-            { RedirectStandardInput = true, RedirectStandardOutput = true })!;
+            var version = await Run(command, "import sys; print(sys.version_info.major)", null);
+            if (version is null) continue;
+            Assert.Equal("3", version.Trim());
+            var output = await Run(command, script, zip);
+            Assert.False(string.IsNullOrWhiteSpace(output), "The ZIP reader returned no data.");
+            Same(expected, JsonSerializer.Deserialize<Dictionary<string, string>>(output)!);
+            return;
         }
-        catch (System.ComponentModel.Win32Exception) { return; }
-        using (python)
+        TestContext.Current.TestOutputHelper?.WriteLine("No Python 3 installation. Using the .NET and FastFiles readers.");
+
+        static async Task<string?> Run(string command, string code, byte[]? input)
         {
-            // The store of Windows puts a python3 there that only says where to get one.
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            stop.CancelAfter(TimeSpan.FromSeconds(30));
+            using var python = new Process
+            {
+                StartInfo = new ProcessStartInfo(command, ["-I", "-S", "-c", code])
+                {
+                    UseShellExecute = false, RedirectStandardInput = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+                },
+            };
+            try { Assert.True(python.Start()); }
+            catch (System.ComponentModel.Win32Exception e) when (input is null && e.NativeErrorCode is 2 or 3)
+            {
+                return null; // Missing executable during the probe only.
+            }
             try
             {
-                python.StandardInput.BaseStream.Write(zip);
+                var output = python.StandardOutput.ReadToEndAsync(stop.Token);
+                var error = python.StandardError.ReadToEndAsync(stop.Token);
+                if (input is not null) await python.StandardInput.BaseStream.WriteAsync(input, stop.Token);
                 python.StandardInput.Close();
+                await python.WaitForExitAsync(stop.Token);
+                var text = await output;
+                var diagnostic = await error;
+                // The Windows Store alias has no interpreter behind it.
+                if (input is null && OperatingSystem.IsWindows() && python.ExitCode == 9009) return null;
+                Assert.True(python.ExitCode == 0,
+                    $"Python exited with {python.ExitCode} during {(input is null ? "probe" : "ZIP validation")} ({diagnostic.Length} characters on stderr).");
+                return text;
             }
-            catch (IOException) { }
-            var output = python.StandardOutput.ReadToEnd();
-            python.WaitForExit();
-            if (python.ExitCode == 9009 || OperatingSystem.IsWindows() && output.Length == 0) return;
-            Assert.Equal(0, python.ExitCode);
-            Same(expected, JsonSerializer.Deserialize<Dictionary<string, string>>(output)!);
+            finally
+            {
+                if (!python.HasExited) python.Kill();
+            }
         }
     }
 
@@ -516,7 +544,8 @@ public sealed class CreateArchiveTests
     [Fact]
     public void RefusedBeforeAnythingIsMade()
     {
-        Refused(Reason.InvalidName, rig => rig.Plan(rig.Engine(), name: "a:b.zip"));
+        foreach (var name in (string[])["a:b.zip", @"..\a.zip", "sub/a.zip", "NUL.zip"])
+            Refused(Reason.InvalidName, rig => rig.Plan(rig.Engine(), name: name));
         Refused(Reason.NameTaken, rig => rig.Plan(rig.Engine(), name: "kept.txt"));
         Refused(Reason.NameTaken, rig => rig.Plan(rig.Engine(), name: "Kept"));
         Refused(Reason.NotSupported, rig =>
@@ -529,6 +558,11 @@ public sealed class CreateArchiveTests
             var items = rig.Choose();
             rig.Disk.MakeServer(In);
             return rig.Plan(rig.Engine(), items);
+        });
+        Refused(Reason.NotSupported, rig =>
+        {
+            rig.Disk.MakeServer(Out);
+            return rig.Plan(rig.Engine());
         });
         Refused(Reason.NothingSelected, rig =>
         {
@@ -612,6 +646,18 @@ public sealed class CreateArchiveTests
         var zip = Assert.Single(rig.Made);
         if (zone < 3) Assert.Empty(zip.Streams);
         else Assert.Equal($"[ZoneTransfer]\r\nZoneId={zone}\r\n", Encoding.ASCII.GetString(zip.Streams[Stream]));
+    }
+
+    [Fact]
+    public void AnUnreadableEncodingInALaterMarkCannotLowerTheArchiveZone()
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(3);
+        rig.Disk.Find(In + @"\dir\b.txt")!.Streams[Stream] = [.. Mark(4), 0xff];
+        rig.Remember();
+        Assert.Equal(PackOutcome.Complete, rig.Pack().Outcome);
+        Assert.Equal(Mark(4), Assert.Single(rig.Made).Streams[Stream]);
+        rig.Kept();
     }
 
     [Fact]
@@ -803,6 +849,33 @@ public sealed class CreateArchiveTests
             rig.Remember();
             return rig;
         }
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("[ZoneTransfer]", true)]
+    [InlineData("[ZoneTransfer]\r\nZoneId=3\r\n", false)]
+    public void AnUnexpectedStreamIsNotOursToRemove(string value, bool failWrite)
+    {
+        var rig = PackRig.Tree();
+        rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(3);
+        rig.Remember();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        calls.Meanwhile = _ =>
+        {
+            if (calls.Names[^1] != "WriteStream") return;
+            Assert.Single(rig.Made).Streams.Add(Stream, Encoding.UTF8.GetBytes(value));
+            if (failWrite) calls.Busy = name => name == "WriteStream";
+        };
+        var result = rig.Pack(rig.Engine(calls, calls)).Result!;
+        Assert.Equal((PackOutcome.Failed, Reason.CannotKeepStreams), (result.Outcome, result.Reason));
+        Assert.Null(result.Location);
+        var temp = Assert.Single(rig.Made);
+        Assert.Equal(temp.Path, result.Left);
+        Assert.StartsWith("~ff-", temp.Name);
+        Assert.Equal(value, Encoding.UTF8.GetString(temp.Streams[Stream]));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
     }
 
     [Fact]

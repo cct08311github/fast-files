@@ -233,11 +233,17 @@ public sealed class SyncScanTests
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public void AFailedRestoreDropsAllActionsAndStopsBeforeVisitingAnotherFolder(bool child, bool throws)
+    [InlineData(false, false, "never")]
+    [InlineData(true, false, "never")]
+    [InlineData(true, true, "never")]
+    [InlineData(false, false, "read")]
+    [InlineData(true, false, "read")]
+    [InlineData(true, false, "restore")]
+    [InlineData(true, true, "restore")]
+    public void AFailedRestoreDropsAllActionsAndStopsBeforeVisitingAnotherFolder(bool child, bool throws, string cancel)
     {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        if (cancel == "read") _rig.BeforeOpen = _ => stop.Cancel();
         Disk.AddFolder(A, "sub");
         Disk.AddFolder(B, "sub");
         Disk.AddFile(A, "add", "a");
@@ -249,12 +255,14 @@ public sealed class SyncScanTests
         var before = Disk.Snapshot();
         var listed = new List<string>();
         var modes = new List<sbyte>();
-        var scan = _rig.Run.ScanFolders(A, B, new(SyncDirection.LeftToRight, true), null, default, _ => true,
-            (folder, stop) => { listed.Add(folder); return _rig.List(folder, stop); }, _rig.Open, mode: Change);
+        var scan = _rig.Run.ScanFolders(A, B, new(SyncDirection.LeftToRight, true), null, stop.Token, _ => true,
+            (folder, token) => { listed.Add(folder); return _rig.List(folder, token); }, _rig.Open, mode: Change);
         Assert.Equal((SyncState.Unavailable, SyncRefusal.RestoreFailed), (scan.State, scan.Refusal));
+        Assert.Equal(cancel != "never", stop.IsCancellationRequested);
         Assert.Equal(child ? new[] { A, B, left, right } : [A, B], listed);
         Assert.Equal(new sbyte[] { 2, 1 }, modes);
-        Assert.True(_rig.Reads > 0);
+        if (cancel == "read") Assert.Equal(0, _rig.Reads);
+        else Assert.True(_rig.Reads > 0);
         Assert.Empty(scan.Rows);
         Assert.Empty(scan.Folders);
         Assert.Throws<InvalidOperationException>(() => _rig.Sync(scan, [0]));
@@ -264,9 +272,46 @@ public sealed class SyncScanTests
         {
             modes.Add(value);
             if (value == 2) return 1;
+            if (cancel == "restore") stop.Cancel();
             if (throws) throw new EntryPointNotFoundException();
             return -1;
         }
+    }
+
+    [Theory]
+    [InlineData(A, "failed")]
+    [InlineData(B, "throws")]
+    [InlineData(A, "cancel on restore")]
+    [InlineData(B, "cancel during read")]
+    [InlineData(A, "cancel only")]
+    public void AFailedRootRestoreStopsBeforeListingEvenWhenCancelled(string target, string step)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var before = Disk.Snapshot();
+        var roots = new List<string>();
+        var restores = 0;
+        var scan = _rig.Run.ScanFolders(A, B, new(SyncDirection.LeftToRight, true), null, stop.Token, folder =>
+        {
+            roots.Add(folder);
+            if (folder == target && step is "cancel during read" or "cancel only") stop.Cancel();
+            stop.Token.ThrowIfCancellationRequested();
+            return true;
+        }, (_, _) => throw new InvalidOperationException(), _rig.Open, rootMode: value =>
+        {
+            if (value == 2) return 1;
+            restores++;
+            if (roots[^1] != target || step == "cancel only") return 2;
+            if (step == "throws") throw new EntryPointNotFoundException();
+            if (step == "cancel on restore") stop.Cancel();
+            return -1;
+        });
+        Assert.Equal(target == A ? new[] { A } : [A, B], roots);
+        Assert.Equal(roots.Count, restores);
+        Assert.Equal(step == "cancel only" ? (SyncState.Cancelled, SyncRefusal.None)
+            : (SyncState.Unavailable, SyncRefusal.RestoreFailed), (scan.State, scan.Refusal));
+        Assert.Empty(scan.Rows);
+        Assert.Empty(scan.Folders);
+        Untouched(before);
     }
 
     [Fact]

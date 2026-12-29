@@ -106,6 +106,7 @@ public static class ContentSearch
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception error) when (FileComparison.Unreadable(error)) { }
+        if (inputs.RestoreFailed) return default;
         return stop.IsCancellationRequested ? new(new(State.Cancelled, 0, 0, 0, []), 0) : result;
     }
 }

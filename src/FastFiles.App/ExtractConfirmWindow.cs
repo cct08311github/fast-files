@@ -1,4 +1,6 @@
+using System.Runtime.ExceptionServices;
 using Avalonia.Automation;
+using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using FastFiles.Core;
@@ -12,6 +14,16 @@ namespace FastFiles.App;
 /// </summary>
 internal sealed class ExtractConfirmWindow : OperationWindow
 {
+    private ExceptionDispatchInfo? _failure;
+
+    // Report a failed second question through the same FileWork path as a failed first one.
+    internal async Task<bool> Confirm(Window owner)
+    {
+        var confirmed = await ShowDialog<bool>(owner);
+        _failure?.Throw();
+        return confirmed;
+    }
+
     internal ExtractConfirmWindow(ExtractPlan plan) : base("確認解壓縮")
     {
         AutomationProperties.SetAutomationId(this, "ZipConfirmWindow");
@@ -35,14 +47,24 @@ internal sealed class ExtractConfirmWindow : OperationWindow
         cancel.IsCancel = true;
         cancel.IsDefault = true;
         var asking = false;
-        proceed.Click += async (_, _) =>
+        proceed.Click += (_, _) => _ = Proceed();
+        async Task Proceed()
         {
             if (refused || asking) return;
             asking = true;
-            if (!plan.ExpandsALot || await new ExtractExpandsWindow(plan.Compressed, plan.Bytes).ShowDialog<bool>(this))
-                Close(true);
-            asking = false;
-        };
+            try
+            {
+                if (plan.ExpandsALot && !await new ExtractExpandsWindow(plan.Compressed, plan.Bytes).ShowDialog<bool>(this))
+                    return;
+                if (IsVisible) Close(true);
+            }
+            catch (Exception error)
+            {
+                _failure = ExceptionDispatchInfo.Capture(error);
+                if (IsVisible) Close(false);
+            }
+            finally { asking = false; }
+        }
         Actions(cancel, proceed);
         AddHandler(KeyDownEvent, (_, e) =>
         {

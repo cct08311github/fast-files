@@ -178,6 +178,9 @@ function Assert-Outgoing([string[]]$Names, [switch]$Leave) {
         }
         $pump = [Func[int]]{
             [System.Windows.Forms.Application]::DoEvents()
+            # A second enter or a drop on the refusal path must never stand in for DragLeave.
+            if ($seen.Bad -or $seen.Entered -gt 1 -or $seen.Left -gt [int]$Leave.IsPresent -or
+                $seen.Drops -gt [int](!$Leave)) { throw 'Unexpected event during the outgoing drag.' }
             $seen.Entered + $seen.Left + $seen.Drops
         }
         [FastFilesCheck.DropDriver]::DragOut($window, $app.Id, $receiver.Handle, $pump, $Leave)

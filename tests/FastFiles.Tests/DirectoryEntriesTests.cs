@@ -55,12 +55,13 @@ public class DirectoryEntriesTests
     [InlineData("X")]
     [InlineData("．")]
     [InlineData("xx")]
+    [InlineData(".")]
     [InlineData("..")]
     public void AnotherSpellingOrASecondDotEntryCannotMatch(string unexpected)
     {
         var scan = new DirectoryEntries();
         HashSet<string> expected = new(StringComparer.Ordinal) { "x" };
-        Assert.True(scan.Read(Entry(".."), expected).Ok);
+        Assert.True(scan.Read([.. Entry(".", 72), .. Entry("..")], expected).Ok);
         Assert.False(scan.Read(Entry(unexpected), expected).Ok);
         Assert.Equal("x", Assert.Single(expected));
     }

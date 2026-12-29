@@ -37,7 +37,8 @@ function New-ZipBytes($Entries, $Encoding, [hashtable]$Blocks = @{}) {
     $memory = [IO.MemoryStream]::new()
     $writer = [IO.BinaryWriter]::new($memory)
     try {
-        $directory = foreach ($path in $Entries.Keys) {
+        # A single directory entry is a hashtable whose own Count is the number of fields.
+        $directory = @(foreach ($path in $Entries.Keys) {
             $name = $Encoding.GetBytes($path)
             $data = [Text.Encoding]::ASCII.GetBytes($Entries[$path])
             $crc = Get-ZipCrc $data
@@ -60,7 +61,7 @@ function New-ZipBytes($Entries, $Encoding, [hashtable]$Blocks = @{}) {
             $writer.Write($packed)
             @{ Name = $name; Crc = $crc; Length = [uint32]$data.Length; Offset = $offset
                Method = $method; Packed = [uint32]$packed.Length }
-        }
+        })
         $start = [uint32]$memory.Position
         foreach ($entry in $directory) {
             $writer.Write(0x02014B50u)
@@ -89,15 +90,16 @@ function New-ZipBytes($Entries, $Encoding, [hashtable]$Blocks = @{}) {
 }
 
 # Start with exactly the items to be selected. Wait for the command and its own window before using any control.
-function Invoke-ZipCommand([string]$Name, [string]$Total, [string]$Selected, [switch]$FilterTextFiles) {
-    Wait-Views $source $Total '0 個檔案，0 B'
+function Invoke-ZipCommand([string]$Name, [string]$Total, [string]$Selected, [switch]$FilterTextFiles,
+                           [string]$RightTotal = '0 個檔案，0 B') {
+    Wait-Views $source $Total $RightTotal
     Assert-Front $window
     [System.Windows.Forms.SendKeys]::SendWait('^a')
-    Wait-Views $source $Total '0 個檔案，0 B' $Selected
+    Wait-Views $source $Total $RightTotal $Selected
     if ($FilterTextFiles) {
         Assert-Front $window
         [System.Windows.Forms.SendKeys]::SendWait('txt')
-        Wait-Views $source '1 個檔案，4 B（共 2 項）' '0 個檔案，0 B' -ExpectedFilter 'txt'
+        Wait-Views $source '1 個檔案，4 B（共 2 項）' $RightTotal -ExpectedFilter 'txt'
     }
     Assert-Front $window
     [System.Windows.Forms.SendKeys]::SendWait('^k')
@@ -262,6 +264,12 @@ function Assert-PackedFiles([string]$Path, [hashtable]$Files) {
     finally { $archive.Dispose() }
 }
 
+function Assert-NoZipMark([string]$Path) {
+    Assert-PlainPath $Path
+    $streams = @(Get-Item -LiteralPath $Path -Force -Stream * | ForEach-Object Stream)
+    if (!$streams.Count -or $streams -contains 'Zone.Identifier') { throw 'Expected a file without an internet mark.' }
+}
+
 function Close-ZipApp($ResultDialog, [string]$Left, [string]$Right, [string]$Note = '', [string]$ExpectedFilter = '') {
     # The owner can be in front before the modal close has finished. Require the result to be gone,
     # both refreshed totals and the focus back in the source pane before asking the owner to close.
@@ -303,7 +311,14 @@ Invoke-ZipCommand '查看與解壓縮 ZIP' "1 個檔案，$($bytes.Length) B" "1
 $dialog = Wait-Dialog $zipTitle ZipCoding
 $dialog = Select-ZipCoding $dialog 'GBK' 936
 $dialog = Select-ZipCoding $dialog 'Shift-JIS' 932
+Invoke-Choice $dialog ZipToggle '勾選'
+Wait-Label $dialog ZipChecked '已勾選 1 個檔案，4 B' 'No check before changing the encoding.'
 $dialog = Select-ZipCoding $dialog 'Big5' 950
+Wait-Until {
+    $checkedButton = Find-Control $dialog ZipUnpackChecked
+    $clearButton = Find-Control $dialog ZipClear
+    $checkedButton -and !$checkedButton.Current.IsEnabled -and $clearButton -and !$clearButton.Current.IsEnabled
+} 'Changing the encoding did not clear the checks.'
 Wait-Label $dialog ZipSummary '4 個檔案，展開後 14 B，1 個項目不處理' 'Unexpected Big5 archive summary.'
 Invoke-Choice $dialog ZipToggle '勾選'
 Wait-Label $dialog ZipChecked '已勾選 2 個檔案，6 B' 'The folder was not checked.'
@@ -380,8 +395,24 @@ Wait-Until {
         ($list.Current.HasKeyboardFocus -or $rows[0].Current.HasKeyboardFocus)
 } 'The folder did not receive focus in the ZIP list.'
 Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait(' ')
+Wait-Label $dialog ZipChecked '已勾選 3 個檔案，12 B' 'Space did not check the folder.'
+Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait(' ')
+Wait-Until {
+    $checkedButton = Find-Control $dialog ZipUnpackChecked
+    $checkedButton -and !$checkedButton.Current.IsEnabled
+} 'Space did not uncheck the folder.'
+Assert-Front $dialog.Handle
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 Wait-Label $dialog ZipPath 'ZIP 裡的 garden' 'Could not enter the ZIP folder.'
+Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
+Wait-Label $dialog ZipPath 'ZIP 的最上層' 'Backspace did not leave the ZIP folder.'
+Wait-Label $dialog ZipDetail 'garden' 'Backspace did not restore the folder selection.'
+Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+Wait-Label $dialog ZipPath 'ZIP 裡的 garden' 'Could not return to the ZIP folder.'
 Invoke-Choice $dialog ZipSortSize '依大小排序'
 Set-ZipFilter $dialog 'txt'
 Wait-ZipFiles $dialog @('oak.txt', 'ash.txt')
@@ -469,6 +500,47 @@ Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
 Write-Host 'ZIP final block verified, incomplete entry rejected, marked complete entry preserved.'
 
+# A one-entry archive. An existing file has the proposed folder name and must stay untouched.
+$folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Occupied-' + [guid]::NewGuid().ToString('N')))).FullName
+$source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
+$destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
+foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
+$entries = @{ 'only.txt' = 'leaf' }
+$bytes = New-ZipBytes $entries ([Text.Encoding]::ASCII)
+$zipPath = Join-Path $source 'solo.zip'
+$stream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+try { $stream.Write($bytes, 0, $bytes.Length) }
+finally { $stream.Dispose() }
+New-Sample ($zipPath + ':Zone.Identifier') $mark
+$zipFacts = Get-FileFacts $zipPath
+Assert-PackedFiles $zipPath $entries
+$taken = Join-Path $destination 'solo'
+New-Sample $taken 'keep'
+New-Sample ($taken + ':Zone.Identifier') $mark
+$kept = Get-FileFacts $taken
+$app = Start-App ('"{0}" "{1}"' -f $source, $destination)
+$window = Get-Window $app
+Invoke-ZipCommand '查看與解壓縮 ZIP' "1 個檔案，$($bytes.Length) B" "1 個已選，$($bytes.Length) B" -RightTotal '1 個檔案，4 B'
+$dialog = Wait-Dialog 'ZIP：solo.zip' ZipRows
+Wait-Label $dialog ZipSummary '1 個檔案，展開後 4 B' 'Unexpected one-entry archive summary.'
+Invoke-Choice $dialog ZipUnpackAll '解壓縮全部'
+$confirm = Wait-Dialog '確認解壓縮' ZipConfirmProceed
+Wait-Label $confirm ZipConfirmPromise '不會覆寫任何既有項目。' 'Missing no-overwrite notice.'
+if (!(Read-Label $confirm ZipConfirmPaths).EndsWith('\solo (2)', [StringComparison]::Ordinal)) {
+    throw 'The confirmation did not show the numbered folder.'
+}
+Assert-ZipTree $destination @{ 'solo' = 'keep' } -Marked
+Invoke-Choice $confirm ZipConfirmProceed '解壓縮'
+$result = Wait-Dialog '解壓縮結果' ZipResultTitle
+Wait-Label $result ZipResultTitle '解壓縮完成' 'Unexpected result beside an occupied name.'
+$tree = @{ 'solo' = 'keep'; 'solo (2)' = $null; 'solo (2)\only.txt' = 'leaf' }
+Assert-ZipTree $destination $tree -Marked
+Invoke-Choice $result ZipResultClose '關閉'
+Close-ZipApp $result "1 個檔案，$($bytes.Length) B" '1 個資料夾、1 個檔案，4 B'
+Assert-ZipSource
+Assert-ZipTree $destination $tree -Marked
+if ((Get-FileFacts $taken) -cne $kept) { throw 'The existing file changed during extraction.' }
+
 # A separate pair of panes for creating the archive. A nonempty directory has no separate ZIP entry.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Pack-' + [guid]::NewGuid().ToString('N')))).FullName
 $source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
@@ -535,6 +607,7 @@ $facts = @{}
 foreach ($name in $samples.Keys) {
     $path = Join-Path $source $name
     New-Sample $path $samples[$name]
+    Assert-NoZipMark $path
     $facts[$path] = Get-FileFacts $path
 }
 Assert-ZipTree $source $samples
@@ -567,6 +640,7 @@ foreach ($path in $facts.Keys) {
     if ((Get-FileFacts $path) -cne $facts[$path]) { throw 'A source of the filtered selection changed.' }
 }
 if (@(Get-ChildItem -LiteralPath $destination -Force).Count -ne 1) { throw 'Unexpected item beside the filtered ZIP.' }
+Assert-NoZipMark $created
 Assert-PackedFiles $created @{ 'leaf.txt' = 'seed' }
 Write-Host 'ZIP filtered packing passed for early notices, confirmation, result, pane, exact contents and both sources.'
 Assert-PlainPath $log

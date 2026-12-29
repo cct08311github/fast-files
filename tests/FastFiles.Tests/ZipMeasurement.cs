@@ -13,19 +13,21 @@ using Xunit;
 namespace FastFiles.Tests;
 
 /// <summary>
-/// How long packing and unpacking take beside what Windows brings, on synthetic files. A measurement and no test:
-/// there is no limit to meet. A test only because the engine is internal; the Windows workflow runs it in Release.
+/// How long packing and unpacking take beside what Windows brings, on synthetic files. No speed target;
+/// the Release check requires a complete measurement of each FastFiles operation.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class ZipMeasurement
 {
-    // All of it, the making of the sources too. A run that no longer fits is left out and said to be.
+    // All of it, the making of the sources too. Skip additional runs that no longer fit.
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(270);
+    private const int RunLimit = 120_000;
 
-    private sealed class Entry(string label, Func<int, double> run)
+    private sealed class Entry(string label, Func<int, double> run, bool required = false)
     {
         public string Label => label;
         public Func<int, double> Run => run;
+        public bool Required => required;
         public List<double> Times { get; } = [];
         public double Cost;
         public string? Stopped;
@@ -60,9 +62,12 @@ public sealed class ZipMeasurement
             "All unpacking is of the ZIP that FastFiles made. Virus scanning is as the computer has it.");
         using var box = _box = Sandbox.Create();
 
-        WarmUp();
-        var big = Big();
-        var small = Small();
+        var remaining = Budget - _watch.Elapsed;
+        if (remaining <= TimeSpan.Zero) throw new TimeoutException("No time to prepare the ZIP samples.");
+        using var preparation = new CancellationTokenSource(remaining);
+        WarmUp(preparation.Token);
+        var big = Big(preparation.Token);
+        var small = Small(preparation.Token);
         Say($"sources made after {_watch.Elapsed.TotalSeconds:F0} s");
 
         Entry[] entries =
@@ -84,7 +89,7 @@ public sealed class ZipMeasurement
         {
             var times = entry.Times.Order().ToList();
             var median = times.Count == 0 ? "not measured"
-                : $"{(times[(times.Count - 1) / 2] + times[times.Count / 2]) / 2 / 1000:F2} s of {times.Count} run(s)";
+                : FormattableString.Invariant($"{(times[(times.Count - 1) / 2] + times[times.Count / 2]) / 2 / 1000:F2} s of {times.Count} run(s)");
             Say($"{entry.Label}: {median}{(entry.Stopped is null ? "" : $" ({entry.Stopped})")}");
         }
         Say($"whole measurement {_watch.Elapsed.TotalSeconds:F0} s");
@@ -104,20 +109,25 @@ public sealed class ZipMeasurement
         if (left.TotalSeconds < Math.Max(15, entry.Cost * 1.2 + 3))
         {
             entry.Stopped = "no time for more runs";
+            if (entry.Required && entry.Times.Count == 0)
+                throw new TimeoutException($"No time to measure {entry.Label}.");
             return;
         }
         var started = _watch.Elapsed;
         try
         {
-            var time = entry.Run((int)Math.Min(left.TotalMilliseconds, 120_000));
+            var time = entry.Run((int)Math.Min(left.TotalMilliseconds, RunLimit));
+            if (!double.IsFinite(time) || time <= 0) throw new InvalidOperationException("Invalid elapsed time.");
             entry.Times.Add(time);
             Say($"run {round}, {entry.Label}: {(time / 1000).ToString("F2", CultureInfo.InvariantCulture)} s");
         }
         catch (Exception e)
         {
             var why = e.Message.ReplaceLineEndings(" ");
+            if (string.IsNullOrWhiteSpace(why)) why = e.GetType().Name;
             entry.Stopped = why.Length > 200 ? why[..200] : why;
             Say($"run {round}, {entry.Label}: failed: {entry.Stopped}");
+            if (entry.Required) throw;
         }
         entry.Cost = (_watch.Elapsed - started).TotalSeconds;
     }
@@ -132,7 +142,7 @@ public sealed class ZipMeasurement
     }
 
     // 1 GB: the first half of text, the second of random bytes.
-    private Data Big()
+    private Data Big(CancellationToken stop)
     {
         const int block = 1 << 20, blocks = 1024;
         var source = _box.Folder("big");
@@ -142,13 +152,14 @@ public sealed class ZipMeasurement
         using (var file = File.Create(Path.Combine(source, "big.bin")))
             for (var i = 0; i < blocks; i++)
             {
+                stop.ThrowIfCancellationRequested();
                 if (i >= blocks / 2) random.NextBytes(noise);
                 file.Write(i < blocks / 2 ? texts[i % texts.Length] : noise);
             }
         return new("1 GB file", source, Path.Combine(_box.Folder("zips"), "big.zip"), 1, (long)block * blocks);
     }
 
-    private Data Small()
+    private Data Small(CancellationToken stop)
     {
         const int size = 4096, count = 10_000;
         var source = _box.Folder("small");
@@ -156,6 +167,7 @@ public sealed class ZipMeasurement
         var noise = new byte[size];
         for (var i = 0; i < count; i++)
         {
+            stop.ThrowIfCancellationRequested();
             if (i % 2 == 1) random.NextBytes(noise);
             File.WriteAllBytes(Path.Combine(source, $"file{i:D5}.bin"), i % 2 == 0 ? Text(i, size) : noise);
         }
@@ -182,63 +194,72 @@ public sealed class ZipMeasurement
             throw new InvalidOperationException($"Not all was unpacked: {files.Length} files.");
     }
 
-    private static double Pack(string source, string to, string name)
+    private static double Pack(string source, string to, string name, CancellationToken stop)
     {
-        var listing = FolderReader.Read(Path.GetDirectoryName(source)!, new SortOrder(SortColumn.Name, false), null, default);
+        var listing = FolderReader.Read(Path.GetDirectoryName(source)!, new SortOrder(SortColumn.Name, false), null, stop);
         var index = Enumerable.Range(0, listing.Count).Single(i => listing[i].Name == Path.GetFileName(source));
         var items = Selection.From(listing, [index], out _)!;
         var engine = FileOperations.ForWindows(new MemoryJournal());
         var watch = Stopwatch.StartNew();
-        var plan = engine.PreparePack(items, to, name, null, default);
-        var result = engine.RunPack(plan, null, default);
+        var plan = engine.PreparePack(items, to, name, null, stop);
+        var result = engine.RunPack(plan, null, stop);
         var time = watch.Elapsed.TotalMilliseconds;
         return result.Outcome == PackOutcome.Complete ? time
             : throw new InvalidOperationException($"Not packed: {plan.Refused}, {result.Outcome}, {result.Reason}.");
     }
 
-    private static double Unpack(string zip, string to)
+    private static double Unpack(string zip, string to, CancellationToken stop)
     {
-        var listing = FolderReader.Read(Path.GetDirectoryName(zip)!, new SortOrder(SortColumn.Name, false), null, default);
+        var listing = FolderReader.Read(Path.GetDirectoryName(zip)!, new SortOrder(SortColumn.Name, false), null, stop);
         var index = Enumerable.Range(0, listing.Count).Single(i => listing[i].Name == Path.GetFileName(zip));
         var items = Selection.From(listing, [index], out _)!;
         var engine = FileOperations.ForWindows(new MemoryJournal());
         var watch = Stopwatch.StartNew();
-        using var archive = engine.OpenArchive(items, default).Archive
+        using var archive = engine.OpenArchive(items, stop).Archive
             ?? throw new InvalidOperationException("Not opened.");
         var contents = ZipContents.Build(archive.Reader,
-            ZipNames.For(archive.Reader.Entries, ZipNameCoding.Automatic, ZipNames.OemPage()), default);
-        var plan = engine.PrepareExtract(archive, contents, null, to, default);
-        var result = engine.RunExtract(plan, null, default);
+            ZipNames.For(archive.Reader.Entries, ZipNameCoding.Automatic, ZipNames.OemPage(), stop), stop);
+        var plan = engine.PrepareExtract(archive, contents, null, to, stop);
+        var result = engine.RunExtract(plan, null, stop);
         var time = watch.Elapsed.TotalMilliseconds;
         return result.Outcome == ExtractOutcome.Complete ? time
             : throw new InvalidOperationException($"Not unpacked: {plan.Refused}, {result.Outcome}, {result.Reason}.");
     }
 
     // So that the first run does not carry the compiling.
-    private void WarmUp()
+    private void WarmUp(CancellationToken stop)
     {
         var source = _box.Folder("warm", "source");
         for (var i = 0; i < 20; i++) File.WriteAllBytes(Path.Combine(source, $"{i}.txt"), Text(i, 100_000));
         var zips = _box.Folder("warm", "zips");
-        Pack(source, zips, "warm.zip");
-        Unpack(Path.Combine(zips, "warm.zip"), _box.Folder("warm", "out"));
+        Pack(source, zips, "warm.zip", stop);
+        Unpack(Path.Combine(zips, "warm.zip"), _box.Folder("warm", "out"), stop);
     }
 
+    private Entry FastFilesRun(string label, Func<string, CancellationToken, double> run) =>
+        new(label + ", FastFiles", limit => InNewFolder(folder =>
+        {
+            using var cancel = new CancellationTokenSource(limit);
+            var time = run(folder, cancel.Token);
+            cancel.Token.ThrowIfCancellationRequested();
+            return time;
+        }), required: true);
+
     // Each packs anew; the first of ours stays as what all of them unpack.
-    private Entry Packing(Data data) => new($"{data.Name}, pack, FastFiles", _ => InNewFolder(folder =>
+    private Entry Packing(Data data) => FastFilesRun($"{data.Name}, pack", (folder, stop) =>
     {
-        var time = Pack(data.Source, folder, "a.zip");
+        var time = Pack(data.Source, folder, "a.zip", stop);
         if (!File.Exists(data.Zip)) File.Move(Path.Combine(folder, "a.zip"), data.Zip);
         return time;
-    }));
+    });
 
     private Entry Unpacking(Data data) =>
-        new($"{data.Name}, unpack, FastFiles", _ => InNewFolder(folder =>
+        FastFilesRun($"{data.Name}, unpack", (folder, stop) =>
         {
-            var time = Unpack(data.Zip, folder);
+            var time = Unpack(data.Zip, folder, stop);
             AllThere(data, folder);
             return time;
-        }));
+        });
 
     private Entry Tar(Data data) => new($"{data.Name}, unpack, tar.exe -xf", limit => InNewFolder(folder =>
     {

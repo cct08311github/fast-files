@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using FastFiles.App;
 using FastFiles.Core.Archives;
 using FastFiles.Tests.Archives;
@@ -322,6 +323,16 @@ public sealed class ZipViewSpeed;
 [Collection(nameof(ZipViewSpeed))]
 public sealed class ZipViewSpeedTests(ITestOutputHelper output)
 {
+    private void CheckTime(string step, Stopwatch clock)
+    {
+        clock.Stop();
+        var measured = $"{step}: {clock.Elapsed.TotalMilliseconds:F3} ms";
+        output.WriteLine(measured);
+        Assert.True(clock.ElapsedMilliseconds < 500,
+            $"{measured}, expected < 500 ms for {ZipReader.MostEntries} entries " +
+            $"({RuntimeInformation.OSDescription}, {RuntimeInformation.ProcessArchitecture}, {RuntimeInformation.FrameworkDescription}).");
+    }
+
     [Fact]
     public void NumericColumnsOrderDifferentValuesAndKeepTheNameOrderOfTies()
     {
@@ -344,9 +355,7 @@ public sealed class ZipViewSpeedTests(ITestOutputHelper output)
                 var clock = Stopwatch.StartNew();
                 view.Sort(order, descending);
                 var result = view.Rows;
-                clock.Stop();
-                output.WriteLine($"varied {order} {descending}: {clock.ElapsedMilliseconds} ms");
-                Assert.True(clock.ElapsedMilliseconds < 500, $"varied {order} {descending}: {clock.ElapsedMilliseconds} ms");
+                CheckTime($"varied {order} {descending}", clock);
                 var expected = descending ? names.Reverse().OrderByDescending(Value) : names.OrderBy(Value);
                 Assert.True(expected.SequenceEqual(result));
             }
@@ -364,8 +373,7 @@ public sealed class ZipViewSpeedTests(ITestOutputHelper output)
         {
             var clock = Stopwatch.StartNew();
             act();
-            output.WriteLine($"{what}: {clock.ElapsedMilliseconds} ms");
-            Assert.True(clock.ElapsedMilliseconds < 500, $"{what}: {clock.ElapsedMilliseconds} ms");
+            CheckTime(what, clock);
         }
         Timed("enter", () => { view.Enter(folder); Assert.Equal(ZipReader.MostEntries, view.Rows.Count); });
         foreach (var order in Enum.GetValues<ZipSort>())

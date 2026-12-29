@@ -291,7 +291,8 @@ public sealed class ZipFacts : WindowsFacts
     [Fact]
     public void F141_NoNameLeadsOutOfTheNewFolder()
     {
-        string[] refused = [@"..\x", @"C:\x", "a:b", "CON", "x.", "tail ", "A/x", "a/y"];
+        var atRoot = Path.Combine(Path.GetPathRoot(Box.Root)!, "x");
+        string[] refused = [@"..\x", atRoot, "a:b", "CON", "x.", "tail ", "A/x", "a/y"];
         var zip = new ZipBytes();
         foreach (var name in refused) zip.Add(name, "refused");
         zip.Add("good.txt", "good");
@@ -301,7 +302,6 @@ public sealed class ZipFacts : WindowsFacts
         var from = Box.Folder("in");
         Zip(from, "names.zip", zip);
         Box.File(Box.Folder("out"), "kept.txt", "kept");
-        var atRoot = Path.Combine(Path.GetPathRoot(Box.Root)!, "x");
         var wasAtRoot = File.Exists(atRoot);
 
         foreach (var coding in new[] { ZipNameCoding.Big5, ZipNameCoding.Automatic })
@@ -357,6 +357,15 @@ public sealed class ZipFacts : WindowsFacts
         public void Report(OperationProgress value) => act();
     }
 
+    // A progress notification may precede creation or arrive while the writer still holds the file.
+    private static bool ClosedWithText(string path, string text)
+    {
+        try { return File.ReadAllText(path) == text; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (IOException e) when ((e.HResult & 0xffff) == 32) { return false; }
+    }
+
     [Theory]
     [InlineData("unmarked")]
     [InlineData("marked")]
@@ -376,8 +385,9 @@ public sealed class ZipFacts : WindowsFacts
         var result = Unpack(Engine(), from, "sample.zip", to, progress: new Progress(() =>
         {
             if (ready) return;
-            var first = Path.Combine(Directory.GetDirectories(to, "~ff-*").Single(), "first.txt");
-            if (File.ReadAllText(first) != "original") return;
+            if (Directory.GetDirectories(to, "~ff-*").SingleOrDefault() is not { } temp) return;
+            var first = Path.Combine(temp, "first.txt");
+            if (!ClosedWithText(first, "original")) return;
             if (scenario == "added-stream")
             {
                 using var note = File.Open(first + ":notes", FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -437,9 +447,9 @@ public sealed class ZipFacts : WindowsFacts
         var result = Unpack(Engine(), from, "sample.zip", to, progress: new Progress(() =>
         {
             if (ready) return;
-            var root = Directory.GetDirectories(to, "~ff-*").Single();
+            if (Directory.GetDirectories(to, "~ff-*").SingleOrDefault() is not { } root) return;
             var inner = Path.Combine(root, "inner");
-            if (File.ReadAllText(Path.Combine(inner, "only.txt")) != "one") return;
+            if (!ClosedWithText(Path.Combine(inner, "only.txt"), "one")) return;
             if (scenario != "unchanged")
             {
                 var path = (scenario == "root" ? root : inner) + ":note";

@@ -161,6 +161,9 @@ internal sealed class ZipContents
                         child.Entry = list[0];
                         child.Refusal = reasons[list[0].Index];
                         if (child.Refusal == ZipRefusal.None) child.ModifiedUtc = list[0].ModifiedUtc;
+                        // A refused entry cannot create an empty folder on its own. Its children may
+                        // still need a plain parent, just as if the archive had omitted that entry.
+                        else child.CanExtract = conflict == ZipRefusal.None && child.Children.Any(n => n.CanExtract);
                     }
                 }
                 if (child.CanExtract) folder.Size += Math.Min(child.Size, long.MaxValue - folder.Size);

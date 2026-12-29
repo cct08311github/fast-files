@@ -115,6 +115,7 @@ public static class PreviewFile
     }
 
     // Enter, read and restore synchronously on the same worker. Never publish a result after a mode failure.
+    // restoreFailed runs in finally. It must only set a flag and never throw or mask a pending exception.
     internal static T InReadMode<T>(Func<sbyte, sbyte> mode, Func<T> read, T unavailable, Action? restoreFailed = null)
     {
         const sbyte expose = 2;

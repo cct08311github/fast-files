@@ -46,6 +46,7 @@ public static class DuplicateFiles
         internal TimeSpan Interval { get; init; } = TimeSpan.FromMilliseconds(100);
         internal int Folders { get; init; } = FileFinder.FolderLimit;
         internal int Depth { get; init; } = FileFinder.DepthLimit;
+        internal Func<sbyte, sbyte>? Mode { get; init; }
         internal Func<sbyte, sbyte>? DirectoryMode { get; init; }
         // Between finding candidates and confirming them, so that a test can change a file there.
         internal Action? Confirming { get; init; }
@@ -64,13 +65,13 @@ public static class DuplicateFiles
     internal static Result Find(string root, bool subfolders, IProgress<Progress>? progress, CancellationToken stop,
         Source source)
     {
-        Result result = default;
+        var inputs = new FileComparison.ReadSession(source.Open, source.Mode);
+        Counts counts = default;
         try
         {
             stop.ThrowIfCancellationRequested();
             if (!PreviewFile.LocalPath(root)) return new(State.LocalOnly, default, []);
 
-            Counts counts = default;
             var files = new List<Item>();
             var lengths = new Dictionary<long, int>();
             var full = false;
@@ -84,9 +85,10 @@ public static class DuplicateFiles
                 () => full);
             var restored = FolderWalk.Run(root, source.Read, new(SortColumn.Name, false), subfolders, source.Folders,
                 source.Depth, visitor, ref reached, stop, source.DirectoryMode, localOnly: true);
+            if (!restored) return new(State.Unavailable, counts, []);
             stop.ThrowIfCancellationRequested();
             // Nothing is known when not even the start folder could be read.
-            if (!restored || counts is { Folders: 0, Unreadable: > 0 }) return new(State.Unavailable, counts, []);
+            if (counts is { Folders: 0, Unreadable: > 0 }) return new(State.Unavailable, counts, []);
             Report(false, 0, 0);
 
             // Only files that share their size with another one are opened.
@@ -102,7 +104,7 @@ public static class DuplicateFiles
             }
 
             var compared = new Compared(true, 0, []);
-            if (total > 0) compared = source.Open is null ? FileComparison.WithLocalInputs(Compare) : Compare(source.Open);
+            if (total > 0) compared = inputs.Inspect(Compare);
             stop.ThrowIfCancellationRequested();
             if (!compared.Ran) return new(State.Unavailable, counts, []);
             counts = counts with { Files = files.Count - compared.Failed, Skipped = counts.Skipped + compared.Failed };
@@ -212,7 +214,8 @@ public static class DuplicateFiles
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (Exception error) when (FileComparison.Unreadable(error)) { }
-        return stop.IsCancellationRequested ? new(State.Cancelled, default, []) : result with { Groups = [] };
+        if (inputs.RestoreFailed) return new(State.Unavailable, counts, []);
+        return stop.IsCancellationRequested ? new(State.Cancelled, default, []) : new(State.Unavailable, default, []);
     }
 
     private static string PathOf(Item item) => Path.Join(item.Folder, item.Entry.Name);

@@ -64,6 +64,12 @@ internal static class FolderWalk
                 {
                     listing = mode is null ? Read() : PreviewFile.InReadMode<Listing?>(mode, Read, null, () => restored = false);
                 }
+                catch (OperationCanceledException)
+                {
+                    // A filter would see the flag before InReadMode's finally ran.
+                    if (restored) throw;
+                    return;
+                }
                 catch (Exception error) when (FileComparison.Unreadable(error)) { listing = null; }
                 // A read can throw before the finally block reports a failed restore.
                 if (!restored) return;

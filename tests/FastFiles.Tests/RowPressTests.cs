@@ -18,12 +18,12 @@ public sealed class RowPressTests
         var view = new ZipView(ZipViewTests.Contents(archive));
         var press = new RowPress<ZipNode>();
         var reviewed = view.Rows[0];
-        press.PointerDown(reviewed);
+        press.PointerDown(reviewed, 1);
         view.Sort(ZipSort.Size, true);
         Assert.NotSame(reviewed, view.Rows[0]);
         if (press.Matches(view.Rows[0])) view.Toggle(view.Rows[0]);
         Assert.False(view.HasChecks);
-        press.PointerLost();
+        press.PointerEnded(1);
         Assert.True(press.Matches(view.Rows[0]));
         Assert.Equal(ZipChecking.Done, view.Toggle(view.Rows[0]));
         Assert.Same(view.Rows[0], Assert.Single(view.Selected));
@@ -40,7 +40,7 @@ public sealed class RowPressTests
         Assert.True(press.Matches(a));
         Assert.False(press.Matches(null));
         if (keyboard) press.SpaceDown(a);
-        else press.PointerDown(a);
+        else press.PointerDown(a, 1);
         Assert.True(press.Matches(a));
         Assert.False(press.Matches(replacement));
         Assert.False(press.Matches(null));
@@ -50,7 +50,7 @@ public sealed class RowPressTests
             Assert.False(press.Matches(replacement));
             press.SpaceEnded();
         }
-        else press.PointerLost();
+        else press.PointerEnded(1);
         Assert.True(press.Matches(replacement)); // An independent accessibility invocation.
     }
 
@@ -61,12 +61,12 @@ public sealed class RowPressTests
         var b = new Row("two");
         var first = new RowPress<Row>();
         var second = new RowPress<Row>();
-        first.PointerDown(a);
+        first.PointerDown(a, 1);
         first.SpaceDown(b);
-        second.PointerDown(b);
+        second.PointerDown(b, 1);
         Assert.False(first.Matches(a));
         Assert.False(first.Matches(b));
-        first.PointerLost();
+        first.PointerEnded(1);
         Assert.False(first.Matches(a));
         Assert.True(first.Matches(b));
         first.SpaceEnded();
@@ -74,8 +74,26 @@ public sealed class RowPressTests
         Assert.False(second.Matches(a));
         second.SpaceEnded();
         Assert.False(second.Matches(a));
-        second.PointerLost();
+        second.PointerEnded(1);
         Assert.True(second.Matches(a));
+    }
+
+    [Fact]
+    public void AnotherPointersReleaseCannotClearTheOriginalPress()
+    {
+        var first = new Row("first");
+        var next = new Row("next");
+        var press = new RowPress<Row>();
+        press.PointerDown(first, 1);
+        press.PointerDown(next, 2);
+        press.PointerEnded(2);
+        Assert.True(press.Matches(first));
+        Assert.False(press.Matches(next));
+        press.PointerEnded(1);
+        Assert.True(press.Matches(next));
+        press.PointerDown(next, 2);
+        press.PointerEnded(1); // A late loss of capture after the original release.
+        Assert.False(press.Matches(first));
     }
 
     [Fact]
@@ -83,9 +101,9 @@ public sealed class RowPressTests
     {
         var press = new RowPress<Row>();
         var later = new Row("later");
-        press.PointerDown(null);
+        press.PointerDown(null, 1);
         Assert.False(press.Matches(later));
-        press.PointerLost();
+        press.PointerEnded(1);
         press.SpaceDown(null);
         Assert.False(press.Matches(later));
         press.SpaceEnded();

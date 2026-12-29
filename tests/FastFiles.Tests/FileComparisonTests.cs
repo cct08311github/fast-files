@@ -125,6 +125,27 @@ public sealed class FileComparisonTests
         public void Report(long value) => action(value);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void An_unconfirmed_restore_takes_priority_over_cancellation(bool cancelDuringRead)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var left = new Input("a", 3, 1);
+        var right = new Input("b", 3, 2);
+        if (cancelDuringRead) left.OnRead = _ => stop.Cancel();
+        var result = FileComparison.Compare(left.Target, right.Target, stop.Token, null,
+            (_, name) => name == "a" ? left : right, value =>
+            {
+                if (value == 2) return 1;
+                Assert.True(left.Closed && right.Closed);
+                if (!cancelDuringRead) stop.Cancel();
+                return -1;
+            });
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal(new ComparisonResult(ComparisonKind.Unknown), result);
+    }
+
     private static ComparisonResult Compare(Input left, Input right, Action<long>? report = null, CancellationToken stop = default)
     {
         var opened = 0;

@@ -30,6 +30,9 @@ public sealed class SearchWalkFacts : WindowsFacts
         var stop = TestContext.Current.CancellationToken;
         var changed = false;
 
+        // Real directory and file reads must always use the Windows mode, even with test settings.
+        static sbyte SimulatedMode(sbyte _) => throw new InvalidOperationException("Simulated mode used on disk");
+
         // Report runs on the search thread. At this point the children of garden have been queued.
         void Replace(int folders)
         {
@@ -41,7 +44,8 @@ public sealed class SearchWalkFacts : WindowsFacts
 
         if (search == "duplicates")
         {
-            var result = DuplicateFiles.Find(root, true, new During<DuplicateFiles.Progress>(p => Replace(p.Folders)), stop);
+            var result = DuplicateFiles.Find(root, true, new During<DuplicateFiles.Progress>(p => Replace(p.Folders)), stop,
+                DuplicateFiles.Disk with { Interval = TimeSpan.Zero, DirectoryMode = SimulatedMode, Mode = SimulatedMode });
             Expect("unreadable child", "only original and later", result.Counts.ToString(),
                 result.Status == DuplicateFiles.State.Complete && result.Counts == new DuplicateFiles.Counts(2, 2, 0, 0, 1, 0));
             var group = Assert.Single(result.Groups);
@@ -52,14 +56,15 @@ public sealed class SearchWalkFacts : WindowsFacts
             var hits = new List<FileFinder.Found>();
             var query = new FileFinder.FindQuery("txt", search == "content" ? TextQuery.Create("seed", false) : null, true);
             var result = FileFinder.Find(root, query, default, new During<FileFinder.Found[]>(hits.AddRange),
-                new During<FileFinder.Counts>(p => Replace(p.Folders)), stop);
+                new During<FileFinder.Counts>(p => Replace(p.Folders)), stop,
+                FileFinder.Disk with { Interval = TimeSpan.Zero, DirectoryMode = SimulatedMode, Mode = SimulatedMode });
             Expect("unreadable child", "only original and later", result.Counts.ToString(),
                 result.Status == FileFinder.State.Complete && result.Counts == new FileFinder.Counts(2, 2, 0, 0, 1, 0));
             Assert.Equal(["a.txt", "c.txt"], hits.Select(f => f.Entry.Name));
             Assert.All(hits, hit => Assert.Equal(search == "content", hit.Hit is not null));
         }
         Assert.True(changed);
-        foreach (var folder in new[] { root, first + ".kept", next, outside })
+        foreach (var folder in new[] { root, first, first + ".kept", next, outside })
             ExpectError("folder released", 0, Other.TryOpen(folder, Native.FileListDirectory, Native.ShareNone));
         foreach (var path in new[] { original, Path.Combine(first + ".kept", "b.txt"), later, other })
             Assert.Equal("seed", File.ReadAllText(path));

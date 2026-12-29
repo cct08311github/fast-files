@@ -117,7 +117,23 @@ public sealed class ZipContentsTests
         zip.Add(name, content).Attributes = attributes;
         var node = Assert.Single(Build(zip).Root.Children);
         Assert.Equal(refusal, node.Refusal);
-        Assert.Equal(node.IsFolder || refusal == ZipRefusal.None, node.CanExtract);
+        Assert.Equal(refusal == ZipRefusal.None, node.CanExtract);
+    }
+
+    [Fact]
+    public void ARefusedFolderEntryCannotCreateAnEmptyFolder()
+    {
+        var zip = new ZipBytes();
+        zip.Add("dir/", "").Flags = 1;
+        zip.Add("link/", "").Attributes = 0xA1FF0000;
+        zip.Add("twice/", "");
+        zip.Add("twice/", "");
+        zip.Add("parent/", "").Flags = 1;
+        zip.Add("parent/ok", "x");
+        var contents = Build(zip);
+        Assert.Equal(["dir/ Encrypted", "link/ Special", "parent/ Encrypted +", "parent/ok None +", "twice/ SameName"],
+            Listed(contents));
+        Assert.Equal(5, contents.LeftOut.Count);
     }
 
     [Theory]

@@ -344,6 +344,7 @@ internal sealed partial class FakeFiles : IFileSystem
 
     public FsError CheckNames(IHeld folder, HashSet<string> remaining, CancellationToken stop)
     {
+        if (stop.IsCancellationRequested) return new(FsKind.Cancelled);
         if (Lost(folder) || !Of(folder).IsFolder || ((Handle)folder).Use != Use.ListFolder) return Error(FsKind.AccessDenied);
         foreach (var child in Of(folder).Children)
         {

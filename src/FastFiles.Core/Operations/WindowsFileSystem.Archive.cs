@@ -22,7 +22,9 @@ internal sealed partial class WindowsFileSystem
 
     public FsError WriteStream(IHeld file, string stream, ReadOnlySpan<byte> bytes)
     {
-        if (_folders is not null || file is Held { Transferring: true }) return new(FsKind.AccessDenied);
+        // Opening a new named stream has its own access check. Do not use a read handle as a writer.
+        if (_folders is not null || file is not Held { Transferring: false } held || !held.HeldFor(Use.Finish))
+            return new(FsKind.AccessDenied);
         var status = WindowsFiles.CreateStream(Of(file), stream, out var content);
         using (content) return NtStatus.Ok(status) ? WindowsFiles.Write(content, 0, bytes) : FsError.OfStatus(status);
     }

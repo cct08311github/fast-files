@@ -75,17 +75,15 @@ public static class FileFinder
                 () => inputs.RestoreFailed || reached.HasFlag(Limits.Hits));
             restored = FolderWalk.Run(root, source.Read, order, query.Subfolders, source.Folders, source.Depth,
                 visitor, ref reached, stop, source.DirectoryMode, localOnly: query.Text is not null);
-            stop.ThrowIfCancellationRequested();
             Report();
-            stop.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
             // What was found before the stop is not lost.
             Report();
-            return new(State.Cancelled, reached, counts);
         }
         if (!restored || inputs.RestoreFailed) return new(State.RestoreFailed, reached, counts);
+        if (stop.IsCancellationRequested) return new(State.Cancelled, reached, counts);
         // Nothing is known when not even the start folder could be read.
         if (hits == 0 && counts is { Folders: 0, Unreadable: > 0, Files: 0, Skipped: 0 })
             return new(State.Unavailable, reached, counts);
@@ -103,8 +101,8 @@ public static class FileFinder
                 {
                     var part = source.Around(() => ContentSearch.FindPart(listing, text, stop, null, inputs, wanted,
                         source.Hits - hits, from, source.Slice, avoid));
-                    stop.ThrowIfCancellationRequested();
                     if (inputs.RestoreFailed) return;
+                    stop.ThrowIfCancellationRequested();
                     var result = part.Result;
                     // What the earlier parts saw stays.
                     if (result.Status is not (ContentSearch.State.Complete or ContentSearch.State.Limited))

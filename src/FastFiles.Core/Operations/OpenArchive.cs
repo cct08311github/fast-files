@@ -13,7 +13,8 @@ internal enum ZoneState { None, Marked, NotKept }
 internal sealed class HeldArchive(FolderRef folder, string name, ItemStamp stamp, ZipReader reader, ZoneState zone,
     int zoneId, IHeld item, Stream content) : IDisposable
 {
-    private int _busy;
+    private readonly Lock _gate = new();
+    private bool _busy, _disposed;
 
     public FolderRef Folder => folder;
     internal IHeld Item => item;
@@ -22,22 +23,45 @@ internal sealed class HeldArchive(FolderRef folder, string name, ItemStamp stamp
     public ZipReader Reader => reader;
     public ZoneState Zone => zone;
     public int ZoneId => zoneId;
-    public bool Disposed { get; private set; }
+    public bool Disposed { get { lock (_gate) return _disposed; } }
 
     // The reader is not to be used twice at once, nor again from what it calls.
     internal void Enter()
     {
-        if (Interlocked.Exchange(ref _busy, 1) != 0) throw new InvalidOperationException("The archive is being unpacked.");
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_busy) throw new InvalidOperationException("The archive is being unpacked.");
+            _busy = true;
+        }
     }
 
-    internal void Leave() => Volatile.Write(ref _busy, 0);
+    internal void Leave()
+    {
+        lock (_gate)
+        {
+            _busy = false;
+            if (!_disposed) return;
+        }
+        Release();
+    }
 
     public void Dispose()
     {
-        if (Disposed) return;
-        Disposed = true;
-        content.Dispose();
-        item.Dispose();
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            // A running extraction owns both handles until its finally calls Leave.
+            if (_busy) return;
+        }
+        Release();
+    }
+
+    private void Release()
+    {
+        try { content.Dispose(); }
+        finally { item.Dispose(); }
     }
 }
 
@@ -46,7 +70,7 @@ internal sealed record ArchiveOpening(HeldArchive? Archive, Reason Reason, int W
 public sealed partial class FileOperations
 {
     private const string ZoneStream = ":Zone.Identifier:$DATA";
-    private const int LargestZone = 4096, InternetZone = 3;
+    private const int LargestZone = 4096, InternetZone = 3, RestrictedZone = 4;
 
     internal ArchiveOpening OpenArchive(Selection one, CancellationToken stop)
     {
@@ -134,7 +158,7 @@ public sealed partial class FileOperations
             if (content is null) throw Refuse(Reason.CannotKeepStreams);
             try
             {
-                if (stream.Size is < 0 or > LargestZone) return new(ZoneState.Marked, InternetZone, content);
+                if (stream.Size is < 0 or > LargestZone) return new(ZoneState.Marked, RestrictedZone, content);
                 var bytes = new byte[LargestZone + 1];
                 var total = 0;
                 while (total < bytes.Length)
@@ -144,7 +168,7 @@ public sealed partial class FileOperations
                     if (read == 0) break;
                     total += read;
                 }
-                var id = total == stream.Size ? ParseZone(bytes.AsSpan(0, total)) : InternetZone;
+                var id = total == stream.Size ? ParseZone(bytes.AsSpan(0, total)) : RestrictedZone;
                 return new(ZoneState.Marked, id, content);
             }
             catch
@@ -156,10 +180,10 @@ public sealed partial class FileOperations
         return new(ZoneState.None, 0);
     }
 
-    /// <summary>The zone that a mark names. Whatever cannot be read in one way only is the internet.</summary>
+    /// <summary>Keep an unambiguous zone. An unreadable mark must not lower the restriction on a file.</summary>
     internal static int ParseZone(ReadOnlySpan<byte> bytes)
     {
-        if (bytes.Length > LargestZone) return InternetZone;
+        if (bytes.Length > LargestZone) return RestrictedZone;
         string text;
         try
         {
@@ -167,8 +191,8 @@ public sealed partial class FileOperations
                 ? new UnicodeEncoding(false, false, throwOnInvalidBytes: true).GetString(bytes[2..])
                 : new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes is [0xEF, 0xBB, 0xBF, ..] ? bytes[3..] : bytes);
         }
-        catch (ArgumentException) { return InternetZone; }
-        if (text.Contains('\0')) return InternetZone;
+        catch (ArgumentException) { return RestrictedZone; }
+        if (text.Contains('\0')) return RestrictedZone;
         int? zone = null;
         var inside = false;
         var sections = 0;
@@ -178,16 +202,16 @@ public sealed partial class FileOperations
             if (line.StartsWith('['))
             {
                 inside = line.Equals("[ZoneTransfer]", StringComparison.OrdinalIgnoreCase);
-                if (inside && ++sections > 1) return InternetZone;
+                if (inside && ++sections > 1) return RestrictedZone;
                 continue;
             }
             var equals = line.IndexOf('=');
             if (!inside || equals < 0 || !line.AsSpan(0, equals).TrimEnd(" \t").Equals("ZoneId", StringComparison.OrdinalIgnoreCase))
                 continue;
             var value = line.AsSpan(equals + 1).Trim(" \t");
-            if (zone is not null || value is not [>= '0' and <= '4']) return InternetZone;
+            if (zone is not null || value is not [>= '0' and <= '4']) return RestrictedZone;
             zone = value[0] - '0';
         }
-        return zone ?? InternetZone;
+        return zone ?? RestrictedZone;
     }
 }

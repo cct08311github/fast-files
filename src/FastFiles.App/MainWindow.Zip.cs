@@ -65,7 +65,8 @@ internal sealed partial class MainWindow
 
             while (true)
             {
-                var request = await new ZipWindow(held.Name, view, here, there, stacked).ShowDialog<ZipRequest?>(this);
+                var request = await new ZipWindow(held.Name, view, here, there, stacked, items.SaysLeftOut)
+                    .ShowDialog<ZipRequest?>(this);
                 if (!Current()) return;
                 if (request is null) { pane.Note = null; return; }
                 if (request.Coding is { } coding)
@@ -81,7 +82,7 @@ internal sealed partial class MainWindow
                 plan = await ReadZip(stop, "準備解壓縮", "正在準備解壓縮",
                     _ => checking.PrepareExtract(held, view.Contents, request.Selected, target, stop.Token));
                 if (!Current()) return;
-                var confirmed = await new ExtractConfirmWindow(plan).ShowDialog<bool>(this);
+                var confirmed = await new ExtractConfirmWindow(plan).Confirm(this);
                 if (!Current()) return;
                 if (!confirmed || plan.Refused != Reason.None) continue; // Keep the same view, checks and position.
 

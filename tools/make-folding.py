@@ -158,6 +158,8 @@ def fold_map(width, han):
         while to not in seen:
             seen.add(to)
             to = once(to)
+        if once(to) != to:
+            raise SystemExit(f"Folding U+{code:04X} reached a cycle at U+{ord(to):04X}.")
         if to != c:
             if to == "\0" or 0xD800 <= ord(to) <= 0xDFFF:
                 raise SystemExit(f"U+{code:04X} would be found as U+{ord(to):04X}.")
@@ -228,6 +230,7 @@ def main():
 #   (of the data lines without comments, in this order, each followed by one line feed)
 """
     body = "".join(f"{line}  # {''.join(shown(chr(int(x, 16))) for x in line.split())}\n" for line in data)
+    # FindFolding.Build indexes one final value per source character; pair order has no effect on lookup.
     # Put aliases last in the packed string so adding one does not shift every following source line.
     packed = sorted(pairs, key=lambda pair: pair[0] in ALIASES)
     table = f"""// Written by tools/make-folding.py. Do not edit by hand.

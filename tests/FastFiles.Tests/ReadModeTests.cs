@@ -102,9 +102,28 @@ public sealed class ReadModeTests
     {
         var calls = new List<sbyte>();
         var error = new IOException();
+        var failed = false;
         var actual = Assert.Throws<IOException>(() => PreviewFile.InReadMode(
-            value => { calls.Add(value); return 0; }, () => throw error, false));
+            value => { calls.Add(value); return 0; }, () => throw error, false, () => failed = true));
         Assert.Same(error, actual);
+        Assert.True(failed);
         Assert.Equal(new sbyte[] { 2, 0 }, calls.ToArray());
+    }
+
+    [Fact]
+    public void A_cancelled_content_batch_is_unavailable_if_its_mode_was_lost()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var file = new Bytes("seed"u8.ToArray());
+        var listing = Listing.Create([file.Entry("one")], default, true, folder: @"C:\Grove");
+        var inputs = new FileComparison.ReadSession((_, _) => { stop.Cancel(); return file; },
+            value => (sbyte)(value == 2 ? 1 : -1));
+        var part = ContentSearch.FindPart(listing, TextQuery.Create("seed", false), stop.Token, null, inputs, null,
+            ContentSearch.HitLimit, 0, Timeout.InfiniteTimeSpan, null);
+        Assert.True(file.Closed);
+        Assert.True(inputs.RestoreFailed);
+        Assert.Equal(ContentSearch.State.Unavailable, part.Result.Status);
+        Assert.True(part.Result.Hits.IsDefaultOrEmpty);
+        Assert.Equal(0, part.Next);
     }
 }

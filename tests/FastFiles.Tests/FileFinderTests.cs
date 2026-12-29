@@ -324,6 +324,45 @@ public sealed class FileFinderTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_failed_content_restore_outweighs_cancellation_and_preserves_only_verified_hits(bool cancelDuringRead)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var tree = Flat();
+        var open = tree.Source.Open;
+        Assert.NotNull(open);
+        var restores = 0;
+        var found = new List<Found>();
+        var source = tree.Source with
+        {
+            Slice = TimeSpan.Zero, Interval = TimeSpan.FromHours(1),
+            Open = (folder, name) =>
+            {
+                if (name == "c" && cancelDuringRead) stop.Cancel();
+                return open(folder, name);
+            },
+            Mode = value =>
+            {
+                if (value == 2) return 1;
+                tree.AssertClosed();
+                if (++restores != 3) return 2;
+                if (!cancelDuringRead) stop.Cancel();
+                return -1;
+            },
+        };
+        var result = Find(Root, new(null, TextQuery.Create("seed", false), true), default,
+            new Sink<Found[]>(found.AddRange), null, stop.Token, source);
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal(new(State.RestoreFailed, Limits.None, new(0, 2, 0, 0, 0, 0)), result);
+        Assert.Equal("b", Assert.Single(found).Entry.Name);
+        Assert.Equal(["a", "b", "c"], tree.Opened);
+        Assert.Equal([Root], tree.Read);
+        Assert.Equal(3, restores);
+        tree.AssertClosed();
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -354,6 +393,8 @@ public sealed class FileFinderTests
     [Theory]
     [InlineData("read", State.Complete)]
     [InlineData("cancel", State.Cancelled)]
+    [InlineData("cancel and fail", State.RestoreFailed)]
+    [InlineData("cancel on restore", State.RestoreFailed)]
     [InlineData("denied", State.Unavailable)]
     [InlineData("restore throws", State.RestoreFailed)]
     public void Directory_mode_ends_before_reading_files_or_reporting(string step, State expected)
@@ -374,12 +415,14 @@ public sealed class FileFinderTests
                 changes.Add(value);
                 active = value == 2;
                 if (!active && step == "restore throws") throw new EntryPointNotFoundException();
+                if (!active && step == "cancel on restore") { stop.Cancel(); return -1; }
+                if (!active && step == "cancel and fail") return -1;
                 return (sbyte)(active ? 1 : 2);
             },
             Read = (folder, order, token) =>
             {
                 Assert.True(active);
-                if (step == "cancel") stop.Cancel();
+                if (step is "cancel" or "cancel and fail") stop.Cancel();
                 if (step == "denied") throw new IOException();
                 return read(folder, order, token);
             },

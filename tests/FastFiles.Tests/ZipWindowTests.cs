@@ -64,6 +64,17 @@ public sealed partial class ZipWindowTests
     }
 
     [Fact]
+    public void AFailedSecondQuestionCancelsAndReturnsTheErrorToFileWork()
+    {
+        var text = Read("ExtractConfirmWindow.cs");
+        InOrder(text, "await ShowDialog<bool>(owner)", "_failure?.Throw();", "return confirmed;");
+        InOrder(text, "if (refused || asking) return;", "asking = true;", "try\n", "await new ExtractExpandsWindow(",
+            "return;", "Close(true);", "catch (Exception error)", "ExceptionDispatchInfo.Capture(error)", "Close(false);",
+            "finally { asking = false; }");
+        InOrder(Read("MainWindow.Zip.cs"), "await new ExtractConfirmWindow(plan).Confirm(this)", "if (!confirmed", "await RunZip(");
+    }
+
+    [Fact]
     public void ProgressOfAnArchiveSaysWhatCancellingDoes()
     {
         var text = Read("OperationProgressWindow.cs");
@@ -109,6 +120,82 @@ public sealed partial class ZipWindowTests
             Assert.True(index >= 0, $"Missing or out of order: {fragment}");
             next = index + fragment.Length;
         }
+    }
+
+    [Fact]
+    public void OpeningTheVisibleArchiveKeepsThePaneWarningAcrossNameCodings()
+    {
+        static string Size(long bytes) => $"{bytes} B";
+        var zip = new ZipBytes();
+        zip.Add([0xA4, 0xA4, .. ".txt"u8], [1]).Flags = 0;
+        zip.Add("locked.txt", "x").Flags |= 1;
+        var rig = new ExtractRig(zip, "visible.bin");
+        rig.Disk.AddFile(ExtractRig.In, "hidden.zip", "hidden");
+        rig.Disk.AddFile(ExtractRig.In, "another.zip", "hidden");
+        rig.Remember();
+        var listing = rig.Disk.List(ExtractRig.In);
+        var visible = listing.Entries.ToArray().Single(entry => entry.Name == "visible.bin");
+        var items = Selection.FromChoice(listing, new([visible], 2), out var why);
+        Assert.Equal(Reason.None, why);
+        Assert.NotNull(items);
+        Assert.Equal("visible.bin", Assert.Single(items.Items).Name);
+        using (var archive = rig.Engine().OpenArchive(items, default).Archive)
+        {
+            Assert.NotNull(archive);
+            foreach (var coding in new[] { ZipNameCoding.Gbk, ZipNameCoding.Big5 })
+            {
+                var (view, problem) = ZipView.Read(archive.Reader, coding, true, default);
+                Assert.Null(problem);
+                Assert.NotNull(view);
+                const string summary = "1 個檔案，展開後 1 B，1 個項目不處理";
+                Assert.Equal(summary, ZipText.Summary(view, Size));
+                Assert.Equal(summary + "。來源窗格另有 2 個已選取但沒有顯示，這次沒有包含。", ZipText.Summary(view, Size, items.SaysLeftOut));
+                Assert.Empty(ZipText.Checked(view, Size));
+            }
+        }
+        Assert.Empty(rig.Journal.Records);
+        Assert.Null(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        InOrder(Read("MainWindow.Zip.cs"), "while (true)", "new ZipWindow(held.Name, view, here, there, stacked, items.SaysLeftOut)",
+            "ZipView.Read(held.Reader, coding", "continue;");
+        Assert.Contains("Label(\"ZipSummary\", ZipText.Summary(view, FileList.ShowSize, sourceLeftOut)", Read("ZipWindow.cs"));
+    }
+
+    [Fact]
+    public void ExtractingOnTheSameSidePreservesOccupiedNamesAndLeavesEncryptedItemsOut()
+    {
+        var zip = new ZipBytes();
+        zip.Add("ok.txt", "contents");
+        zip.Add("locked.txt", "secret").Flags |= 1;
+        zip.Add("locked/", "").Flags |= 1;
+        var rig = new ExtractRig(zip);
+        rig.Disk.AddFile(ExtractRig.In, "a", "keep");
+        rig.Remember();
+        var engine = rig.Engine();
+        using (var archive = rig.Open(engine).Archive)
+        {
+            Assert.NotNull(archive);
+            var (view, problem) = ZipView.Read(archive.Reader, ZipNameCoding.Automatic, false, default);
+            Assert.Null(problem);
+            Assert.NotNull(view);
+            Assert.False(view.ToOther);
+            var locked = view.Rows.Where(row => row.Refusal == ZipRefusal.Encrypted).ToArray();
+            Assert.Equal(2, locked.Length);
+            Assert.All(locked, row => Assert.Equal(ZipChecking.NotAllowed, view.Toggle(row)));
+            var plan = engine.PrepareExtract(archive, view.Contents, null, view.ToOther ? ExtractRig.Out : ExtractRig.In, default);
+            Assert.Equal((Reason.None, "a (2)"), (plan.Refused, plan.Name));
+            Assert.Equal(2, plan.LeftOut.Count);
+            Assert.Empty(rig.Journal.Records);
+            var result = engine.RunExtract(plan, null, default);
+            Assert.Equal((ExtractOutcome.Complete, ExtractRig.In + @"\a (2)"), (result.Outcome, result.Location));
+            var file = Assert.Single(rig.Disk.Find(result.Location!)!.Children);
+            Assert.Equal(("ok.txt", "contents"), (file.Name, rig.Disk.Text(file)));
+        }
+        Assert.Null(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        InOrder(Read("MainWindow.Zip.cs"), "var target = request.ToOther ? there : here;", "checking.PrepareExtract(");
     }
 
     [Fact]

@@ -12,6 +12,15 @@ internal sealed class SearchListing
     private readonly List<FileEntry> _entries = [];
     private bool _self, _parent, _retired;
 
+    // Check both the metadata handle and its empty-name reopen. Only a name search can
+    // use a directory without an ID. A resolved local device must never lead to a server.
+    internal static bool CanList(ItemStamp? stamp, bool localOnly, bool physicalRoot)
+    {
+        if (stamp is not { IsFolder: true, ReparseTag: 0 } || !PreviewFile.Ordinary(stamp.Attributes)) return false;
+        if (localOnly) return stamp.Id.IsKnown && !stamp.Id.OnServer;
+        return !physicalRoot || !stamp.Id.OnServer;
+    }
+
     [SupportedOSPlatform("windows")]
     internal static Listing Read(SafeFileHandle handle, long[] buffer, string folder, SortOrder order,
         CancellationToken stop)

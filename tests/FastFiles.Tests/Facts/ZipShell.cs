@@ -43,8 +43,8 @@ internal static class ZipShell
             if ($length -le 22 -or $watch.ElapsedMilliseconds - $since -lt 3000) { continue }
             try {
                 $zip = [IO.Compression.ZipFile]::OpenRead($env:FF_ZIP)
-                $count = @($zip.Entries | Where-Object { $_.FullName -notmatch '[\\/]$' }).Count
-                $zip.Dispose()
+                try { $count = @($zip.Entries | Where-Object { $_.FullName -notmatch '[\\/]$' }).Count }
+                finally { $zip.Dispose() }
                 if ($count -eq [int]$env:FF_COUNT) { "done $since"; exit 0 }
             } catch { }
         }

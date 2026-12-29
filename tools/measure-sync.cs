@@ -18,9 +18,11 @@ if (!OperatingSystem.IsWindows() || args.Length != 0 || RuntimeFeature.IsDynamic
     return 2;
 
 const int folders = 1000, files = 999, missing = 100;
+Require(Path.IsPathFullyQualified(workspace) && workspace.Length >= 3 && char.IsAsciiLetter(workspace[0])
+    && workspace[1] == ':' && workspace[2] == '\\', "Requires an absolute path on a local drive.");
 var temp = Path.Combine(workspace, "artifacts", "measure-sync");
 var drive = new DriveInfo(Path.GetPathRoot(temp)!);
-Require(Path.IsPathFullyQualified(workspace) && drive.DriveType == DriveType.Fixed && drive.DriveFormat == "NTFS"
+Require(drive.DriveType == DriveType.Fixed && drive.DriveFormat == "NTFS"
     && drive.AvailableFreeSpace >= 6L * 1024 * 1024 * 1024
     && Path.TrimEndingDirectorySeparator(Path.GetTempPath()) == temp
     && Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory) == temp
