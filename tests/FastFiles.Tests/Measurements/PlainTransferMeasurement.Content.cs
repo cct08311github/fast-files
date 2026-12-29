@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
 namespace FastFiles.Tests.Measurements;
@@ -14,6 +15,11 @@ public sealed partial class PlainTransferMeasurement
         private const int Magic = 0x3147_4646, Header = 16, Trailer = 32;
         /// <summary>Whole files that have another form, by their SHA-256.</summary>
         private static readonly Dictionary<string, int> Known = new(StringComparer.Ordinal);
+        /// <summary>How long each generation was written, to tell what a damaged file holds of it.</summary>
+        private static readonly ConcurrentDictionary<int, int> Sizes = new();
+
+        /// <summary>The bytes of a generation as it was last written, or null when it never was.</summary>
+        public static byte[]? Written(int generation) => Sizes.TryGetValue(generation, out var size) ? Bytes(generation, size) : null;
 
         public static byte[] Bytes(int generation, int size)
         {
@@ -31,7 +37,9 @@ public sealed partial class PlainTransferMeasurement
         {
             using var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write,
                 FileShare.ReadWrite | FileShare.Delete);
-            stream.Write(Bytes(generation, size));
+            var bytes = Bytes(generation, size);
+            Sizes[generation] = bytes.Length;
+            stream.Write(bytes);
             stream.SetLength(stream.Position);
             stream.Flush(true);
         }
@@ -78,6 +86,51 @@ public sealed partial class PlainTransferMeasurement
         {
             return new(0, $"unreadable(0x{e.HResult:X8})");
         }
+    }
+
+    /// <summary>
+    /// For a note: nothing unless the file is a part of one; else how long it is and what it holds of the generation
+    /// that was being given the name and of the one that was confirmed to have it.
+    /// </summary>
+    private static string Damage(string path, int attempted, int confirmed)
+    {
+        if (Classify(path).What != "PARTIAL") return "";
+        byte[] bytes;
+        try
+        {
+            using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var length = RandomAccess.GetLength(file);
+            if (length > 256 << 20) return $"; partial: length {length}";
+            bytes = new byte[length];
+            for (var at = 0; at < bytes.Length;)
+            {
+                var read = RandomAccess.Read(file, bytes.AsSpan(at), at);
+                if (read == 0) return $"; partial: length {length}, only {at} can be read";
+                at += read;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return $"; partial: not read 0x{e.HResult:X8}"; }
+        var told = $"; partial: length {bytes.Length}";
+        if (bytes.Length == 0) return told + ", empty";
+        if (!bytes.AsSpan().ContainsAnyExcept((byte)0)) return told + ", all zeros";
+        var one = Content.Written(attempted);
+        var two = Content.Written(confirmed);
+        foreach (var (name, whole) in new[] { ("attempted", one), ("confirmed", two) })
+            if (whole is not null && bytes.Length < whole.Length && whole.AsSpan(0, bytes.Length).SequenceEqual(bytes))
+                return $"{told}, a prefix of the {name} generation of {whole.Length}";
+        var (ofAttempted, ofConfirmed, zero, other) = (0, 0, 0, 0);
+        for (var at = 0; at < bytes.Length; at += 512)
+        {
+            var sector = bytes.AsSpan(at, Math.Min(512, bytes.Length - at));
+            if (Holds(one, at, sector)) ofAttempted++;
+            else if (Holds(two, at, sector)) ofConfirmed++;
+            else if (!sector.ContainsAnyExcept((byte)0)) zero++;
+            else other++;
+        }
+        return $"{told}, sectors of 512: {ofAttempted} of the attempted, {ofConfirmed} of the confirmed, {zero} zero, {other} other";
+
+        static bool Holds(byte[]? whole, int at, ReadOnlySpan<byte> sector) =>
+            whole is not null && at + sector.Length <= whole.Length && whole.AsSpan(at, sector.Length).SequenceEqual(sector);
     }
 
     private static string TargetColumn(Seen seen, int wanted) =>

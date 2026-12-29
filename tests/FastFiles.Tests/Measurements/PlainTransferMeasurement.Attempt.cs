@@ -243,6 +243,7 @@ public sealed partial class PlainTransferMeasurement
     {
         var target = TargetColumn(Classify(pair.To.Path), pair.New);
         var source = move ? SourceColumn(pair.From.Path) : "-";
+        note += Damage(pair.To.Path, pair.New, pair.Old);
         Line(Name(mode), scenario, done.Call, target, TempColumn(pair.To.Local, done.Temp), source, note,
             Unsafe(target, source, pair.HadTarget, move));
     }

@@ -68,11 +68,11 @@ jobs:
   measure-transfer:
     if: github.event_name == 'workflow_dispatch' && inputs.measure_transfer
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        environment: [local, ntfs, refs, exfat, fat32, smb-ntfs, smb-exfat]
+        environment: [local, ntfs, refs, exfat, fat32, smb-ntfs, smb-exfat, smb-refs]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

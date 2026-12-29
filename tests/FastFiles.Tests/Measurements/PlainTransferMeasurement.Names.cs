@@ -62,7 +62,7 @@ public sealed partial class PlainTransferMeasurement
                             var ids = one is null || two is null ? "ids not read"
                                 : $"id known {one.Id.IsKnown} and {two.Id.IsKnown}, same numbers {one.Id == two.Id}";
                             Line(Name(mode), "R8 same file: " + how, "open guard " + Hex(status), target, "none",
-                                SourceColumn(path), ids, Unsafe(target, "whole", true, false));
+                                SourceColumn(path), ids + Damage(path, 0, generation), Unsafe(target, "whole", true, false));
                         }
                     }
                 }
@@ -150,7 +150,8 @@ public sealed partial class PlainTransferMeasurement
             var worst = left.Count == 0 ? "none" : left.Find(t => t != "whole") ?? "whole";
             Line(Name(mode), "R9 observer", string.Join(", ", calls.Select(c => $"{c.Value} x {c.Key}")), target, worst, "-",
                 $"opens {seen.Opens}, found no name {seen.NoName}, delete pending {seen.Pending}, partial {seen.Partial}, "
-                + $"other errors {seen.OtherErrors}, renames refused and retried {refusals}, temps left {left.Count}",
+                + $"other errors {seen.OtherErrors}, renames refused and retried {refusals}, temps left {left.Count}"
+                + Damage(pair.To.Path, 0, last),
                 Unsafe(target, "-", true, false) || seen.NoName > 0 || seen.Partial > 0);
         }
     }

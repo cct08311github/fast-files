@@ -134,7 +134,8 @@ public sealed partial class PlainTransferMeasurement
                     var column = TargetColumn(found, generation);
                     var temp = TempColumn(local, StormName(generation));
                     Line(Name(mode), "I3 session closed during renames", failed, column, temp, "-",
-                        happened ? "the answer was an error but the rename had happened" : "not renamed",
+                        (happened ? "the answer was an error but the rename had happened" : "not renamed")
+                        + Damage(target, generation, generation - 1),
                         Unsafe(column, "-", true, false));
                     if (happened)
                     {
@@ -174,7 +175,8 @@ public sealed partial class PlainTransferMeasurement
         var target = TargetColumn(Classify(Path.Combine(local, "target.bin")), 0);
         Line(Name(mode), "I3 renames rounds", $"{closings} closings", target, "-", "-",
             $"renamed {counts.Renamed}, failed renames {counts.Failed}, of which had happened {counts.Happened}, "
-            + $"failed opens {counts.OpenFailures}, failed flushes {counts.FlushFailures}", Unsafe(target, "-", true, false));
+            + $"failed opens {counts.OpenFailures}, failed flushes {counts.FlushFailures}"
+            + Damage(Path.Combine(local, "target.bin"), 0, 0), Unsafe(target, "-", true, false));
         Assert.True(closings >= 40, $"Only {closings} closings. Clients seen: {string.Join(' ', _clients)}");
     }
 

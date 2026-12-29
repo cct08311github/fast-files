@@ -15,6 +15,60 @@ public sealed partial class PlainTransferMeasurement
         public int First, Confirmed, Attempted;
         public string? Failed;
         public Exception? Broken;
+        /// <summary>Set right before the disk is removed, so that an earlier failure is not taken for the removal.</summary>
+        public volatile bool Removing;
+        public bool FailedBeforeRemoval, FailedInFlush;
+        /// <summary>When the tight loop of the dense variants began, and how long it ran.</summary>
+        public long Began;
+        public TimeSpan Took;
+    }
+
+    /// <summary>A new folder with the files of a storm, all on the disk; a new disk when the old one is of no more use.</summary>
+    private (string Local, string Seen, Storm Storm) PrepareRound(Mode mode, string scenario, string name, ref int recreated)
+    {
+        try { return Prepare(name); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Line(Name(mode), scenario, "volume unusable, made anew", "-", "-", "-", $"{name}: 0x{e.HResult:X8}");
+            Assert.True(++recreated <= 5, "The volume is unusable again and again.");
+            Place.Recreate();
+            return Prepare(name);
+        }
+
+        (string, string, Storm) Prepare(string folder)
+        {
+            var (local, seen) = Place.Folder(folder);
+            var storm = PrepareStorm(local);
+            Place.Disk!.Flush();
+            return (local, seen, storm);
+        }
+    }
+
+    private void RemoveRound(Mode mode, string scenario, string folder)
+    {
+        try { Directory.Delete(folder, true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Line(Name(mode), scenario, "folder not removed", "-", "-", "-", $"0x{e.HResult:X8}");
+        }
+    }
+
+    /// <summary>What the target holds after the disk is back.</summary>
+    private sealed record Left(string Target, string Temp, string Note, bool Whole, bool Behind, bool Missing);
+
+    private static Left Examine(string folder, Storm storm)
+    {
+        var path = Path.Combine(folder, "target.bin");
+        var seen = Classify(path);
+        var behind = seen.Whole && seen.Generation < storm.Confirmed;
+        var temp = TempColumn(folder, StormName(storm.Attempted));
+        var note = $"target generation {(seen.Whole ? seen.Generation - storm.First : -1)}, confirmed "
+            + $"{storm.Confirmed - storm.First}, attempted {storm.Attempted - storm.First}"
+            + (behind ? ", BEHIND" : "")
+            + (seen.Whole ? "" : $", temp of the attempted generation whole: {(temp == "whole" ? "yes" : "no")}")
+            + Damage(path, storm.Attempted, storm.Confirmed);
+        var target = !seen.Whole ? seen.What : behind ? "old" : "new";
+        return new(target, temp, note, seen.Whole, behind, seen.What == "missing");
     }
 
     private static string StormName(int generation) => $"storm-{generation}.tmp";
@@ -102,24 +156,7 @@ public sealed partial class PlainTransferMeasurement
                 var (interrupted, behind, missing, partial, recreated) = (0, 0, 0, 0, 0);
                 for (var round = 1; round <= rounds; round++)
                 {
-                    var name = $"i1-{mode}-{variant}-{round}";
-                    string folder;
-                    Storm storm;
-                    try
-                    {
-                        folder = Place.Folder(name).Local;
-                        storm = PrepareStorm(folder);
-                        Place.Disk!.Flush();
-                    }
-                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
-                    {
-                        Line(Name(mode), $"I1 {variant}", "volume unusable, made anew", "-", "-", "-", $"round {round}: 0x{e.HResult:X8}");
-                        Assert.True(++recreated <= 5, "The volume is unusable again and again.");
-                        Place.Recreate();
-                        folder = Place.Folder(name).Local;
-                        storm = PrepareStorm(folder);
-                        Place.Disk!.Flush();
-                    }
+                    var (folder, _, storm) = PrepareRound(mode, $"I1 {variant}", $"i1-{mode}-{variant}-{round}", ref recreated);
 
                     using (var started = new ManualResetEventSlim())
                     {
@@ -137,27 +174,20 @@ public sealed partial class PlainTransferMeasurement
                     Place.Disk!.Attach();
                     Assert.True(storm.Broken is null, $"The renames broke: {storm.Broken}");
 
-                    var seen = Classify(Path.Combine(folder, "target.bin"));
-                    var target = !seen.Whole ? seen.What : seen.Generation >= storm.Confirmed ? "new" : "old";
-                    var temp = TempColumn(folder, StormName(storm.Attempted));
+                    var left = Examine(folder, storm);
                     if (storm.Failed is not null) interrupted++;
-                    if (seen.Whole && seen.Generation < storm.Confirmed) behind++;
-                    if (seen.What == "missing") missing++;
-                    else if (!seen.Whole) partial++;
-                    Line(Name(mode), $"I1 {variant}", storm.Failed ?? "ran to the end, not interrupted", target, temp, "-",
-                        $"round {round}, target generation {(seen.Whole ? seen.Generation - storm.First : -1)}, confirmed "
-                        + $"{storm.Confirmed - storm.First}, attempted {storm.Attempted - storm.First}"
-                        + (seen.Whole && seen.Generation < storm.Confirmed ? ", BEHIND" : ""), Unsafe(target, "-", true, false));
-                    try { Directory.Delete(folder, true); }
-                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                    {
-                        Line(Name(mode), $"I1 {variant}", "folder not removed", "-", "-", "-", $"round {round}: 0x{e.HResult:X8}");
-                    }
+                    if (left.Behind) behind++;
+                    if (left.Missing) missing++;
+                    else if (!left.Whole) partial++;
+                    Line(Name(mode), $"I1 {variant}", storm.Failed ?? "ran to the end, not interrupted", left.Target, left.Temp, "-",
+                        $"round {round}, {left.Note}", Unsafe(left.Target, "-", true, false));
+                    RemoveRound(mode, $"I1 {variant}", folder);
                 }
                 Line(Name(mode), $"I1 {variant} rounds", $"{rounds} rounds", "-", "-", "-",
                     $"interrupted {interrupted}, behind the confirmed {behind}, missing {missing}, partial {partial}, volumes made anew {recreated}");
                 Assert.True(interrupted > 0, "No round was interrupted.");
             }
+        DenseStorms();
         CheckDisk();
     }
 

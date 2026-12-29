@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using FastFiles.Core;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Facts;
 using Xunit;
@@ -16,7 +17,7 @@ public sealed partial class PlainTransferMeasurement : IDisposable
 {
     private enum Mode { Classic, Posix }
 
-    private static readonly string[] Environments = ["local", "ntfs", "refs", "exfat", "fat32", "smb-ntfs", "smb-exfat"];
+    private static readonly string[] Environments = ["local", "ntfs", "refs", "exfat", "fat32", "smb-ntfs", "smb-exfat", "smb-refs"];
     private static readonly Lock Writing = new();
     // Asked once: a process measures one environment.
     private static uint? _posix;
@@ -65,11 +66,11 @@ public sealed partial class PlainTransferMeasurement : IDisposable
         public VirtualDisk? Disk { get; private set; }
         public bool IsSmb => Name.StartsWith("smb", StringComparison.Ordinal);
         public bool IsVhd => Name is "ntfs" or "refs" or "exfat" or "fat32";
-        public bool HasPermissions => Name is "local" or "ntfs" or "refs" or "smb-ntfs";
+        public bool HasPermissions => Name is "local" or "ntfs" or "refs" or "smb-ntfs" or "smb-refs";
 
         private void Make()
         {
-            var fileSystem = Name == "smb-exfat" ? "exfat" : IsVhd ? Name : null;
+            var fileSystem = Name is "smb-exfat" or "smb-refs" ? Name[4..] : IsVhd ? Name : null;
             if (fileSystem is null) Local = Box.Folder("env");
             else
             {
@@ -82,6 +83,39 @@ public sealed partial class PlainTransferMeasurement : IDisposable
         }
 
         public string Seen(string local) => _share?.Of(local) ?? local;
+
+        /// <summary>Whether the share still leads to what it shares: a file made through it is there.</summary>
+        private bool ShareWorks()
+        {
+            var name = $"probe-{Guid.NewGuid():N}";
+            try
+            {
+                File.WriteAllText(Path.Combine(Seen(Local), name), "");
+                var there = File.Exists(Path.Combine(Local, name));
+                File.Delete(Path.Combine(Local, name));
+                return there;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        }
+
+        /// <summary>After the disk came back: waits a little for the share, else makes a new one. True if it did.</summary>
+        public bool Reshare()
+        {
+            for (var i = 0; i < 20; i++, Thread.Sleep(250))
+                if (ShareWorks()) return false;
+            Unshare();
+            _share = new SmbShare(Local, false);
+            if (!ShareWorks()) throw new InvalidOperationException("The new share does not work.");
+            return true;
+        }
+
+        private void Unshare()
+        {
+            // Windows may have dropped the share with its disk.
+            try { _share?.Dispose(); }
+            catch (InvalidOperationException) { }
+            _share = null;
+        }
 
         public (string Local, string Seen) Folder(string name)
         {
@@ -98,8 +132,7 @@ public sealed partial class PlainTransferMeasurement : IDisposable
 
         private void Remove()
         {
-            _share?.Dispose();
-            _share = null;
+            Unshare();
             if (Disk is { Detached: true }) Disk.Attach();
             Disk = null;
             _disk?.Dispose();
@@ -139,9 +172,28 @@ public sealed partial class PlainTransferMeasurement : IDisposable
     [Fact]
     public void Support()
     {
-        PosixStatus();
-        Line("posix", "support", Hex(_posix!.Value), "-", "-", "-",
-            NtStatus.Ok(_posix.Value) ? "posix rename works here" : "posix rename is not available here");
+        var status = PosixStatus();
+        Line("posix", "support", Hex(status), "-", "-", "-",
+            (NtStatus.Ok(status) ? "posix rename works here" : "posix rename is not available here") + "; " + Identity());
+    }
+
+    /// <summary>The file system as the path that is used reports it, and whether a file there has a known id.</summary>
+    private string Identity()
+    {
+        var (local, seen) = Place.Folder("identity");
+        Content.Write(Path.Combine(local, "file.bin"), 1, 100);
+        Assert.True(_files.HoldFolder(seen, out var folder).Ok, "Could not hold the folder.");
+        using (folder)
+        {
+            Assert.True(_files.Open(folder!, "file.bin", Use.Look, out var file).Ok, "Could not open the file.");
+            using (file)
+            {
+                var error = WindowsFiles.FileSystemName(Of(file!), out var fileSystem);
+                var read = WindowsFiles.ReadStamp(Of(file!), out var stamp);
+                return $"file system: {(error == 0 ? fileSystem : $"error {error}")}; FileIdInfo known: "
+                    + (read == 0 ? $"{stamp!.Id.IsKnown}" : $"stamp error {read}");
+            }
+        }
     }
 
     private uint PosixStatus()
