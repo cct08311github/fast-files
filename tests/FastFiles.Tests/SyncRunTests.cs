@@ -350,6 +350,8 @@ public sealed class SyncRunTests
             faulty.Meanwhile = call =>
             {
                 if (call != at) return;
+                // Between the last look and the rename a change to the old file is lost, which is accepted.
+                if (what == "target" && faulty.Names[^1] == "Replace") return;
                 if (what == "new name")
                 {
                     if (rig.Disk.Find(B + @"\add") is null)
@@ -440,9 +442,9 @@ public sealed class SyncRunTests
         rig.Disk.AddFile(A, "later", "newer words");
         rig.Disk.AddFile(B, "later", "x");
         var scan = rig.Scan();
-        rig.Disk.AtTransfer = point =>
+        rig.Disk.AtChange = point =>
         {
-            if (point == TransferPoint.Committed) rig.Node(A + @"\change").Changed++;
+            if (point == ChangePoint.Replaced) rig.Node(A + @"\change").Changed++;
             return default;
         };
         var result = rig.Sync(scan);
@@ -861,27 +863,20 @@ public sealed class SyncRunTests
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
+    // Before the rename nothing is done; after it only the answer is wrong, which a look settles.
     [Theory]
-    [InlineData(TransferPoint.Begin)]
-    [InlineData(TransferPoint.OpenSource)]
-    [InlineData(TransferPoint.OpenCopy)]
-    [InlineData(TransferPoint.OpenOriginal)]
-    [InlineData(TransferPoint.Replace)]
-    [InlineData(TransferPoint.Replaced)]
-    [InlineData(TransferPoint.Commit)]
-    [InlineData(TransferPoint.Committed)]
-    [InlineData(TransferPoint.VerifyReplacement)]
-    public void AFailingTransactionLeavesOneOfTheTwoContents(TransferPoint point)
+    [InlineData(ChangePoint.Replace, false)]
+    [InlineData(ChangePoint.Replaced, true)]
+    public void AFailingRenameLeavesOneOfTheTwoContents(ChangePoint point, bool done)
     {
         var rig = Mixture();
         var scan = rig.Scan();
         var before = rig.Disk.Snapshot();
-        rig.Disk.AtTransfer = at => at == point ? new(FsKind.Other, 1) : default;
+        rig.Disk.AtChange = at => at == point ? new(FsKind.Other, 1) : default;
         var result = rig.Sync(scan);
-        Assert.Contains(point, rig.Disk.TransferCalls);
+        Assert.Contains(point, rig.Disk.Changes);
         var item = result.Items.Single(i => i.Row == Row(scan, "change"));
-        Assert.NotEqual(SyncOutcome.Done, item.Outcome);
-        Assert.False(result.Whole);
+        Assert.Equal(done, item.Outcome == SyncOutcome.Done);
         Whole(rig, before);
         AsTold(rig, scan, result, before);
         LeftBehind(rig, result, before);
@@ -1010,7 +1005,7 @@ public sealed class SyncRunTests
         Assert.True(result.Whole);
         Assert.Equal(3, rig.Log.Records.Select(r => r.Operation).Distinct().Count());
         Assert.Equal((600, 600L), (heard[^1].Number, heard[^1].Files));
-        Assert.Equal(scan.BytesOf(SyncRig.Runnable(scan)), heard[^1].Bytes);
+        Assert.Equal(scan.ProgressBytesOf(SyncRig.Runnable(scan)), heard[^1].Bytes);
         Assert.Equal(heard.Select(h => h.Number), heard.Select(h => h.Number).Order());
         Assert.Equal(heard.Select(h => h.Bytes), heard.Select(h => h.Bytes).Order());
         Assert.Equal(0, rig.Disk.OpenHandles);

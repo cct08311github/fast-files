@@ -7,14 +7,15 @@ namespace FastFiles.Core.Operations;
 internal static class PermissionPair
 {
     public static bool PlainFile(ItemStamp? item) =>
-        item is { Id.IsKnown: true, IsFolder: false, Links: 1, ReparseTag: 0 }
+        item is { IsFolder: false, Links: 1, ReparseTag: 0 }
         && (item.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Encrypted
             | FileOperations.OnlineOnly)) == 0;
 
     public static bool CanMatch(ItemStamp? original, ItemStamp? copy) =>
         PlainFile(original) && PlainFile(copy) && (original!.Attributes & FileAttributes.ReadOnly) == 0
         && original.Id.Volume == copy!.Id.Volume && original.Id.OnServer == copy.Id.OnServer
-        && !original.Id.MayBeSameAs(copy.Id);
+        // Two files without known ids are told apart by the two handles that are held meanwhile.
+        && !(original.Id.IsKnown && copy.Id.IsKnown && original.Id.MayBeSameAs(copy.Id));
 }
 
 /// <summary>Keep the exact ACEs in order, including fields the move warning does not interpret.</summary>
@@ -118,7 +119,8 @@ internal sealed partial class WindowsFileSystem
             return CheckOriginal();
 
             bool SameCopy(ItemStamp? seen) => PermissionPair.PlainFile(seen)
-                && made!.Id.IsSameAs(seen!.Id) && made.Id.OnServer == seen.Id.OnServer;
+                // Reopened from the held copy, so without an id only the form of the answer can be compared.
+                && made!.Id == seen!.Id && made.Id.OnServer == seen.Id.OnServer;
 
             FsError CheckOriginal()
             {

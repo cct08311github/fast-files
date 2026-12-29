@@ -2,84 +2,101 @@ namespace FastFiles.Core.Operations;
 
 public sealed partial class FileOperations
 {
-    private ITransferTransaction BeginTransfer(Run run, bool moving)
-    {
-        if (!moving || run.Plan.Request.Kind != OperationKind.Move || !run.Answers.Bound)
-            throw Refuse(Reason.NotConfirmed);
-        return StartTransfer();
-    }
+    // How often a delete that is pending is looked at again. It is never asked for a second time.
+    private const int DeleteLooks = 20;
 
-    private ITransferTransaction StartTransfer()
-    {
-        var status = _files.BeginTransfer(out var transfer);
-        if (!status.Ok || transfer is null)
-        {
-            transfer?.Dispose();
-            throw new Halt(Outcome.Refused, Reason.NotSupported, status.Code);
-        }
-        return transfer;
-    }
-
-    // The complete copy has already been flushed and named outside the transaction. Its record is
-    // durable. The only change in the transaction is a deletion through the compared source handle.
-    private ItemResult FinishTransfer(Run run, ITransferTransaction transfer, JournalRecord record,
-        Folder source, Folder target, IHeld item, IHeld copy, ReplaceProof.RemovalProof proof)
+    // The end of a move to another volume and of a replacing move. The copy has its final name, is flushed and on the
+    // journal, and temp holds it open since it was made. Only the source that was just compared with it is deleted,
+    // by the handle that was compared. What another program writes to the source between the last look and the delete
+    // is lost, which is accepted.
+    private ItemResult RemoveSource(Run run, JournalRecord record, Folder source, Folder target, IHeld item, Temp temp,
+        long bytes, Writers writers, bool? keeps, Action? alsoLook = null)
     {
         var number = record.Number;
+        var placed = temp.Held!;
+        var after = record.Result!;
         var selected = run.Plan.Request.Items!;
+        CheckNames();
+        var start = new OperationProgress(run.Bytes, run.Files, number);
+        var (compared, why) = CompareCopy(run, start, item, record.Source, placed, rememberContents: true);
+        if (compared is null)
+        {
+            if (why == Reason.Cancelled) return Keep(Reason.ComparisonCancelled);
+            throw Refuse(why);
+        }
+        using var proof = compared;
+        temp.Held = null; // The proof owns the copy now.
+        CheckNames();
+        if (run.Stop.IsCancellationRequested) return Keep(Reason.ComparisonCancelled);
+        if (run.Bytes != start.Bytes + bytes) throw Refuse(Reason.ContentsDiffer);
         if (proof.ComparedDigest.IsDefaultOrEmpty || selected.RestoreName is not null
             && !selected.RestoreDigest.AsSpan().SequenceEqual(proof.ComparedDigest.AsSpan()))
             throw Refuse(Reason.SourceChanged);
         run.Report(run.Bytes, number, OperationPhase.RemovingSource);
-        var cancelled = run.Stop.IsCancellationRequested;
-        FsError marked = default;
-        if (!cancelled)
+        if (run.Stop.IsCancellationRequested) return Keep(Reason.ComparisonCancelled);
+
+        CheckNames();
+        alsoLook?.Invoke();
+        if (!MayRemoveSourceAfterCopy(writers, proof, item, placed))
         {
-            StillThatFolder(source, Reason.SourceChanged);
-            StillThatFolder(target);
-            if (!SameTransferStamp(record.Source, Taken(source, record.SourceName))) throw Refuse(Reason.SourceChanged);
-            if (!SameTransferStamp(record.Result!, Taken(target, record.TargetName))) throw Refuse(Reason.TargetChanged);
-            cancelled = run.Stop.IsCancellationRequested;
-            if (!cancelled) marked = transfer.MarkRemoval(item, copy, proof);
+            if (run.Stop.IsCancellationRequested) return Keep(Reason.ComparisonCancelled);
+            throw Refuse(Reason.VerificationLost);
         }
-        // The proof owns the copy and the content handles. Closing these is mandatory even on cancellation.
+        if (run.Stop.IsCancellationRequested) return Keep(Reason.ComparisonCancelled);
+        var deleted = _files.Delete(item);
+        if (!deleted.Ok)
+        {
+            if (MayHaveHappened(deleted, onServer: true))
+                return new(number, Outcome.Unknown, Why(deleted, record.SourceName, source.OnServer), deleted.Code, null);
+            CheckNames();
+            return Keep(Reason.SourceRemovalUnavailable, deleted.Code);
+        }
+
+        // The file goes when the last handle closes, so ours close before the name is looked for.
         proof.Dispose();
         item.Dispose();
-
-        if (cancelled || run.Stop.IsCancellationRequested || !marked.Ok)
-            return AbortTransfer(run, transfer, record, source, target, marked);
-
-        // No retry on any failure. The caller reports Unknown and leaves the last durable record pending.
-        var committed = transfer.Commit();
-        if (!committed.Ok) throw Fail(committed, record.SourceName, false);
-        StillThatFolder(target);
-        if (!SameTransferStamp(record.Result!, Taken(target, record.TargetName))) throw Refuse(Reason.TargetChanged);
         StillThatFolder(source, Reason.SourceChanged);
-        var absence = transfer.VerifyAbsent();
-        if (!absence.Ok) throw Fail(absence, record.SourceName, false);
+        for (var looks = 1; ; looks++)
+        {
+            var there = _files.Presence(source.Held, record.SourceName, out var error);
+            if (there == NamePresence.Absent) break;
+            if (there == NamePresence.DeletePending && looks < DeleteLooks)
+            {
+                (Pause ?? Thread.Sleep)(TimeSpan.FromMilliseconds(100));
+                continue;
+            }
+            // Another program still has it open, or what is there now cannot be told.
+            return new(number, Outcome.Unknown, there switch
+            {
+                NamePresence.DeletePending => Reason.InUse,
+                NamePresence.Present => Reason.SourceChanged,
+                _ => Why(error, record.SourceName, source.OnServer),
+            }, error.Code, null);
+        }
+        StillThatFolder(target);
+        var left = Taken(target, record.TargetName);
+        if (left is null || !SameCopy(after, left, false, keeps)) throw Refuse(Reason.TargetChanged);
         run.Files++;
+        record = record with { Result = left };
         var recorded = TryLog(run.Now, record, JournalStep.SourceRemoved)
             && TryLog(run.Now, record, JournalStep.Finished);
         var undo = recorded && selected.RestoreName is null
             ? VerifiedUndo(record, run.Plan.Items[number], proof.ComparedDigest) : null;
         return new(number, Outcome.Done, Reason.None, 0, undo);
-    }
 
-    // Call after closing all file handles, including the named streams held by the proof.
-    private ItemResult AbortTransfer(Run run, ITransferTransaction transfer, JournalRecord record,
-        Folder source, Folder target, FsError error)
-    {
-        var aborted = transfer.Rollback();
-        if (!aborted.Ok) throw Fail(aborted, record.SourceName, false);
-        StillThatFolder(target);
-        if (!SameTransferStamp(record.Result!, Taken(target, record.TargetName))) throw Refuse(Reason.TargetChanged);
-        StillThatFolder(source, Reason.SourceChanged);
-        if (!SameTransferStamp(record.Source, Taken(source, record.SourceName))) throw Refuse(Reason.SourceChanged);
-        if (error.Kind == FsKind.ProofLost && !run.Stop.IsCancellationRequested)
-            throw new Halt(Outcome.Unknown, Reason.VerificationLost, error.Code);
-        var why = run.Stop.IsCancellationRequested ? Reason.ComparisonCancelled : Reason.SourceRemovalUnavailable;
-        // The transaction did not complete, so the record still calls for inspection.
-        TryLog(run.Now, record, JournalStep.SourceKept);
-        return new(record.Number, Outcome.CopiedSourceKept, why, error.Code, null);
+        void CheckNames()
+        {
+            StillThatFolder(source, Reason.SourceChanged);
+            StillThatFolder(target);
+            if (!SameTransferStamp(after, Taken(target, record.TargetName))) throw Refuse(Reason.TargetChanged);
+            if (!SameTransferStamp(record.Source, Taken(source, record.SourceName))) throw Refuse(Reason.SourceChanged);
+        }
+
+        ItemResult Keep(Reason reason, int code = 0)
+        {
+            TryLog(run.Now, record with { ContentsVerified = reason == Reason.SourceRemovalUnavailable },
+                JournalStep.SourceKept);
+            return new(number, Outcome.CopiedSourceKept, reason, code, null);
+        }
     }
 }

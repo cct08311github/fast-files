@@ -223,8 +223,6 @@ public sealed class PasteSelectionTests
         var plan = kind == OperationKind.Move ? _operations.PrepareVerifiedMove(request, default)
             : _operations.Prepare(request, default);
         Assert.Equal(Reason.None, saved.Validate(plan, default));
-        if (kind == OperationKind.Move)
-            Assert.Equal(Reason.NotConfirmed, saved.Validate(_operations.PrepareCrossVolume(request, default), default));
         Assert.Equal(before, _disk.Snapshot());
         Assert.Empty(_journal.Records);
         Assert.Equal(0, _disk.OpenHandles);

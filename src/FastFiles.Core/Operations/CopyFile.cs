@@ -97,8 +97,12 @@ public sealed partial class FileOperations
                     if (moving) RequireTransferSource(source, item, stamp, listed);
                     var conflict = InTheWay(target, request.Items.RestoreName ?? listed.Name, stamp);
                     if (stamp.Links > 1) warnings.Add(new(WarningKind.HardLinked, number));
+                    // A move never loses a stream, so it is refused; a copy asks.
                     if (keeps != true && StreamsOf(item, listed.Name, source.OnServer).Count > 0)
+                    {
+                        if (moving) throw Refuse(Reason.CannotKeepStreams);
                         warnings.Add(new(WarningKind.LosesStreams, number));
+                    }
                     if (elsewhere) warnings.Add(new(WarningKind.OpenElsewhere, number));
                     var planned = new PlannedItem(number, listed.Name, stamp, conflict, Reason.None);
                     if (moving)
@@ -233,8 +237,7 @@ public sealed partial class FileOperations
         var sharing = default(FsError);
         var moving = run.Plan.AcrossVolumes;
         if (moving) RequireTransferVolumes(source, target);
-        using var transfer = run.Plan.RemoveVerifiedSource ? BeginTransfer(run, moving) : null;
-        try { (item, stamp) = Chosen(source, listed, moving ? Use.ReadForMove : Use.Read, planned.Source, transfer); }
+        try { (item, stamp) = Chosen(source, listed, moving ? Use.ReadForMove : Use.Read, planned.Source); }
         // Another program has it open: it may be copied, and the copy is thrown away if it changes meanwhile. A write
         // in place need not change the time until that program closes the file, so the copy is never a plain "done".
         catch (Halt halt) when (!moving && halt.Reason == Reason.InUse)
@@ -258,8 +261,9 @@ public sealed partial class FileOperations
             if (restoreName is not null) VerifyUndoLocation(run, source, target, item, listed.Name);
             var destination = DestinationName(run, planned, target, restoreName ?? listed.Name);
             var keeps = run.Streams ??= KeepsStreams(target);
-            if ((moving || _drop is not null) && keeps != true) throw Refuse(Reason.CannotKeepStreams);
+            if (_drop is not null && keeps != true) throw Refuse(Reason.CannotKeepStreams);
             var streams = StreamsOf(item, listed.Name, source.OnServer);
+            if (moving && keeps != true && streams.Count > 0) throw Refuse(Reason.CannotKeepStreams);
             if (keeps != true && streams.Count > 0 && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
             if (moving && !SameStreams(planned.TransferStreams, streams)) throw Refuse(Reason.SourceChanged);
@@ -276,7 +280,7 @@ public sealed partial class FileOperations
             {
                 Fill(run, source, target, item, stamp, temp, listed.Name, planned.Number);
                 Check(source, target, item, stamp, temp, listed.Name, streams, keeps, moving);
-                if (moving) RequireTransferCopy(target, temp.Held!, temp.Made!.Id, stamp, temp.Name);
+                if (moving) RequireTransferCopy(target, temp.Held!, temp.Made!.Id, stamp, temp.Name, keeps, moving: true);
                 Cancelled(run);
                 Log(run.Now, record, JournalStep.TempComplete);
                 if (planned.Conflict is not null) MustBeFree(target, destination, temp.Made!);
@@ -285,7 +289,7 @@ public sealed partial class FileOperations
                 if (moving)
                 {
                     published = true;
-                    return ReadBack(run, source, target, item, record, temp, planned.TransferBytes, writers, transfer);
+                    return ReadBack(run, source, target, item, record, temp, planned.TransferBytes, writers, keeps);
                 }
                 run.Bytes += stamp.Size;
                 run.Files++;
@@ -301,16 +305,13 @@ public sealed partial class FileOperations
                     ? new ItemResult(planned.Number, halt.Outcome, halt.Reason, halt.Code, null)
                     : Faulted(run.Now, planned.Number, e);
                 // After a rename whose answer was lost the file may already have its name, so nothing is touched.
-                // An interrupted transfer may contain extra streams added since creation. Report the
-                // temporary name instead of deleting data for which the source cannot account.
-                if (moving || _drop is not null)
-                {
-                    var left = TransferRemainder(target, temp);
-                    // Keep the last durable record pending for inspection after a restart.
-                    if (left is not null) run.Now.Unfinished = null;
-                    return result with { TempLeft = left };
-                }
-                return result with { TempLeft = result.Outcome == Outcome.Unknown ? temp.Name : TryRemove(target, temp) };
+                // Otherwise the temporary file is ours and is removed, by its identity.
+                var keepsRecord = moving || _drop is not null;
+                var left = result.Outcome != Outcome.Unknown ? TryRemove(target, temp)
+                    : keepsRecord ? TransferRemainder(target, temp) : temp.Name;
+                // Keep the last durable record pending for inspection after a restart.
+                if (keepsRecord && left is not null) run.Now.Unfinished = null;
+                return result with { TempLeft = left };
             }
             finally
             {

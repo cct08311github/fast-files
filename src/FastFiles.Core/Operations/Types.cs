@@ -251,7 +251,6 @@ public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyL
     public FolderRef? SourceFolder { get; init; }
     public FolderRef? TargetFolder { get; init; }
     internal bool AcrossVolumes { get; init; }
-    internal bool RemoveVerifiedSource { get; init; }
     internal FileOperations? RenameOwner { get; init; }
 
     // Only the exact plan that the engine handed to the caller can receive confirmation.

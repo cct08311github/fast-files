@@ -75,7 +75,8 @@ public sealed partial class OperationFacts
             var (proof, why) = ReplaceProof.RemovalProof.Compare(Files, original, Stamp(original, Files), copy,
                 true, default, null, default);
             proof?.Dispose();
-            Expect("no removal on incomplete identity", "UnknownIdentity", $"{why}", proof is null && why == Reason.UnknownIdentity);
+            // Without ids the two handles held are what tells the files apart.
+            Expect("a proof by the handles alone", "given", $"{why}", proof is not null && why == Reason.None);
         }
         var confirmed = new Answers(new Dictionary<int, ConflictChoice>(), Confirmed.KeepsOldPermissions);
         var moved = ExpectItem("move on this volume", Outcome.Done, Reason.None, Do(Moving(from, to, "move.bin"), confirmed));

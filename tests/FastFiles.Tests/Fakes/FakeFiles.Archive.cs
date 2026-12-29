@@ -23,7 +23,6 @@ internal sealed partial class FakeFiles
         if (Lost(file)) return Error(FsKind.Other);
         var handle = (Handle)file;
         var node = handle.Node;
-        if (node.Body.InTransfer) return Error(FsKind.InUse);
         if (!CanWriteArchive(handle)) return Error(FsKind.AccessDenied);
         if (bytes.IsEmpty) return default;
         if (at > Array.MaxLength - bytes.Length) return Error(FsKind.DiskFull);
@@ -55,7 +54,6 @@ internal sealed partial class FakeFiles
             throw new ArgumentException("Not the name of a stream.", nameof(stream));
         if (Lost(file)) return Error(FsKind.Other);
         var node = Of(file);
-        if (node.Body.InTransfer) return Error(FsKind.InUse);
         if (!CanWriteArchive((Handle)file)) return Error(FsKind.AccessDenied);
         if (!node.Volume.KeepsStreams) return Error(FsKind.NameInvalid);
         if (node.Streams.ContainsKey(stream)) return Error(FsKind.NameTaken);

@@ -5,21 +5,22 @@ using Microsoft.Win32.SafeHandles;
 namespace FastFiles.Tests.Facts;
 
 /// <summary>
-/// A file mapped for writing whose file handle and section handle are both closed: only the view is left, and writing
-/// through it still changes the file.
+/// A mapped file whose file handle and section handle are both closed: only the view is left. Writing through a
+/// writable view still changes the file; a view made with <c>readOnly</c> only reads it.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed partial class Mapping : IDisposable
 {
     private nint _view;
 
-    public Mapping(string path)
+    public Mapping(string path, bool readOnly = false)
     {
-        const uint readWrite = 0x04, mapWrite = 0x0002;
-        using var file = File.OpenHandle(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
-        var section = CreateFileMappingW(file, 0, readWrite, 0, 0, 0);
+        const uint pageRead = 0x02, pageReadWrite = 0x04, mapRead = 0x0004, mapWrite = 0x0002;
+        using var file = File.OpenHandle(path, FileMode.Open, readOnly ? FileAccess.Read : FileAccess.ReadWrite,
+            FileShare.ReadWrite | FileShare.Delete);
+        var section = CreateFileMappingW(file, 0, readOnly ? pageRead : pageReadWrite, 0, 0, 0);
         if (section == 0) throw new InvalidOperationException($"No mapping: error {Marshal.GetLastPInvokeError()}");
-        _view = MapViewOfFile(section, mapWrite, 0, 0, 0);
+        _view = MapViewOfFile(section, readOnly ? mapRead : mapWrite, 0, 0, 0);
         var error = Marshal.GetLastPInvokeError();
         if (!CloseHandle(section))
         {

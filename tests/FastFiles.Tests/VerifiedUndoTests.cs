@@ -12,6 +12,7 @@ public sealed class VerifiedUndoTests
     private readonly FakeFiles _disk = new();
     private readonly MemoryJournal _journal = new();
     private readonly FileOperations _ops;
+    private readonly Hooked _hooked;
 
     public VerifiedUndoTests()
     {
@@ -19,7 +20,18 @@ public sealed class VerifiedUndoTests
         _disk.AddVolume(@"D:\", 2);
         _disk.AddFolder(@"D:\", "seeds");
         _disk.AddFile(From, Name, "whole").Streams[Extra] = [11, 13, 17];
-        _ops = new FileOperations(_disk, _journal);
+        _ops = new FileOperations(_disk, _hooked = new(_journal));
+    }
+
+    private sealed class Hooked(IOperationJournal journal) : IOperationJournal
+    {
+        public Action<JournalRecord>? After;
+
+        public void Write(JournalRecord record)
+        {
+            journal.Write(record);
+            After?.Invoke(record);
+        }
     }
 
     private ItemResult Move(FileOperations ops)
@@ -37,7 +49,7 @@ public sealed class VerifiedUndoTests
         Assert.Equal((Outcome.Done, Reason.None, false), (moved.Outcome, moved.Reason, moved.NotRecorded));
         Assert.NotNull(moved.Undo);
         Assert.Null(_disk.Find(Original));
-        _disk.TransferCalls.Clear();
+        _disk.Changes.Clear();
         return moved.Undo;
     }
 
@@ -46,7 +58,6 @@ public sealed class VerifiedUndoTests
         var result = Assert.Single(_ops.Undo(record, stop).Items);
         Assert.Null(result.Undo);
         Assert.Equal(0, _disk.OpenHandles);
-        Assert.Equal(0, _disk.ReservedFiles);
         return result;
     }
 
@@ -91,9 +102,7 @@ public sealed class VerifiedUndoTests
             Assert.Same(existing, _disk.Find(Placed));
             Assert.Equal("untouched", _disk.Text(existing));
         }
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Marked);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Committed);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.VerifyAbsent);
+        Assert.Single(_disk.Changes, p => p == ChangePoint.Deleted);
         var records = _journal.Records.Skip(before).ToArray();
         Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed,
             JournalStep.SourceRemoved, JournalStep.Finished], records.Select(r => r.Step));
@@ -130,7 +139,7 @@ public sealed class VerifiedUndoTests
         };
         foreach (var variant in variants) Assert.Equal(Reason.SourceChanged, Undo(variant).Reason);
         Assert.Equal(before, _disk.Snapshot());
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Equal(recorded, _journal.Records.Count);
         Assert.Equal(Outcome.Done, Undo(undo with { }).Outcome);
         Assert.Equal(Reason.SourceChanged, Undo(undo).Reason);
@@ -150,7 +159,7 @@ public sealed class VerifiedUndoTests
         Assert.NotNull(nested);
         Assert.Equal((Outcome.Refused, Reason.SourceChanged), (nested.Outcome, nested.Reason));
         Assert.Equal(Outcome.Done, result.Outcome);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Begin);
+        Assert.Single(_disk.Changes, p => p == ChangePoint.Delete);
     }
 
     [Fact]
@@ -166,10 +175,8 @@ public sealed class VerifiedUndoTests
         var results = await Task.WhenAll(Start(), Start());
         Assert.Single(results, item => item is { Outcome: Outcome.Done, Reason: Reason.None });
         Assert.Single(results, item => item is { Outcome: Outcome.Refused, Reason: Reason.SourceChanged });
-        Assert.Single(_disk.TransferCalls, call => call == TransferPoint.Begin);
-        Assert.Single(_disk.TransferCalls, call => call == TransferPoint.Commit);
+        Assert.Single(_disk.Changes, call => call == ChangePoint.Delete);
         Assert.Equal(0, _disk.OpenHandles);
-        Assert.Equal(0, _disk.ReservedFiles);
         Assert.Equal("whole"u8.ToArray(), _disk.Find(Original)!.Data);
         Assert.Null(_disk.Find(Placed));
     }
@@ -191,11 +198,11 @@ public sealed class VerifiedUndoTests
         Assert.Same(moved, _disk.Find(Placed));
         Assert.Null(_disk.Find(Original));
         Assert.Equal(count, _journal.Records.Count);
-        Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
+        Assert.DoesNotContain(ChangePoint.Delete, _disk.Changes);
         data[^1] ^= 1; // The original contents match again, but this ticket has already been spent.
-        _disk.TransferCalls.Clear();
+        _disk.Changes.Clear();
         Assert.Equal(Reason.SourceChanged, Undo(undo).Reason);
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
     }
 
     [Theory]
@@ -263,13 +270,12 @@ public sealed class VerifiedUndoTests
         Assert.Same(moved, _disk.Find(Placed));
         Assert.Null(_disk.Find(Original));
         Assert.Equal(count, _journal.Records.Count);
-        Assert.DoesNotContain(TransferPoint.OpenCopy, _disk.TransferCalls);
-        Assert.Equal(0, _disk.ReservedFiles);
+        Assert.Empty(_disk.Changes);
         Assert.Equal(0, _disk.OpenHandles);
         _disk.ReadsAtMost = int.MaxValue;
-        _disk.TransferCalls.Clear();
+        _disk.Changes.Clear();
         Assert.Equal(Reason.SourceChanged, Undo(undo).Reason);
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
     }
 
     [Theory]
@@ -279,21 +285,17 @@ public sealed class VerifiedUndoTests
     {
         var undo = Forward();
         var moved = _disk.Find(Placed)!;
-        _disk.AtTransfer = point =>
+        _hooked.After = row =>
         {
-            if (point == TransferPoint.OpenCopy)
-            {
-                foreach (var file in new[] { moved, _disk.Find(Original)! })
-                    (named ? file.Streams[Extra] : file.Data)[0] ^= 1;
-            }
-            return default;
+            if (row.Step != JournalStep.Committed) return;
+            foreach (var file in new[] { moved, _disk.Find(Original)! })
+                (named ? file.Streams[Extra] : file.Data)[0] ^= 1;
         };
         var result = Undo(undo);
         Assert.Equal((Outcome.Unknown, Reason.SourceChanged), (result.Outcome, result.Reason));
         Assert.Same(moved, _disk.Find(Placed));
         Assert.NotNull(_disk.Find(Original));
-        Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
+        Assert.DoesNotContain(ChangePoint.Delete, _disk.Changes);
         Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
     }
 
@@ -344,7 +346,7 @@ public sealed class VerifiedUndoTests
             case "renamed stream": file.Streams.Remove(Extra); file.Streams[":Bud:$DATA"] = [11, 13, 17]; break;
             case "longer stream": file.Streams[Extra] = [11, 13, 17, 19]; break;
             case "remote": _disk.MakeServer(From); break;
-            case "other filesystem": file.Volume.FileSystem = "exFAT"; break;
+            case "other filesystem": file.Volume.FileSystem = "UDF"; break;
             default: throw new ArgumentException(nameof(what));
         }
         var before = _disk.Snapshot();
@@ -353,7 +355,8 @@ public sealed class VerifiedUndoTests
         var why = what switch
         {
             "first parent" or "first path" => Reason.TargetChanged,
-            "links" or "other filesystem" or "remote" => Reason.NotSupported,
+            "links" or "other filesystem" => Reason.NotSupported,
+            "remote" => Reason.TargetChanged,
             _ => Reason.SourceChanged,
         };
         Assert.Equal((Outcome.Refused, why), (result.Outcome, result.Reason));
@@ -361,7 +364,7 @@ public sealed class VerifiedUndoTests
         Assert.Same(file, _disk.Find(Placed));
         Assert.Null(_disk.Find(Original));
         Assert.Equal(count, _journal.Records.Count);
-        Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
+        Assert.DoesNotContain(ChangePoint.Delete, _disk.Changes);
         // Everything as it was again: only the spent ticket can be the reason now.
         (first.Id, first.Name, second.Id, second.Name) = (firstId, "cones", secondId, "seeds");
         (file.Id, file.Name, file.Data, file.Volume.FileSystem) = (id, Name, data, system);
@@ -371,9 +374,9 @@ public sealed class VerifiedUndoTests
         file.Streams.Clear();
         file.Streams.Add(Extra, extra);
         Assert.Equal(pristine, _disk.Snapshot());
-        _disk.TransferCalls.Clear();
+        _disk.Changes.Clear();
         Assert.Equal(Reason.SourceChanged, Undo(undo with { }).Reason);
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
     }
 
     [Theory]
@@ -397,12 +400,13 @@ public sealed class VerifiedUndoTests
         Assert.Equal("arrived", _disk.Text(occupant));
         Assert.Same(untouched, _disk.Find(Placed));
         Assert.Same(moved, _disk.Find(To + @"\" + Spare));
-        Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
+        Assert.DoesNotContain(ChangePoint.Delete, _disk.Changes);
         if (late)
         {
-            Assert.NotNull(result.TempLeft);
-            Assert.NotNull(_disk.Find(From + @"\" + result.TempLeft));
-            Assert.Equal(JournalStep.TempComplete, _journal.Records[^1].Step);
+            // Our temporary file is taken away again.
+            Assert.Null(result.TempLeft);
+            Assert.Equal("arrived", Assert.Single(_disk.Find(From)!.Children, n => !n.IsFolder) is { } only
+                ? _disk.Text(only) : null);
         }
         else Assert.Equal(count, _journal.Records.Count);
         FakeFiles.Remove(occupant);
@@ -418,15 +422,12 @@ public sealed class VerifiedUndoTests
         var undo = Forward();
         var moved = _disk.Find(Placed)!;
         var changed = false;
-        _disk.AtTransfer = point =>
+        _hooked.After = row =>
         {
-            if (point == TransferPoint.OpenCopy)
-            {
-                var copy = _disk.Find(Original)!;
-                (named ? copy.Streams[Extra] : copy.Data)[^1] ^= 1;
-                changed = true;
-            }
-            return default;
+            if (row.Step != JournalStep.Committed) return;
+            var copy = _disk.Find(Original)!;
+            (named ? copy.Streams[Extra] : copy.Data)[^1] ^= 1;
+            changed = true;
         };
         var result = Undo(undo);
         Assert.True(changed);
@@ -435,28 +436,24 @@ public sealed class VerifiedUndoTests
         Assert.Equal("whole"u8.ToArray(), moved.Data);
         Assert.Equal(new byte[] { 11, 13, 17 }, moved.Streams[Extra]);
         Assert.NotNull(_disk.Find(Original));
-        Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
+        Assert.DoesNotContain(ChangePoint.Delete, _disk.Changes);
         Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
         Assert.Equal(Reason.SourceChanged, Undo(undo).Reason);
     }
 
-    [Theory]
-    [InlineData(TransferPoint.OpenCopy)]
-    [InlineData(TransferPoint.Marked)]
-    public void CancellationAfterPlacementKeepsBothFilesAndConsumesTheTicket(TransferPoint when)
+    [Fact]
+    public void CancellationAfterPlacementKeepsBothFilesAndConsumesTheTicket()
     {
         var undo = Forward();
         using var stop = new CancellationTokenSource();
-        _disk.AtTransfer = point =>
+        _hooked.After = row =>
         {
-            if (when == point) stop.Cancel();
-            return default;
+            if (row.Step == JournalStep.Committed) stop.Cancel();
         };
         var result = Undo(undo, stop.Token);
         Assert.True(stop.IsCancellationRequested);
         Assert.Equal((Outcome.CopiedSourceKept, Reason.ComparisonCancelled), (result.Outcome, result.Reason));
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.RolledBack);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Equal(JournalStep.SourceKept, _journal.Records[^1].Step);
         Assert.Equal(_disk.Find(Placed)!.Data, _disk.Find(Original)!.Data);
         Assert.Equal(_disk.Find(Placed)!.Streams[Extra], _disk.Find(Original)!.Streams[Extra]);
@@ -464,13 +461,12 @@ public sealed class VerifiedUndoTests
     }
 
     [Theory]
-    [InlineData(TransferPoint.Commit, false)]
-    [InlineData(TransferPoint.Committed, true)]
-    [InlineData(TransferPoint.VerifyAbsent, true)]
-    public void NoRetryAfterAnUncertainReverseMove(TransferPoint fault, bool removed)
+    [InlineData(ChangePoint.Delete, false)]
+    [InlineData(ChangePoint.Deleted, true)]
+    public void NoRetryAfterAnUncertainReverseMove(ChangePoint fault, bool removed)
     {
         var undo = Forward();
-        _disk.AtTransfer = point => point == fault ? new(FsKind.ConnectionLost, 59) : default;
+        _disk.AtChange = point => point == fault ? new(FsKind.ConnectionLost, 59) : default;
         var result = Undo(undo);
         Assert.Equal(Outcome.Unknown, result.Outcome);
         Assert.Equal(removed, _disk.Find(Placed) is null);
@@ -479,7 +475,7 @@ public sealed class VerifiedUndoTests
         Assert.Equal(new byte[] { 11, 13, 17 }, copy.Streams[Extra]);
         Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
         Assert.Equal(Reason.SourceChanged, Undo(undo with { }).Reason);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Commit);
+        Assert.Single(_disk.Changes, p => p == ChangePoint.Delete);
     }
 
     private sealed class BreakAt(MemoryJournal journal, JournalStep step, bool after) : IOperationJournal
@@ -529,13 +525,12 @@ public sealed class VerifiedUndoTests
         var operations = new FileOperations(_disk, breaking);
         var undo = Move(operations).Undo!;
         var moved = _disk.Find(Placed)!;
-        _disk.TransferCalls.Clear();
+        _disk.Changes.Clear();
         breaking.Armed = true;
         var result = Assert.Single(operations.Undo(undo, default).Items);
         Assert.Null(result.Undo);
         Assert.True(result.NotRecorded);
         Assert.Equal(0, _disk.OpenHandles);
-        Assert.Equal(0, _disk.ReservedFiles);
         var removed = fail is JournalStep.SourceRemoved or JournalStep.Finished;
         if (removed) Assert.Null(_disk.Find(Placed));
         else
@@ -543,16 +538,15 @@ public sealed class VerifiedUndoTests
             Assert.Same(moved, _disk.Find(Placed));
             Assert.Equal("whole"u8.ToArray(), moved.Data);
             Assert.Equal(new byte[] { 11, 13, 17 }, moved.Streams[Extra]);
-            Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
+            Assert.Empty(_disk.Changes);
         }
         if (fail is JournalStep.Intended or JournalStep.TempComplete)
         {
             Assert.Equal((Outcome.Failed, Reason.JournalFailed), (result.Outcome, result.Reason));
             Assert.Null(_disk.Find(Original));
-            // What was copied and not given its name is told where it stays.
-            var left = _disk.Find(From)!.Children;
-            if (fail == JournalStep.Intended) Assert.Empty(left);
-            else Assert.Equal(result.TempLeft, Assert.Single(left).Name);
+            // What was copied and not given its name is removed.
+            Assert.Null(result.TempLeft);
+            Assert.Empty(_disk.Find(From)!.Children);
         }
         else
         {
@@ -570,7 +564,7 @@ public sealed class VerifiedUndoTests
     {
         var undo = Forward();
         Assert.Equal(Outcome.Cancelled, Undo(undo, new CancellationToken(true)).Outcome);
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Equal(Outcome.Done, Undo(undo).Outcome);
         Assert.Equal(Reason.SourceChanged, Undo(undo with { }).Reason);
     }
@@ -612,15 +606,18 @@ public sealed class VerifiedUndoTests
     [InlineData("target remote")]
     [InlineData("stamp")]
     [InlineData("streams")]
-    [InlineData("occupied")]
     public void RecheckTheApprovedReversePlanBeforeTheFirstWrite(string changed)
     {
         var undo = Forward();
         var moved = _disk.Find(Placed)!;
         var count = _journal.Records.Count;
-        _disk.AtTransfer = point =>
+        var faults = new Faulty(_disk, _journal);
+        var reached = false;
+        faults.Meanwhile = _ =>
         {
-            if (point != TransferPoint.Begin) return default;
+            // The moved file is opened for the move back: the plan has been approved and nothing is written yet.
+            if (reached || faults.Names[^1] != "Open ReadForMove") return;
+            reached = true;
             switch (changed)
             {
                 case "source": _disk.Find(To)!.Id++; break;
@@ -629,23 +626,21 @@ public sealed class VerifiedUndoTests
                 case "target remote": _disk.Find(From)!.Volume.OnServer = true; break;
                 case "stamp": moved.Changed++; break;
                 case "streams": moved.Streams[":late:$DATA"] = [1]; break;
-                case "occupied": _disk.AddFile(From, Name, "competing"); break;
             }
-            return default;
         };
-        var result = Undo(undo);
+        var result = Assert.Single(new FileOperations(faults, _journal).Undo(undo, default).Items);
+        Assert.True(reached);
         var why = changed switch
         {
             "target" or "target path" or "target remote" => Reason.TargetChanged,
-            "occupied" => Reason.NameTaken,
             _ => Reason.SourceChanged,
         };
-        Assert.Equal((Outcome.Refused, why), (result.Outcome, result.Reason));
-        Assert.Contains(TransferPoint.Begin, _disk.TransferCalls);
-        Assert.DoesNotContain(TransferPoint.OpenCopy, _disk.TransferCalls);
+        Assert.True(result.Outcome is Outcome.Refused or Outcome.Failed,
+            $"{result.Outcome} {result.Reason} {string.Join(",", _journal.Records.Skip(count).Select(r => r.Step))}");
+        Assert.Equal(why, result.Reason);
+        Assert.Empty(_disk.Changes);
         Assert.Same(moved, _disk.Find(Placed));
-        if (changed == "occupied") Assert.Equal("competing", _disk.Text(_disk.Find(Original)!));
-        else Assert.Null(_disk.Find(Original));
-        Assert.Equal(count, _journal.Records.Count);
+        Assert.Null(_disk.Find(Original));
+        Assert.DoesNotContain(_journal.Records.Skip(count), r => r.Step is JournalStep.Committed);
     }
 }

@@ -6,8 +6,9 @@ public sealed partial class FileOperations
         run.Answers.Bound && run.Answers.For(item.Number) == ConflictChoice.Overwrite
         && item.Conflict is { MayOverwrite: true, WhyNot: Reason.None, ExistingName: not null, DetailsUnavailable: false };
 
-    // Only an issued interactive plan can reserve a replacement. The temporary file is prepared
-    // independently. On any uncertain result, leave it and the last durable record for inspection.
+    // Only an issued interactive plan can replace a file. The new file is written under a temporary name, compared
+    // byte by byte and only then renamed over the old one. A change made to the old file between the last look and
+    // that rename is lost, which is accepted. On any uncertain answer everything stays for inspection.
     private ItemResult Replace(Run run, PlannedItem planned)
     {
         var plan = run.Plan;
@@ -20,7 +21,6 @@ public sealed partial class FileOperations
         var number = planned.Number;
         if (!Replacing(run, planned) || request.Items!.RestoreName is not null || run.Answers.Names.ContainsKey(number)
             || planned.ReplacedStreams.IsDefault || planned.TransferStreams.IsDefault
-            || planned.SourceAccess is null || planned.ReplacedAccess is null
             || !SafeNames.IsReachable(destination) || !OnlyCase(name, destination)
             || run.KeptPermissions.Contains(number) && !run.Answers.ConfirmsFor(number, Confirmed.KeepsOldPermissions))
             throw Refuse(Reason.NotConfirmed);
@@ -29,73 +29,160 @@ public sealed partial class FileOperations
         var target = TargetOf(run);
         CopyPlaces(source, target);
         CheckFolders();
-        RequireLocalNtfs(source, target);
-        if (moving && (SurelyApart(source, target) != plan.AcrossVolumes || plan.RemoveVerifiedSource != plan.AcrossVolumes))
+        var whileOpen = ReplaceWhileOpen(target);
+        if (moving)
+        {
+            FileSystemOf(source);
+            if (Apart(source, target) != plan.AcrossVolumes) throw Refuse(Reason.NotConfirmed);
+        }
+        var sourceRights = !KeepsNoPermissions(source);
+        var targetRights = !KeepsNoPermissions(target);
+        if (sourceRights && planned.SourceAccess is null || targetRights && planned.ReplacedAccess is null)
             throw Refuse(Reason.NotConfirmed);
+        var keeps = run.Streams ??= KeepsStreams(target);
+        if (planned.TransferStreams.Length > 0 && keeps != true) throw Refuse(Reason.CannotKeepStreams);
         Cancelled(run);
-        using var transaction = StartTransfer();
         var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
         var record = Record(plan.Id, number, source, target, name, destination, planned.Source)
             with { TempName = temp.Name, Replaced = conflict.Target };
-        var committing = false;
+        var published = false;
         try
         {
-            ItemStamp placed;
-            try { placed = Stage(); }
-            finally
-            {
-                temp.Held?.Dispose();
-                temp.Original?.Dispose();
-            }
-
-            // All transaction handles and proofs have closed. The transaction keeps its reservations
-            // until the single commit below. A failed commit must not be retried or rolled back.
-            CheckFolders();
+            var (held, stamp) = Chosen(source, listed, moving ? Use.ReadForMove : Use.Read, planned.Source);
+            using var item = held;
+            // Chosen opened it so that nobody else can write to it.
+            var writers = Writers.From(default);
+            RequireTransferSource(source, item, stamp, listed);
+            CheckInput(item, false);
+            // Opened while the source is held. Where files have no ids, that both opens succeed shows that they are
+            // two files, because neither shares what the other asks for.
+            using var guard = OpenOld();
+            CheckInput(guard, true);
+            if (planned.Source.Id.IsKnown && conflict.Target.Id.IsKnown && planned.Source.Id.MayBeSameAs(conflict.Target.Id))
+                throw Refuse(Reason.SameFile);
+            if (sourceRights && _files.ReadAccess(source.Held) is null
+                || targetRights && _files.ReadAccess(target.Held) is null) throw Refuse(Reason.CannotKeepPermissions);
+            Anchored(run, target);
             Cancelled(run);
-            committing = run.Now.Changing = true;
-            Must(transaction.Commit(), destination, false);
-            CheckReplacementParent(target, plan.TargetFolder!, Reason.TargetChanged);
-            var result = CheckResult(placed);
-            var changed = !SameReplacementParent(source, plan.SourceFolder!, Reason.SourceChanged);
+            Log(run.Now, record, JournalStep.Intended);
+            Fill(run, source, target, item, stamp, temp, name, number, protectedCopy: true);
+            Check(source, target, item, stamp, temp, name, planned.TransferStreams, keeps, moving);
+            var finish = temp.Held!;
+            CheckCopy(finish, temp.Name);
+            CheckInput(guard, true);
+            Cancelled(run);
+            if (targetRights) KeepPermissions(guard, finish, true);
+            Must(_files.Flush(finish), temp.Name, target.OnServer);
+            if (targetRights) KeepPermissions(guard, finish, false);
+            var prepared = CheckCopy(finish, temp.Name);
+            CheckInput(guard, true);
+            CheckInput(item, false);
+            Cancelled(run);
+            Log(run.Now, record with { Result = prepared }, JournalStep.TempComplete);
+            run.Bytes += planned.TransferBytes;
+
+            // Every byte is compared before the copy may take the place of a file, for a copy too.
+            var start = new OperationProgress(run.Bytes, run.Files, number);
+            var (compared, why) = CompareCopy(run, start, item, planned.Source, finish, rememberContents: false);
+            if (compared is null)
+            {
+                Cancelled(run);
+                throw Refuse(why);
+            }
+            using (var proof = compared)
+            {
+                if (run.Bytes != start.Bytes + planned.TransferBytes) throw Refuse(Reason.ContentsDiffer);
+                Cancelled(run);
+                // Sharing does not stop a change of access lists, and nothing looks at those of the new file later.
+                if (targetRights) KeepPermissions(guard, finish, false);
+                CheckFolders();
+                CheckInput(guard, true);
+                CheckInput(item, false);
+                CheckName(target, temp.Name, prepared, Reason.TargetChanged);
+                if (!SameTransferStamp(prepared, CheckCopy(finish, temp.Name))
+                    || BeforeReplacing(run.Answers.For(number), writers, proof, item, finish) != ConflictChoice.Overwrite)
+                    throw Refuse(Reason.VerificationLost);
+                Cancelled(run);
+                // The rename must not run into our own readers of the copy. Its own handle stays.
+                proof.ReleaseReaders();
+            }
+            // Only the posix rename of ReFS takes a file that is open, so there the guard stays until it answered.
+            if (!whileOpen) guard.Dispose();
+            run.Now.Changing = true;
+            var renamed = _files.Replace(finish, destination, whileOpen);
+            guard.Dispose();
+            if (!renamed.Ok) LookAfter(renamed, prepared);
+            published = true;
+
+            var placed = CheckCopy(finish, destination);
+            if (!SameCopy(prepared, placed, true, keeps)) throw Refuse(Reason.TargetChanged);
+            Must(_files.Flush(finish), destination, target.OnServer);
+            run.FromServer |= source.OnServer || stamp.Id.OnServer;
+            record = record with { DidReplace = true, Result = placed };
             if (moving)
             {
-                if (changed) throw Refuse(Reason.SourceChanged);
-                Must(transaction.VerifyAbsent(), name, false);
+                Log(run.Now, record, JournalStep.Committed);
+                // A second complete comparison, now of the file under its final name.
+                return RemoveSource(run, record, source, target, item, temp, planned.TransferBytes, writers, keeps,
+                    () => CheckInput(item, false));
             }
-            else if (!changed)
+
+            var recorded = TryLog(run.Now, record, JournalStep.Committed);
+            temp.Held = null;
+            finish.Dispose();
+            CheckResult(placed);
+            item.Dispose();
+            var changed = !SameReplacementParent(source, plan.SourceFolder!, Reason.SourceChanged);
+            if (!changed)
             {
-                // The source reservation ended at commit. A later change cannot undo a confirmed replacement.
+                // A later change cannot undo a confirmed replacement.
                 var current = Taken(source, name, true, out var actual, Reason.SourceChanged);
-                if (current is not null && (!current.Id.IsKnown || current.Id.OnServer || actual is null))
-                    throw Refuse(Reason.SourceChanged);
                 changed = !SameTransferStamp(planned.Source, current) || actual != name;
             }
             run.Files++;
-            record = record with { DidReplace = true, Result = result };
-            if (TryLog(run.Now, record, JournalStep.Committed)
-                && (!moving || TryLog(run.Now, record, JournalStep.SourceRemoved)))
-                TryLog(run.Now, record, JournalStep.Finished);
+            if (recorded) TryLog(run.Now, record, JournalStep.Finished);
             return new(number, Outcome.Done, Reason.None, 0, null) { SourceChangedAfterCopy = changed };
         }
         catch (Exception error)
         {
-            if (committing) return UncertainTransfer(run, number, error) with { TempLeft = TransferRemainder(target, temp) };
-            ItemResult failure;
-            try
-            {
-                var rollback = transaction.Rollback();
-                if (!rollback.Ok) throw Fail(rollback, name, false);
+            // The rename is known to have happened, so nothing is left under the temporary name.
+            if (published) return UncertainTransfer(run, number, error);
+            var failure = error is Halt halt
                 // Once a cancel was asked for, the proof of the copy answers no; that is the cancel, not a lost proof.
-                failure = error is Halt halt
-                    ? halt.Reason == Reason.VerificationLost && run.Stop.IsCancellationRequested
-                        ? new(number, Outcome.Cancelled, Reason.Cancelled, 0, null)
-                        : new(number, halt.Outcome, halt.Reason, halt.Code, null)
-                    : Faulted(run.Now, number, error);
-            }
-            catch (Exception lost) { failure = UncertainTransfer(run, number, lost); }
-            var left = TransferRemainder(target, temp);
+                ? halt.Reason == Reason.VerificationLost && run.Stop.IsCancellationRequested
+                    ? new(number, Outcome.Cancelled, Reason.Cancelled, 0, null)
+                    : new(number, halt.Outcome, halt.Reason, halt.Code, null)
+                : Faulted(run.Now, number, error);
+            var left = failure.Outcome == Outcome.Unknown ? TransferRemainder(target, temp) : TryRemove(target, temp);
             if (left is not null) run.Now.Unfinished = null;
             return failure with { TempLeft = left };
+        }
+        finally
+        {
+            temp.Held?.Dispose();
+            temp.Original?.Dispose();
+        }
+
+        // An error of the rename. A clear refusal did nothing. Anything else is looked at once and never tried again.
+        void LookAfter(FsError error, ItemStamp ours)
+        {
+            if (!MayHaveHappened(error, onServer: true))
+            {
+                run.Now.Changing = false;
+                // The guard just had the right to delete the old file, so "access denied" means that it is open.
+                throw error.Kind == FsKind.AccessDenied ? new Halt(Outcome.Refused, Reason.InUse, error.Code)
+                    : Fail(error, destination, target.OnServer, Reason.TargetChanged);
+            }
+            var there = LookedAt(target, destination);
+            if (there is { Links: 1 } && there.Id.IsSameAs(ours.Id)) return;
+            var why = Why(error, destination, target.OnServer, Reason.TargetChanged);
+            if (there is not null && there.Id.IsSameAs(conflict.Target.Id)
+                && LookedAt(target, temp.Name) is { } left && left.Id.IsSameAs(ours.Id))
+            {
+                run.Now.Changing = false;
+                throw new Halt(Outcome.Failed, why, error.Code);
+            }
+            throw new Halt(Outcome.Unknown, why, error.Code);
         }
 
         void CheckFolders()
@@ -110,168 +197,60 @@ public sealed partial class FileOperations
                 throw Refuse(changed);
         }
 
-        void CheckInput(IHeld held, bool old)
+        void CheckInput(IHeld file, bool old)
         {
             var parent = old ? target : source;
             var leaf = old ? destination : name;
             var expected = old ? conflict.Target : planned.Source;
             var changed = old ? Reason.TargetChanged : Reason.SourceChanged;
-            if (!held.KeepsWritersOut || !TransferFile(parent, expected) || !PermissionPair.PlainFile(expected)
-                || !SameTransferStamp(expected, Read(held, leaf, false, changed))
-                || ReplacementPath(held, leaf, changed) != ChildPath(parent, leaf)
-                || !SameStreams(old ? planned.ReplacedStreams : planned.TransferStreams, StreamsOf(held, leaf, false)))
+            if (!file.KeepsWritersOut || !TransferFile(parent, expected) || !PermissionPair.PlainFile(expected)
+                || !SameTransferStamp(expected, Read(file, leaf, parent.OnServer, changed))
+                || ReplacementPath(file, leaf, changed) != ChildPath(parent, leaf)
+                || !SameStreams(old ? planned.ReplacedStreams : planned.TransferStreams, StreamsOf(file, leaf, parent.OnServer)))
                 throw Refuse(changed);
             var access = old ? planned.ReplacedAccess : planned.SourceAccess;
-            if (!access!.SameAs(_files.ReadAccess(held))) throw Refuse(Reason.CannotKeepPermissions);
+            if ((old ? targetRights : sourceRights) && !access!.SameAs(_files.ReadAccess(file)))
+                throw Refuse(Reason.CannotKeepPermissions);
             CheckName(parent, leaf, expected, changed);
         }
 
         ItemStamp CheckCopy(IHeld file, string leaf)
         {
             if (ReplacementPath(file, leaf, Reason.TargetChanged) != ChildPath(target, leaf)
-                || !SameStreams(planned.TransferStreams, StreamsOf(file, leaf, false)))
+                || !SameStreams(planned.TransferStreams, StreamsOf(file, leaf, target.OnServer)))
                 throw Refuse(Reason.TargetChanged);
-            var stamp = RequireTransferCopy(target, file, temp.Made!.Id, planned.Source, leaf, moving);
+            var stamp = RequireTransferCopy(target, file, temp.Made!.Id, planned.Source, leaf, keeps, moving);
             if (!PermissionPair.CanMatch(conflict.Target, stamp) || stamp.Created <= ItemStamp.Ticks(0))
                 throw Refuse(Reason.TargetChanged);
             return stamp;
         }
 
-        static bool SameCopy(ItemStamp before, ItemStamp after, bool renamed)
+        // The copy is closed and read once more under its name.
+        void CheckResult(ItemStamp expected)
         {
-            if (renamed) before = before with { Changed = after.Changed };
-            var archived = (before.Attributes & ~FileAttributes.Normal) | FileAttributes.Archive;
-            return SameTransferStamp(before, after) || SameTransferStamp(before with { Attributes = archived }, after);
-        }
-
-        ItemStamp CheckResult(ItemStamp expected)
-        {
-            Must(_files.Open(target.Held, destination, Use.Read, out var check), destination, false);
-            using var held = check!;
-            var actual = CheckCopy(held, destination);
-            if (!SameCopy(expected, actual, true)) throw Refuse(Reason.TargetChanged);
-            var verified = transaction.VerifyReplacement(held);
-            if (!verified.Ok) throw ChangeFailed(verified);
+            CheckReplacementParent(target, plan.TargetFolder!, Reason.TargetChanged);
+            Must(_files.Open(target.Held, destination, Use.Read, out var check), destination, target.OnServer);
+            using var file = check!;
+            var actual = CheckCopy(file, destination);
+            if (!SameCopy(expected, actual, false, keeps)) throw Refuse(Reason.TargetChanged);
+            // The owner is that of whoever wrote the new file; the lines are those of the old one.
+            if (targetRights && (_files.ReadAccess(file) is not { } list
+                || !list.Aces.SequenceEqual(planned.ReplacedAccess!.Aces))) throw Refuse(Reason.CannotKeepPermissions);
             if (Taken(target, temp.Name) is not null) throw Refuse(Reason.TargetChanged);
             CheckName(target, destination, actual, Reason.TargetChanged);
-            return actual;
-        }
-
-        ItemStamp Stage()
-        {
-            var (held, stamp) = Chosen(source, listed, Use.ReadForMove, planned.Source, transaction);
-            using var item = held;
-            // Chosen accepted only a successful OpenSource with no shared-writer fallback.
-            var writers = Writers.From(default);
-            RequireTransferSource(source, item, stamp, listed);
-            CheckInput(item, false);
-            ItemStamp prepared;
-            using (var guard = OpenOld())
-            {
-                CheckInput(guard, true);
-                if (planned.Source.Id.MayBeSameAs(conflict.Target.Id)) throw Refuse(Reason.SameFile);
-                if (_files.ReadAccess(source.Held) is null || _files.ReadAccess(target.Held) is null)
-                    throw Refuse(Reason.CannotKeepPermissions);
-                Anchored(run, target);
-                Cancelled(run);
-                Log(run.Now, record, JournalStep.Intended);
-                Fill(run, source, target, item, stamp, temp, name, number, protectedCopy: true);
-                Check(source, target, item, stamp, temp, name, planned.TransferStreams, true, moving);
-                var finish = temp.Held!;
-                CheckCopy(finish, temp.Name);
-                CheckInput(guard, true);
-                Cancelled(run);
-                KeepPermissions(guard, finish, true);
-                Must(_files.Flush(finish), temp.Name, false);
-                KeepPermissions(guard, finish, false);
-                prepared = CheckCopy(finish, temp.Name);
-                CheckInput(guard, true);
-                CheckInput(item, false);
-                Cancelled(run);
-                Log(run.Now, record with { Result = prepared }, JournalStep.TempComplete);
-                finish.Dispose();
-                temp.Held = null;
-            }
-
-            run.Bytes += planned.TransferBytes;
-            CheckFolders();
-            Cancelled(run);
-            Must(transaction.OpenCopy(target.Held, temp.Name, out var second), temp.Name, false);
-            using var ready = second!;
-            var reopened = CheckCopy(ready, temp.Name);
-            if (!SameCopy(prepared, reopened, false)) throw Refuse(Reason.TargetChanged);
-            Must(transaction.OpenOriginal(target.Held, destination, out var previous), destination, false);
-            using var old = previous!;
-            CheckInput(old, true);
-            CheckInput(item, false);
-            if (!SameTransferStamp(reopened, CheckCopy(ready, temp.Name))) throw Refuse(Reason.TargetChanged);
-            using var first = moving ? Compare(item, ready) :
-                ReplaceProof.WithoutComparing(_files, item, stamp, ready, run.Stop);
-            Cancelled(run);
-            if (first is null) throw Refuse(Reason.VerificationLost);
-            CheckFolders();
-            CheckInput(old, true);
-            CheckInput(item, false);
-            CheckName(target, temp.Name, reopened, Reason.TargetChanged);
-            if (!SameTransferStamp(reopened, CheckCopy(ready, temp.Name))
-                || BeforeReplacing(run.Answers.For(number), writers, first, item, ready) != ConflictChoice.Overwrite)
-                throw Refuse(Reason.VerificationLost);
-            Cancelled(run);
-            var renamed = transaction.Replace(item, ready, old, first, moving);
-            if (!renamed.Ok) throw ChangeFailed(renamed);
-            Cancelled(run);
-            if (first.IsFor(item, ready)) throw Refuse(Reason.VerificationLost);
-            var placed = CheckCopy(ready, destination);
-            if (!SameCopy(reopened, placed, true)) throw Refuse(Reason.TargetChanged);
-            CheckInput(item, false);
-            if (!moving) return placed;
-
-            // Keep the initial proof and its readers alive until this entirely new comparison finishes.
-            using var fresh = Compare(item, ready);
-            run.Report(run.Bytes, number, OperationPhase.RemovingSource);
-            Cancelled(run);
-            CheckFolders();
-            CheckInput(item, false);
-            if (!SameTransferStamp(placed, CheckCopy(ready, destination))
-                || !MayRemoveSourceAfterCopy(writers, fresh, item, ready)) throw Refuse(Reason.VerificationLost);
-            Cancelled(run);
-            var marked = transaction.MarkRemoval(item, ready, fresh);
-            if (!marked.Ok) throw ChangeFailed(marked);
-            return placed;
         }
 
         IHeld OpenOld()
         {
-            var status = _files.Open(target.Held, destination, Use.ReadForMove, out var guard);
-            if (!status.Ok) throw Fail(status, destination, false, Reason.TargetChanged);
-            return guard ?? throw Refuse(Reason.TargetChanged);
+            var status = _files.Open(target.Held, destination, Use.ReadForMove, out var old);
+            if (!status.Ok) throw Fail(status, destination, target.OnServer, Reason.TargetChanged);
+            return old ?? throw Refuse(Reason.TargetChanged);
         }
 
         void KeepPermissions(IHeld old, IHeld ready, bool apply)
         {
             var status = _files.MatchPermissions(old, ready, apply);
             if (!status.Ok) throw new Halt(Outcome.Refused, Reason.CannotKeepPermissions, status.Code);
-        }
-
-        Halt ChangeFailed(FsError error) => error.Kind == FsKind.ProofLost
-            ? new(Outcome.Refused, Reason.VerificationLost, error.Code)
-            : Fail(error, destination, false, Reason.TargetChanged);
-
-        ReplaceProof.RemovalProof Compare(IHeld item, IHeld ready)
-        {
-            Cancelled(run);
-            var start = new OperationProgress(run.Bytes, run.Files, number);
-            run.Report(run.Bytes, number, OperationPhase.Comparing);
-            var (proof, why) = ReplaceProof.RemovalProof.Compare(_files, item, planned.Source, ready, true,
-                start, new Compared(run), run.Stop, _clock);
-            if (proof is null)
-            {
-                Cancelled(run);
-                throw Refuse(why);
-            }
-            if (run.Bytes == start.Bytes + planned.TransferBytes) return proof;
-            proof.Dispose();
-            throw Refuse(Reason.ContentsDiffer);
         }
     }
 }

@@ -127,8 +127,8 @@ internal interface IHeld : IDisposable
     /// <summary>Still open for data, sharing only reads. An attributes-only handle cannot exclude writers.</summary>
     bool KeepsWritersOut { get; }
 
-    /// <summary>A replacing rename invalidates every proof for the old name even if NTFS defers the change time.</summary>
-    int ComparisonVersion => 0;
+    /// <summary>Open to write data. With <see cref="KeepsWritersOut"/> on two handles, they are two different files.</summary>
+    bool CanWrite { get; }
 }
 
 /// <summary>The content of a file or of one of its streams.</summary>
@@ -141,26 +141,16 @@ internal interface IContent : IDisposable
     FsError Read(long at, Span<byte> into, out int read);
 }
 
-/// <summary>
-/// A single scope protecting a source, a copy and an optional existing target on local volumes.
-/// A name is never enough to mark a source for removal. Close all handles and proofs before ending.
-/// A failed commit is indeterminate. It must not be tried again.
-/// </summary>
-internal interface ITransferTransaction : IDisposable
+/// <summary>What a name in a held folder leads to, as far as it could be asked.</summary>
+internal enum NamePresence
 {
-    FsError OpenSource(IHeld folder, string name, out IHeld? item);
-    FsError OpenCopy(IHeld folder, string name, out IHeld? item);
-    /// <summary>Reserve the original in the folder holding the prepared copy. This selects the replacement path.</summary>
-    FsError OpenOriginal(IHeld folder, string name, out IHeld? item);
-    FsError Replace(IHeld source, IHeld copy, IHeld original, ReplaceProof proof, bool moving);
-    /// <summary>After commit, verify the prepared object and the exact ordered access entries and protection bit.</summary>
-    FsError VerifyReplacement(IHeld placed);
-    FsError MarkRemoval(IHeld source, IHeld copy, ReplaceProof.RemovalProof proof);
-    FsError Commit();
-    FsError Rollback();
-
-    /// <summary>Check the original name in the held folder after commit. Delete pending is not absence.</summary>
-    FsError VerifyAbsent();
+    /// <summary>The question failed, so nothing is known.</summary>
+    Unknown,
+    /// <summary>Windows said that there is no such name.</summary>
+    Absent,
+    /// <summary>The file was deleted and goes when its last handle closes. It is not gone yet.</summary>
+    DeletePending,
+    Present,
 }
 
 /// <summary>
@@ -169,12 +159,6 @@ internal interface ITransferTransaction : IDisposable
 /// </summary>
 internal partial interface IFileSystem
 {
-    FsError BeginTransfer(out ITransferTransaction? transaction)
-    {
-        transaction = null;
-        return new(FsKind.Other);
-    }
-
     /// <summary>Run synchronously in one verified local directory. Never fall back to opening an unchecked path.</summary>
     T? WithRenameFolder<T>(string path, CancellationToken stop, Func<IFileSystem, T> use, out bool restored) where T : class;
 
@@ -203,8 +187,20 @@ internal partial interface IFileSystem
     /// <summary>Renames within its folder, or moves into a held folder. Never replaces anything.</summary>
     FsError Rename(IHeld item, IHeld? targetFolder, string name);
 
+    /// <summary>
+    /// Renames a finished copy within its folder over the file that has the name. With <paramref name="open"/> also
+    /// while handles to that file are open, which only local ReFS needs. An error does not always mean nothing happened.
+    /// </summary>
+    FsError Replace(IHeld copy, string name, bool open);
+
     /// <summary>Deletes the held item; a folder only when it is empty.</summary>
     FsError Delete(IHeld item);
+
+    /// <summary>Ask about one exact name. A delete that is pending is told apart from a name that is free.</summary>
+    NamePresence Presence(IHeld folder, string name, out FsError error);
+
+    /// <summary>Whether the volume of the folder keeps access lists.</summary>
+    FsError KeepsPermissions(IHeld folder, out bool keeps);
 
     /// <summary>List the held folder from the beginning. Success requires an explicit end with no children.</summary>
     FsError CheckEmpty(IHeld folder);

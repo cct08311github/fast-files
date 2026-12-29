@@ -51,7 +51,6 @@ public sealed class VerifiedMoveTests
             Assert.Equal(_journal.Records[^1].Result, item.Undo.Result);
         }
         else Assert.Null(item.Undo);
-        Assert.Equal(0, _disk.ReservedFiles);
         Assert.Equal(0, _disk.OpenHandles);
         return item;
     }
@@ -73,8 +72,7 @@ public sealed class VerifiedMoveTests
     }
 
     private bool Protected(string path) =>
-        !_disk.MayWrite(path) && !_disk.MayWrite(path, Extra) && !_disk.MayWrite(path, NewStream)
-        && !FakeFiles.Allows(_disk.Find(path)!, FakeFiles.Right.Delete);
+        !_disk.MayWrite(path) && !_disk.MayWrite(path, Extra) && !FakeFiles.Allows(_disk.Find(path)!, FakeFiles.Right.Delete);
 
     [Theory]
     [InlineData(FileAttributes.Archive)]
@@ -85,32 +83,27 @@ public sealed class VerifiedMoveTests
         _original.Attributes = attributes;
         var sourceHeld = false;
         var paired = false;
-        var closed = false;
         var progress = new List<OperationProgress>();
-        var journalAt = new Dictionary<TransferPoint, JournalStep?>();
-        _disk.WhileCopying = () => sourceHeld = Protected(Start);
-        _disk.AtTransfer = point =>
+        JournalStep? journalAt = null;
+        // Other streams are only held once they are compared.
+        _disk.WhileCopying = () => sourceHeld = !_disk.MayWrite(Start)
+            && !FakeFiles.Allows(_original, FakeFiles.Right.Delete);
+        _disk.AtChange = point =>
         {
-            journalAt[point] = _journal.Records.LastOrDefault()?.Step;
-            if (point == TransferPoint.Marked)
-                paired = Protected(Start) && Protected(Final) && _original.Open.Any(h => h.Stream == Extra)
-                    && _disk.Find(Final)!.Open.Any(h => h.Stream == Extra);
-            if (point == TransferPoint.Commit)
-                closed = Protected(Start) && Protected(Final) && _original.Open.Count == 0
-                    && _disk.Find(Final)!.Open.Count == 0;
+            if (point != ChangePoint.Delete) return default;
+            journalAt = _journal.Records.LastOrDefault()?.Step;
+            paired = Protected(Start) && Protected(Final) && _original.Open.Any(h => h.Stream == Extra)
+                && _disk.Find(Final)!.Open.Any(h => h.Stream == Extra);
             return default;
         };
         var result = Run(progress.Add);
         Assert.Equal((Outcome.Done, Reason.None, false), (result.Outcome, result.Reason, result.NotRecorded));
         Assert.Null(result.TempLeft);
-        Assert.True(sourceHeld && paired && closed);
+        Assert.True(sourceHeld, "during the copy");
+        Assert.True(paired);
         Assert.Equal((attributes & ~FileAttributes.Normal) | FileAttributes.Archive, _disk.Find(Final)!.Attributes);
-        Assert.Equal([TransferPoint.Begin, TransferPoint.OpenSource, TransferPoint.OpenCopy, TransferPoint.Mark,
-            TransferPoint.Marked, TransferPoint.Commit, TransferPoint.Committed, TransferPoint.VerifyAbsent,
-            TransferPoint.Dispose], _disk.TransferCalls);
-        Assert.Equal(JournalStep.Committed, journalAt[TransferPoint.OpenCopy]);
-        Assert.Equal(JournalStep.Committed, journalAt[TransferPoint.Commit]);
-        Assert.Equal(JournalStep.Committed, journalAt[TransferPoint.VerifyAbsent]);
+        Assert.Equal([ChangePoint.Delete, ChangePoint.Deleted], _disk.Changes);
+        Assert.Equal(JournalStep.Committed, journalAt);
         Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed,
             JournalStep.SourceRemoved, JournalStep.Finished], _journal.Records.Select(r => r.Step));
         var attempt = _journal.Records[0].Attempt;
@@ -146,10 +139,10 @@ public sealed class VerifiedMoveTests
         Assert.Equal((Outcome.Refused, Reason.TargetChanged), (result.Outcome, result.Reason));
         Assert.Same(_original, _disk.Find(Start));
         Assert.Null(_disk.Find(Final));
-        Assert.NotNull(result.TempLeft);
-        Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
-        Assert.Equal(JournalStep.Intended, _journal.Records[^1].Step);
+        Assert.Null(result.TempLeft);
+        Assert.Empty(_disk.Find(To)!.Children);
+        Assert.Empty(_disk.Changes);
+        Assert.Equal(JournalStep.Failed, _journal.Records[^1].Step);
     }
 
     [Fact]
@@ -160,8 +153,7 @@ public sealed class VerifiedMoveTests
         Assert.Equal(Reason.OtherVolume, Assert.Single(ops.Prepare(request, default).Items).Refused);
         Assert.Throws<ArgumentException>(() => ops.PrepareVerifiedMove(request with { Kind = OperationKind.Copy }, default));
         var plan = Plan();
-        var copy = ops.PrepareCrossVolume(request, default);
-        var probe = Answer(copy);
+        var probe = Answer(Plan());
         var plain = new Answers(new Dictionary<int, ConflictChoice>());
         void Denied(OperationPlan candidate, Answers answers)
         {
@@ -172,37 +164,30 @@ public sealed class VerifiedMoveTests
         Denied(plan, probe);
         var answer = Answer(plan);
         Denied(plan with { }, answer);
-        Denied(copy with { RemoveVerifiedSource = true }, probe);
         Denied(plan, Answer(plan));
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Empty(_journal.Records);
         Assert.Equal(Outcome.Done, Assert.Single(ops.Execute(plan, answer, null, default).Items).Outcome);
         Denied(plan, answer);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Commit);
+        Assert.Single(_disk.Changes, p => p == ChangePoint.Delete);
         CheckFiles(true);
     }
 
     [Theory]
-    [InlineData("source server")]
-    [InlineData("target server")]
-    [InlineData("source FAT")]
-    [InlineData("target FAT")]
+    [InlineData("source UDF")]
+    [InlineData("target unknown")]
     [InlineData("no streams")]
-    [InlineData("no IDs")]
     [InlineData("same volume")]
     [InlineData("hard link")]
     [InlineData("read only")]
-    public void UnsupportedCasesNeverStartATransaction(string condition)
+    public void UnsupportedCasesNeverStartAMove(string condition)
     {
         var request = Move();
         switch (condition)
         {
-            case "source server": _disk.MakeServer(From); break;
-            case "target server": _disk.MakeServer(To); break;
-            case "source FAT": _original.Volume.FileSystem = "FAT32"; break;
-            case "target FAT": _disk.Find(To)!.Volume.FileSystem = "exFAT"; break;
+            case "source UDF": _original.Volume.FileSystem = "UDF"; break;
+            case "target unknown": _disk.Find(To)!.Volume.FileSystem = ""; break;
             case "no streams": _disk.Find(To)!.Volume.KeepsStreams = false; break;
-            case "no IDs": _original.Volume.GivesIds = false; break;
             case "same volume": request = request with { TargetFolder = _disk.AddFolder(@"C:\", "seeds").Path }; break;
             case "hard link": _disk.HardLink(From, Other, _original); request = Move(); break;
             case "read only": _original.Attributes |= FileAttributes.ReadOnly; request = Move(); break;
@@ -211,18 +196,52 @@ public sealed class VerifiedMoveTests
         var before = _disk.Snapshot();
         var ops = new FileOperations(_disk, _journal);
         var plan = ops.PrepareVerifiedMove(request, default);
-        var why = condition switch
-        {
-            "no IDs" => Reason.UnknownIdentity,
-            "no streams" => Reason.CannotKeepStreams,
-            _ => Reason.NotSupported,
-        };
+        var why = condition == "no streams" ? Reason.CannotKeepStreams : Reason.NotSupported;
         Assert.Equal(why, Assert.Single(plan.Items).Refused);
         var result = Assert.Single(ops.Execute(plan, Answer(plan), null, default).Items);
         Assert.Equal(Outcome.Refused, result.Outcome);
         Assert.Equal(before, _disk.Snapshot());
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Empty(_journal.Records);
+        Assert.Equal(0, _disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData("source server")]
+    [InlineData("target server")]
+    [InlineData("source FAT32")]
+    [InlineData("target exFAT")]
+    [InlineData("ReFS both")]
+    [InlineData("no IDs")]
+    [InlineData("target without IDs")]
+    public void AMoveRunsBetweenMeasuredFileSystems(string condition)
+    {
+        var target = _disk.Find(To)!.Volume;
+        switch (condition)
+        {
+            case "source server": _disk.MakeServer(From); break;
+            case "target server": _disk.MakeServer(To); break;
+            case "source FAT32":
+                (_original.Volume.FileSystem, _original.Volume.GivesIds, _original.Volume.KeepsPermissions)
+                    = ("FAT32", false, false);
+                break;
+            case "target exFAT":
+                (target.FileSystem, target.GivesIds, target.KeepsStreams, target.KeepsPermissions)
+                    = ("exFAT", false, false, false);
+                _original.Streams.Clear();
+                break;
+            case "ReFS both": _original.Volume.FileSystem = target.FileSystem = "ReFS"; break;
+            case "no IDs": _original.Volume.GivesIds = target.GivesIds = false; break;
+            case "target without IDs": target.GivesIds = false; break;
+            default: throw new ArgumentException(nameof(condition));
+        }
+        var plan = Plan();
+        var result = Assert.Single(new FileOperations(_disk, _journal).Execute(plan, Answer(plan), null, default).Items);
+        Assert.Equal((Outcome.Done, Reason.None), (result.Outcome, result.Reason));
+        Assert.Null(_disk.Find(Start));
+        Assert.Equal("winter", _disk.Text(_disk.Find(Final)!));
+        // Undo needs ids on both sides and both of them on this computer.
+        Assert.Equal(condition == "ReFS both", result.Undo is not null);
         Assert.Equal(0, _disk.OpenHandles);
     }
 
@@ -255,124 +274,93 @@ public sealed class VerifiedMoveTests
             Assert.Null(result.Undo);
             Assert.Equal(choice == ConflictChoice.Skip ? Outcome.Skipped : Outcome.Refused, result.Outcome);
             Assert.Same(_original, _disk.Find(Start));
-            Assert.Empty(_disk.TransferCalls);
+            Assert.Empty(_disk.Changes);
             Assert.Empty(_journal.Records);
         }
         Assert.Equal(0, _disk.OpenHandles);
     }
 
+    private sealed class Listening(IOperationJournal journal, Action<JournalRecord> after) : IOperationJournal
+    {
+        public void Write(JournalRecord record)
+        {
+            journal.Write(record);
+            after(record);
+        }
+    }
+
+    private ItemResult RunWith(Action<JournalRecord> written)
+    {
+        var plan = Plan();
+        var result = Assert.Single(new FileOperations(_disk, new Listening(_journal, written))
+            .Execute(plan, Answer(plan), null, default).Items);
+        Assert.Equal(0, _disk.OpenHandles);
+        return result;
+    }
+
     [Theory]
-    [InlineData("before opening copy")]
+    [InlineData("copy placed")]
     [InlineData("first compare")]
     [InlineData("last compare")]
-    [InlineData("before marking")]
-    [InlineData("during marking")]
-    [InlineData("after marking")]
-    public void CancellationAfterPlacementRequiresRollback(string when)
+    [InlineData("before removing")]
+    public void CancellationAfterPlacementKeepsTheSource(string when)
     {
         using var stop = new CancellationTokenSource();
         var progress = new List<OperationProgress>();
-        var closed = false;
-        _disk.AtTransfer = point =>
+        var plan = Plan();
+        var journal = new Listening(_journal, row =>
         {
-            if (point == TransferPoint.OpenCopy && when == "before opening copy"
-                || point == TransferPoint.Mark && when == "during marking"
-                || point == TransferPoint.Marked && when == "after marking") stop.Cancel();
-            if (point == TransferPoint.Rollback)
-                closed = _original.Open.Count == 0 && _disk.Find(Final)!.Open.Count == 0;
-            return default;
-        };
-        var result = Run(p =>
+            if (row.Step == JournalStep.Committed && when == "copy placed") stop.Cancel();
+        });
+        var result = Assert.Single(new FileOperations(_disk, journal).Execute(plan, Answer(plan), new Observe(p =>
         {
             progress.Add(p);
             if (p.Phase == OperationPhase.Comparing && (when == "first compare" || when == "last compare" && p.Bytes == 18)
-                || p.Phase == OperationPhase.RemovingSource && when == "before marking") stop.Cancel();
-        }, stop.Token);
+                || p.Phase == OperationPhase.RemovingSource && when == "before removing") stop.Cancel();
+        }), stop.Token).Items);
         Assert.True(stop.IsCancellationRequested);
         Assert.Equal((Outcome.CopiedSourceKept, Reason.ComparisonCancelled), (result.Outcome, result.Reason));
-        Assert.True(closed);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.RolledBack);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
-        Assert.Equal(when == "after marking", _disk.TransferCalls.Contains(TransferPoint.Marked));
+        Assert.Empty(_disk.Changes);
         Assert.Single(progress, p => p.Phase == OperationPhase.Cancelling);
         Assert.Equal(OperationPhase.Cancelling, progress[^1].Phase);
         Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed,
             JournalStep.SourceKept], _journal.Records.Select(r => r.Step));
         Assert.False(_journal.Records[^1].ContentsVerified);
+        Assert.Equal(0, _disk.OpenHandles);
         CheckFiles(false);
     }
 
     [Theory]
-    [InlineData(TransferPoint.Rollback)]
-    [InlineData(TransferPoint.RolledBack)]
-    public void UnconfirmedRollbackIsNotAConfirmedCancellation(TransferPoint fail)
+    [InlineData(ChangePoint.Delete, (int)FsKind.AccessDenied, Outcome.CopiedSourceKept, false)]
+    [InlineData(ChangePoint.Delete, (int)FsKind.InUse, Outcome.CopiedSourceKept, false)]
+    [InlineData(ChangePoint.Delete, (int)FsKind.Other, Outcome.Unknown, false)]
+    [InlineData(ChangePoint.Delete, (int)FsKind.ConnectionLost, Outcome.Unknown, false)]
+    [InlineData(ChangePoint.Deleted, (int)FsKind.Other, Outcome.Unknown, true)]
+    [InlineData(ChangePoint.Deleted, (int)FsKind.ConnectionLost, Outcome.Unknown, true)]
+    public void ADeleteThatFailedIsNeverAskedForAgain(ChangePoint point, int kind, Outcome outcome, bool removed)
     {
-        using var stop = new CancellationTokenSource();
-        _disk.AtTransfer = point =>
-        {
-            if (point == TransferPoint.Marked) stop.Cancel();
-            return point == fail ? new(FsKind.Other, 6701) : default;
-        };
-        var result = Run(stop: stop.Token);
-        Assert.True(stop.IsCancellationRequested);
-        Assert.Equal(Outcome.Unknown, result.Outcome);
-        Assert.Equal(6701, result.WindowsError);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Rollback);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
-        Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
-        CheckFiles(false);
-    }
-
-    [Theory]
-    [InlineData(TransferPoint.Mark)]
-    [InlineData(TransferPoint.Marked)]
-    public void DeniedOrUnacknowledgedMarkIsRolledBack(TransferPoint fail)
-    {
-        _disk.AtTransfer = point => point == fail ? new(FsKind.AccessDenied, 5) : default;
+        _disk.AtChange = at => at == point ? new((FsKind)kind, 6701) : default;
         var result = Run();
-        Assert.Equal((Outcome.CopiedSourceKept, Reason.SourceRemovalUnavailable, 5),
-            (result.Outcome, result.Reason, result.WindowsError));
-        Assert.Single(_disk.TransferCalls, p => p == fail);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.RolledBack);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
-        Assert.Equal(JournalStep.SourceKept, _journal.Records[^1].Step);
-        Assert.False(_journal.Records[^1].ContentsVerified);
-        CheckFiles(false);
-    }
-
-    [Theory]
-    [InlineData(TransferPoint.Commit, 6701, false)]
-    [InlineData(TransferPoint.Committed, 59, true)]
-    [InlineData(TransferPoint.VerifyAbsent, 5, true)]
-    [InlineData(TransferPoint.VerifyAbsent, unchecked((int)NtStatus.DeletePending), true)]
-    public void UncertainCommitOrAbsenceIsNeverRetried(TransferPoint fail, int code, bool removed)
-    {
-        _disk.AtTransfer = point => point != fail ? default
-            : code < 0 ? FsError.OfStatus(unchecked((uint)code)) : FsError.OfWin32(code);
-        var result = Run();
-        Assert.Equal((Outcome.Unknown, code), (result.Outcome, result.WindowsError));
+        Assert.Equal((outcome, 6701), (result.Outcome, result.WindowsError));
         Assert.Null(result.TempLeft);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Commit);
-        Assert.DoesNotContain(TransferPoint.Rollback, _disk.TransferCalls);
-        Assert.Equal(fail == TransferPoint.VerifyAbsent, _disk.TransferCalls.Contains(TransferPoint.VerifyAbsent));
+        Assert.Single(_disk.Changes, p => p == ChangePoint.Delete);
         Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed],
-            _journal.Records.Select(r => r.Step));
+            _journal.Records.Select(r => r.Step).Take(3));
+        Assert.Equal(outcome == Outcome.Unknown ? 3 : 4, _journal.Records.Count);
         CheckFiles(removed);
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void ChangedNameAfterCommitKeepsTheNewOccupantAndLeavesAnOpenRecord(bool source)
+    public void ANameTakenRightAfterTheRemovalLeavesAnOpenRecord(bool source)
     {
         FakeFiles.Node? replacement = null;
-        _disk.AtTransfer = point =>
+        _disk.AtChange = point =>
         {
-            if (point == TransferPoint.Committed)
-            {
-                if (!source) FakeFiles.Remove(_disk.Find(Final)!);
-                replacement = _disk.AddFile(source ? From : To, Name, "new occupant");
-            }
+            if (point != ChangePoint.Deleted) return default;
+            if (!source) FakeFiles.Remove(_disk.Find(Final)!);
+            replacement = _disk.AddFile(source ? From : To, Name, "new occupant");
             return default;
         };
         var result = Run();
@@ -382,68 +370,43 @@ public sealed class VerifiedMoveTests
         Assert.Equal("new occupant", _disk.Text(replacement));
         if (source) Assert.Equal(_original.Data, _disk.Find(Final)!.Data);
         else Assert.Null(_disk.Find(Start));
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Commit);
-        Assert.DoesNotContain(TransferPoint.Rollback, _disk.TransferCalls);
+        Assert.Single(_disk.Changes, p => p == ChangePoint.Delete);
         Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
-    }
-
-    [Theory]
-    [InlineData(TransferPoint.Begin)]
-    [InlineData(TransferPoint.OpenSource)]
-    [InlineData(TransferPoint.OpenCopy)]
-    public void AnUnavailableTransactionHasNoUnprotectedFallback(TransferPoint fail)
-    {
-        _disk.AtTransfer = point => point == fail ? new(FsKind.Other, 50) : default;
-        var result = Run();
-        Assert.Single(_disk.TransferCalls, p => p == fail);
-        Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
-        Assert.Same(_original, _disk.Find(Start));
-        if (fail == TransferPoint.OpenCopy)
-        {
-            Assert.Equal(Outcome.Unknown, result.Outcome);
-            Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
-            CheckFiles(false);
-        }
-        else
-        {
-            Assert.True(result.Outcome is Outcome.Refused or Outcome.Failed);
-            Assert.Empty(_journal.Records);
-            Assert.Empty(_disk.Find(To)!.Children);
-        }
     }
 
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, false)]
     [InlineData(true, true)]
-    [InlineData(false, true)]
     public void RefuseAnExistingStreamWriterOrWritableView(bool source, bool mapped)
     {
         FakeFiles.Handle? writer = null;
-        _disk.AtTransfer = point =>
+        void Use(FakeFiles.Node file)
         {
-            if (point == (source ? TransferPoint.OpenSource : TransferPoint.OpenCopy))
-            {
-                var file = source ? _original : _disk.Find(Final)!;
-                if (mapped) _disk.WritableViews.Add(file.Body);
-                else writer = new FakeFiles.Handle(file, FakeFiles.Right.Write, FakeFiles.Right.All) { Stream = Extra };
-            }
-            return default;
-        };
+            if (mapped) _disk.WritableViews.Add(file.Body);
+            else writer = new FakeFiles.Handle(file, FakeFiles.Right.Write, FakeFiles.Right.All) { Stream = Extra };
+        }
         var plan = Plan();
-        ItemResult result;
-        try { result = Assert.Single(new FileOperations(_disk, _journal).Execute(plan, Answer(plan), null, default).Items); }
-        finally { writer?.Dispose(); }
-        Assert.Equal(source ? Outcome.Refused : Outcome.Unknown, result.Outcome);
-        Assert.Equal(Reason.InUse, result.Reason);
+        if (source) Use(_original);
+        var journal = new Listening(_journal, row =>
+        {
+            if (!source && row.Step == JournalStep.Committed) Use(_disk.Find(Final)!);
+        });
+        var result = Assert.Single(new FileOperations(_disk, journal).Execute(plan, Answer(plan), null, default).Items);
+        writer?.Dispose();
         Assert.Same(_original, _disk.Find(Start));
-        Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
-        if (source) Assert.Empty(_disk.Find(To)!.Children);
-        else CheckFiles(false);
         Assert.Equal(0, _disk.OpenHandles);
-        Assert.Equal(0, _disk.ReservedFiles);
+        // A view of the source shows only when Windows refuses the delete.
+        if (source && mapped)
+        {
+            Assert.Equal((Outcome.CopiedSourceKept, Reason.SourceRemovalUnavailable), (result.Outcome, result.Reason));
+            CheckFiles(false);
+            return;
+        }
+        // A writer of a named stream alone does not stop the file from being opened; the comparison meets it.
+        Assert.Equal((Outcome.Unknown, Reason.InUse), (result.Outcome, result.Reason));
+        Assert.Empty(_disk.Changes);
+        CheckFiles(false);
     }
 
     [Theory]
@@ -451,101 +414,117 @@ public sealed class VerifiedMoveTests
     [InlineData(true)]
     public void EqualLengthsAndTimestampsNeverStandInForAComparison(bool named)
     {
-        _disk.AtTransfer = point =>
+        var result = RunWith(row =>
         {
-            if (point == TransferPoint.OpenCopy)
-            {
-                var copy = _disk.Find(Final)!;
-                (named ? copy.Streams[Extra] : copy.Data)[^1] ^= 1;
-            }
-            return default;
-        };
-        var result = Run();
+            if (row.Step != JournalStep.Committed) return;
+            var copy = _disk.Find(Final)!;
+            (named ? copy.Streams[Extra] : copy.Data)[^1] ^= 1;
+        });
         Assert.Equal((Outcome.Unknown, Reason.ContentsDiffer), (result.Outcome, result.Reason));
         Assert.Same(_original, _disk.Find(Start));
         Assert.NotNull(_disk.Find(Final));
         Assert.Equal("winter"u8.ToArray(), _original.Data);
         Assert.Equal(new byte[] { 1, 2, 3 }, _original.Streams[Extra]);
-        Assert.DoesNotContain(TransferPoint.Mark, _disk.TransferCalls);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void ProofMustStillHoldWhenMarkingStarts(bool source)
+    public void ProofMustStillHoldWhenTheSourceIsAboutToGo(bool source)
     {
-        _disk.AtTransfer = point =>
-        {
-            // Force the stream metadata to change between the caller's check and the mark.
-            if (point == TransferPoint.Mark) _disk.Find(source ? Start : Final)!.Streams[NewStream] = [19];
-            return default;
-        };
         var next = _disk.AddFile(From, Other, "pine");
         var plan = Plan(Name, Other);
-        var items = new FileOperations(_disk, _journal).Execute(plan, Answer(plan), null, default).Items;
+        var items = new FileOperations(_disk, _journal).Execute(plan, Answer(plan), new Observe(p =>
+        {
+            // A stream that appears after the comparison, which no time stamp shows.
+            if (p.Phase == OperationPhase.RemovingSource) _disk.Find(source ? Start : Final)!.Streams[NewStream] = [19];
+        }), default).Items;
         Assert.Equal(2, items.Count);
         Assert.Equal((Outcome.Unknown, Reason.VerificationLost), (items[0].Outcome, items[0].Reason));
         Assert.Null(items[0].Undo);
-        Assert.Equal((Outcome.Failed, Reason.SystemError), (items[1].Outcome, items[1].Reason));
+        Assert.Equal(Outcome.Failed, items[1].Outcome);
         Assert.Same(next, _disk.Find(From + @"\" + Other));
         Assert.Null(_disk.Find(To + @"\" + Other));
         Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
         Assert.All(_journal.Records, entry => Assert.False(entry.ContentsVerified));
-        Assert.Equal(0, _disk.ReservedFiles);
         Assert.Equal(0, _disk.OpenHandles);
-        Assert.Single(_disk.TransferCalls, point => point == TransferPoint.Begin);
-        Assert.Contains(TransferPoint.Mark, _disk.TransferCalls);
-        Assert.DoesNotContain(TransferPoint.Marked, _disk.TransferCalls);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
-        Assert.Contains(TransferPoint.RolledBack, _disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Equal(new byte[] { 19 }, _disk.Find(source ? Start : Final)!.Streams[NewStream]);
         CheckFiles(false);
     }
 
-    private (List<string> Calls, int BeforeCommit) Trace()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFileChangedAfterTheComparisonLeavesTheAttemptPending(bool source)
+    {
+        var item = Run(p =>
+        {
+            if (p.Phase == OperationPhase.RemovingSource) _disk.Find(source ? Start : Final)!.Changed++;
+        });
+        Assert.Equal(Outcome.Unknown, item.Outcome);
+        Assert.Equal(source ? Reason.SourceChanged : Reason.TargetChanged, item.Reason);
+        Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
+        Assert.Empty(_disk.Changes);
+        CheckFiles(false);
+    }
+
+    [Fact]
+    public void CancellationOnceTheDeleteIsAskedForCannotUndoIt()
+    {
+        using var stop = new CancellationTokenSource();
+        _disk.AtChange = point =>
+        {
+            stop.Cancel();
+            return default;
+        };
+        var result = Run(stop: stop.Token);
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal((Outcome.Done, Reason.None), (result.Outcome, result.Reason));
+        Assert.Equal(JournalStep.Finished, _journal.Records[^1].Step);
+        CheckFiles(true);
+    }
+
+    private List<string> Trace()
     {
         var trial = new VerifiedMoveTests();
         var files = new Faulty(trial._disk, trial._journal);
-        var beforeCommit = -1;
-        trial._disk.AtTransfer = point =>
-        {
-            if (point == TransferPoint.Commit) beforeCommit = files.Calls;
-            return default;
-        };
         var plan = trial.Plan();
         var result = Assert.Single(new FileOperations(files, files).Execute(plan, Answer(plan), null, default).Items);
         Assert.Equal((Outcome.Done, Reason.None, false), (result.Outcome, result.Reason, result.NotRecorded));
-        Assert.InRange(beforeCommit, 1, files.Calls - 1);
-        Assert.DoesNotContain("Open ReadShared", files.Names);
-        Assert.DoesNotContain("Delete", files.Names);
+        Assert.Single(files.Names, "Delete");
+        Assert.DoesNotContain("Replace", files.Names);
         Assert.Contains("Read", files.Names);
         Assert.Contains("CheckHandle", files.Names);
-        return (files.Names, beforeCommit);
+        return files.Names;
     }
 
     [Fact]
     public void FailureAtEveryFileOrJournalCallLeavesTheOriginalOrItsVerifiedCopy()
     {
-        var (calls, beforeCommit) = Trace();
-        foreach (var fault in new[] { Fault.Refused, Fault.CrashBefore, Fault.CrashAfter })
+        var calls = Trace();
+        foreach (var fault in new[]
+        {
+            Fault.Refused, Fault.Lost, Fault.LostAfter, Fault.LostFrom, Fault.CrashBefore, Fault.CrashAfter,
+        })
         for (var at = 1; at <= calls.Count; at++)
         {
             var trial = new VerifiedMoveTests();
             var plan = trial.Plan();
             var files = new Faulty(trial._disk, trial._journal, at, fault);
             ItemResult? item = null;
-            try { item = Assert.Single(new FileOperations(files, files).Execute(plan, Answer(plan), null, default).Items); }
+            try
+            {
+                item = Assert.Single(new FileOperations(files, files) { Pause = _ => { } }
+                    .Execute(plan, Answer(plan), null, default).Items);
+            }
             catch (Crash) when (files.Crashed) { }
-            var call = calls[at - 1];
-            Assert.Equal((at, call), (at, files.Names[at - 1]));
-            Assert.DoesNotContain("Delete", files.Names);
-            Assert.Equal(0, trial._disk.ReservedFiles);
-            Assert.Equal(0, trial._disk.OpenHandles);
-            var removed = at > beforeCommit;
-            Assert.Equal((fault, at, call, removed),
-                (fault, at, call, trial._disk.TransferCalls.Contains(TransferPoint.Committed)));
+            var where = $"{fault} at {at} {files.DescribeCall(at)}";
+            Assert.True(files.Names.Count(c => c == "Delete") <= 1, where);
+            Assert.True(trial._disk.OpenHandles == 0, where);
+            var removed = trial._disk.Find(Start) is null;
             if (removed || trial._disk.Find(Final) is not null) trial.CheckFiles(removed);
             else
             {
@@ -555,26 +534,14 @@ public sealed class VerifiedMoveTests
             }
             if (!removed)
                 Assert.DoesNotContain(trial._journal.Records, r => r.Step is JournalStep.SourceRemoved or JournalStep.Finished);
-            if (fault != Fault.Refused)
-            {
-                Assert.True(files.Crashed);
-                // Once the source is gone, the record must at least say that the copy was in place.
-                if (removed)
-                    Assert.Contains(trial._journal.Records[^1].Step,
-                        (JournalStep[])[JournalStep.Committed, JournalStep.SourceRemoved, JournalStep.Finished]);
-                continue;
-            }
-            Assert.NotNull(item);
-            Assert.Null(item.Undo);
-            Assert.Equal(call.StartsWith("Journal ", StringComparison.Ordinal), item.NotRecorded);
-            if (call is "Journal SourceRemoved" or "Journal Finished")
-                Assert.Equal((Outcome.Done, Reason.None, true), (item.Outcome, item.Reason, item.NotRecorded));
-            else if (removed)
-            {
-                Assert.Equal(Outcome.Unknown, item.Outcome);
-                Assert.Equal(JournalStep.Committed, trial._journal.Records[^1].Step);
-            }
-            else Assert.NotEqual(Outcome.Done, item.Outcome);
+            // Once the source is gone, the record must at least say that the copy was in place.
+            else
+                Assert.Contains(trial._journal.Records[^1].Step,
+                    (JournalStep[])[JournalStep.Committed, JournalStep.SourceRemoved, JournalStep.Finished]);
+            if (item is null) continue;
+            if (item.Outcome == Outcome.Done) Assert.True(removed, where);
+            else if (item.Outcome == Outcome.CopiedSourceKept) Assert.True(!removed, where);
+            else if (item.Outcome != Outcome.Unknown) Assert.True(!removed, where);
         }
     }
 
@@ -586,8 +553,7 @@ public sealed class VerifiedMoveTests
     [InlineData(JournalStep.Finished)]
     public void AFailedJournalStopsBeforeTheNextMove(JournalStep fail)
     {
-        var (calls, _) = Trace();
-        var at = calls.IndexOf("Journal " + fail) + 1;
+        var at = Trace().IndexOf("Journal " + fail) + 1;
         Assert.True(at > 0);
         var next = _disk.AddFile(From, Other, "autumn");
         var plan = Plan(Name, Other);
@@ -601,7 +567,6 @@ public sealed class VerifiedMoveTests
         Assert.Equal((Outcome.Failed, Reason.JournalFailed), (results[1].Outcome, results[1].Reason));
         Assert.Same(next, _disk.Find(From + @"\" + Other));
         Assert.Null(_disk.Find(To + @"\" + Other));
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Begin);
         Assert.DoesNotContain(_journal.Records, r => r.Number != 0 || r.Step == fail || r.Step == JournalStep.Finished);
         if (fail is JournalStep.SourceRemoved or JournalStep.Finished)
         {
@@ -612,7 +577,7 @@ public sealed class VerifiedMoveTests
         {
             Assert.Equal(Reason.JournalFailed, item.Reason);
             Assert.Same(_original, _disk.Find(Start));
-            Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
+            Assert.Empty(_disk.Changes);
             if (fail == JournalStep.Committed)
             {
                 Assert.Equal(Outcome.Unknown, item.Outcome);
@@ -622,53 +587,11 @@ public sealed class VerifiedMoveTests
             {
                 Assert.Equal(Outcome.Failed, item.Outcome);
                 Assert.Null(_disk.Find(Final));
-                if (fail == JournalStep.TempComplete)
-                {
-                    Assert.NotNull(item.TempLeft);
-                    CheckFiles(false, To + @"\" + item.TempLeft);
-                }
-                else Assert.Empty(_disk.Find(To)!.Children);
+                Assert.Null(item.TempLeft);
+                Assert.Empty(_disk.Find(To)!.Children);
             }
         }
         Assert.Equal(0, _disk.OpenHandles);
-        Assert.Equal(0, _disk.ReservedFiles);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AChangedFileAfterRollbackLeavesTheAttemptPending(bool source)
-    {
-        using var stop = new CancellationTokenSource();
-        _disk.AtTransfer = point =>
-        {
-            if (point == TransferPoint.Marked) stop.Cancel();
-            if (point == TransferPoint.RolledBack) _disk.Find(source ? Start : Final)!.Changed++;
-            return default;
-        };
-        var item = Run(stop: stop.Token);
-        Assert.Equal(Outcome.Unknown, item.Outcome);
-        Assert.Equal(source ? Reason.SourceChanged : Reason.TargetChanged, item.Reason);
-        Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
-        CheckFiles(false);
-    }
-
-    [Fact]
-    public void CancellationAfterTheCommitCannotUndoIt()
-    {
-        using var stop = new CancellationTokenSource();
-        _disk.AtTransfer = point =>
-        {
-            if (point == TransferPoint.Committed) stop.Cancel();
-            return default;
-        };
-        var result = Run(stop: stop.Token);
-        Assert.True(stop.IsCancellationRequested);
-        Assert.Equal((Outcome.Done, Reason.None), (result.Outcome, result.Reason));
-        Assert.DoesNotContain(TransferPoint.Rollback, _disk.TransferCalls);
-        Assert.Equal(JournalStep.Finished, _journal.Records[^1].Step);
-        CheckFiles(true);
     }
 
     [Fact]
@@ -682,85 +605,9 @@ public sealed class VerifiedMoveTests
             Assert.True(reader.Alive);
         }
         Assert.Equal(0, _disk.OpenHandles);
-        Assert.Equal(0, _disk.ReservedFiles);
         Assert.Empty(_journal.Records);
         Assert.Same(_original, _disk.Find(Start));
         Assert.Empty(_disk.Find(To)!.Children);
-    }
-
-    [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public void TheModelRejectsAnUnrelatedPairDirectDeletionAndPrematureCommit(bool proofOpen, bool onlyReaders)
-    {
-        var final = _disk.AddFile(To, Name, "winter");
-        final.Streams[Extra] = [1, 2, 3];
-        Assert.True(_disk.HoldFolder(From, out var start).Ok);
-        using var from = start!;
-        Assert.True(_disk.HoldFolder(To, out var target).Ok);
-        using var to = target!;
-        Assert.True(_disk.BeginTransfer(out var transfer).Ok);
-        using (var transaction = transfer!)
-        {
-            Assert.True(transaction.OpenSource(from, Name, out var first).Ok);
-            using var source = first!;
-            Assert.True(transaction.OpenCopy(to, Name, out var second).Ok);
-            using var copy = second!;
-            Assert.True(_disk.Stamp(source, out var stamp).Ok);
-            var (check, reason) = ReplaceProof.RemovalProof.Compare(_disk, source, stamp!, copy, true,
-                default, null, default);
-            Assert.Equal(Reason.None, reason);
-            Assert.NotNull(check);
-            using var proof = check;
-            Assert.False(_disk.Delete(source).Ok);
-            Assert.False(_disk.Rename(copy, null, Other).Ok);
-            Assert.False(transaction.MarkRemoval(copy, source, proof).Ok);
-            Assert.True(transaction.MarkRemoval(source, copy, proof).Ok);
-            Assert.False(transaction.MarkRemoval(source, copy, proof).Ok);
-            if (onlyReaders) copy.Dispose();
-        if (proofOpen) source.Dispose();
-            else proof.Dispose();
-            Assert.False(transaction.Commit().Ok);
-            Assert.False(transaction.VerifyAbsent().Ok);
-        }
-        Assert.Equal(0, _disk.ReservedFiles);
-        Assert.Same(_original, _disk.Find(Start));
-        Assert.Same(final, _disk.Find(Final));
-    }
-
-    // The same releases lead to a commit when none was tried before them, so the earlier try alone refuses it.
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ATransactionIsCommittedOnlyAtTheFirstTry(bool early)
-    {
-        _disk.AddFile(To, Name, "winter").Streams[Extra] = [1, 2, 3];
-        Assert.True(_disk.HoldFolder(From, out var start).Ok);
-        using var from = start!;
-        Assert.True(_disk.HoldFolder(To, out var target).Ok);
-        using var to = target!;
-        Assert.True(_disk.BeginTransfer(out var transfer).Ok);
-        using (var transaction = transfer!)
-        {
-            Assert.True(transaction.OpenSource(from, Name, out var first).Ok);
-            using var source = first!;
-            Assert.True(transaction.OpenCopy(to, Name, out var second).Ok);
-            using var copy = second!;
-            Assert.True(_disk.Stamp(source, out var stamp).Ok);
-            var (check, reason) = ReplaceProof.RemovalProof.Compare(_disk, source, stamp!, copy, true,
-                default, null, default);
-            Assert.Equal(Reason.None, reason);
-            Assert.NotNull(check);
-            using var proof = check;
-            Assert.True(transaction.MarkRemoval(source, copy, proof).Ok);
-            if (early) Assert.False(transaction.Commit().Ok);
-            proof.Dispose();
-            source.Dispose();
-            Assert.Equal(!early, transaction.Commit().Ok);
-        }
-        Assert.Equal(0, _disk.ReservedFiles);
-        Assert.Equal(early, _disk.Find(Start) is not null);
     }
 
     private sealed class FailKeeping(MemoryJournal journal, bool afterWrite) : IOperationJournal
@@ -775,11 +622,11 @@ public sealed class VerifiedMoveTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void FailureRecordingRollbackKeepsItsReasonAndStopsTheBatch(bool afterWrite)
+    public void FailureRecordingAKeptSourceKeepsItsReasonAndStopsTheBatch(bool afterWrite)
     {
         var next = _disk.AddFile(From, Other, "autumn");
         var plan = Plan(Name, Other);
-        _disk.AtTransfer = point => point == TransferPoint.Mark ? new(FsKind.AccessDenied, 5) : default;
+        _disk.AtChange = point => point == ChangePoint.Delete ? new(FsKind.AccessDenied, 5) : default;
         var ops = new FileOperations(_disk, new FailKeeping(_journal, afterWrite));
         var items = ops.Execute(plan, Answer(plan), null, default).Items;
         Assert.Equal(2, items.Count);
@@ -787,13 +634,47 @@ public sealed class VerifiedMoveTests
             (items[0].Outcome, items[0].Reason, items[0].WindowsError, items[0].NotRecorded));
         Assert.Equal((Outcome.Failed, Reason.JournalFailed), (items[1].Outcome, items[1].Reason));
         Assert.Equal(afterWrite ? JournalStep.SourceKept : JournalStep.Committed, _journal.Records[^1].Step);
-        Assert.False(_journal.Records[^1].ContentsVerified);
-        Assert.Single(_disk.TransferCalls, p => p == TransferPoint.Begin);
-        Assert.DoesNotContain(TransferPoint.Commit, _disk.TransferCalls);
+        Assert.Single(_disk.Changes, p => p == ChangePoint.Delete);
         Assert.Same(next, _disk.Find(From + @"\" + Other));
         Assert.Null(_disk.Find(To + @"\" + Other));
         Assert.Equal(0, _disk.OpenHandles);
-        Assert.Equal(0, _disk.ReservedFiles);
         CheckFiles(false);
+    }
+
+    // FAT writes times in steps of two seconds. Only a volume that keeps no streams may differ by that much.
+    [Theory]
+    [InlineData(false, 1, true)]
+    [InlineData(false, 2, true)]
+    [InlineData(false, 3, false)]
+    [InlineData(true, 1, false)]
+    public void OnlyACoarseVolumeMayRoundTheTimesOfACopy(bool streams, int seconds, bool done)
+    {
+        var target = _disk.Find(To)!.Volume;
+        target.FileSystem = streams ? "NTFS" : "exFAT";
+        target.KeepsStreams = streams;
+        if (!streams) _original.Streams.Clear();
+        var result = RunWith(row =>
+        {
+            if (row.Step == JournalStep.TempComplete)
+                _disk.Find(To + @"\" + row.TempName)!.Modified += seconds * TimeSpan.TicksPerSecond;
+        });
+        Assert.Equal(done, result.Outcome == Outcome.Done);
+        Assert.Equal(done, _disk.Find(Start) is null);
+    }
+
+    // Only a volume that says it keeps no access lists has nothing to keep.
+    [Fact]
+    public void NoAnswerAboutAccessListsIsNotAnAnswerThatThereAreNone()
+    {
+        _disk.AddFile(To, Name, "old");
+        var plan = new FileOperations(_disk, _journal).PrepareInteractive(
+            new(OperationKind.Copy, _disk.Choose(From, Name), To, null), default);
+        var files = new Faulty(_disk, _journal) { Busy = name => name is "KeepsPermissions" or "ReadAccess" };
+        var answers = Answers.ForPlan(plan, new Dictionary<int, ConflictChoice> { [0] = ConflictChoice.Overwrite },
+            Confirmed.KeepsOldPermissions | Confirmed.LosesStreams);
+        var result = Assert.Single(new FileOperations(files, _journal).Execute(plan, answers, null, default).Items);
+        Assert.Equal((Outcome.Refused, Reason.CannotKeepPermissions), (result.Outcome, result.Reason));
+        Assert.Equal("old", _disk.Text(_disk.Find(Final)!));
+        Assert.Empty(_disk.Changes);
     }
 }

@@ -5,14 +5,13 @@ using System.Security.Cryptography;
 namespace FastFiles.Core.Operations;
 
 /// <summary>
-/// A successful check transfers the copy to the proof. The caller keeps the source open and must use the same
-/// two handles for the final check. The only stronger proof, which permits removal, requires a byte comparison.
+/// That a copy was compared byte by byte with its source. A successful check transfers the copy to the proof. The
+/// caller keeps the source open and must use the same two handles for the final check.
 /// </summary>
 internal class ReplaceProof : IDisposable
 {
     private readonly IFileSystem _files;
     private readonly IHeld _source, _copy;
-    private readonly int _sourceVersion, _copyVersion;
     private readonly ItemStamp _before, _made;
     private readonly NamedStream[] _streams;
     private readonly List<(IContent Stream, long Size)> _held;
@@ -21,11 +20,10 @@ internal class ReplaceProof : IDisposable
     private int _state;
 
     private ReplaceProof(IFileSystem files, IHeld source, ItemStamp before, IHeld copy, ItemStamp made,
-        NamedStream[] streams, List<(IContent Stream, long Size)> held, CancellationToken stop, (int, int) versions)
+        NamedStream[] streams, List<(IContent Stream, long Size)> held, CancellationToken stop)
     {
         (_files, _source, _before, _copy, _made) = (files, source, before, copy, made);
         (_streams, _held, _stop) = (streams, held, stop);
-        (_sourceVersion, _copyVersion) = versions;
     }
 
     // A stamp, even one with a known ID, cannot attest to holding either file continuously.
@@ -35,8 +33,7 @@ internal class ReplaceProof : IDisposable
             return false;
         try
         {
-            if (SameVersion() && Recheck() == Reason.None && SameVersion())
-                return Volatile.Read(ref _state) == Active;
+            if (Recheck() == Reason.None) return Volatile.Read(ref _state) == Active;
         }
         catch (Exception) { /* A failed query breaks continuity too. */ }
         // A later answer cannot tell us what happened while the pair was in doubt.
@@ -44,17 +41,19 @@ internal class ReplaceProof : IDisposable
         return false;
     }
 
-    private bool SameVersion() => _source.ComparisonVersion == _sourceVersion && _copy.ComparisonVersion == _copyVersion;
-
-    // Retirement alone does not mean all stream handles were successfully closed.
-    internal bool Released { get; private set; }
-
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _state, Disposed) == Disposed) return;
+        if (Retire()) _copy.Dispose();
+    }
+
+    /// <summary>Ends the proof and closes its readers, but leaves the handle of the copy to the caller.</summary>
+    internal void ReleaseReaders() => Retire();
+
+    private bool Retire()
+    {
+        if (Interlocked.Exchange(ref _state, Disposed) == Disposed) return false;
         foreach (var held in _held) held.Stream.Dispose();
-        _copy.Dispose();
-        Released = true;
+        return true;
     }
 
     // A stream may be added even while all the old ones are held. Check both lists, including sizes, immediately
@@ -90,46 +89,6 @@ internal class ReplaceProof : IDisposable
         return SameStreams(_streams, streams) ? Reason.None : changed;
     }
 
-    /// <summary>
-    /// Only local NTFS can replace without comparing. Hold both sets of named streams against writers too.
-    /// A failure leaves the copy with the caller.
-    /// </summary>
-    public static ReplaceProof? WithoutComparing(IFileSystem files, IHeld source, ItemStamp before, IHeld copy,
-        CancellationToken stop)
-    {
-        if (stop.IsCancellationRequested || !before.Id.IsKnown || before.Id.OnServer || ReferenceEquals(source, copy)) return null;
-        var held = new List<(IContent Stream, long Size)>();
-        ReplaceProof? proof = null;
-        try
-        {
-            var versions = (source.ComparisonVersion, copy.ComparisonVersion);
-            if (!source.KeepsWritersOut || !copy.KeepsWritersOut) return null;
-            if (!files.Stamp(copy, out var made).Ok || !made!.Id.IsKnown || before.Id.MayBeSameAs(made.Id)) return null;
-            if (!files.FileSystem(source, out var name).Ok || !name.Equals("NTFS", StringComparison.OrdinalIgnoreCase))
-                return null;
-            if (!files.Streams(source, out var streams).Ok) return null;
-            var names = Sorted(streams);
-            foreach (var stream in names)
-            {
-                if (stop.IsCancellationRequested) return null;
-                if (!files.OpenContent(source, stream.Name, false, true, out var first).Ok) return null;
-                held.Add((first!, stream.Size));
-                if (!files.OpenContent(copy, stream.Name, false, true, out var second).Ok) return null;
-                held.Add((second!, stream.Size));
-            }
-            var candidate = new ReplaceProof(files, source, before, copy, made, names, held, stop, versions);
-            if (candidate.Recheck() != Reason.None || versions != (source.ComparisonVersion, copy.ComparisonVersion))
-                return null;
-            return proof = candidate;
-        }
-        catch (Exception) { return null; }
-        finally
-        {
-            if (proof is null)
-                foreach (var content in held) content.Stream.Dispose();
-        }
-    }
-
     internal static NamedStream[] Sorted(IReadOnlyList<NamedStream> streams) =>
         streams.Count == 0 ? [] : streams.OrderBy(s => s.Name, StringComparer.Ordinal).ToArray();
 
@@ -151,8 +110,8 @@ internal class ReplaceProof : IDisposable
         internal ImmutableArray<byte> ComparedDigest { get; private init; }
 
         private RemovalProof(IFileSystem files, IHeld source, ItemStamp before, IHeld copy, ItemStamp made,
-            NamedStream[] streams, List<(IContent Stream, long Size)> held, CancellationToken stop, (int, int) versions)
-            : base(files, source, before, copy, made, streams, held, stop, versions) { }
+            NamedStream[] streams, List<(IContent Stream, long Size)> held, CancellationToken stop)
+            : base(files, source, before, copy, made, streams, held, stop) { }
 
         /// <summary>
         /// Reads the source a second time and compares it byte by byte with the flushed copy, named streams too. A file on a
@@ -172,14 +131,20 @@ internal class ReplaceProof : IDisposable
             RemovalProof? proof = null;
             try
             {
-                var versions = (source.ComparisonVersion, copy.ComparisonVersion);
                 using var reports = new OperationReports(progress, clock ?? TimeProvider.System, stop, so);
                 if (stop.IsCancellationRequested) return (null, Reason.Cancelled);
                 var error = files.Stamp(copy, out var made);
                 if (!error.Ok) return (null, Of(error));
                 // A file compared with itself is always equal, and would be removed with its "copy".
-                if (!before.Id.IsKnown || !made!.Id.IsKnown) return (null, Reason.UnknownIdentity);
-                if (before.Id.MayBeSameAs(made.Id) || ReferenceEquals(source, copy)) return (null, Reason.SameFile);
+                if (ReferenceEquals(source, copy)) return (null, Reason.SameFile);
+                if (before.Id.IsKnown && made!.Id.IsKnown)
+                {
+                    if (before.Id.MayBeSameAs(made.Id)) return (null, Reason.SameFile);
+                }
+                // Without ids: two open handles that share only reading, one of them with write access, cannot be
+                // on one file.
+                else if (!source.KeepsWritersOut || !copy.KeepsWritersOut || !copy.CanWrite)
+                    return (null, Reason.UnknownIdentity);
                 if (!source.KeepsWritersOut || !copy.KeepsWritersOut) return (null, Reason.InUse);
                 error = files.Streams(source, out var expected);
                 if (!error.Ok) return (null, Of(error));
@@ -205,7 +170,7 @@ internal class ReplaceProof : IDisposable
                     if (!opened.Ok) return Of(opened);
                     held.Add((first!, size));
                     // The caller's handle has the content of the copy open for writing, so only a named stream is held here.
-                    opened = files.OpenContent(copy, name, made.Id.OnServer, name.Length > 0, out var second);
+                    opened = files.OpenContent(copy, name, made!.Id.OnServer, name.Length > 0, out var second);
                     if (!opened.Ok) return Of(opened);
                     if (name.Length > 0) held.Add((second!, size));
                     try
@@ -223,14 +188,12 @@ internal class ReplaceProof : IDisposable
                     if (why == Reason.None) why = Stream(stream.Name, stream.Size);
                 if (why != Reason.None) return (null, why);
 
-                if (versions != (source.ComparisonVersion, copy.ComparisonVersion)) return (null, Reason.VerificationLost);
-                var candidate = new RemovalProof(files, source, before, copy, made, names, held, stop, versions)
+                var candidate = new RemovalProof(files, source, before, copy, made!, names, held, stop)
                 {
                     ComparedDigest = digest is null ? default : ImmutableArray.Create(digest.GetHashAndReset()),
                 };
                 why = candidate.Recheck();
                 if (why != Reason.None) return (null, why);
-                if (!candidate.SameVersion()) return (null, Reason.VerificationLost);
                 return (proof = candidate, Reason.None);
             }
             catch (Exception) { return (null, Reason.SystemError); }

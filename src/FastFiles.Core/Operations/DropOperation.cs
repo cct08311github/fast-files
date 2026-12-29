@@ -52,7 +52,7 @@ public sealed partial class FileOperations
     {
         if (!plan.IsOriginal || plan.Request is not { Kind: OperationKind.Copy, Items: { } items, NewName: null }
             || !ReferenceEquals(items.Drop, expected) || items.Folder != expected.Source.Folder
-            || plan.Request.TargetFolder != expected.Target.Folder || plan.AcrossVolumes || plan.RemoveVerifiedSource
+            || plan.Request.TargetFolder != expected.Target.Folder || plan.AcrossVolumes
             || plan.SourceFolder is not { Id.OnServer: false } source || !source.Id.IsSameAs(expected.Source.Stamp.Id)
             || plan.TargetFolder is not { Id.OnServer: false } target || !target.Id.IsSameAs(expected.Target.Stamp.Id)
             || plan.Warnings.Count != 0 || plan.Items.Count != expected.Files.Length) return false;

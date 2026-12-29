@@ -47,7 +47,7 @@ public sealed partial class FileOperations
     }
 
     // A mapped edit may preserve every timestamp. Before the first write, read the moved object
-    // through the current transaction. The reverse move still has to compare every byte again.
+    // through the held handle. The reverse move still has to compare every byte again.
     private void CheckUndoContents(IHeld item, PlannedItem planned, ImmutableArray<byte> expected, CancellationToken stop)
     {
         if (expected.IsDefaultOrEmpty || expected.Length != SHA256.HashSizeInBytes || !item.KeepsWritersOut)
@@ -94,7 +94,7 @@ public sealed partial class FileOperations
     // Check the opened file's actual spelling, even on a case-insensitive volume.
     private void VerifyUndoLocation(Run run, Folder source, Folder target, IHeld item, string name)
     {
-        if (!run.Plan.RemoveVerifiedSource) throw Refuse(Reason.NotConfirmed);
+        if (!run.Plan.AcrossVolumes) throw Refuse(Reason.NotConfirmed);
         CheckParent(source, run.Plan.SourceFolder, Reason.SourceChanged);
         CheckParent(target, run.Plan.TargetFolder, Reason.TargetChanged);
         CheckPath(item, ChildPath(source, name), Reason.SourceChanged);

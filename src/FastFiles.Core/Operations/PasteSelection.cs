@@ -65,8 +65,7 @@ public sealed partial class FileOperations
         {
             stop.ThrowIfCancellationRequested();
             if (!plan.IsOriginal || plan.Request.Kind != Kind || !ReferenceEquals(plan.Request.Items, Items)
-                || plan.Request.NewName is not null || plan.Items.Count != _sources.Length
-                || plan.AcrossVolumes && !plan.RemoveVerifiedSource) return Reason.NotConfirmed;
+                || plan.Request.NewName is not null || plan.Items.Count != _sources.Length) return Reason.NotConfirmed;
             if (plan.SourceFolder is { } folder && (folder != _folder || folder.Id.OnServer)) return Reason.SourceChanged;
             for (var i = 0; i < _sources.Length; i++)
             {

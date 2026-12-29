@@ -90,7 +90,7 @@ public sealed partial class OperationFacts
             {
                 if (comparing.Count == 0)
                 {
-                    attempts.Add(Other.TryOpen(source + ":bud", Native.FileWriteData));
+                    attempts.Add(Other.TryOpen(source, Native.FileWriteData));
                     attempts.Add(Other.TryOpen(placed, Native.Delete));
                 }
                 comparing.Add(p.Bytes);
@@ -124,12 +124,10 @@ public sealed partial class OperationFacts
         var records = _journal.Records;
         if (when == AtMove.MappedStream)
         {
-            ExpectItem("active writable view", Outcome.Refused, Reason.InUse, result);
-            ExpectNames("no copy while the source is in use", to);
-            Assert.Empty(records);
-            Assert.Empty(comparing);
-            Assert.Empty(removing);
-            Assert.True(original == Verify(start, name, a));
+            // What Windows says to a view of a named stream only is not relied on. Nothing written may be lost.
+            Note("writable view of a named stream", $"{item.Outcome}, {item.Reason}");
+            if (item.Outcome == Outcome.Done) Verify(target, name, b);
+            else Assert.True(original == Verify(start, name, a));
             return;
         }
 
@@ -139,7 +137,7 @@ public sealed partial class OperationFacts
         Assert.Equal(original.Created, after.Created);
         Assert.Equal(original.Modified, after.Modified);
         Assert.Equal(bytes, comparing[0]);
-        Assert.All(attempts, error => Assert.True(error is 32 or 6800, $"Unexpected writer error {error}"));
+        Assert.All(attempts, error => Assert.True(error == 32, $"Unexpected writer error {error}"));
         if (wrong)
         {
             Assert.Equal(1, injected);

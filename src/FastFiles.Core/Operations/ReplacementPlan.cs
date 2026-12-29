@@ -5,30 +5,27 @@ namespace FastFiles.Core.Operations;
 public sealed partial class FileOperations
 {
     // Eligibility for a question only. This reads existing objects and releases every handle.
-    // The operation still needs its own guards, transaction and exact permission match on a finished copy.
+    // The operation still needs its own guards, comparison and exact permission match on a finished copy.
     /// <summary>For a visible confirmation and a fresh, explicit decision for each conflict in this batch.</summary>
     public OperationPlan PrepareInteractive(OperationRequest request, CancellationToken stop)
     {
         var basic = Prepare(request, stop, acrossVolumes: false, interactive: true);
         stop.ThrowIfCancellationRequested();
         if (request.Kind is not (OperationKind.Copy or OperationKind.Move) || request.Items?.RestoreName is not null
-            || basic.SourceFolder is not { Id.IsKnown: true, Id.OnServer: false } from
-            || basic.TargetFolder is not { Id.IsKnown: true, Id.OnServer: false } to)
+            || basic.SourceFolder is not { } from || basic.TargetFolder is not { } to)
             return basic;
 
-        var across = request.Kind == OperationKind.Move && from.Id.Volume != to.Id.Volume;
+        var across = request.Kind == OperationKind.Move && Apart(from, to);
         if (across ? basic.Items.Any(i => i.Refused != Reason.OtherVolume) : !basic.Items.Any(Candidate)) return basic;
         try
         {
             using var source = HoldSource(request.Items!.Folder, from);
             using var target = Hold(request.TargetFolder, to);
             CheckParents();
-            RequireLocalNtfs(source, target);
 
             var plan = across ? PrepareVerifiedMove(request, stop) : basic;
             stop.ThrowIfCancellationRequested();
-            if (plan.SourceFolder != from || plan.TargetFolder != to
-                || plan.SourceFolder is not { Id.OnServer: false } || plan.TargetFolder is not { Id.OnServer: false }) return basic;
+            if (plan.SourceFolder != from || plan.TargetFolder != to) return basic;
             if (!plan.Items.Any(Candidate))
             {
                 CheckParents();
@@ -42,7 +39,13 @@ public sealed partial class FileOperations
             foreach (var item in plan.Items)
             {
                 stop.ThrowIfCancellationRequested();
-                if (!Candidate(item) || blocked.Contains(item.Number)) continue;
+                if (!Candidate(item)) continue;
+                if (blocked.Contains(item.Number))
+                {
+                    if (plan.Warnings.Any(w => w.Kind == WarningKind.LosesStreams && w.Number == item.Number))
+                        items[item.Number] = item with { Conflict = item.Conflict! with { WhyNot = Reason.CannotKeepStreams } };
+                    continue;
+                }
                 try
                 {
                     var candidate = PlanReplacement(plan, item, source, target, stop);
@@ -88,7 +91,8 @@ public sealed partial class FileOperations
     {
         if (original < 0 || original > total || bytes < 0) return null;
         var rest = total - original;
-        var passes = moving ? 3 : 1;
+        // The copy and one comparison; a move compares once more before the source goes.
+        var passes = moving ? 3 : 2;
         return bytes > (long.MaxValue - rest) / passes ? null : rest + passes * bytes;
     }
 
@@ -101,9 +105,8 @@ public sealed partial class FileOperations
     {
         var stamp = Read(folder.Held, "", false, gone);
         var path = ReplacementPath(folder.Held, "", gone);
-        if (folder.OnServer || stamp.Id.OnServer || !stamp.Id.IsKnown || string.IsNullOrEmpty(path))
-            throw Refuse(gone);
-        return folder.Ref == expected && stamp.Id.IsSameAs(expected.Id) && stamp.IsFolder && stamp.ReparseTag == 0
+        if (string.IsNullOrEmpty(path)) throw Refuse(gone);
+        return folder.Ref == expected && SameForm(stamp.Id, expected.Id) && stamp.IsFolder && stamp.ReparseTag == 0
             && (stamp.Attributes & (FileAttributes.ReparsePoint | OnlineOnly)) == 0 && path == expected.FinalPath;
     }
 
@@ -122,13 +125,15 @@ public sealed partial class FileOperations
         var existing = conflict.ExistingName!;
         var old = conflict.Target;
         if (!SafeNames.IsReachable(listed.Name) || !OnlyCase(listed.Name, existing)) throw Refuse(Reason.InvalidName);
-        if (!item.Source.Id.IsKnown || !old.Id.IsKnown) throw Refuse(Reason.UnknownIdentity);
-        if (item.Source.Id.MayBeSameAs(old.Id)) throw Refuse(Reason.SameFile);
+        // Without ids the two handles held below show that they are two files.
+        if (item.Source.Id.IsKnown && old.Id.IsKnown && item.Source.Id.MayBeSameAs(old.Id)) throw Refuse(Reason.SameFile);
         if ((old.Attributes & FileAttributes.ReadOnly) != 0) throw Refuse(Reason.ReadOnlyTarget);
         if (!PermissionPair.PlainFile(item.Source) || !TransferFile(source, item.Source)
             || !PermissionPair.PlainFile(old) || !TransferFile(target, old)) throw Refuse(Reason.NotSupported);
-        if (old.Created <= ItemStamp.Ticks(0) || old.Modified <= ItemStamp.Ticks(0) || old.Changed <= ItemStamp.Ticks(0))
+        if (old.Created <= ItemStamp.Ticks(0) || old.Modified <= ItemStamp.Ticks(0) || !HasChangeTime(old))
             throw Refuse(Reason.NoValidTime);
+        ReplaceWhileOpen(target);
+        if (plan.Request.Kind == OperationKind.Move) FileSystemOf(source);
 
         var use = plan.Request.Kind == OperationKind.Move ? Use.ReadForMove : Use.Read;
         var (held, stamp) = Chosen(source, listed, use, item.Source);
@@ -140,17 +145,23 @@ public sealed partial class FileOperations
         if (!opened.Ok) throw Fail(opened, existing, false, Reason.TargetChanged);
         if (destination is null || !destination.KeepsWritersOut) throw Refuse(Reason.InUse);
         Verify(destination, target, existing, old, Reason.TargetChanged);
-        if (_files.ReadAccess(source.Held) is null || _files.ReadAccess(target.Held) is null
-            || _files.ReadAccess(original) is not { } own || _files.ReadAccess(destination) is not { } wanted)
+        var sourceRights = !KeepsNoPermissions(source);
+        var targetRights = !KeepsNoPermissions(target);
+        var (own, wanted) = ((AccessList?)null, (AccessList?)null);
+        if (sourceRights && (_files.ReadAccess(source.Held) is null || (own = _files.ReadAccess(original)) is null)
+            || targetRights && (_files.ReadAccess(target.Held) is null || (wanted = _files.ReadAccess(destination)) is null))
             throw Refuse(Reason.CannotKeepPermissions);
 
         var streams = CheckStreams(original, listed.Name, stamp.Size, out var bytes);
+        // A copy would lose them without a word, and an overwrite is not offered for that.
+        if (streams.Count > 0 && KeepsStreams(target) != true) throw Refuse(Reason.CannotKeepStreams);
         var previous = CheckStreams(destination, existing, old.Size, out _);
         if (plan.AcrossVolumes && (item.TransferBytes != bytes || !SameStreams(item.TransferStreams, streams)))
             throw Refuse(Reason.SourceChanged);
         if (!SameStreams(previous, StreamsOf(destination, existing, false))
             || !SameStreams(streams, StreamsOf(original, listed.Name, false))) throw Refuse(Reason.CannotKeepStreams);
-        if (!wanted.SameAs(_files.ReadAccess(destination)) || !own.SameAs(_files.ReadAccess(original)))
+        if (targetRights && !wanted!.SameAs(_files.ReadAccess(destination))
+            || sourceRights && !own!.SameAs(_files.ReadAccess(original)))
             throw Refuse(Reason.CannotKeepPermissions);
         Verify(original, source, listed.Name, stamp, Reason.SourceChanged);
         Verify(destination, target, existing, old, Reason.TargetChanged);

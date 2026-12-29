@@ -541,7 +541,8 @@ public sealed partial class FileOperations
         private static Reason WhyNotReplaced(Folder from, ItemStamp source, Folder to, ItemStamp target)
         {
             if ((target.Attributes & FileAttributes.ReadOnly) != 0) return Reason.ReadOnlyTarget;
-            if (!PermissionPair.PlainFile(source) || !TransferFile(from, source)
+            if (!source.Id.IsKnown || !target.Id.IsKnown
+                || !PermissionPair.PlainFile(source) || !TransferFile(from, source)
                 || !PermissionPair.PlainFile(target) || !TransferFile(to, target)) return Reason.NotSupported;
             var none = ItemStamp.Ticks(0);
             return source.Created <= none || source.Modified <= none || source.Changed <= none

@@ -81,7 +81,7 @@ internal sealed partial class MainWindow
     [SupportedOSPlatform("windows")]
     private async Task RunFolderSync(CancellationTokenSource stop, SyncScan scan, int[] rows, bool stacked, Action submitted)
     {
-        var progress = new OperationProgressWindow(rows.Length, scan.BytesOf(rows), stop.Cancel);
+        var progress = new OperationProgressWindow(rows.Length, scan.ProgressBytesOf(rows), stop.Cancel);
         var shown = progress.ShowDialog(this);
         SyncResult? result = null;
         try

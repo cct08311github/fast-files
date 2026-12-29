@@ -32,9 +32,9 @@ public sealed class OperationTextTests
         var plan = engine.PrepareInteractive(Request(), default);
         var dialog = engine.DecideConflicts(plan);
         Assert.Equal(Reason.None, dialog.Choose(ConflictChoice.Overwrite, false));
-        _disk.AtTransfer = point =>
+        _disk.AtChange = point =>
         {
-            if (point == TransferPoint.Committed) _disk.Find(From + @"\" + Name)!.Name = "新芽.txt";
+            if (point == ChangePoint.Replaced) _disk.Find(From + @"\" + Name)!.Name = "新芽.txt";
             return default;
         };
         var result = engine.Execute(plan, dialog.Confirm(Confirmed.KeepsOldPermissions), null, default);
@@ -183,7 +183,9 @@ public sealed class OperationTextTests
         _disk.AddFolder(@"D:\", "山林");
         var engine = new FileOperations(_disk, _journal);
         using var stop = new CancellationTokenSource();
-        var plan = engine.PrepareCrossVolume(Request(OperationKind.Move, @"D:\山林"), default);
+        var plan = engine.PrepareVerifiedMove(Request(OperationKind.Move, @"D:\山林"), default);
+        // A source that cannot be removed stays beside its copy.
+        _disk.AtChange = point => point == ChangePoint.Delete ? new(FsKind.AccessDenied, 5) : default;
         var result = engine.Execute(plan, Confirm(plan), cancel ? new StopOnReadBack(stop) : null, stop.Token);
         Assert.Equal(Outcome.CopiedSourceKept, Assert.Single(result.Items).Outcome);
         Assert.NotNull(_disk.Find(From + "\\" + Name));

@@ -18,14 +18,12 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     internal WindowsFileSystem(FixedDirectory from, FixedDirectory to) => _folders = new(from, to);
 
     /// <summary>Open to the fact tests, which open with rights that no operation asks for yet.</summary>
-    internal sealed class Held(SafeFileHandle handle, uint access = 0, uint share = 0, bool transferring = false) : IHeld
+    internal sealed class Held(SafeFileHandle handle, uint access = 0, uint share = 0) : IHeld
     {
         public SafeFileHandle Handle { get; } = handle;
-        public bool Transferring { get; } = transferring;
-        public int ComparisonVersion { get; private set; }
-        internal void Replaced() => ComparisonVersion++;
         public bool KeepsWritersOut => !Handle.IsClosed && !Handle.IsInvalid && share == Native.ShareRead
             && (access & (Native.FileReadData | Native.FileWriteData)) != 0;
+        public bool CanWrite => !Handle.IsClosed && !Handle.IsInvalid && (access & Native.FileWriteData) != 0;
         public bool HeldFor(Use use) => KeepsWritersOut && access == Rights(use).Access;
         public void Dispose() => Handle.Dispose();
     }
@@ -146,7 +144,7 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     {
         // ReOpenFile cannot enforce all the original NT create options for a move guard.
         item = null;
-        if (use == Use.ReadForMove || original is Held { Transferring: true }) return new(FsKind.Other);
+        if (use == Use.ReadForMove) return new(FsKind.Other);
         var (access, share, options) = Rights(use);
         const uint writeThrough = 0x80000000; // FILE_FLAG_WRITE_THROUGH, not the NT create option.
         var flags = Native.OpenReparsePoint | (options == Native.WriteThrough ? writeThrough : 0);
@@ -190,11 +188,35 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     }
 
     public FsError Rename(IHeld item, IHeld? targetFolder, string name) =>
-        item is Held { Transferring: true } ? new(FsKind.AccessDenied) :
         FsError.OfStatus(WindowsFiles.Rename(Of(item), targetFolder is null ? null : Of(targetFolder), name, RenameMode.KeepExisting));
 
-    public FsError Delete(IHeld item) => item is Held { Transferring: true }
-        ? new(FsKind.AccessDenied) : FsError.OfStatus(WindowsFiles.Delete(Of(item)));
+    public FsError Replace(IHeld copy, string name, bool open)
+    {
+        var status = WindowsFiles.Rename(Of(copy), null, name, open ? RenameMode.ReplaceOpen : RenameMode.Replace);
+        // Any other answer that is not plain success leaves open what happened.
+        return status != NtStatus.Success && NtStatus.Ok(status) ? new(FsKind.Other, (int)status) : FsError.OfStatus(status);
+    }
+
+    public FsError Delete(IHeld item) => FsError.OfStatus(WindowsFiles.Delete(Of(item)));
+
+    public NamePresence Presence(IHeld folder, string name, out FsError error)
+    {
+        var status = WindowsFiles.Open(Of(folder), name, Native.FileReadAttributes,
+            Native.ShareRead | Native.ShareWrite | Native.ShareDelete, out var handle);
+        handle.Dispose();
+        error = FsError.OfStatus(status);
+        // Both statuses read as "not found" elsewhere. Only the first says that the name is free.
+        return status switch
+        {
+            NtStatus.ObjectNameNotFound => NamePresence.Absent,
+            NtStatus.DeletePending => NamePresence.DeletePending,
+            NtStatus.SharingViolation => NamePresence.Present,
+            _ => NtStatus.Ok(status) ? NamePresence.Present : NamePresence.Unknown,
+        };
+    }
+
+    public FsError KeepsPermissions(IHeld folder, out bool keeps) =>
+        FsError.OfWin32(WindowsFiles.KeepsPermissions(Of(folder), out keeps));
 
     public FsError CheckEmpty(IHeld folder) => CheckDirectory(folder, null, default);
 
@@ -312,7 +334,6 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     public FsError KeepsStreams(IHeld folder, out bool keeps) => FsError.OfWin32(WindowsFiles.KeepsStreams(Of(folder), out keeps));
 
     public FsError SetBasic(IHeld item, FileAttributes attributes, long modified, long created = 0) =>
-        item is Held { Transferring: true } ? new(FsKind.AccessDenied) :
         FsError.OfWin32(WindowsFiles.SetBasic(Of(item), attributes, modified, created));
 
     public FsError Flush(IHeld item) => FsError.OfWin32(WindowsFiles.Flush(Of(item)));

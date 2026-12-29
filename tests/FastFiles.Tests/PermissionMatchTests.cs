@@ -71,13 +71,15 @@ public sealed class PermissionMatchTests
         Assert.False(PermissionPair.CanMatch(old with { Attributes = FileAttributes.ReadOnly }, made));
         ItemStamp?[] refused =
         [
-            null, made with { Id = new(0, 2) }, made with { Id = new(1, 0) },
-            made with { Id = new(1, UInt128.MaxValue) }, made with { Id = new(2, 2) },
+            null, made with { Id = new(0, 2) }, made with { Id = new(2, 2) },
             made with { Id = new(1, 2) { OnServer = true } }, made with { Links = 0 }, made with { Links = 2 },
             made with { ReparseTag = 0xA000_000C }, made with { Attributes = FileAttributes.ReparsePoint },
             made with { Attributes = FileAttributes.Directory }, made with { Attributes = FileAttributes.Encrypted },
             made with { Attributes = FileAttributes.Device }, made with { Attributes = FileAttributes.Offline },
         ];
+        // Without a whole id, the handles that the caller holds are what tells the two apart.
+        foreach (var unknown in new FileIdentity[] { new(1, 0), new(1, UInt128.MaxValue) })
+            Assert.True(PermissionPair.CanMatch(old, made with { Id = unknown }));
         foreach (var item in refused)
         {
             Assert.False(PermissionPair.CanMatch(old, item));

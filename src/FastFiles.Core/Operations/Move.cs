@@ -23,9 +23,22 @@ public sealed partial class FileOperations
         _ => new(item.Number, Outcome.Refused, Reason.NotSupported, 0, null),
     };
 
-    // Two different volumes by their numbers; a server can number one disk twice, so there Windows is left to say so.
-    private static bool SurelyApart(Folder a, Folder b) =>
-        a.Ref.Id.IsKnown && b.Ref.Id.IsKnown && !a.OnServer && !b.OnServer && a.Ref.Id.Volume != b.Ref.Id.Volume;
+    // Two volumes, by their numbers where this computer gives them, else by the roots of the two paths. A wrong
+    // "apart" only copies where a rename would do; a wrong "same" is refused by Windows when it renames.
+    private static bool Apart(FolderRef a, FolderRef b) =>
+        !a.Id.OnServer && !b.Id.OnServer && a.Id.Volume != 0 && b.Id.Volume != 0 ? a.Id.Volume != b.Id.Volume
+        : !Root(a.FinalPath).Equals(Root(b.FinalPath), StringComparison.OrdinalIgnoreCase);
+
+    private static bool Apart(Folder a, Folder b) => Apart(a.Ref, b.Ref);
+
+    // \\?\Volume{guid}, \\?\UNC\server\share, \\server\share or a drive.
+    private static string Root(string path)
+    {
+        var parts = path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ? 6
+            : path.StartsWith(@"\\?\", StringComparison.Ordinal) ? 4
+            : path.StartsWith(@"\\", StringComparison.Ordinal) ? 4 : 1;
+        return string.Join('\\', path.Split('\\').Take(parts));
+    }
 
     private static bool Below(string path, string folder) =>
         path.StartsWith(folder.TrimEnd('\\') + '\\', StringComparison.OrdinalIgnoreCase);
@@ -55,8 +68,8 @@ public sealed partial class FileOperations
         if (source.Ref.Id.IsSameAs(target.Ref.Id)
             || source.Ref.FinalPath.Equals(target.Ref.FinalPath, StringComparison.OrdinalIgnoreCase))
             throw Refuse(Reason.SameFile);
-        // The verified transfer path handles a move across local volumes.
-        if (SurelyApart(source, target)) throw Refuse(Reason.OtherVolume);
+        // The verified transfer path handles a move to another volume.
+        if (Apart(source, target)) throw Refuse(Reason.OtherVolume);
     }
 
     private bool KeepsOldPermissions(IHeld item, ItemStamp stamp, AccessList? target, Account? me) =>

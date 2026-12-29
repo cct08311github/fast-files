@@ -167,7 +167,30 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public FsError Rename(IHeld item, IHeld? targetFolder, string name) =>
         Do(nameof(Rename), () => files.Rename(item, targetFolder, name));
 
+    public FsError Replace(IHeld copy, string name, bool open) =>
+        Do(nameof(Replace), () => files.Replace(copy, name, open));
+
     public FsError Delete(IHeld item) => Do(nameof(Delete), () => files.Delete(item));
+
+    public NamePresence Presence(IHeld folder, string name, out FsError error)
+    {
+        var there = NamePresence.Unknown;
+        var found = default(FsError);
+        error = Do(nameof(Presence), () =>
+        {
+            there = files.Presence(folder, name, out found);
+            return found;
+        });
+        return error.Ok || error == found ? there : NamePresence.Unknown;
+    }
+
+    public FsError KeepsPermissions(IHeld folder, out bool keeps)
+    {
+        var got = false;
+        var error = Do(nameof(KeepsPermissions), () => files.KeepsPermissions(folder, out got));
+        keeps = error.Ok && got;
+        return error;
+    }
 
     public FsError CheckEmpty(IHeld folder) => Do(nameof(CheckEmpty), () => files.CheckEmpty(folder));
 

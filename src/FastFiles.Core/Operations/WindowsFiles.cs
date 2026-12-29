@@ -22,7 +22,7 @@ internal enum RenameMode
     KeepExisting,
     /// <summary>Replaces a file that nobody has open. Works on servers.</summary>
     Replace,
-    /// <summary>Replaces a file also while handles to it are open. Local NTFS only, and only with a guard held.</summary>
+    /// <summary>Replaces a file also while handles to it are open. Local NTFS and ReFS only, and only with a guard held.</summary>
     ReplaceOpen,
 }
 
@@ -609,6 +609,14 @@ internal static unsafe partial class WindowsFiles
         uint flags;
         var read = Native.GetVolumeInformationByHandleW(item, null, 0, null, null, &flags, null, 0);
         keeps = read && (flags & Native.FileNamedStreams) != 0;
+        return read ? 0 : Marshal.GetLastPInvokeError();
+    }
+
+    public static int KeepsPermissions(SafeFileHandle item, out bool keeps)
+    {
+        uint flags;
+        var read = Native.GetVolumeInformationByHandleW(item, null, 0, null, null, &flags, null, 0);
+        keeps = read && (flags & Native.FilePersistentAcls) != 0;
         return read ? 0 : Marshal.GetLastPInvokeError();
     }
 

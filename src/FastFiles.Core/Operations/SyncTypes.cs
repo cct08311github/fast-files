@@ -110,6 +110,14 @@ public sealed class SyncScan
         return total;
     }
 
+    /// <summary>What a run reports: a file that replaces one is read once more, to compare it before it does.</summary>
+    public long ProgressBytesOf(IReadOnlyList<int> rows)
+    {
+        var all = BytesOf(rows);
+        var again = BytesOf(rows.Where(row => Rows[row].Kind == SyncKind.Replace));
+        return again > long.MaxValue - all ? long.MaxValue : all + again;
+    }
+
     internal string FolderPath(int folder)
     {
         var parts = new Stack<string>();

@@ -1,6 +1,6 @@
 # Stage A design: file operations in FastFiles.Core
 
-Status: rename, new folder, move on one volume, copy of files and undo are built, and so are replacing a file and moving files to another volume, both between local NTFS volumes only; the rest is design. Section 11 holds what the tests on Windows showed. Where the code differs from the first design, this text follows the code.
+Status: rename, new folder, move on one volume, copy of files and undo are built, and so are replacing a file (NTFS, exFAT and FAT32 here or on a server, ReFS only on this computer) and moving files to another volume (NTFS, ReFS, exFAT and FAT32, here or on a server); the rest is design. Section 11 holds what the tests on Windows showed. Where the code differs from the first design, this text follows the code.
 
 - **[D]** = documented by Microsoft.
 - **[A]** = assumed from general knowledge.
@@ -157,31 +157,36 @@ On failure or cancel, delete the temp through its verified handle. Never delete 
 - Otherwise set the target's DACL on the temp, including the protected flag, before the rename. If that fails, nothing is replaced (decision 1). Owner and SACL are not copied.
 - A share with only "Change" permission probably refuses `WRITE_DAC` [T].
 
-**Current internal path on local NTFS**
+**Where a file is replaced.** `ReplaceWay` in `FileOperations` is the one place that decides, by the file system of the target folder. What was measured is in [transfer-measurements.md](transfer-measurements.md).
 
-1. Show the existing spelling, details and permission warning from an issued plan. Recheck both held parents and files, identities, stamps, access lists and named streams. Require ordinary local single-link files, no shared writer fallback and no active recall. Other targets, including read-only files, encrypted files, links, directories and servers, get no overwrite choice.
-2. Start one local transaction per item and reserve the source. Under a guard on the original destination, copy into a new temporary file in that same parent. Verify the copy, apply and verify the required DACL, flush and record the prepared identity. Reopen the same temporary file and the original in the source transaction. Check the names, both parents and all three objects again.
-3. Require the active transaction on all three files and a proof for that ordered pair of open handles. For a copy this is a hold proof: writers are kept out of all streams and stamps and stream lists are checked, without comparing bytes. For a move it is the removal proof of 3.1, which does compare them. Close the original destination under its reservation. Rename the held copy once to the exact spelling seen at the destination. Retire the initial proof. For a move compare all streams byte for byte both before and after the rename, require the new proof and mark removal only on the original source handle. A copy has no removal authority.
-4. Close all file handles in the transaction and all proof readers before commit. Keep the parent folders open. Cancellation before the commit requests rollback. Once commit starts, check its actual result, the new file at its final name, its permissions and the absence of the temporary name. A move also requires confirmed absence of the source. A later observed change to the source of a completed copy calls for a warning and stops the rest of the batch.
-5. Never retry an uncertain commit or remove another file to recover. Leave an unfinished record for inspection. Report any remaining temporary name. A confirmed replacement has no undo record. This path provides no server or POSIX fallback.
+| Target folder | Rename |
+|---|---|
+| NTFS, exFAT, FAT32, here or on a server | the plain replacing rename |
+| ReFS on this computer | the POSIX replacing rename; the plain one can leave the target empty when the disk goes away |
+| ReFS on a server, any other or unknown file system | no overwrite (`NotSupported`); skip or keep both |
+
+A move to another volume needs each side to be NTFS, ReFS, exFAT or FAT32. Two folders are on different volumes when both are on this computer and their volume numbers differ, else when the roots of their final paths differ.
+
+**The one path of an overwrite**, for a copy and a move:
+
+1. Show the existing spelling, details and permission warning from an issued plan. Hold both folders, the source (with the right to delete for a move, sharing only reads) and then the old file. Check identities, stamps, exact spelling, named streams, access lists and one link. Read-only, encrypted and online-only files, links and folders get no overwrite choice. Where files have no identity (exFAT, FAT32), that both can be open at once, one of them with the right to change it and neither sharing that right, shows that they are two files.
+2. Write `Intended`, copy to a temporary name in the target folder, check the copy, give it the access list of the old file, flush, check again and write `TempComplete`.
+3. Compare source and temporary file byte by byte, every stream, for a copy too.
+4. Look again at both folders, the old file, the source, the temporary file and the proof, and at whether a cancel was asked for. Release the readers of the copy but keep its handle. For the plain rename close the guard of the old file; for the POSIX rename it stays until the rename has answered. Rename at once, replacing.
+5. A clear refusal (the name is taken or in use, access denied, invalid name, another volume, not empty, disk full) means that nothing happened; the temporary file is removed. After any other answer look once: the new file under the name with one link means done; the temporary file still there and the old file under the name means failed; anything else, or no identities to tell by, is `Unknown`. Never rename a second time.
+6. Check the placed file by the same handle, flush and write `Committed`. For a copy close it, open it once more by its name and check stamp, access list and that the temporary name is gone. A source that changed meanwhile is told. For a move go on with 3.1, which compares every byte of the file under its final name once more before the source is deleted.
+
+**What is given up.** What another program writes to the old file between the last look and the rename, or to the source between the last look and its deletion, is lost. Both gaps are milliseconds. The user accepted this on 2026-12-29; no check was added to narrow them further. A writable view of the source or the old file that already exists makes Windows refuse to open it (measured, 0xC0000043), so nothing is overwritten; there is no check of our own for it.
+
+A move never loses a named stream: where the target keeps none it is refused (`CannotKeepStreams`), and so is an overwrite by a copy that would lose one. A volume that says it keeps no access lists has none to keep. A volume without named streams may round the times of a copy by up to two seconds. A failure before the new file has its final name removes the temporary file; only an `Unknown` outcome leaves it and names it. A confirmed replacement has no undo record.
 
 **Checks before implementation.** F62 observes name sharing separately from data sharing. It checks that holding the old file with read and delete access and sharing only reads blocks a second change handle. It also checks a non-replacing rename, a collision and a return to the original name. F63 checks both stream lists while the original pair is held, and checks them again after releasing the pair. Any additional stream must invalidate the proof. F64 uses the first callback identity of the actual copy, reopens the held temporary file and compares the ordered access entries and protection bit. It checks both full and change-only shares. None of these tests authorises replacing an item by its name alone.
 
 F66 exercises the operation layer. Open the original through the held folder with read and delete access and only read sharing. Refuse recalls and reparses. A generic reopen does not grant this role. The temporary file must be the separate, single-link object from the first copy callback, held for finishing. Both are ordinary files with known identities on the same volume. Read and, only if necessary, change the temporary DACL by handle. Check it again, including ACE order and protection, and verify that the original did not change. A failed attempt may still have changed the temporary permissions. Never publish such a copy as a fallback.
 
-F69 isolates a question about stream sharing on a disposable NTFS file. It compares ordinary access with a transacted open, tests existing and new streams, explicitly rolls back and checks the original identities and contents. An unsupported transaction supplies no protection. [Transactional NTFS is deprecated](https://learn.microsoft.com/en-us/windows/win32/fileio/deprecation-of-txf). The internal transfer path requires a confirmed lock, with no deletion fallback on unsupported systems. F69 alone does not establish safe deletion or replacement.
+F69 and F70 overwrite by a copy and by a move on each kind of storage where that is offered, and F86 within one volume. F71 shows that nothing is overwritten on a ReFS share. F73 keeps the target open or mapped elsewhere, F74 makes it read-only, F76 checks that the access list of the old file and the streams of the new one are there afterwards, F77 cancels, F82 changes the target after the question, and F87 reaches one file by two paths.
 
-F71 uses two disposable files on different local NTFS volumes and a separate transaction on each. After comparing both streams byte for byte it checks competing opens on both files while the proof is live. After the handles close, it records whether existing streams are writable before rollback. Either observation is informative and neither authorizes removal. It never requests deletion or commits a transaction. Each file must be writable immediately after its rollback and again after both transaction handles close. Both must keep their identities, stamps, stream lists and contents.
-
-F72–F74 use disposable data only. F72 first places the copy outside the transaction. It compares the two files inside one transaction on two different local NTFS volumes, then requests removal by the source handle. Both directions must leave a complete copy after either commit or rollback. Rollback must also preserve the source. F73 contrasts a valid comparison with one in the presence of a live writable view, including views of named streams after both the file and section handles have closed. F74 checks commit and rollback of one replacing rename of an already prepared file in the same directory. F72 and F74 test attempts to write, rename and delete before and after closing the handles. None of these tests enable a file operation in the application.
-
-F75 checks cancellation before and after marking a source for removal, an actual transaction timeout and closing the transaction handle without commit. Each must leave the original pair intact. F76 holds another read handle through commit and checks the original name again after that reader closes. A pending deletion is not a confirmed move. F77 combines the permission preparation from F66 with a fresh comparison inside the transaction. Check identity, stream contents and permissions on all three files after rollback. After commit the source must remain intact and the new target must be the prepared file with the intended permissions. A separate observation checks possible changes to the access list. It does not authorize replacement. F78 queries the [transaction metadata](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-txfs_get_metadata_info_out) on each held file. Both must identify the same active transaction and reject another one.
-
-F82 observes a writer that already holds access to change permissions before the transaction starts. Check both a live file handle and the period after closing it, with controls outside the transaction. If the transaction cannot open the file, record that result separately. It cannot establish how a concurrent permission change would behave.
-
-F83 tests a replacing move in both directions using a disposable local fixture and a virtual disk. After the rename, retire the initial proof and compare every stream again on the same two handles. The test requires a second proof before marking the source. It schedules explicit rollback in every cancellation and mismatch case and checks all three files. F86 repeats this exercise on one volume. F87 checks a replacing copy on one volume and in both directions between volumes, with no source removal authority.
-
-F88 uses the operation layer with disposable files in 21 cases, on one volume and in both directions between two volumes. It checks the destination spelling, all streams, DACL and protection, journal, progress and file identities. It covers confirmed copies and moves, cancellation with a prepared copy, cancellation during the second comparison or immediately before removal, and a one-bit difference in the main or named stream after the rename. These tests cannot establish recovery after power loss.
+F88 uses the operation layer with disposable files in 21 cases, on one volume and in both directions between two volumes. It checks the destination spelling, all streams, DACL and protection, journal, progress and file identities. It covers confirmed copies and moves, cancellation with a prepared copy, cancellation during the second comparison or immediately before removal, and a one-bit difference in the main stream before the rename or in the named stream after it. These tests cannot establish recovery after power loss.
 
 ### 2.6 Rename and move on one volume
 - Open the source with `DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE`, verify, and rename on the same handle without replace.
@@ -237,8 +242,7 @@ clipboard selection, a cut or a move.
 
 Use the existing copy, conflict, journal and replacement rules. In the drop path, require fixed local
 NTFS and normalised volume GUID paths, refuse shared writers and request no delete access on the
-source. A replacement still requires permission to write attributes and a confirmed active transaction
-on all three files. Keep the original sources. If cancellation comes after the first success, report that
+source. A replacement goes the way of 2.5. Keep the original sources. If cancellation comes after the first success, report that
 success separately. A worker setting warning must not discard a completed result. An interrupted copy
 can leave a temporary name for inspection. Report it without assuming ownership of its contents.
 
@@ -257,12 +261,7 @@ confirms the operation. Window integration and cross-process behaviour still nee
 
 ## 3. Move to another volume
 
-**Copy and compare only, F70.** An internal entry point exercises copying and comparison between two different local NTFS volumes. It requires an answer bound to the plan. It never replaces a destination or removes the source. `Prepare` still refuses a different volume; `PrepareInteractive`, which the application uses, plans the verified move of 3.1 between local NTFS volumes.
-
-- Keep the source open for data and deletion, sharing only reads. Verify the planned stream names and lengths before writing. Count the main and named streams twice in progress, once for each pass.
-- Use the same temporary copy and non-replacing rename as for a plain copy. Preserve creation and last-write times. After the rename, flush again and record the placed object as `Committed`. Close and reopen its final name, allowing only the expected Archive and Normal transition on close. Check both names, both folders and the same handles before accepting the byte comparison in 3.1.
-- A successful comparison or cancellation during comparison ends with `SourceKept` and a distinct reason. Only a complete comparison sets `ContentsVerified`. Cancellation leaves the item pending for inspection. Older development records without the flag stay pending too. Reading the extended records with an earlier build is unsupported. The flag cannot grant authority to remove a file. An uncertain outcome leaves the attempt open for inspection. A journal failure stops the batch. Never use an interrupted transfer as authority to delete the temporary file. Report where it may remain and leave the attempt open if a temporary file could still be there.
-- F70 exercises both directions with a real second volume, reads both streams past the cache for an independent check and verifies the journal and progress. It also checks cancellation during comparison and refusal of a competing main-stream writer. A completed move still needs a safe way to protect all streams until removal.
+**Where.** Each side is NTFS, ReFS, exFAT or FAT32, on this computer or on a server. `Prepare` still refuses a different volume; `PrepareInteractive`, which the application uses, plans the verified move of 3.1.
 
 **Original proposal.** The verified paths in sections 2.5 and 3.1 supersede these preliminary steps. They never delete a temporary file to recover an interrupted transfer.
 
@@ -285,15 +284,12 @@ What decides is whether the last good copy of something could be lost (decided o
 | Operation | Compared |
 |---|---|
 | Move to another volume, any source | Always, before the source is removed. There is no switch |
-| Copy that replaces a file, source on local NTFS | No: the source stays and the copy can be made again. Holding, size, time, streams and successful writing are checked, and the old file is replaced only by a finished one |
-| Copy that replaces a file, source on a server, FAT, exFAT or unclear | Before it replaces |
+| Copy that replaces a file, any source | Always, before it replaces |
 | Plain copy | No |
 | Move or rename on one volume without replacement | Nothing is copied |
 | Move with replacement, including on one volume | Before the rename and again after the rename, before source removal |
 
-At present a file is replaced only between local NTFS volumes (2.5), so the row for a source on a server, FAT, exFAT or an unclear one does not occur.
-
-**Comparison during a move**. When the target is new, the engine places the copy at its final name, compares it and only then removes the source. The window shows the three steps "複製", "核對", "移除來源". Cancelling while it compares keeps both files and says so. When the copy was changed by somebody meanwhile, the source stays. A move that **replaces** a file follows section 2.5. Each comparison is bound to the held source and prepared copy. The second comparison covers the renamed object before source removal within the same transaction.
+**Comparison during a move**. When the target is new, the engine places the copy at its final name, compares it and only then removes the source. The window shows the three steps "複製", "核對", "移除來源". Cancelling while it compares keeps both files and says so. When the copy was changed by somebody meanwhile, the source stays. A move that **replaces** a file follows section 2.5. Each comparison is bound to the held source and prepared copy. The second comparison covers the renamed object before source removal.
 
 1. The handle of the source stays open from before the copy until the end. It has the right to delete, so that the source is removed through this same handle and never by its name. `CopyFile2` can read the file meanwhile (F50).
 2. After the flush both files are read and compared byte by byte, named streams too. The source is read past the cache of this computer (`FILE_NO_INTERMEDIATE_BUFFERING`); reading it from the cache would only compare the first reading with itself. A source on this computer is read through the cache, which shows the same pages as a mapping. A copy on a server is read past the cache as well, because the cache only knows what was sent. A copy on this computer is read through the cache: that proves what was written, and the flush brings it to the disk.
@@ -303,13 +299,11 @@ At present a file is replaced only between local NTFS volumes (2.5), so the row 
 
 **Lifetime of the check.** Both proofs require the original two handles, in order, open for data and sharing only reads. On success the proof owns the copy and holds the named streams of both files. The caller keeps the source open. A failed check leaves both handles with the caller. Only the byte comparison of all streams can give a removal proof. A confirmed ordinary copy that loses a stream never gives one.
 
-Both file IDs must be complete, including the volume. A read through the last partial sector can return short. Check its end against the stream handle's own length. At issue and before use, check each held stream handle and its length. Then query the stamps and stream lists, copy first and source last. Only the original pair may use a proof. A failed recheck on that pair retires the proof permanently, even if the next query succeeds. Dispose the proof to release its handles. If the final rename changes a stamp, compare again before any removal. The internal verified move adds the following checks before removing a source. Replacement remains separate.
+Where both file IDs are complete they must differ. Without them, both handles must keep writers out and the handle of the copy must have the right to write, which two handles on one file cannot. A read through the last partial sector can return short. Check its end against the stream handle's own length. At issue and before use, check each held stream handle and its length. Then query the stamps and stream lists, copy first and source last. Only the original pair may use a proof. A failed recheck on that pair retires the proof permanently, even if the next query succeeds. Dispose the proof to release its handles. If the final rename changes a stamp, compare again before any removal. The verified move adds the following checks before removing a source.
 
-**Internal move between local NTFS volumes without replacement.** Only an engine-issued plan with a fresh answer may start this operation. It rejects folders, links, incomplete identities, read-only items, encrypted files, online-only items and volumes that cannot preserve all streams. It never overwrites. Use one [local transaction](https://learn.microsoft.com/en-us/windows/win32/api/ktmw32/nf-ktmw32-createtransaction) per item with promotion and automatic expiry disabled. The source is held from before copying. The destination is created outside the transaction, flushed before and after its final rename and recorded before readback. The new copy must retain the required attributes, including Hidden and System. Open both files under the same active transaction and compare all bytes. Check the lock owner and proof again before marking the original source for removal. Require the proof, all readers it owns and both files to be closed before committing.
+**The end of a move**, to another volume or replacing a file. The copy has its final name, is flushed and is on the journal. Compare every byte through the handle that has been open since it was made. Then look at both folders, both names and stamps, ask `MayRemoveSourceAfterCopy` and whether a cancel was asked for, and delete the source by the handle that was compared. Before the delete, a cancel or a clear refusal keeps both files (`CopiedSourceKept`); a lost proof or a changed file keeps the source. An answer that is not a clear refusal is `Unknown`. When the delete was accepted, close our handles and look for the name: gone means done. While it is still waiting to be deleted because another program has the file open, look again up to 20 times, 100 ms apart, then `Unknown`; never delete a second time. After `Unknown` the batch stops. Source removal and completion are recorded separately.
 
-Cancellation before commit requests rollback. Check the outcome and both names before reporting that both files remain. A lost proof, unknown commit result, pending deletion or failed postcondition leaves an unfinished record and stops the batch. Never issue a second removal. Success requires a confirmed commit, the expected destination and an explicit missing-name response for the original in its held parent. Source removal and completion are recorded separately.
-
-F79 exercises this internal path on disposable files in both directions, including Keep Both, cancellation, a writable view and one wrong bit injected into a read buffer of the main or named stream. F80 exercises a transaction aborted by Windows or by another request, and an attempted commit before the last comparison readers have closed. These tests do not establish recovery after power loss. The application requests this path through `PrepareInteractive`; `Prepare` alone does not.
+F72 moves to a new name in both directions, F75 refuses to lose a stream, F78 has a view of the source mapped, F80 has another reader on it and F83 a writer. F79 adds Keep Both, cancellation, a writable view and one wrong bit injected into a read buffer of the main or named stream. These tests do not establish recovery after power loss. The application requests this path through `PrepareInteractive`; `Prepare` alone does not.
 
 **From this computer to a server:** before the source is removed the flush and the closing must have succeeded, and the file is opened again by its final name and compared by identity, size, times and list of streams. Its contents are read back from the server. How long that takes on a slow server is measured; it is not left out without a decision.
 
@@ -373,7 +367,7 @@ A same-volume return checks the current normalized paths and the access route of
 
 When the listing supplied a creation time, compare it when preparing the interactive command and again on the actual source handle. A stale item does not suppress another item's permission warning. A matching time alone cannot establish identity.
 
-For the internal move between local NTFS volumes, issue a single-use record in memory only after the move, both postconditions and final journal writes succeed. Check the original spelling, both parents and the moved item again. Never replace an occupied name. While comparing for the forward move, also compute a SHA-256 digest over the main stream followed by named streams in order. Check the exact stream list and sizes separately. Before the first write on undo, check this digest against the held file. Compare every byte again on the reverse move and require a matching digest before removal. The reverse move cannot itself be undone. F81 exercises this route and its refusal cases.
+For a move between two volumes of this computer whose files have identities, issue a single-use record in memory only after the move, both postconditions and final journal writes succeed. Check the original spelling, both parents and the moved item again. Never replace an occupied name. While comparing for the forward move, also compute a SHA-256 digest over the main stream followed by named streams in order. Check the exact stream list and sizes separately. Before the first write on undo, check this digest against the held file. Compare every byte again on the reverse move and require a matching digest before removal. The reverse move cannot itself be undone. F81 exercises this route and its refusal cases.
 
 ### Keeping a new folder for recovery
 
@@ -413,10 +407,10 @@ A same-volume move keeps the old permissions. [D: [KB 310316](https://learn.micr
 Power loss is covered only as far as the flushes reach. CI cannot prove it.
 
 **What remains and cannot be excluded**
-- A program that writes through a mapping after closing its handle, or on the NAS itself past the share, is not seen. The end check of size, times and identity still applies.
+- A program that writes on the NAS itself past the share, or through a mapping there, is not seen. On this computer Windows refuses to open a file for replacing or moving while a writable view of it exists (2.5). The end check of size, times and identity still applies.
 - Whether a server enforces sharing cannot be asked from here. A first version opened the file a second time and expected a refusal. The network layer of Windows very likely refuses that by itself when the file is already open on this computer, so the server is never asked. This is taken from the code of ReactOS, which rewrote that layer; it is not confirmed for Windows, and a share of the same computer cannot show it.
 - Windows gives a file the old time of creation when a file of the same name was removed or renamed away shortly before, also by a rename onto that name. The time of creation is therefore never the only proof of anything.
-- Between the end of the comparison (3.1) and the removal of the source somebody can still write, if the server lets them in spite of the open handle.
+- Between the last look and the replacing rename (2.5) or the removal of the source (3.1) somebody can still change the file; that change is lost.
 - If a path was diverted in spite of the anchor, an empty file can exist elsewhere for a moment before the check cancels the copy.
 - A folder deleted and made again within about 15 seconds can get its old time of creation from Windows. This matters for deleting: before that is built, the listing needs the file number or the user must confirm the folder that was really opened.
 
@@ -476,14 +470,14 @@ Commit 2 is a gate. If a fact is wrong, change the design before continuing. Com
 Decided by the coordinator of the project on 2026-12-24. They are defaults, not answers of the owner, and are listed when the program is handed over.
 
 1. **Old permissions cannot be kept when overwriting:** do not overwrite; offer to keep both.
-2. **Overwriting on a server** (superseded by 2.5: there is no overwrite on a server now): one rename. Directly before it the identity, size and time of the target are compared again with what the user was shown; if they differ, stop and ask again. A file that someone has open for writing is not overwritten. A very short gap remains and is stated in the manual.
+2. **Overwriting on a server** (superseded by 2.5): one rename. Directly before it the identity, size and time of the target are compared again with what the user was shown; if they differ, stop and ask again. A file that someone has open for writing is not overwritten. A very short gap remains and is stated in the manual.
 3. **A file that is open elsewhere:** may be copied; if its size, times or identity change meanwhile the copy is discarded and listed. Windows updates the time of change only surely when the writing handle is closed, so "no change seen" proves nothing: a copy made while somebody had the file open for writing is marked "複製時檔案正在使用，內容可能不一致" for that file, and never replaces an existing file; both are kept. A move that removes the source refuses it. For plain copies from a server the result says once for the whole batch that changes by others at the same time cannot be excluded there; marking every file would only teach the user to overlook the mark.
 4. **The target cannot store the internet mark or other streams:** ask once for the whole batch before copying; refuse a move and say why.
 5. **Undo of a copy:** not offered; the window says why.
 6. **Links inside copied folders:** skipped and listed.
 7. **Files that are only online:** not handled yet; the reason is shown.
 8. **Every copied file is flushed to the disk.** Many small files are compared with robocopy; a large difference is reported, not removed by relaxing this.
-9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. The contents are compared byte by byte, wherever the source is. Replacing a file by a copy compares only when the source is not on local NTFS (table in 3.1).
+9. **Before the source of a move is removed:** size, streams, time and a successful flush are checked. The contents are compared byte by byte, wherever the source is. Replacing a file by a copy compares as well (table in 3.1).
 10. **Items too large for the recycle bin:** rely on the question of Windows if the tests prove that it always appears; otherwise do not recycle above a fixed size and ask for a permanent delete.
 11. **The target folder must not be exchanged during a copy:** the anchor and the checks after it are always used. On a server it cannot be proven that they hold, which is said in the manual. The risk that remains needs somebody who may already write in that target folder, and a server that does not keep to the rules of sharing: then a temporary file with a random name can land elsewhere. The folder is read again after the copy, and on any difference the operation stops and gives no final name.
 
@@ -508,7 +502,7 @@ Differs, and what follows:
 Learned beside the expectations:
 - F32: when the connection broke, `CopyFile2` failed with 0x8007003B and left a temporary file on the server that already had the **full size** of the source (67108864 bytes). Size therefore never proves that a copy is complete. Only the successful return of the copy followed by the flush does. The journal must know the temporary name before the copy starts, and leftovers are never offered as a finished copy.
 - F32: the held folder answered again after the session was closed, because Windows reconnects by itself. During the gap nothing was held. On a server the identity of source, target and folder is read again right before the rename and before any source is deleted.
-- F31: FAT32 and exFAT, as on most USB sticks, give no file identity. "Unknown" means "may be the same file", so overwriting there is refused and "keep both" is offered, which stays the rule (section 10).
+- F31: FAT32 and exFAT, as on most USB sticks, give no file identity. "Unknown" means "may be the same file", so overwriting there is refused and "keep both" is offered, which was the rule then. Since 2026-12-29 the handles held tell two such files apart (2.5).
 
 Second run (2aea69d), with the expectations changed to the behaviour above: 372 checks hold, none differs, 32 are only noted. New in it:
 - F31: the older 64-bit file index is no way out for FAT32 and exFAT. It is there, but a rename changes it (FAT32 400020 to 4000A0, exFAT 54060 to 540C0), so it cannot tell whether a file is still the same one.
@@ -563,6 +557,6 @@ Run 51924707019 (`07af33e`) passed F34 on the local disk and on the same compute
 
 ### Keeping a temporary file open
 
-In F56, run 51933613359 (`e6fb2f3`), both FAT32 and exFAT allowed a second handle to the first stream during the copy. After the copy, reopening the object with the rights needed to finish succeeded. After a rename, reopening it still reached that object at its new name. This applies to a temporary copy only. The restrictions on replacement and removal with incomplete IDs stand.
+In F56, run 51933613359 (`e6fb2f3`), both FAT32 and exFAT allowed a second handle to the first stream during the copy. After the copy, reopening the object with the rights needed to finish succeeded. After a rename, reopening it still reached that object at its new name. This applies to a temporary copy only. What replacement and removal need with incomplete IDs is now in 2.5 and 3.1.
 
 Run 51936512927 (`7cf0883`) confirmed F56 with the open-reparse-point flag on both volumes. The regular copy and the read-only copy kept their bytes and read-only state.

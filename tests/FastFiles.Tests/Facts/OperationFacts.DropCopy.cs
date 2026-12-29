@@ -331,9 +331,9 @@ public sealed partial class OperationFacts
         var completed = false;
         var progress = new Heard(value =>
         {
-            if (overwrite && value.Phase == OperationPhase.Copying && !checkedStreams)
+            if (overwrite && value.Phase == OperationPhase.Comparing && !checkedStreams)
             {
-                ExpectError("transaction protects the named stream", 32, Other.TryOpen(first + ":twig", Native.FileWriteData));
+                ExpectError("the source is held while it is compared", 32, Other.TryOpen(first, Native.FileWriteData));
                 checkedStreams = true;
             }
             if (value.Files == 1 && !completed)

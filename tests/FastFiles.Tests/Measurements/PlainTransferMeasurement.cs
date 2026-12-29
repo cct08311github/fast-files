@@ -7,7 +7,7 @@ using Xunit;
 namespace FastFiles.Tests.Measurements;
 
 /// <summary>
-/// What a plain replace and a plain move, without Transactional NTFS, leave behind on one kind of storage
+/// What a plain replace and a plain move leave behind on one kind of storage
 /// (FASTFILES_TRANSFER_ENV). Every observation is a line in FASTFILES_TRANSFER_RESULTS. Unsafe results do not fail a
 /// test, because this measures; a test fails only when the measurement itself does not work.
 /// </summary>

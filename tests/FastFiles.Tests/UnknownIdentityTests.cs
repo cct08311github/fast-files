@@ -126,15 +126,12 @@ public sealed class UnknownIdentityTests
     }
 
     [Fact]
-    public void AVolumeWithoutANumberDoesNotProveTwoVolumes()
+    public void AVolumeWithoutANumberIsToldApartByWhereItsPathStarts()
     {
         var disk = Disk(volumeZero: true);
         disk.AddFolder(@"C:\", "other");
         var request = Request(disk, OperationKind.Move, "a.txt") with { TargetFolder = @"C:\other" };
-        // Windows is left to say it, which it does at the rename.
-        var before = disk.Snapshot();
-        var item = Run(disk, request, _ => { });
-        Assert.Equal((Outcome.Failed, Reason.OtherVolume), (item.Outcome, item.Reason));
-        Assert.Equal(before, disk.Snapshot());
+        var plan = new FileOperations(disk, new MemoryJournal()).Prepare(request, default);
+        Assert.Equal(Reason.OtherVolume, Assert.Single(plan.Items).Refused);
     }
 }

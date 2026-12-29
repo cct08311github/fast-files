@@ -119,23 +119,15 @@ public sealed partial class FileOperations
 
     public OperationPlan Prepare(OperationRequest request, CancellationToken stop) => Prepare(request, stop, false);
 
-    // Test the copy and readback part of a move in isolation. Do not enable a move in the window
-    // until the final removal has its own protection and verification.
-    internal OperationPlan PrepareCrossVolume(OperationRequest request, CancellationToken stop)
-    {
-        if (request.Kind != OperationKind.Move) throw new ArgumentException(null, nameof(request));
-        return Prepare(request, stop, true);
-    }
-
-    // Kept separate from both the copy-only probe and the public same-volume move.
+    // A move to another volume copies, compares and then removes the source.
     internal OperationPlan PrepareVerifiedMove(OperationRequest request, CancellationToken stop)
     {
         if (request.Kind != OperationKind.Move) throw new ArgumentException(null, nameof(request));
-        return Prepare(request, stop, acrossVolumes: true, removeVerifiedSource: true);
+        return Prepare(request, stop, acrossVolumes: true);
     }
 
     private OperationPlan Prepare(OperationRequest request, CancellationToken stop, bool acrossVolumes,
-        bool removeVerifiedSource = false, bool interactive = false)
+        bool interactive = false)
     {
         var items = new List<PlannedItem>();
         var warnings = new List<Warning>();
@@ -185,7 +177,6 @@ public sealed partial class FileOperations
             warnings.ToImmutableArray())
         {
             SourceFolder = source, TargetFolder = target, AcrossVolumes = acrossVolumes,
-            RemoveVerifiedSource = removeVerifiedSource,
         }.Issue();
     }
 
@@ -277,7 +268,7 @@ public sealed partial class FileOperations
             if (result.Reason is Reason.ConnectionLost or Reason.JournalFailed) run.Broken = result.Reason;
             else if (result.NotRecorded) run.Broken = Reason.JournalFailed;
             else if (result.SourceChangedAfterCopy) run.Broken = Reason.PriorSourceChanged;
-            else if (result.Outcome == Outcome.Unknown && (plan.RemoveVerifiedSource || Replacing(run, item)))
+            else if (result.Outcome == Outcome.Unknown && (plan.AcrossVolumes || Replacing(run, item)))
                 run.Broken = Reason.SystemError;
             if (renames is not null)
             {
@@ -475,12 +466,10 @@ public sealed partial class FileOperations
     /// Opens a chosen item and refuses it when it is not what the user saw: not as listed, or not as it was when the
     /// run was planned.
     /// </summary>
-    private (IHeld Item, ItemStamp Stamp) Chosen(Folder folder, SelectedItem listed, Use use, ItemStamp? planned = null,
-        ITransferTransaction? transfer = null)
+    private (IHeld Item, ItemStamp Stamp) Chosen(Folder folder, SelectedItem listed, Use use, ItemStamp? planned = null)
     {
         if (listed.HasCaseTwin) throw Refuse(Reason.CaseTwin);
-        var error = transfer is null ? _files.Open(folder.Held, listed.Name, use, out var item)
-            : transfer.OpenSource(folder.Held, listed.Name, out item);
+        var error = _files.Open(folder.Held, listed.Name, use, out var item);
         if (!error.Ok) throw Fail(error, listed.Name, folder.OnServer);
         try
         {

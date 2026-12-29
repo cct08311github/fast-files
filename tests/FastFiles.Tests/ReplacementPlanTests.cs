@@ -43,7 +43,7 @@ public sealed class ReplacementPlanTests
         Assert.Equal(ConflictChoice.Overwrite, answer.For(0));
         Assert.Equal(ConflictChoice.Unanswered, answer.For(1));
         Assert.Equal(ConflictChoice.Unanswered, answer.For(2));
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Equal(0, _disk.OpenHandles);
     }
 
@@ -87,14 +87,14 @@ public sealed class ReplacementPlanTests
         _disk.AddFile(Across, "bay.bin", "leaf").Attributes |= FileAttributes.ReadOnly;
         var request = new OperationRequest(OperationKind.Move, _disk.Choose(From, Name, "oak.bin", "bay.bin"), Across, null);
         var plan = Engine().PrepareInteractive(request, default);
-        Assert.True(plan.AcrossVolumes && plan.RemoveVerifiedSource);
+        Assert.True(plan.AcrossVolumes);
         Assert.Equal(3, plan.Files);
         Assert.True(plan.Items[0].Conflict!.MayOverwrite);
         Assert.Null(plan.Items[1].Conflict);
         Assert.Equal(Reason.ReadOnlyTarget, plan.Items[2].Conflict!.WhyNot);
         Assert.False(plan.Items[2].Conflict!.MayOverwrite);
         Assert.Equal(3 * 5 + 2 * 4 + 2 * 3, plan.Bytes);
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Equal(0, _disk.OpenHandles);
     }
 
@@ -103,8 +103,8 @@ public sealed class ReplacementPlanTests
     [InlineData(true)]
     public void FullProgressIncludesTheOtherItemsAndCannotWrap(bool moving)
     {
-        var last = (long.MaxValue - 5) / (moving ? 3 : 1);
-        Assert.Equal(5 + last * (moving ? 3 : 1), FileOperations.ReplacementBudget(12, 7, last, moving));
+        var last = (long.MaxValue - 5) / (moving ? 3 : 2);
+        Assert.Equal(5 + last * (moving ? 3 : 2), FileOperations.ReplacementBudget(12, 7, last, moving));
         Assert.Null(FileOperations.ReplacementBudget(12, 7, last + 1, moving));
         Assert.Null(FileOperations.ReplacementBudget(long.MaxValue, -1, 0, moving));
         Assert.Null(FileOperations.ReplacementBudget(0, 1, 0, moving));
@@ -137,7 +137,6 @@ public sealed class ReplacementPlanTests
         Assert.True(plan.IsOriginal);
         Assert.Same(request, plan.Request);
         Assert.Equal(transfer, plan.AcrossVolumes);
-        Assert.Equal(transfer, plan.RemoveVerifiedSource);
         var item = Assert.Single(plan.Items);
         Assert.Equal(Reason.None, item.Refused);
         var conflict = Assert.IsType<Conflict>(item.Conflict);
@@ -149,7 +148,7 @@ public sealed class ReplacementPlanTests
         Assert.Equal(1, plan.Files);
         Assert.Equal(new NamedStream(Bud, 2), Assert.Single(item.TransferStreams));
         Assert.Equal(5, item.TransferBytes);
-        Assert.Equal(kind == OperationKind.Move ? 15 : 5, plan.Bytes);
+        Assert.Equal(kind == OperationKind.Move ? 15 : 10, plan.Bytes);
         Assert.True(item.SourceAccess!.SameAs(_source.Access));
         Assert.True(item.ReplacedAccess!.SameAs(old.Access));
         Assert.False(item.ReplacedStreams.IsDefault);
@@ -157,10 +156,10 @@ public sealed class ReplacementPlanTests
         else Assert.Equal(new NamedStream(":leaf:$DATA", 1), Assert.Single(item.ReplacedStreams));
         Assert.Equal(before, _disk.Snapshot());
         Assert.Empty(_journal.Records);
-        Assert.Empty(_disk.TransferCalls);
+        Assert.Empty(_disk.Changes);
         Assert.Equal(0, _disk.OpenHandles);
         Assert.DoesNotContain(log.Names, n => n is "Copy" or "Delete" or "Rename" or "MatchPermissions"
-            or "CreateAnchor" or "SetBasic" or "CreateFolder" or "BeginTransfer");
+            or "CreateAnchor" or "SetBasic" or "CreateFolder" or "Replace");
         var dialog = engine.DecideConflicts(plan);
         Assert.Equal(Reason.None, dialog.Choose(ConflictChoice.Overwrite, false));
         var answer = dialog.Confirm();
@@ -177,12 +176,12 @@ public sealed class ReplacementPlanTests
         FakeFiles.Remove(_old);
         var engine = Engine();
         var same = engine.PrepareInteractive(Request(OperationKind.Move), default);
-        Assert.False(same.AcrossVolumes || same.RemoveVerifiedSource);
+        Assert.False(same.AcrossVolumes);
         Assert.Null(Assert.Single(same.Items).Conflict);
         Assert.Equal(_source.Data.LongLength, same.Bytes);
         var request = Request(OperationKind.Move, Across);
         var verified = engine.PrepareInteractive(request, default);
-        Assert.True(verified.AcrossVolumes && verified.RemoveVerifiedSource);
+        Assert.True(verified.AcrossVolumes);
         Assert.Equal(10, verified.Bytes);
         Assert.Null(Assert.Single(verified.Items).Conflict);
         Assert.Equal(Reason.OtherVolume, Assert.Single(engine.Prepare(request, default).Items).Refused);
@@ -191,33 +190,24 @@ public sealed class ReplacementPlanTests
     }
 
     [Theory]
-    [InlineData("FAT32")]
-    [InlineData("exFAT")]
-    [InlineData("server")]
+    [InlineData("UDF")]
     [InlineData("unknown")]
     [InlineData("streams")]
     public void BothEndsMustQualifyBeforeOfferingAReplacementOrVerifiedMove(string gap)
     {
         _disk.AddFile(Across, Name);
-        foreach (var parent in new[] { From, Across })
+        // The source's file system matters to a move only; a copy reads it and nothing more.
+        foreach (var parent in gap == "streams" ? [Across] : new[] { From, Across })
         {
             var volume = _disk.Find(parent)!.Volume;
-            switch (gap)
-            {
-                case "server": volume.OnServer = true; break;
-                case "unknown": volume.GivesIds = false; break;
-                case "streams": volume.KeepsStreams = false; break;
-                default: volume.FileSystem = gap; break;
-            }
+            if (gap == "streams") volume.KeepsStreams = false;
+            else volume.FileSystem = gap;
             var copy = Engine().PrepareInteractive(Request(OperationKind.Copy, Across), default);
-            Assert.False(Assert.Single(copy.Items).Conflict!.MayOverwrite);
-            if (gap == "streams" && parent == Across)
-                Assert.Contains(new Warning(WarningKind.LosesStreams, 0), copy.Warnings);
+            if (parent == Across) Assert.False(Assert.Single(copy.Items).Conflict!.MayOverwrite);
+            if (gap == "streams") Assert.Contains(new Warning(WarningKind.LosesStreams, 0), copy.Warnings);
             var move = Engine().PrepareInteractive(Request(OperationKind.Move, Across), default);
-            Assert.False(move.AcrossVolumes || move.RemoveVerifiedSource);
             Assert.False(Assert.Single(move.Items).Conflict?.MayOverwrite == true);
-            volume.OnServer = false;
-            volume.GivesIds = volume.KeepsStreams = true;
+            volume.KeepsStreams = true;
             volume.FileSystem = "NTFS";
         }
         Assert.Empty(_journal.Records);
@@ -225,7 +215,6 @@ public sealed class ReplacementPlanTests
     }
 
     [Theory]
-    [InlineData("identity")]
     [InlineData("same")]
     [InlineData("links")]
     [InlineData("readonly")]
@@ -241,7 +230,6 @@ public sealed class ReplacementPlanTests
     [InlineData("modified")]
     [InlineData("access")]
     [InlineData("folder access")]
-    [InlineData("folder identity")]
     [InlineData("invalid stream")]
     public void DoubtOnEitherSideNeverEnablesReplacement(string gap)
     {
@@ -255,7 +243,6 @@ public sealed class ReplacementPlanTests
             var side = onSource ? a : b;
             switch (gap)
             {
-                case "identity": side.Id = 0; break;
                 case "same": side.Id = (onSource ? b : a).Id; break;
                 case "links": files.HardLink(side.Parent!.Path, "other", side); break;
                 case "readonly": side.Attributes |= FileAttributes.ReadOnly; break;
@@ -271,7 +258,6 @@ public sealed class ReplacementPlanTests
                 case "modified": side.Modified = 0; break;
                 case "access": side.Access = null; break;
                 case "folder access": side.Parent!.Access = null; break;
-                case "folder identity": side.Parent!.Id = 0; break;
                 case "invalid stream": side.Streams[":a/b:$DATA"] = [3]; break;
             }
             var before = files.Snapshot();
@@ -388,7 +374,7 @@ public sealed class ReplacementPlanTests
         };
         var plan = new FileOperations(faults, _journal).PrepareInteractive(Request(OperationKind.Move, Across), default);
         Assert.True(holds >= 3);
-        Assert.False(plan.RemoveVerifiedSource);
+        Assert.False(plan.AcrossVolumes);
         Assert.NotEqual(Reason.None, Assert.Single(plan.Items).Refused);
         Assert.Equal(0, _disk.OpenHandles);
     }
@@ -461,7 +447,7 @@ public sealed class ReplacementPlanTests
             Assert.False(conflict.MayOverwrite);
             // A lost folder gives up on the question for the whole batch, which leaves the plain plan and its reason.
             Assert.Equal(parent ? Reason.NotSupported : Reason.ConnectionLost, conflict.WhyNot);
-            Assert.Empty(_disk.TransferCalls);
+            Assert.Empty(_disk.Changes);
             Assert.Empty(_journal.Records);
             Assert.Equal(0, _disk.OpenHandles);
         }
