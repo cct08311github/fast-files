@@ -4,7 +4,7 @@ using Xunit;
 
 namespace FastFiles.Tests;
 
-public sealed class ReplacementTests
+public sealed partial class ReplacementTests
 {
     private const string Name = "fir.bin", Existing = "Fir.bin", From = @"C:\grove", Start = From + @"\" + Name;
     private const string Bud = ":bud:$DATA", Previous = ":previous:$DATA";
@@ -239,6 +239,8 @@ public sealed class ReplacementTests
     [InlineData((int)FsKind.ConnectionLost, true)]
     [InlineData((int)FsKind.Other, false)]
     [InlineData((int)FsKind.Other, true)]
+    [InlineData((int)FsKind.DiskFull, false)]
+    [InlineData((int)FsKind.DiskFull, true)]
     public void AnErrorThatHidesARenameIsSettledByLookingOnce(int kind, bool moving)
     {
         _disk.AtChange = at => at == ChangePoint.Replaced ? new((FsKind)kind, 59) : default;
@@ -277,7 +279,7 @@ public sealed class ReplacementTests
     [InlineData("NTFS", false)]
     [InlineData("exFAT", false)]
     [InlineData("ReFS", true)]
-    public void OnlyThePosixRenameRunsWhileTheOldFileIsStillHeld(string system, bool held)
+    public void TheOldFileIsClosedBeforeEveryRenameAndOnlyReFsTakesThePosixOne(string system, bool posix)
     {
         _old.Volume.FileSystem = system;
         _old.Volume.KeepsStreams = system != "exFAT";
@@ -291,7 +293,8 @@ public sealed class ReplacementTests
         };
         var result = Run(Plan(moving: false));
         Assert.Equal(Outcome.Done, result.Outcome);
-        Assert.Equal(held, open);
+        Assert.False(open);
+        Assert.Equal(posix, _disk.PosixRename);
     }
 
     [Theory]

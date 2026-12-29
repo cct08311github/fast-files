@@ -15,10 +15,10 @@ public sealed partial class FileOperations
     }
 
     /// <summary>
-    /// How a file may be replaced in the folder: false for the plain rename, true for the posix rename, which alone
-    /// keeps the old file on local ReFS when the disk goes away. ReFS on a server takes neither safely.
+    /// Which rename replaces a file in the folder: false for the plain one, true for the posix one, which alone keeps
+    /// the old file on local ReFS when the disk goes away. ReFS on a server takes neither safely.
     /// </summary>
-    private bool ReplaceWhileOpen(Folder target)
+    private bool NeedsPosix(Folder target)
     {
         if (FileSystemOf(target) != "ReFS") return false;
         return target.OnServer ? throw Refuse(Reason.NotSupported) : true;
@@ -104,6 +104,15 @@ public sealed partial class FileOperations
         return stamp;
     }
 
+    // Windows can give a renamed file the creation time of the one that had the name shortly before.
+    private void KeepCreated(IHeld file, string name, ItemStamp prepared, bool onServer)
+    {
+        var now = Read(file, name, onServer, Reason.TargetChanged);
+        if (now.Created == prepared.Created) return;
+        // Once. The checks that follow judge what is there then.
+        Must(_files.SetBasic(file, now.Attributes, now.Modified, prepared.Created), name, onServer);
+    }
+
     private sealed class Compared(Run run) : IProgress<OperationProgress>
     {
         public void Report(OperationProgress value)
@@ -134,9 +143,10 @@ public sealed partial class FileOperations
 
     // The copy of a move to another volume has just been given its name by the handle that is still open.
     private ItemResult ReadBack(Run run, Folder source, Folder target, IHeld item, JournalRecord record,
-        Temp temp, long bytes, Writers writers, bool? keeps)
+        Temp temp, long bytes, Writers writers, bool? keeps, ItemStamp prepared)
     {
         run.Bytes += bytes;
+        KeepCreated(temp.Held!, record.TargetName, prepared, target.OnServer);
         Must(_files.Flush(temp.Held!), record.TargetName, target.OnServer);
         var after = RequireTransferCopy(target, temp.Held!, temp.Made!.Id, record.Source, record.TargetName, keeps, moving: true);
         record = record with { Result = after };

@@ -94,8 +94,8 @@ public sealed partial class OperationFacts
                 if (mapped) view = new Mapping(target);
                 else reader = new(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             });
-            // Only the posix rename of ReFS replaces an open file. Whoever has it open keeps the old content. A
-            // writable view stops the opening of the old file, on ReFS too.
+            // Only the posix rename of ReFS replaces a file that another program has open and shares delete. That program
+            // keeps the old content. A writable view stops the opening of the old file, on ReFS too.
             if (kind == "refs" && !mapped)
             {
                 ExpectResult(item, Outcome.Done, Reason.None);
@@ -107,6 +107,9 @@ public sealed partial class OperationFacts
             else
             {
                 ExpectResult(item, Outcome.Refused, Reason.InUse);
+                // The file cannot be read as a whole while a writable view of it is there.
+                view?.Dispose();
+                view = null;
                 ExpectContent("old file", target, old);
             }
             ExpectContent("source", Path.Combine(from, Alder), data);
@@ -163,7 +166,18 @@ public sealed partial class OperationFacts
         NewStream(target + ":leaf", [11, 13]);
         RestrictFixture(target, true);
         var wanted = Rules(target);
-        var (planned, item) = Transfer(Moving(from, seen, Alder), ConflictChoice.Overwrite);
+        // The list of the temporary file, each time it is seen while it is being written.
+        var during = new List<string>();
+        var progress = new Heard(p =>
+        {
+            if (p.Phase != OperationPhase.Copying) return;
+            foreach (var temp in Directory.GetFiles(local, "~ff-*.tmp")) during.Add(Rules(temp));
+        });
+        var (planned, item) = Transfer(Moving(from, seen, Alder), ConflictChoice.Overwrite, progress: progress);
+        var alone = $"True: S-1-3-4 Allow {(int)FileSystemRights.FullControl}";
+        Expect("list of the temporary file while it is written", alone,
+            during.Count == 0 ? "never seen" : string.Join(" | ", during.Distinct()),
+            during.Count > 0 && during.All(list => list == alone));
         Expect("overwrite offered", "yes", $"{planned.Conflict?.WhyNot}", planned.Conflict is { MayOverwrite: true });
         ExpectResult(item, Outcome.Done, Reason.None);
         ExpectContent("main stream", target, data);

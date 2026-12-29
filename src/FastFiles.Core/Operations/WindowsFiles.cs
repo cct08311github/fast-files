@@ -22,7 +22,7 @@ internal enum RenameMode
     KeepExisting,
     /// <summary>Replaces a file that nobody has open. Works on servers.</summary>
     Replace,
-    /// <summary>Replaces a file also while handles to it are open. Local NTFS and ReFS only, and only with a guard held.</summary>
+    /// <summary>Replaces a file with POSIX semantics: open handles that share delete do not stop it. NTFS and ReFS only.</summary>
     ReplaceOpen,
 }
 

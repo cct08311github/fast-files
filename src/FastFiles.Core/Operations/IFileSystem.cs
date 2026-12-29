@@ -188,10 +188,11 @@ internal partial interface IFileSystem
     FsError Rename(IHeld item, IHeld? targetFolder, string name);
 
     /// <summary>
-    /// Renames a finished copy within its folder over the file that has the name. With <paramref name="open"/> also
-    /// while handles to that file are open, which only local ReFS needs. An error does not always mean nothing happened.
+    /// Renames a finished copy within its folder over the file that has the name, with POSIX semantics when
+    /// <paramref name="posix"/> is set, which only local ReFS needs. A handle to that file that does not share delete
+    /// stops either rename. An error does not always mean nothing happened.
     /// </summary>
-    FsError Replace(IHeld copy, string name, bool open);
+    FsError Replace(IHeld copy, string name, bool posix);
 
     /// <summary>Deletes the held item; a folder only when it is empty.</summary>
     FsError Delete(IHeld item);
@@ -221,6 +222,15 @@ internal partial interface IFileSystem
     /// An error after an attempt can still mean the temporary DACL was changed. Do not publish that copy.
     /// </summary>
     FsError MatchPermissions(IHeld original, IHeld copy, bool apply);
+
+    /// <summary>
+    /// Lets only the owner of a new copy at it, before it has content: it is made in a folder whose list may let more
+    /// people in than the list of the file that it will replace. Success means that the list was read back.
+    /// </summary>
+    FsError MakePrivate(IHeld copy);
+
+    /// <summary>The access list of the held item byte for byte, with whether it is protected.</summary>
+    FsError ReadExactAccess(IHeld item, out FileDacl? list);
 
     /// <summary>Who makes new items, as the SIDs in an access list are written. Null when not known.</summary>
     Account? CurrentUser();

@@ -19,8 +19,12 @@ internal sealed partial class FakeFiles
         return AtChange?.Invoke(point) ?? default;
     }
 
-    public FsError Replace(IHeld copy, string name, bool open)
+    /// <summary>Which kind of rename the last replacing one was.</summary>
+    public bool? PosixRename;
+
+    public FsError Replace(IHeld copy, string name, bool posix)
     {
+        PosixRename = posix;
         var asked = Visit(ChangePoint.Replace);
         if (!asked.Ok) return asked;
         if (Lost(copy)) return Error(FsKind.Other);
@@ -29,16 +33,20 @@ internal sealed partial class FakeFiles
         if (!((Handle)copy).Access.HasFlag(Right.Delete)) return Error(FsKind.AccessDenied);
         if (Refuses(folder, name)) return Error(FsKind.AccessDenied);
         // The posix rename is refused by exFAT, FAT32 and every share.
-        if (open && (folder.Volume.OnServer || folder.Volume.FileSystem is not ("NTFS" or "ReFS")))
+        if (posix && (folder.Volume.OnServer || folder.Volume.FileSystem is not ("NTFS" or "ReFS")))
             return new(FsKind.Other, unchecked((int)0xC000_000D));
         if (Child(folder, name) is { } old && old != node)
         {
-            if (old.Attributes.HasFlag(FileAttributes.ReadOnly) || !open && old.Open.Any(h => !h.Dead))
+            if (old.Attributes.HasFlag(FileAttributes.ReadOnly) || !posix && old.Open.Any(h => !h.Dead))
                 return Error(FsKind.AccessDenied);
+            // The posix rename replaces an open file only when every handle that counts for sharing shares delete.
+            if (old.Open.Any(h => !h.Dead && h.Access != Right.None && (h.Share & Right.Delete) == 0))
+                return new(FsKind.InUse, unchecked((int)0xC000_0043));
             Remove(old);
         }
         node.Name = name;
         node.Changed = Now();
+        Tunnel(node);
         ((Handle)copy).OnClose += () => node.Attributes = node.Attributes & ~FileAttributes.Normal | FileAttributes.Archive;
         return Visit(ChangePoint.Replaced);
     }

@@ -32,7 +32,9 @@ public sealed partial class FileOperations
                 return plan;
             }
 
-            var blocked = plan.Warnings.Where(w => w.Kind != WarningKind.KeepsOldPermissions)
+            // Neither is about replacing: an overwrite keeps the list of the file that is there.
+            var blocked = plan.Warnings
+                .Where(w => w.Kind is not (WarningKind.KeepsOldPermissions or WarningKind.LosesPermissions))
                 .Select(w => w.Number).ToHashSet();
             var items = plan.Items.ToImmutableArray().ToBuilder();
             var total = plan.Bytes;
@@ -132,7 +134,7 @@ public sealed partial class FileOperations
             || !PermissionPair.PlainFile(old) || !TransferFile(target, old)) throw Refuse(Reason.NotSupported);
         if (old.Created <= ItemStamp.Ticks(0) || old.Modified <= ItemStamp.Ticks(0) || !HasChangeTime(old))
             throw Refuse(Reason.NoValidTime);
-        ReplaceWhileOpen(target);
+        NeedsPosix(target);
         if (plan.Request.Kind == OperationKind.Move) FileSystemOf(source);
 
         var use = plan.Request.Kind == OperationKind.Move ? Use.ReadForMove : Use.Read;

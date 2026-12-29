@@ -53,6 +53,12 @@ public sealed partial class FileOperations
         return bytes;
     }
 
+    // A move to another volume gives the file the list of its new folder, so what was set on the file itself is lost.
+    // A list that cannot be read may hold such a line.
+    private bool HasOwnRights(Folder source, IHeld item) => !KeepsNoPermissions(source)
+        && (_files.ReadAccess(item) is not { Aces.Count: > 0 } list
+            || list.Aces.Any(ace => (ace.Flags & AccessList.Inherited) == 0));
+
     // Null when the volume cannot say. Then the user is asked, as for one without streams.
     private bool? KeepsStreams(Folder folder) => _files.KeepsStreams(folder.Held, out var keeps).Ok ? keeps : null;
 
@@ -112,6 +118,8 @@ public sealed partial class FileOperations
                         if (bytes > (long.MaxValue - total) / 2) throw Refuse(Reason.NotSupported);
                         total += 2 * bytes;
                         planned = planned with { TransferStreams = [.. streams], TransferBytes = bytes };
+                        // Also for a name that is taken: keeping both makes a new file too.
+                        if (HasOwnRights(source, item)) warnings.Add(new(WarningKind.LosesPermissions, number));
                     }
                     items.Add(planned);
                 }
@@ -172,11 +180,14 @@ public sealed partial class FileOperations
         /// <summary>Where the copy went when that was not the target folder.</summary>
         public string? Elsewhere;
         public IHeld? Held;
+        /// <summary>Set for a copy that will replace a file: while written, only its owner may get at it.</summary>
+        public bool Private;
     }
 
     private sealed class Watch(IFileSystem files, ItemStamp expected, Temp temp, Run run, int number) : ICopyWatch
     {
         public bool SourceDiffers;
+        public FsError NotPrivate;
 
         public bool Cancelling => run.Stop.IsCancellationRequested;
 
@@ -194,7 +205,10 @@ public sealed partial class FileOperations
                 if (!error.Ok) throw Fail(error, temp.Name, copy.Id.OnServer, Reason.TargetChanged);
                 temp.OriginalPath = copyPath;
             }
-            return temp.Elsewhere is null && StreamStarted(source);
+            // Nothing is written yet.
+            if (temp.Elsewhere is not null) return false;
+            if (temp.Private && !(NotPrivate = files.MakePrivate(borrowedCopy)).Ok) return false;
+            return StreamStarted(source);
         }
 
         public bool StreamStarted(ItemStamp? source)
@@ -266,6 +280,10 @@ public sealed partial class FileOperations
             if (moving && keeps != true && streams.Count > 0) throw Refuse(Reason.CannotKeepStreams);
             if (keeps != true && streams.Count > 0 && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesStreams)) throw Refuse(Reason.NotConfirmed);
 
+            if (moving && HasOwnRights(source, item)
+                && !run.Answers.ConfirmsFor(planned.Number, Confirmed.LosesPermissions))
+                throw Refuse(Reason.NotConfirmed);
+
             if (moving && !SameStreams(planned.TransferStreams, streams)) throw Refuse(Reason.SourceChanged);
             if (restoreName is not null)
                 CheckUndoContents(item, planned, request.Items.RestoreDigest, run.Stop);
@@ -280,20 +298,22 @@ public sealed partial class FileOperations
             {
                 Fill(run, source, target, item, stamp, temp, listed.Name, planned.Number);
                 Check(source, target, item, stamp, temp, listed.Name, streams, keeps, moving);
-                if (moving) RequireTransferCopy(target, temp.Held!, temp.Made!.Id, stamp, temp.Name, keeps, moving: true);
+                var prepared = !moving ? null
+                    : RequireTransferCopy(target, temp.Held!, temp.Made!.Id, stamp, temp.Name, keeps, moving: true);
                 Cancelled(run);
                 Log(run.Now, record, JournalStep.TempComplete);
                 if (planned.Conflict is not null) MustBeFree(target, destination, temp.Made!);
                 Cancelled(run);
                 Commit(run.Now, record, temp.Held!, target, false, destination, temp.Made!.Id);
+                run.FromServer |= source.OnServer || stamp.Id.OnServer;
                 if (moving)
                 {
                     published = true;
-                    return ReadBack(run, source, target, item, record, temp, planned.TransferBytes, writers, keeps);
+                    return ReadBack(run, source, target, item, record, temp, planned.TransferBytes, writers, keeps,
+                        prepared!);
                 }
                 run.Bytes += stamp.Size;
                 run.Files++;
-                run.FromServer |= source.OnServer || stamp.Id.OnServer;
                 // A copy is not offered to be taken back.
                 return Done(run.Now, planned.Number, record, OperationKind.Copy, temp.Held!, writers.Doubt);
             }
@@ -391,6 +411,9 @@ public sealed partial class FileOperations
         // request again, so there it is looked at; only the file that was seen being made is removed.
         if (error.Kind == FsKind.NameTaken && !target.OnServer) temp.MayExist = false;
         if (temp.Elsewhere is not null) throw Refuse(Reason.TargetChanged);
+        if (!watch.NotPrivate.Ok)
+            throw watch.NotPrivate.Kind == FsKind.ConnectionLost ? Fail(watch.NotPrivate, temp.Name, target.OnServer)
+                : new Halt(Outcome.Refused, Reason.CannotKeepPermissions, watch.NotPrivate.Code);
         if (watch.SourceDiffers) throw new Halt(Outcome.Failed, Reason.SourceChanged);
         Cancelled(run);
         if (!error.Ok) throw Fail(error, name, target.OnServer);

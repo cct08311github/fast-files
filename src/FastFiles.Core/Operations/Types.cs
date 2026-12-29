@@ -240,7 +240,10 @@ public sealed class Selection
 
 public sealed record OperationRequest(OperationKind Kind, Selection? Items, string? TargetFolder, string? NewName);
 
-public enum WarningKind { PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped, OpenElsewhere }
+public enum WarningKind
+{
+    PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped, OpenElsewhere, LosesPermissions,
+}
 
 public sealed record Warning(WarningKind Kind, int Number);
 
@@ -325,7 +328,7 @@ public sealed record Conflict(ItemStamp Target, bool MayOverwrite, Reason WhyNot
 public enum ConflictChoice { Unanswered = 0, Skip, Overwrite, KeepBoth }
 
 [Flags]
-public enum Confirmed { None = 0, PermanentDelete = 1, KeepsOldPermissions = 2, LosesStreams = 4 }
+public enum Confirmed { None = 0, PermanentDelete = 1, KeepsOldPermissions = 2, LosesStreams = 4, LosesPermissions = 8 }
 
 /// <summary>What the user answered before the run. A missing answer never overwrites.</summary>
 public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts, Confirmed Confirmed = Confirmed.None)
@@ -350,6 +353,7 @@ public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts,
             {
                 WarningKind.KeepsOldPermissions => Confirmed.KeepsOldPermissions,
                 WarningKind.LosesStreams => Confirmed.LosesStreams,
+                WarningKind.LosesPermissions => Confirmed.LosesPermissions,
                 WarningKind.PermanentDelete => Confirmed.PermanentDelete,
                 _ => Confirmed.None,
             });

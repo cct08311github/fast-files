@@ -38,7 +38,7 @@ public sealed partial class OperationFacts
         Note("plan", $"{planned.Refused}, overwrite {planned.Conflict?.MayOverwrite}, reason {planned.Conflict?.WhyNot}");
         var choices = new Dictionary<int, ConflictChoice>();
         if (choice is { } chosen) choices.Add(planned.Number, chosen);
-        var answers = Answers.ForPlan(plan, choices, Confirmed.KeepsOldPermissions);
+        var answers = Answers.ForPlan(plan, choices, Confirmed.KeepsOldPermissions | Confirmed.LosesPermissions);
         between?.Invoke();
         var item = Assert.Single(Operations.Execute(plan, answers, progress, stop).Items);
         Note("result", $"{item.Outcome}, {item.Reason}, error {item.WindowsError}, " +

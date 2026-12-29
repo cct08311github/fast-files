@@ -276,6 +276,7 @@ public sealed class OperationTextTests
         Assert.Contains("硬連結", text);
         Assert.Contains("連結，將略過", text);
         Assert.Contains("正在使用", text);
+        Assert.Contains("1 個檔案有自己設定的權限，移到別的磁碟後會改用目的資料夾的權限。", text);
     }
 
     [Fact]

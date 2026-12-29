@@ -215,6 +215,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
                 WarningKind.PermanentDelete => ("永久刪除", Confirmed.PermanentDelete),
                 WarningKind.KeepsOldPermissions => ("保留原有權限", Confirmed.KeepsOldPermissions),
                 WarningKind.LosesStreams => ("可能遺失附加資料", Confirmed.LosesStreams),
+                WarningKind.LosesPermissions => ("改用目的資料夾權限", Confirmed.LosesPermissions),
                 WarningKind.HardLinked => ("有硬連結", Confirmed.None),
                 WarningKind.LinkSkipped => ("略過連結", Confirmed.None),
                 WarningKind.OpenElsewhere => ("檔案正在使用", Confirmed.None),
@@ -299,6 +300,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
         Ask(Confirmed.PermanentDelete, "OperationPermanentDelete", "我了解永久刪除無法復原");
         Ask(Confirmed.KeepsOldPermissions, "OperationPermissions", "同意保留原有權限，可能讓更多人存取");
         Ask(Confirmed.LosesStreams, "OperationStreams", "同意複本可能遺失來源標記或其他附加資料");
+        Ask(Confirmed.LosesPermissions, "OperationOwnPermissions", "同意改用目的資料夾的權限");
         Browse(plan.Items.Count, i => Planned(plan, plan.Items[i], notes.GetValueOrDefault(i)),
             i => notes.ContainsKey(i) || plan.Items[i].Refused != Reason.None || plan.Items[i].Conflict is not null);
         var cancel = Press("OperationCancel", allow ? "取消" : "關閉", () => Close(null));

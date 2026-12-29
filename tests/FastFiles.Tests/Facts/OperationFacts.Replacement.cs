@@ -167,7 +167,8 @@ public sealed partial class OperationFacts
         else Assert.Empty(removing);
         if (done) Assert.Equal(plan.Bytes, reports[^1].Bytes);
 
-        JournalStep[] steps = !published ? [JournalStep.Intended, JournalStep.TempComplete]
+        // Before publishing, the temporary file is removed and the journal says so.
+        JournalStep[] steps = !published ? [JournalStep.Intended, JournalStep.TempComplete, JournalStep.Failed]
             : late ? [JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed]
             : !done ? [JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed, JournalStep.SourceKept]
             : moving ? [JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed,
@@ -196,7 +197,8 @@ public sealed partial class OperationFacts
             Assert.Equal(fromDisk is null, r.SameVolume);
             SameStamp(source.Stamp, r.Source);
             SameStamp(old.Stamp, r.Replaced);
-            Assert.Equal(r.Step is not (JournalStep.Intended or JournalStep.TempComplete), r.DidReplace);
+            Assert.Equal(r.Step is not (JournalStep.Intended or JournalStep.TempComplete or JournalStep.Failed),
+                r.DidReplace);
             if (r.DidReplace) SameStamp(records[^1].Result!, r.Result);
         });
 

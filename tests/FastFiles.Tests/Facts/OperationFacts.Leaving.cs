@@ -38,6 +38,33 @@ public sealed partial class OperationFacts
         ExpectNames("target", to, Alder);
     }
 
+    // Windows gives a file the creation time of the one that had its name a moment before (tunnelling).
+    [Theory]
+    [InlineData("ntfs")]
+    [InlineData("fat32")]
+    [InlineData("smb-ntfs")]
+    public void F158_AMoveToANameJustFreedKeepsItsCreationTime(string kind)
+    {
+        var from = Box.Folder("from");
+        var (local, seen) = Storage(kind);
+        var data = Payload(158);
+        var source = Path.Combine(from, Alder);
+        var target = Path.Combine(local, Alder);
+        NewStream(source, data);
+        // Whole seconds, which every file system here keeps.
+        var created = new DateTime(2015, 6, 7, 8, 9, 10, DateTimeKind.Utc);
+        File.SetCreationTimeUtc(source, created);
+        NewStream(target, [3, 5, 7]);
+        File.SetCreationTimeUtc(target, new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc));
+        File.Delete(target);
+        var (_, item) = Transfer(Moving(from, seen, Alder));
+        ExpectResult(item, Outcome.Done, Reason.None);
+        ExpectContent("moved file", target, data);
+        ExpectNames("source removed", from);
+        var found = File.GetCreationTimeUtc(target);
+        Expect("creation time", $"{created:O}", $"{found:O}", (found - created).Duration() < TimeSpan.FromSeconds(2));
+    }
+
     [Theory]
     [InlineData("exfat")]
     [InlineData("fat32")]

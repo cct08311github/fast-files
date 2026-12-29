@@ -55,6 +55,8 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public bool RefuseCreatedCheck;
     public bool RefusedCreatedCheck { get; private set; }
 
+    private bool Cut => at > 0 && Calls >= at && fault is Fault.LostFrom or Fault.FilesLostFrom;
+
     private FsError Do(string name, Func<FsError> call)
     {
         if (CountWith is not null) return CountWith.Do(name, call);
@@ -200,6 +202,16 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
     public FsError MatchPermissions(IHeld original, IHeld copy, bool apply) =>
         Do(nameof(MatchPermissions), () => files.MatchPermissions(original, copy, apply));
 
+    public FsError MakePrivate(IHeld copy) => Do(nameof(MakePrivate), () => files.MakePrivate(copy));
+
+    public FsError ReadExactAccess(IHeld item, out FileDacl? list)
+    {
+        FileDacl? got = null;
+        var error = Do(nameof(ReadExactAccess), () => files.ReadExactAccess(item, out got));
+        list = error.Ok ? got : null;
+        return error;
+    }
+
     public FsError LookAt(string path, out ItemStamp? stamp)
     {
         ItemStamp? got = null;
@@ -252,7 +264,12 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
                 answer = ask();
                 return default;
             });
-            if (error.Ok) return answer;
+            if (error.Ok)
+            {
+                // The connection can also go in a call that the watch makes; then nobody removes the copy either.
+                if (!answer && owner.Cut) Broken = new(FsKind.ConnectionLost, 59);
+                return answer;
+            }
             Broken = error;
             return false;
         }

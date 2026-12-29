@@ -4,7 +4,7 @@ using Xunit;
 
 namespace FastFiles.Tests;
 
-public sealed class VerifiedMoveTests
+public sealed partial class VerifiedMoveTests
 {
     private const string From = @"C:\trees", To = @"D:\acorns", Name = "fir.bin", Other = "oak.bin";
     private const string Start = From + @"\" + Name, Final = To + @"\" + Name;

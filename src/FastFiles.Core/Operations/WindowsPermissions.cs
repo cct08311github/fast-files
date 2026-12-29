@@ -27,6 +27,10 @@ internal sealed class FileDacl
     internal ReadOnlySpan<byte> Bytes => _bytes;
     internal bool Protected { get; }
 
+    /// <summary>Protected, with one line: full control for whoever owns the item (OWNER RIGHTS, S-1-3-4).</summary>
+    public static FileDacl OwnerOnly { get; } = new(
+        [2, 0, 28, 0, 1, 0, 0, 0, 0, 0, 20, 0, 0xFF, 0x01, 0x1F, 0, 1, 1, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0], true);
+
     public bool Matches(FileDacl? other) =>
         other is not null && Protected == other.Protected && Bytes.SequenceEqual(other.Bytes);
 
@@ -87,6 +91,42 @@ internal sealed partial class WindowsFileSystem
         var flags = DaclInformation | (wanted.Protected ? protect : unprotect);
         fixed (byte* list = wanted.Bytes)
             return FsError.OfWin32(Native.SetSecurityInfo(writer, FileObject, flags, 0, 0, (nint)list, 0));
+    }
+
+    public FsError MakePrivate(IHeld copy)
+    {
+        try
+        {
+            // The copy still writes through this handle, so it is opened once more for the list only.
+            const uint all = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
+            const uint rights = Native.ReadControl | Native.WriteDac;
+            var opened = Reopen(Of(copy), rights, all, Native.OpenReparsePoint, out var again);
+            if (!opened.Ok) return opened;
+            using (again)
+            {
+                var error = SetDacl(again!, FileDacl.OwnerOnly);
+                if (!error.Ok) return error;
+                error = ReadDacl(again!, out var now);
+                return !error.Ok || FileDacl.OwnerOnly.Matches(now) ? error : new(FsKind.Other);
+            }
+        }
+        catch (ObjectDisposedException) { return new(FsKind.Other); }
+    }
+
+    public FsError ReadExactAccess(IHeld item, out FileDacl? list)
+    {
+        list = null;
+        try
+        {
+            var error = ReadDacl(Of(item), out list);
+            if (error.Kind != FsKind.AccessDenied) return error;
+            // A handle that was not opened to read the list.
+            const uint all = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
+            error = Reopen(Of(item), Native.ReadControl, all, Native.OpenReparsePoint, out var again);
+            if (!error.Ok) return error;
+            using (again) return ReadDacl(again!, out list);
+        }
+        catch (ObjectDisposedException) { return new(FsKind.Other); }
     }
 
     public FsError MatchPermissions(IHeld original, IHeld copy, bool apply)

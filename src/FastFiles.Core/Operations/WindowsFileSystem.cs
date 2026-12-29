@@ -190,9 +190,9 @@ internal sealed partial class WindowsFileSystem : IFileSystem
     public FsError Rename(IHeld item, IHeld? targetFolder, string name) =>
         FsError.OfStatus(WindowsFiles.Rename(Of(item), targetFolder is null ? null : Of(targetFolder), name, RenameMode.KeepExisting));
 
-    public FsError Replace(IHeld copy, string name, bool open)
+    public FsError Replace(IHeld copy, string name, bool posix)
     {
-        var status = WindowsFiles.Rename(Of(copy), null, name, open ? RenameMode.ReplaceOpen : RenameMode.Replace);
+        var status = WindowsFiles.Rename(Of(copy), null, name, posix ? RenameMode.ReplaceOpen : RenameMode.Replace);
         // Any other answer that is not plain success leaves open what happened.
         return status != NtStatus.Success && NtStatus.Ok(status) ? new(FsKind.Other, (int)status) : FsError.OfStatus(status);
     }

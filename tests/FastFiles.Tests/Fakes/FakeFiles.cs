@@ -40,7 +40,9 @@ internal sealed partial class FakeFiles : IFileSystem
         // Only growth charged by Write and WriteStream, shared across all names of this file.
         public long ChargedBytes;
         public readonly Dictionary<string, byte[]> Streams = new(StringComparer.OrdinalIgnoreCase);
-        public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
+        // As Windows makes it: the lines come from the folder.
+        public AccessList? Access =
+            Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit | AccessList.Inherited);
         public bool Protected;
         public long Created, Modified, Changed;
         public readonly List<Handle> Open = [];
@@ -598,6 +600,7 @@ internal sealed partial class FakeFiles : IFileSystem
         if (node.IsFolder && Busy(node)) return Error(FsKind.InUse);
         node.Parent!.Children.Remove(node);
         (node.Parent, node.Name, node.Changed) = (into, name, Now());
+        Tunnel(node);
         into.Children.Add(node);
         // As observed on NTFS: a renamed file is marked for backup, which shows once the handle is closed.
         if (!node.IsFolder)
@@ -606,6 +609,14 @@ internal sealed partial class FakeFiles : IFileSystem
             handle.OnClose += () => node.Attributes = node.Attributes & ~FileAttributes.Normal | FileAttributes.Archive;
         }
         return default;
+    }
+
+    /// <summary>The creation time that Windows gives a file renamed to a name just freed (tunnelling).</summary>
+    public long Tunnelled;
+
+    private void Tunnel(Node node)
+    {
+        if (Tunnelled != 0 && !node.IsFolder) node.Created = Tunnelled;
     }
 
     public FsError LookAt(string path, out ItemStamp? stamp)
@@ -617,6 +628,37 @@ internal sealed partial class FakeFiles : IFileSystem
     }
 
     public AccessList? ReadAccess(IHeld item) => Lost(item) || !Of(item).Volume.KeepsPermissions ? null : Of(item).Access;
+
+    public static readonly string OwnerRights = Convert.ToHexString([1, 1, 0, 0, 0, 0, 0, 3, 4, 0, 0, 0]);
+    public FsError? PrivateFails;
+
+    public FsError MakePrivate(IHeld copy)
+    {
+        if (Lost(copy)) return Error(FsKind.Other);
+        var node = Of(copy);
+        if (PrivateFails is { } failed) return failed;
+        if (!node.Volume.KeepsPermissions || node.Access is not { } before) return Error(FsKind.Other);
+        node.Access = new AccessList(before.Owner, [new Ace(false, 0, 0x001F_01FF, OwnerRights)]);
+        node.Protected = true;
+        return default;
+    }
+
+    // The list as bytes, in the form that Windows keeps it.
+    public FsError ReadExactAccess(IHeld item, out FileDacl? list)
+    {
+        list = null;
+        if (ReadAccess(item) is not { } access) return Error(FsKind.Other);
+        var bytes = new List<byte> { 2, 0, 0, 0, (byte)access.Aces.Count, 0, 0, 0 };
+        foreach (var ace in access.Aces)
+        {
+            var sid = Convert.FromHexString(ace.Sid);
+            bytes.AddRange([(byte)(ace.Deny ? 1 : 0), ace.Flags, (byte)(8 + sid.Length), 0]);
+            bytes.AddRange([.. BitConverter.GetBytes(ace.Mask), .. sid]);
+        }
+        bytes[2] = (byte)bytes.Count;
+        list = FileDacl.Read(bytes.ToArray(), (ushort)(Of(item).Protected ? 0x1004 : 0x0004));
+        return list is null ? Error(FsKind.Other) : default;
+    }
 
     /// <summary>A share with Change but not Full Control refuses a request to change a DACL.</summary>
     public bool RefusePermissionChange;

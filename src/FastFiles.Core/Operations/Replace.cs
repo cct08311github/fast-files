@@ -29,7 +29,7 @@ public sealed partial class FileOperations
         var target = TargetOf(run);
         CopyPlaces(source, target);
         CheckFolders();
-        var whileOpen = ReplaceWhileOpen(target);
+        var posix = NeedsPosix(target);
         if (moving)
         {
             FileSystemOf(source);
@@ -37,15 +37,17 @@ public sealed partial class FileOperations
         }
         var sourceRights = !KeepsNoPermissions(source);
         var targetRights = !KeepsNoPermissions(target);
-        if (sourceRights && planned.SourceAccess is null || targetRights && planned.ReplacedAccess is null)
-            throw Refuse(Reason.NotConfirmed);
+        // The question must still hold: a volume keeps access lists now exactly if they were read then.
+        if (sourceRights != planned.SourceAccess is not null || targetRights != planned.ReplacedAccess is not null)
+            throw Refuse(Reason.CannotKeepPermissions);
         var keeps = run.Streams ??= KeepsStreams(target);
         if (planned.TransferStreams.Length > 0 && keeps != true) throw Refuse(Reason.CannotKeepStreams);
         Cancelled(run);
-        var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
+        var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp") { Private = targetRights };
         var record = Record(plan.Id, number, source, target, name, destination, planned.Source)
             with { TempName = temp.Name, Replaced = conflict.Target };
         var published = false;
+        FileDacl? wanted = null;
         try
         {
             var (held, stamp) = Chosen(source, listed, moving ? Use.ReadForMove : Use.Read, planned.Source);
@@ -62,6 +64,8 @@ public sealed partial class FileOperations
                 throw Refuse(Reason.SameFile);
             if (sourceRights && _files.ReadAccess(source.Held) is null
                 || targetRights && _files.ReadAccess(target.Held) is null) throw Refuse(Reason.CannotKeepPermissions);
+            // The list of the old file as it is now, byte for byte. The new file must have it in the end.
+            wanted = targetRights ? ExactAccess(guard) : null;
             Anchored(run, target);
             Cancelled(run);
             Log(run.Now, record, JournalStep.Intended);
@@ -94,7 +98,11 @@ public sealed partial class FileOperations
                 if (run.Bytes != start.Bytes + planned.TransferBytes) throw Refuse(Reason.ContentsDiffer);
                 Cancelled(run);
                 // Sharing does not stop a change of access lists, and nothing looks at those of the new file later.
-                if (targetRights) KeepPermissions(guard, finish, false);
+                if (targetRights)
+                {
+                    KeepPermissions(guard, finish, false);
+                    CheckAccess(guard, Reason.CannotKeepPermissions);
+                }
                 CheckFolders();
                 CheckInput(guard, true);
                 CheckInput(item, false);
@@ -106,16 +114,17 @@ public sealed partial class FileOperations
                 // The rename must not run into our own readers of the copy. Its own handle stays.
                 proof.ReleaseReaders();
             }
-            // Only the posix rename of ReFS takes a file that is open, so there the guard stays until it answered.
-            if (!whileOpen) guard.Dispose();
-            run.Now.Changing = true;
-            var renamed = _files.Replace(finish, destination, whileOpen);
+            // Our guard does not share delete, so no rename over the old file passes while it is open.
             guard.Dispose();
+            run.Now.Changing = true;
+            var renamed = _files.Replace(finish, destination, posix);
             if (!renamed.Ok) LookAfter(renamed, prepared);
             published = true;
 
+            KeepCreated(finish, destination, prepared, target.OnServer);
             var placed = CheckCopy(finish, destination);
             if (!SameCopy(prepared, placed, true, keeps)) throw Refuse(Reason.TargetChanged);
+            if (targetRights) CheckAccess(finish, Reason.CannotKeepPermissions);
             Must(_files.Flush(finish), destination, target.OnServer);
             run.FromServer |= source.OnServer || stamp.Id.OnServer;
             record = record with { DidReplace = true, Result = placed };
@@ -124,7 +133,11 @@ public sealed partial class FileOperations
                 Log(run.Now, record, JournalStep.Committed);
                 // A second complete comparison, now of the file under its final name.
                 return RemoveSource(run, record, source, target, item, temp, planned.TransferBytes, writers, keeps,
-                    () => CheckInput(item, false));
+                    () =>
+                    {
+                        CheckInput(item, false);
+                        if (targetRights) CheckAccess(finish, Reason.CannotKeepPermissions);
+                    });
             }
 
             var recorded = TryLog(run.Now, record, JournalStep.Committed);
@@ -166,7 +179,8 @@ public sealed partial class FileOperations
         // An error of the rename. A clear refusal did nothing. Anything else is looked at once and never tried again.
         void LookAfter(FsError error, ItemStamp ours)
         {
-            if (!MayHaveHappened(error, onServer: true))
+            // A full disk can be answered for a rename that was made, so it is looked at like an unclear answer.
+            if (error.Kind != FsKind.DiskFull && !MayHaveHappened(error, onServer: true))
             {
                 run.Now.Changing = false;
                 // The guard just had the right to delete the old file, so "access denied" means that it is open.
@@ -229,15 +243,37 @@ public sealed partial class FileOperations
         void CheckResult(ItemStamp expected)
         {
             CheckReplacementParent(target, plan.TargetFolder!, Reason.TargetChanged);
-            Must(_files.Open(target.Held, destination, Use.Read, out var check), destination, target.OnServer);
+            Must(OpenResult(out var check), destination, target.OnServer);
             using var file = check!;
             var actual = CheckCopy(file, destination);
             if (!SameCopy(expected, actual, false, keeps)) throw Refuse(Reason.TargetChanged);
             // The owner is that of whoever wrote the new file; the lines are those of the old one.
-            if (targetRights && (_files.ReadAccess(file) is not { } list
-                || !list.Aces.SequenceEqual(planned.ReplacedAccess!.Aces))) throw Refuse(Reason.CannotKeepPermissions);
+            if (targetRights) CheckAccess(file, Reason.CannotKeepPermissions);
             if (Taken(target, temp.Name) is not null) throw Refuse(Reason.TargetChanged);
             CheckName(target, destination, actual, Reason.TargetChanged);
+        }
+
+        // As when the copy was finished, a scanner can hold it for a moment.
+        FsError OpenResult(out IHeld? item)
+        {
+            for (var tries = 1; ; tries++)
+            {
+                var error = _files.Open(target.Held, destination, Use.Read, out item);
+                if (error.Kind != FsKind.InUse || tries == 20) return error;
+                (Pause ?? Thread.Sleep)(TimeSpan.FromMilliseconds(100));
+            }
+        }
+
+        FileDacl ExactAccess(IHeld file)
+        {
+            var status = _files.ReadExactAccess(file, out var list);
+            return status.Ok && list is not null ? list
+                : throw new Halt(Outcome.Refused, Reason.CannotKeepPermissions, status.Code);
+        }
+
+        void CheckAccess(IHeld file, Reason changed)
+        {
+            if (!wanted!.Matches(ExactAccess(file))) throw Refuse(changed);
         }
 
         IHeld OpenOld()

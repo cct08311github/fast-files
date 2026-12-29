@@ -34,7 +34,7 @@ internal static class OperationText
     public static string Warnings(OperationPlan plan)
     {
         if (plan.Warnings.Count == 0) return "";
-        int delete = 0, access = 0, streams = 0, hard = 0, links = 0, open = 0, unknown = 0;
+        int delete = 0, access = 0, streams = 0, hard = 0, links = 0, open = 0, own = 0, unknown = 0;
         foreach (var warning in plan.Warnings)
         {
             switch (warning.Kind)
@@ -42,6 +42,7 @@ internal static class OperationText
                 case WarningKind.PermanentDelete: delete++; break;
                 case WarningKind.KeepsOldPermissions: access++; break;
                 case WarningKind.LosesStreams: streams++; break;
+                case WarningKind.LosesPermissions: own++; break;
                 case WarningKind.HardLinked: hard++; break;
                 case WarningKind.LinkSkipped: links++; break;
                 case WarningKind.OpenElsewhere: open++; break;
@@ -59,6 +60,11 @@ internal static class OperationText
         Warn(delete, "將永久刪除，不會移到資源回收筒，無法復原。");
         Warn(access, "移動後會保留原有權限，可能讓更多人存取。");
         Warn(streams, "的複本可能失去網際網路來源標記或其他附加資料。");
+        if (own > 0)
+        {
+            if (text.Length > 0) text.Append('\n');
+            text.Append($"{own:N0} 個檔案有自己設定的權限，移到別的磁碟後會改用目的資料夾的權限。");
+        }
         Warn(open, "正在使用，複本內容可能不一致。");
         Warn(hard, "有硬連結，複本會成為獨立檔案。");
         Warn(links, "是連結，將略過。");
@@ -132,7 +138,7 @@ internal static class OperationText
         if (renamed > 0) text.Append($"\n其中 {renamed:N0} 項使用新名稱，未覆寫同名項目。");
         if (changedSources > 0) text.Append($"\n{changedSources:N0} 項覆寫已完成，事後核對時來源已變更。請確認兩邊的檔案，勿直接重做。");
         if (result.WorkerRestoreFailed) text.Append("\n無法確認已還原檔案讀取設定。請先核對各項結果，再重新啟動程式。");
-        if (result.ServerChangesNotExcluded) text.Append("\n從伺服器複製時，其他人可能同時修改了來源。");
+        if (result.ServerChangesNotExcluded) text.Append("\n來源在伺服器上，處理期間其他人可能同時修改了來源。");
         if (result.TargetRightsChanged) text.Append("\n目的資料夾的權限已變更，請核對移動後的存取權限。");
         if (result.TargetRightsUnread) text.Append("\n無法讀取目的資料夾的權限，請核對移動後的存取權限。");
         return text.ToString();
