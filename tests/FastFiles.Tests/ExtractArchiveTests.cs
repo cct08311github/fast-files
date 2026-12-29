@@ -177,9 +177,7 @@ public sealed class ExtractArchiveTests
         var zip = Zip("good.txt", "crc.txt", "short.txt", "long.txt", "surplus.txt", "headers.txt", "last.txt");
         zip.Items[1].Crc = 1;
         (zip.Items[2].Method, zip.Items[2].Size) = (8, 1000);
-        zip.Items[3].Size = 2;
-        zip.Items[3].CompressedSize = (ulong)zip.Items[3].Content.Length;
-        zip.Items[3].Method = 8;
+        (zip.Items[3].Method, zip.Items[3].Size) = (8, 2);
         (zip.Items[4].Method, zip.Items[4].Data) = (8, [.. ZipBytes.Deflated(zip.Items[4].Content), 1, 2, 3]);
         zip.Items[5].LocalName = Encoding.UTF8.GetBytes("HEADERS.txt");
         var folder = zip.Add("dir/");
@@ -193,7 +191,8 @@ public sealed class ExtractArchiveTests
         Assert.Equal([@"dir\", @"dir\in.txt", "good.txt", "last.txt"], Tree(rig.Made!));
         Assert.Equal(["crc.txt", "dir", "headers.txt", "long.txt", "short.txt", "surplus.txt"],
             result.Failures.Select(f => f.Path).Order(StringComparer.Ordinal));
-        Assert.All(result.Failures, f => Assert.NotEqual(ZipFault.None, f.Fault));
+        Assert.Equal([ZipFault.Crc, ZipFault.HeadersDiffer, ZipFault.HeadersDiffer, ZipFault.Size, ZipFault.Size, ZipFault.Surplus],
+            result.Failures.OrderBy(f => f.Path, StringComparer.Ordinal).Select(f => f.Fault));
         Assert.Equal(before, rig.Zip.Data);
         Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
         Assert.Equal("a（解壓縮未完成）", rig.Journal.Records[1].TargetName);
@@ -875,7 +874,8 @@ public sealed class ExtractArchiveTests
         Assert.NotNull(changed);
         Assert.NotNull(result);
         Assert.Equal(cancel ? ExtractOutcome.Cancelled : ExtractOutcome.Failed, result.Outcome);
-        Assert.Equal(cancel ? Reason.Cancelled : Reason.TargetChanged, result.Reason);
+        Assert.Equal(cancel ? Reason.Cancelled : change == "unreadable" ? Reason.InUse : Reason.TargetChanged, result.Reason);
+        Assert.Equal(!cancel && change == "unreadable" ? 5 : 0, rig.Waits.Count);
         Assert.Null(result.Location);
         Assert.DoesNotContain("Rename", calls.Names);
         Assert.NotNull(rig.Made);
@@ -1045,6 +1045,89 @@ public sealed class ExtractArchiveTests
         var (rig, result) = Renaming(n => n <= 3);
         Assert.Equal((ExtractOutcome.Complete, Out + @"\a"), (result.Outcome, result.Location));
         Assert.Equal([100, 200, 400], rig.Waits.Select(w => (int)w.TotalMilliseconds));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void ReopeningAnOutputSharesTheFiveWaitsWithRenaming(bool afterRename, bool staysBusy)
+    {
+        var rig = new ExtractRig(Zip("a.txt", "b.txt"), mark: ExtractRig.Mark);
+        var renames = 0;
+        var blocked = 0;
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        calls.Busy = call =>
+        {
+            if (call == "Rename") return ++renames == 1 && afterRename;
+            if (call != "Open Read" || !calls.Names.Contains("CreateFile") || afterRename && renames == 0) return false;
+            return ++blocked == 1 || staysBusy;
+        };
+        var result = rig.Extract(rig.Engine(calls, calls));
+        Assert.NotNull(result);
+        Assert.Equal(staysBusy ? 5 : afterRename ? 2 : 1, rig.Waits.Count);
+        Assert.Equal((afterRename ? 1 : 0) + (staysBusy ? 0 : 1), renames);
+        if (staysBusy)
+        {
+            Assert.Equal((ExtractOutcome.Failed, Reason.InUse, 32), (result.Outcome, result.Reason, result.WindowsError));
+            var problem = Assert.Single(result.Failures);
+            Assert.True(problem.Verification);
+            Assert.Equal(("a.txt", Reason.InUse), (problem.Path, problem.Reason));
+            Assert.Null(result.Location);
+            Assert.Equal(rig.Made?.Path, result.Left);
+            if (afterRename) Assert.Equal(["a.txt", "b.txt"], Tree(rig.Made!));
+        }
+        else
+        {
+            Assert.Empty(result.Failures);
+            Assert.Equal((ExtractOutcome.Complete, Out + @"\a"), (result.Outcome, result.Location));
+            Assert.Equal(["a.txt", "b.txt"], Tree(rig.Made!));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AWaitToReadAChildChecksEvenTheEarlierFilesAgain(bool cancel)
+    {
+        var rig = new ExtractRig(Zip("a.txt", "b.txt"));
+        using var stop = new CancellationTokenSource();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var reads = 0;
+        calls.Busy = name => name == "Open Read" && calls.Names.Contains("CreateFile") && ++reads == 2;
+        var engine = new FileOperations(calls, calls)
+        {
+            Pause = delay =>
+            {
+                rig.Waits.Add(delay);
+                if (cancel) stop.Cancel();
+                else rig.Made!.Children.Single(n => n.Name == "a.txt").Id++;
+            },
+        };
+        var result = rig.Extract(engine, stop.Token);
+        Assert.NotNull(result);
+        Assert.Single(rig.Waits);
+        Assert.DoesNotContain("Rename", calls.Names);
+        Assert.Null(result.Location);
+        if (cancel)
+        {
+            Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+            Assert.Empty(result.Failures);
+            Assert.Null(result.Left);
+            Assert.Null(rig.Made);
+        }
+        else
+        {
+            Assert.Equal((ExtractOutcome.Failed, Reason.TargetChanged), (result.Outcome, result.Reason));
+            Assert.Equal("a.txt", Assert.Single(result.Failures).Path);
+            Assert.Equal(rig.Made!.Path, result.Left);
+            Assert.Equal("content of a.txt", rig.Disk.Text(Assert.Single(rig.Made.Children)));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
     }
 
     [Theory]

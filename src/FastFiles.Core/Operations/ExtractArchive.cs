@@ -61,7 +61,9 @@ internal sealed record ExtractResult(ExtractOutcome Outcome, Reason Reason, int 
     public string? Left { get; init; }
     public IReadOnlyList<ExtractFailure> Failures { get; init; } = [];
     public IReadOnlyList<ZipLeftOut> LeftOut { get; init; } = [];
+    /// <summary>Files processed before any cleanup. Only Location and Left describe what stayed.</summary>
     public long Files { get; init; }
+    /// <summary>Uncompressed sizes of the processed files.</summary>
     public long Bytes { get; init; }
     public bool NotRecorded { get; init; }
 }
@@ -358,6 +360,9 @@ public sealed partial class FileOperations
         private readonly OperationReports _reports = new(progress, engine._clock, stop);
         private readonly Step _step = new();
         private readonly List<ExtractFailure> _failures = [];
+        private readonly PlacementRetries _retries = new(engine);
+        // Verification stops at the first problem. A transient conflict is not a skipped item.
+        private ExtractFailure? _verification;
         private readonly byte[]? _mark = plan.Archive.Zone == ZoneState.Marked ? ZipMark(plan.Archive.ZoneId) : null;
         private long _written, _reported, _bytes, _count;
         private string _finalName = plan.Name;
@@ -416,6 +421,7 @@ public sealed partial class FileOperations
                 && result.Reason is not (Reason.JournalFailed or Reason.Cancelled))
                 engine._reports?.Report(DiagnosticStage.Copying, _step.Fault,
                     result.WindowsError != 0 ? result.WindowsError : null);
+            if (_verification is not null) _failures.Add(_verification);
             return result with
             {
                 Failures = _failures, LeftOut = plan.LeftOut, Files = _count, Bytes = _bytes, NotRecorded = _step.NotRecorded,
@@ -446,7 +452,8 @@ public sealed partial class FileOperations
                 if (MayHaveHappened(error, target.OnServer))
                     try { there = engine.Taken(target, temp) is not null; }
                     catch (Halt) { there = true; }
-                return new(ExtractOutcome.Failed, Why(error, temp, false, Reason.TargetChanged), error.Code)
+                return new(error.Kind == FsKind.Cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed,
+                    Why(error, temp, false, Reason.TargetChanged), error.Code)
                 {
                     Left = there ? path : null,
                 };
@@ -466,8 +473,26 @@ public sealed partial class FileOperations
 
                     void CheckReady()
                     {
-                        Cancelled();
-                        CheckOutputs(target.Held, made!, tree, "");
+                        while (true)
+                        {
+                            Cancelled();
+                            try
+                            {
+                                CheckOutputs(target.Held, made!, tree, "");
+                                break;
+                            }
+                            catch (Halt halt) when (halt.Reason == Reason.InUse)
+                            {
+                                // All reopened handles have unwound. Earlier siblings may change while we wait.
+                                if (stop.IsCancellationRequested)
+                                {
+                                    _verification = null;
+                                    Cancelled();
+                                }
+                                if (!_retries.Wait()) throw;
+                                _verification = null;
+                            }
+                        }
                         Cancelled();
                         // Run holds the original mark. A new one could appear where there was none.
                         using var sourceZone = engine.CheckSourceZone(plan.Archive);
@@ -485,7 +510,8 @@ public sealed partial class FileOperations
                 }
                 catch (ArchiveIoException e)
                 {
-                    stopped = new(ExtractOutcome.Failed, Why(e.Error, "", plan.Archive.Folder.Id.OnServer), e.Error.Code);
+                    stopped = new(e.Error.Kind == FsKind.Cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed,
+                        Why(e.Error, "", plan.Archive.Folder.Id.OnServer), e.Error.Code);
                 }
                 catch (Exception e)
                 {
@@ -625,7 +651,7 @@ public sealed partial class FileOperations
                     error = _files.Stamp(held!, out var open);
                     if (!error.Ok || open is not { Id.IsKnown: true, Id.OnServer: false }
                         || open.Id.Volume != made.Stamp.Id.Volume)
-                        throw CheckFailed(path, false, Reason.TargetChanged, error.Code);
+                        throw CheckFailed(path, false, error);
                     id = open.Id;
                     digest = hash.GetHashAndReset();
                     settled = true;
@@ -641,7 +667,7 @@ public sealed partial class FileOperations
             if (!error.Ok || stamp is not { Id.OnServer: false, Links: 1, IsFolder: false, ReparseTag: 0 }
                 || !stamp.Id.IsSameAs(id) || stamp.Size != entry.Size
                 || !PreviewFile.Ordinary(stamp.Attributes) || time != 0 && stamp.Modified != time)
-                throw CheckFailed(path, false, Reason.TargetChanged, error.Code);
+                throw CheckFailed(path, false, error);
             made.Files.Add((name, stamp, digest));
             made.UnverifiedChild = null;
             _count++;
@@ -650,15 +676,19 @@ public sealed partial class FileOperations
 
         private Halt CheckFailed(string path, bool folder, Reason reason, int code)
         {
-            _failures.Add(new(path, folder, ZipFault.None, reason, code) { Verification = true });
+            _verification = new(path, folder, ZipFault.None, reason, code) { Verification = true };
             return new Halt(Outcome.Failed, reason, code);
         }
+
+        private Halt CheckFailed(string path, bool folder, FsError error) =>
+            error.Kind == FsKind.Cancelled ? Ends(error)
+                : CheckFailed(path, folder, error.Kind == FsKind.InUse ? Reason.InUse : Reason.TargetChanged, error.Code);
 
         private IHeld Reopen(IHeld parent, string name, Use use, string path)
         {
             var error = _files.Open(parent, name, use, out var held);
             if (!error.Ok || held is null)
-                throw CheckFailed(path, use == Use.ChangeFolder, Reason.TargetChanged, error.Code);
+                throw CheckFailed(path, use == Use.ChangeFolder, error);
             return held;
         }
 
@@ -684,13 +714,13 @@ public sealed partial class FileOperations
             }
             var names = CheckNames(parent, made, stop);
             Cancelled();
-            if (!names.Ok) throw CheckFailed(nameHere, true, Reason.TargetChanged, names.Code);
+            if (!names.Ok) throw CheckFailed(nameHere, true, names);
 
             void Check(IHeld held, ItemStamp was, string path)
             {
                 var error = _files.Stamp(held, out var now);
                 if (!error.Ok || now is null || now.Id.OnServer || (was.IsFolder ? !SameDirectory(now, was) : now != was))
-                    throw CheckFailed(path, was.IsFolder, Reason.TargetChanged, error.Code);
+                    throw CheckFailed(path, was.IsFolder, error);
                 var mark = was.IsFolder ? null : _mark;
                 try
                 {
@@ -773,7 +803,7 @@ public sealed partial class FileOperations
         {
             var mark = _failures.Count > 0 ? Unfinished : "";
             var placed = engine.PlaceNew(_step, target, made, ours, plan.Number,
-                number => Candidate(plan.BaseName, mark, number), checkAfterWait, stop);
+                number => Candidate(plan.BaseName, mark, number), checkAfterWait, _retries, stop);
             if (placed.How == Placing.Stopped)
                 return new(placed.Reason == Reason.Cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed,
                     placed.Reason, placed.Code) { Left = temp };

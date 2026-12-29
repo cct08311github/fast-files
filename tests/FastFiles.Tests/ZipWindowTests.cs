@@ -7,7 +7,7 @@ using Xunit;
 
 namespace FastFiles.Tests;
 
-// The tests have no window system, so what the windows promise is read from their source.
+// Run the decisions without a window system. The wiring is also checked here and on the packaged desktop.
 public sealed partial class ZipWindowTests
 {
     private static readonly string[] Files =
@@ -17,7 +17,7 @@ public sealed partial class ZipWindowTests
 
     private static string Read(string file) => File.ReadAllText(Path.Combine(Source.App, file)).ReplaceLineEndings("\n");
 
-    [GeneratedRegex("""(?:Label|Press)\("([A-Za-z]+)"|SetAutomationId\(\w+, "([A-Za-z]+)"\)""")]
+    [GeneratedRegex("""\b(?:(?:Label|Press)\(\s*|SetAutomationId\(\w+,\s*)([^,)\r\n]+)""")]
     private static partial Regex Ids();
 
     [Fact]
@@ -27,10 +27,21 @@ public sealed partial class ZipWindowTests
         foreach (var file in Files)
         {
             var text = Read(file);
+            var here = new HashSet<string>(StringComparer.Ordinal);
             foreach (Match match in Ids().Matches(text))
             {
-                var id = match.Groups[1].Value + match.Groups[2].Value;
-                Assert.True(id.StartsWith("Zip", StringComparison.Ordinal) || id.StartsWith("Pack", StringComparison.Ordinal), id);
+                var expression = match.Groups[1].Value.Trim();
+                if (expression == "\"ZipSort\" + order")
+                    foreach (var order in Enum.GetValues<ZipSort>()) Check("ZipSort" + order);
+                else
+                {
+                    Assert.Matches("^\"(Zip|Pack)[A-Za-z0-9]+\"$", expression);
+                    Check(expression[1..^1]);
+                }
+            }
+            void Check(string id)
+            {
+                Assert.True(here.Add(id), $"Duplicate control in {file}: {id}");
                 found.Add(id);
             }
             // Names of archives must not reach the diagnostic log, and the windows do nothing with files.
@@ -40,6 +51,7 @@ public sealed partial class ZipWindowTests
         foreach (var id in (string[])
         [
             "ZipWindow", "ZipRows", "ZipFilter", "ZipCoding", "ZipTarget", "ZipUp", "ZipToggle", "ZipCheckShown", "ZipClear",
+            "ZipSortName", "ZipSortSize", "ZipSortTime",
             "ZipUnpackAll", "ZipUnpackChecked", "ZipClose", "ZipConfirmWindow", "ZipConfirmProceed", "ZipConfirmCancel",
             "ZipExpandsWindow", "ZipExpandsProceed", "ZipExpandsCancel", "PackOptionsWindow", "PackName", "PackTarget",
             "PackHidden", "PackContinue", "PackCancel", "PackConfirmWindow", "PackConfirmHidden", "PackProceed",
@@ -64,14 +76,51 @@ public sealed partial class ZipWindowTests
     }
 
     [Fact]
-    public void AFailedSecondQuestionCancelsAndReturnsTheErrorToFileWork()
+    public async Task AFailedSecondQuestionCancelsAndReturnsTheErrorToFileWork()
     {
         var text = Read("ExtractConfirmWindow.cs");
-        InOrder(text, "await ShowDialog<bool>(owner)", "_failure?.Throw();", "return confirmed;");
-        InOrder(text, "if (refused || asking) return;", "asking = true;", "try\n", "await new ExtractExpandsWindow(",
-            "return;", "Close(true);", "catch (Exception error)", "ExceptionDispatchInfo.Capture(error)", "Close(false);",
-            "finally { asking = false; }");
+        InOrder(text, "_confirmation.Result(await ShowDialog<bool>(owner))", "_confirmation.Proceed(refused, plan.ExpandsALot ? AskAgain : null,",
+            "if (IsVisible) Close(answer);", "new ExtractExpandsWindow(");
         InOrder(Read("MainWindow.Zip.cs"), "await new ExtractConfirmWindow(plan).Confirm(this)", "if (!confirmed", "await RunZip(");
+        var question = new ExtractConfirmation();
+        var error = new InvalidOperationException();
+        var answers = new List<bool>();
+        await question.Proceed(false, () => Task.FromException<bool>(error), answers.Add);
+        await question.Proceed(false, null, answers.Add);
+        Assert.Equal([false], answers);
+        Assert.Same(error, Assert.Throws<InvalidOperationException>(() => question.Result(false)));
+    }
+
+    [Fact]
+    public async Task TheSecondQuestionCannotBeBypassedByARepeatedClick()
+    {
+        var question = new ExtractConfirmation();
+        var answers = new List<bool>();
+        await question.Proceed(true, null, answers.Add);
+        Assert.Empty(answers);
+        Assert.False(question.Result(true));
+        var asking = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var open = question.Proceed(false, () => asking.Task, answers.Add);
+        await question.Proceed(false, null, answers.Add);
+        Assert.Empty(answers);
+        asking.SetResult(false);
+        await open;
+        Assert.Empty(answers);
+        await question.Proceed(false, () => Task.FromResult(true), answers.Add);
+        await question.Proceed(false, null, answers.Add);
+        Assert.Equal([true], answers);
+        Assert.True(question.Result(true));
+        Assert.False(question.Result(false));
+    }
+
+    [Fact]
+    public void CollapsedDestinationAndCodingChoicesDoNotAcceptTheWheel()
+    {
+        Assert.Contains("GuardWheel(target);", Read("PackOptionsWindow.cs"));
+        Assert.Contains("GuardWheel(target);", Read("ZipWindow.cs"));
+        Assert.Contains("GuardWheel(coding);", Read("ZipWindow.cs"));
+        InOrder(Read("OperationWindow.cs"), "GuardWheel(ComboBox choice)", "choice.AddHandler(PointerWheelChangedEvent",
+            "if (!choice.IsDropDownOpen) e.Handled = true;", "RoutingStrategies.Tunnel");
     }
 
     [Fact]
@@ -92,8 +141,11 @@ public sealed partial class ZipWindowTests
         InOrder(text, "HeldArchive? archive", "try\n", "await ReadZip<", "archive = opened.Archive;",
             "ZipView.Read(archive.Reader", "await new ZipWindow(", "ZipView.Read(held.Reader",
             "checking.PrepareExtract(held, view.Contents, request.Selected", "await new ExtractConfirmWindow(",
-            "await RunZip(", "engine.RunExtract(", "finally", "archive.Dispose", "new ZipResultWindow(");
+            "await RunZip(", "engine.RunExtract(", "finally", "archive.Dispose", "catch (Exception error)", "Program.Reports",
+            "new ZipResultWindow(");
         Assert.Equal(1, text.Split("archive.Dispose").Length - 1);
+        InOrder(Read("MainWindow.Files.cs"), "private async Task FileWork(", "_fileStop = stop;", "await work(", "finally", "_fileStop = null;");
+        InOrder(Read("MainWindow.Background.cs"), "public void ToBackground()", "if (_fileStop is not null) return;", "_hidden = true;");
     }
 
     [Fact]

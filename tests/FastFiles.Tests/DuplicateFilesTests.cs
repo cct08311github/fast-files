@@ -245,6 +245,7 @@ public sealed class DuplicateFilesTests
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var inputs = new List<Input>();
+        var closedAtRestore = -1;
         var listing = List(new Input("a", 3, 1).Entry, new Input("b", 3, 2).Entry);
         var source = new DuplicateFiles.Source((_, _, token) =>
         {
@@ -267,12 +268,13 @@ public sealed class DuplicateFilesTests
         Assert.Equal(State.Unavailable, result.Status);
         Assert.Empty(result.Groups);
         Assert.Equal(step switch { "directory" => 0, "comparison" => 1, _ => 4 }, inputs.Count);
+        Assert.Equal(inputs.Count, closedAtRestore);
         Assert.All(inputs, input => Assert.True(input.Closed));
 
         sbyte FailRestore(sbyte value)
         {
             if (value == 2) return 1;
-            Assert.All(inputs, input => Assert.True(input.Closed));
+            closedAtRestore = inputs.Count(input => input.Closed);
             if (step is "restore" or "restore throws") stop.Cancel();
             if (step == "restore throws") throw new EntryPointNotFoundException();
             return -1;

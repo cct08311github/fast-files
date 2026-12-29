@@ -120,7 +120,7 @@ internal sealed partial class PaneView : Border
 
     public PreviewTarget Preview(bool comparing = false) =>
         !Ready
-            ? new PreviewTarget(List.Listing, null, _reading.Busy ? "正在更新清單…" : PreviewFile.Changed)
+            ? new PreviewTarget(List.Listing, null, _reading.PreviewProblem(List.Listing, comparing))
             : List.Preview(comparing);
 
     /// <summary>Text for the user that is not about the folder, until the next key.</summary>
@@ -322,7 +322,7 @@ internal sealed partial class PaneView : Border
         {
             // The order may have been changed while the folder is read.
             var wanted = _order;
-            var sorted = soFar.Order == wanted || wanted.Column == SortColumn.Unsorted ? soFar : soFar.SortBy(wanted);
+            var sorted = PaneReading.InOrder(soFar, wanted);
             var index = new RowIndex(sorted);
             Dispatcher.UIThread.Post(() =>
             {
@@ -332,6 +332,7 @@ internal sealed partial class PaneView : Border
                 if (!Current() || !_reading.TakesPart(first.Task.IsCompleted, _listing.Count, soFar.Count)) return;
                 Accept(sorted, List.Moves == moves ? current : null, false, fromTop: List.Moves == moves && current is null,
                     index: index, expectedFolder: expectedFolder);
+                _reading.PartShown();
                 Restore(sorted);
                 first.TrySetResult();
             });
@@ -352,37 +353,64 @@ internal sealed partial class PaneView : Border
                 // The cursor goes where it was asked to be, unless the user has moved it while the folder was read.
                 var untouched = List.Moves == moves;
                 // When a server cannot be reached, what was there before stays, marked as old.
-                if (_reading.Finish(_listing, listing))
+                if (!_reading.Finish(_listing, listing))
                 {
-                    Accept(listing, untouched ? current : null, false, fromTop: CursorGuard.StartsAtTop(untouched, current, newFolder),
-                        requireCurrent: search && untouched, index: index, expectedFolder: expectedFolder);
-                    if (search && untouched && List.Current < 0 && current is not null && listing.Problem is null)
+                    await KeepAfterFailure(markEarlier: true);
+                    return;
+                }
+                Accept(listing, untouched ? current : null, false, fromTop: CursorGuard.StartsAtTop(untouched, current, newFolder),
+                    requireCurrent: search && untouched, index: index, expectedFolder: expectedFolder);
+                if (listing.Problem is null)
+                {
+                    if (search && untouched && List.Current < 0 && current is not null)
                         Note = $"找不到「{SafeNames.Shown(current)}」、名稱重複或類型已變更，請重新選擇。";
-                    if (listing.Problem is null) Restore(listing);
+                    Restore(listing);
+                    _ = ShowSpace(folder, visit);
                 }
-                else
-                {
-                    Accept(_listing.AsEarlier(), null, false);
-                }
-                if (listing.Problem is null) _ = ShowSpace(folder, visit);
-                else ListingInvalidated?.Invoke();
+                else WarnOfFailure();
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception e)
             {
-                if (!Current()) return;
                 Program.Reports?.Report(DiagnosticStage.Interface, e);
-                ReadingFailed();
+                if (Current()) await ReadingFailed();
             }
             finally { first.TrySetResult(); }
         }
     }
 
-    private void ReadingFailed()
+    private Task ReadingFailed()
     {
         _reading.Fail("讀取這個資料夾時發生錯誤。", _listing.Count);
+        return KeepAfterFailure(markEarlier: false);
+    }
+
+    private void WarnOfFailure()
+    {
+        // Clear a pending launch question, but keep the identity of a command already in progress.
+        if (_confirming is not null) Note = null;
+        else ShowState();
         ListingInvalidated?.Invoke();
-        Note = null;
+    }
+
+    private async Task KeepAfterFailure(bool markEarlier)
+    {
+        var (previous, visit, stop) = (_listing, _visit, _stop.Token);
+        WarnOfFailure();
+        // A pause can interrupt a sort. Resume reads again, but that read can fail too.
+        // On an exception keep the exact displayed snapshot if it needs no reordering.
+        if (!markEarlier && (previous.Order == _order || _order.Column == SortColumn.Unsorted)) return;
+        try
+        {
+            var sorted = await Ordered(previous.AsEarlier());
+            if (PaneReading.Current(visit, _visit, _paused, stop) && ReferenceEquals(previous, _listing))
+                Accept(sorted.Listing, null, false, index: sorted);
+        }
+        catch (Exception error)
+        {
+            // Keep the original rows and the read warning if even the fallback sort fails.
+            Program.Reports?.Report(DiagnosticStage.Interface, error);
+        }
     }
 
     /// <summary>Puts a tab's list back where it was, once what was under the cursor is there.</summary>
@@ -403,7 +431,7 @@ internal sealed partial class PaneView : Border
         while (true)
         {
             var wanted = _order;
-            RowIndex Make() => new(listing.Order == wanted || wanted.Column == SortColumn.Unsorted ? listing : listing.SortBy(wanted));
+            RowIndex Make() => new(PaneReading.InOrder(listing, wanted));
             var index = listing.Count < 1000 ? Make() : await Task.Run(Make);
             if (wanted == _order) return index;
         }
@@ -496,7 +524,7 @@ internal sealed partial class PaneView : Border
             return;
         }
         // Also a double click comes here, not only the command.
-        if (ReadFailed) return;
+        if (ReadFailed) { Note = PaneReading.CannotOpen; return; }
         if (Launching.Refusal(Program.Raised, "file.open", true) is { } reason)
         {
             Note = reason;

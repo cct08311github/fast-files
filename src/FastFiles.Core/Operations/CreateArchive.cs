@@ -57,7 +57,9 @@ internal sealed record PackResult(PackOutcome Outcome, Reason Reason, int Window
     public string? Left { get; init; }
     /// <summary>The item at fault.</summary>
     public string? Item { get; init; }
+    /// <summary>Files processed before any cleanup. Only Location and Left describe what stayed.</summary>
     public long Files { get; init; }
+    /// <summary>Original sizes of the processed files.</summary>
     public long Bytes { get; init; }
     /// <summary>The size of the archive.</summary>
     public long Size { get; init; }
@@ -395,10 +397,7 @@ public sealed partial class FileOperations
                 if (MayHaveHappened(error, target.OnServer))
                     try { there = engine.Taken(target, temp) is not null; }
                     catch (Halt) { there = true; }
-                return new(PackOutcome.Failed, Why(error, temp, false, Reason.TargetChanged), error.Code)
-                {
-                    Left = there ? path : null,
-                };
+                return Stopped(Ends(error)) with { Left = there ? path : null };
             }
             using (made)
             {
@@ -439,7 +438,7 @@ public sealed partial class FileOperations
                 catch (ArchiveIoException e)
                 {
                     _item = null;
-                    stopped = new(PackOutcome.Failed, Why(e.Error, "", false, Reason.TargetChanged), e.Error.Code);
+                    stopped = Stopped(Ends(e.Error));
                 }
                 catch (Exception e)
                 {
@@ -698,7 +697,7 @@ public sealed partial class FileOperations
         private PackResult Place(Folder target, IHeld made, ItemStamp ours, string temp, Action checkAfterWait)
         {
             var placed = engine.PlaceNew(_step, target, made, ours, 1, number => number == 1
-                ? plan.Name : SpareNames.Numbered(plan.Name, SafeNames.EndingOf(plan.Name), number), checkAfterWait, stop);
+                ? plan.Name : SpareNames.Numbered(plan.Name, SafeNames.EndingOf(plan.Name), number), checkAfterWait, new(engine), stop);
             if (placed.How == Placing.Stopped)
                 return new(placed.Reason == Reason.Cancelled ? PackOutcome.Cancelled : PackOutcome.Failed,
                     placed.Reason, placed.Code) { Left = temp };

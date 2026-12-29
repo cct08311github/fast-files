@@ -149,8 +149,8 @@
   - 全部大小與時間相同：掃描 1.48–1.52 秒，結果占用不到 1 MiB，程序尖峰工作集約 179 MiB（量測前 32 MiB）。
   - 每個資料夾有 100 個待新增（99,901 列，所有來源清單都要保留）：掃描 1.79–2.18 秒，結果占用 161 MiB，尖峰工作集 297–305 MiB；清單畫面模型約 20 毫秒。
 - 20 萬列的勾選（Debug JIT，同一台）：取消全部或全部勾選約 15 毫秒，單一項目不到 1 毫秒。
-- 1,000 個小檔全部新增（F132，GitHub 的 windows-2025 虛擬機、NTFS、Debug JIT，各一次）：掃描 3 毫秒，執行 2.07 秒，紀錄檔 4.15 MB。每個檔案約 2 毫秒與 4 KB。
-- 10,000 個小檔全部新增（F132，`FASTFILES_SYNC_FILES=10000`，Windows Server 2025 虛擬機、NTFS、Debug JIT）。[第一次](https://github.com/cct08311github/fast-files/actions/runs/52254138103)掃描 79 毫秒，執行 31.627 秒。[第二次](https://github.com/cct08311github/fast-files/actions/runs/52254732593)掃描 80 毫秒，執行 31.892 秒。兩次紀錄檔都是 41,500,020 位元組，每筆結果及目的地檔案總數相符。這是同步的單項數據。
+- 1,000 個小檔全部新增（F132，GitHub 的 windows-2025 虛擬機、NTFS、Debug JIT，各一次）：掃描 3 毫秒，執行 2.07 秒，紀錄檔 4.15 MB。本次平均每個檔案約 2.07 毫秒，紀錄約 4.15 KB。
+- 10,000 個小檔全部新增（F132，`FASTFILES_SYNC_FILES=10000`，Windows Server 2025 虛擬機、NTFS、Debug JIT）。[第一次](https://github.com/cct08311github/fast-files/actions/runs/52254138103)掃描 79 毫秒，執行 31.627 秒。[第二次](https://github.com/cct08311github/fast-files/actions/runs/52254732593)掃描 80 毫秒，執行 31.892 秒。兩次紀錄檔都是 41,500,020 位元組，每筆結果及目的地檔案總數相符。這兩次平均每個檔案約 3.2 毫秒，紀錄約 4.15 KB。這些數字只代表各次執行環境與樣本，不能由一千個檔案的時間推算一萬個檔案。
 
 ### Windows NTFS 大量項目量測
 

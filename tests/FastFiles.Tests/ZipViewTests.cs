@@ -98,6 +98,7 @@ public sealed class ZipViewTests
             Assert.NotNull(view);
             Assert.True(view.OfferCoding);
             Assert.Equal(7, view.LeftOut);
+            Assert.Equal(2, view.Contents.LeftOut.Count(item => item.Name == "kept/" && item.Why == ZipRefusal.SameName));
             Assert.Equal(1, view.Files);
             Assert.Equal(2, view.Bytes);
             Assert.Equal(ZipChecking.Done, view.CheckAllShown());
@@ -323,6 +324,28 @@ public sealed class ZipViewSpeed;
 [Collection(nameof(ZipViewSpeed))]
 public sealed class ZipViewSpeedTests(ITestOutputHelper output)
 {
+    // Warm the JIT on unrelated rows. The measured tree still has no cached order when first entered.
+    private static void WarmUp()
+    {
+        var zip = new ZipBytes();
+        for (var i = 0; i < 64; i++) zip.Add($"d/報告_{i}.txt", new string('a', i % 7));
+        var view = new ZipView(ZipViewTests.Contents(zip));
+        var folder = Assert.Single(view.Rows);
+        view.Enter(folder);
+        foreach (var order in Enum.GetValues<ZipSort>())
+            foreach (var descending in (bool[])[false, true])
+            {
+                view.Sort(order, descending);
+                _ = view.Rows;
+            }
+        view.Filter = "1";
+        view.CheckAllShown();
+        _ = view.SelectedTotals;
+        view.Up();
+        _ = view.HasHiddenChecks;
+        view.Toggle(folder);
+    }
+
     private void CheckTime(string step, Stopwatch clock)
     {
         clock.Stop();
@@ -336,6 +359,7 @@ public sealed class ZipViewSpeedTests(ITestOutputHelper output)
     [Fact]
     public void NumericColumnsOrderDifferentValuesAndKeepTheNameOrderOfTies()
     {
+        WarmUp();
         var zip = new ZipBytes();
         for (var i = 0; i < ZipReader.MostEntries; i++)
         {
@@ -365,6 +389,7 @@ public sealed class ZipViewSpeedTests(ITestOutputHelper output)
     [Fact]
     public void TwoHundredThousandItemsAreEnteredSortedFilteredAndCheckedQuickly()
     {
+        WarmUp();
         var zip = new ZipBytes();
         for (var i = 0; i < ZipReader.MostEntries; i++) zip.Add($"d/報告_{i * 7919 % ZipReader.MostEntries}.txt", "");
         var view = new ZipView(ZipViewTests.Contents(zip));

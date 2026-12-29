@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using FastFiles.Core.Archives;
+using FastFiles.Tests.Fakes;
 using Xunit;
 
 namespace FastFiles.Tests.Archives;
 
+[Collection(nameof(ZipViewSpeed))]
 public sealed class ZipContentsTests
 {
     private const uint RegularFile = 0x81A40000, Folder = 0x41ED0000;
@@ -187,6 +189,27 @@ public sealed class ZipContentsTests
         Assert.Equal(ticks, root.Children[1].Children[0].ModifiedUtc);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RefusedFolderRecordsNeverGiveTheirTimeToAPlainParent(bool encrypted)
+    {
+        var zip = new ZipBytes();
+        var own = zip.Add("parent/");
+        own.DosDate = 44 << 9 | 5 << 5 | 6;
+        if (encrypted) own.Flags = 1;
+        else zip.Add("parent/").DosDate = own.DosDate;
+        zip.Add("parent/ok", "ok");
+        var contents = Build(zip);
+        var parent = Assert.Single(contents.Root.Children);
+        Assert.True(parent.Entry!.ModifiedUtc > 0);
+        Assert.Equal(0, parent.ModifiedUtc);
+        Assert.True(parent.CanExtract);
+        Assert.True(Assert.Single(parent.Children).CanExtract);
+        Assert.Equal(encrypted ? 1 : 2, contents.LeftOut.Count);
+        Assert.All(contents.LeftOut, e => Assert.Equal(encrypted ? ZipRefusal.Encrypted : ZipRefusal.SameName, e.Why));
+    }
+
     [Fact]
     public void SizesStopAtTheLargestNumber()
     {
@@ -252,5 +275,20 @@ public sealed class ZipContentsTests
         var reader = ZipBytes.Open(zip.Build());
         var names = ZipNames.For(reader.Entries, ZipNameCoding.Automatic, 437);
         Assert.Throws<OperationCanceledException>(() => ZipContents.Build(reader, names, new CancellationToken(true)));
+    }
+
+    [Fact]
+    public void CancellationDuringTheFirstPassStopsBeforeReadingAnotherEntry()
+    {
+        var zip = new ZipBytes();
+        zip.Add("a");
+        zip.Add("b");
+        var reader = ZipBytes.Open(zip.Build());
+        var names = ZipNames.For(reader.Entries, ZipNameCoding.Automatic, 437);
+        using var stop = new CancellationTokenSource();
+        var entries = new CancelOnReadList<ZipEntry>(reader.Entries, stop);
+        var error = Assert.Throws<OperationCanceledException>(() => ZipContents.Build(entries, names, stop.Token));
+        Assert.Equal(stop.Token, error.CancellationToken);
+        Assert.Equal(1, entries.Reads);
     }
 }

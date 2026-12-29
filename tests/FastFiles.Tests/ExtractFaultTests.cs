@@ -39,12 +39,20 @@ public sealed class ExtractFaultTests
     }
 
     // Holds at every moment, also when the program ended or the connection was lost.
-    private static void NoContentWithoutMark(ExtractRig rig, IReadOnlyList<FakeFiles.Node>? theirs = null)
+    private static string? Unmarked(ExtractRig rig, IReadOnlyList<FakeFiles.Node>? theirs = null)
     {
         foreach (var made in rig.Disk.Find(ExtractRig.Out)!.Children.Where(c => c.IsFolder && c.Name != "kept"))
             foreach (var file in ExtractRig.Below(made).Values)
-                if (file.Data.Length > 0 && theirs?.Contains(file) != true)
-                    Assert.True(file.Streams.ContainsKey(ExtractRig.Stream), "content without the mark: " + file.Path);
+                if (file.Data.Length > 0 && theirs?.Contains(file) != true && !file.Streams.ContainsKey(ExtractRig.Stream))
+                    return file.Path;
+        return null;
+    }
+
+    // The engine can catch exceptions from a file-system call. Assert these observations only after it returns.
+    private static void Observe(ExtractRig rig, int call, List<string> problems)
+    {
+        try { if (Unmarked(rig) is { } path) problems.Add($"before call {call}: {path}"); }
+        catch (Exception e) { problems.Add($"before call {call}: {e.Message}"); }
     }
 
     private static void Check(ExtractRig rig, ExtractResult? result, bool interrupted)
@@ -68,15 +76,20 @@ public sealed class ExtractFaultTests
                 foreach (var (path, file) in below) Whole(rig.Disk, file, path);
                 break;
             case ExtractOutcome.Partial:
-                Assert.Equal(result.Location, made!.Path);
-                Assert.EndsWith("（解壓縮未完成）", made.Name);
+            case ExtractOutcome.NotRenamed:
+                if (result.Outcome == ExtractOutcome.Partial)
+                {
+                    Assert.Equal(result.Location, made!.Path);
+                    Assert.EndsWith("（解壓縮未完成）", made.Name);
+                }
+                else
+                {
+                    Assert.Null(result.Location);
+                    Assert.Equal(result.Left, made!.Path);
+                }
                 foreach (var (path, file) in below) Whole(rig.Disk, file, path);
                 Assert.Equal(Expected.Keys.Order(),
                     below.Keys.Concat(result.Failures.Where(f => !f.IsFolder).Select(f => f.Path)).Order());
-                break;
-            case ExtractOutcome.NotRenamed:
-                Assert.Equal(result.Left, made!.Path);
-                foreach (var (path, file) in below) Whole(rig.Disk, file, path);
                 break;
             default:
                 Assert.Null(result.Location);
@@ -105,11 +118,7 @@ public sealed class ExtractFaultTests
                 var rig = Rig();
                 var faulty = new Faulty(rig.Disk, rig.Journal, at, fault);
                 var unmarked = new List<string>();
-                faulty.Meanwhile = n =>
-                {
-                    try { NoContentWithoutMark(rig); }
-                    catch (Exception e) { unmarked.Add($"before call {n}: {e.Message}"); }
-                };
+                faulty.Meanwhile = n => Observe(rig, n, unmarked);
                 ExtractResult? result = null;
                 try { result = rig.Extract(rig.Engine(faulty, faulty)); }
                 catch (Crash) { }
@@ -117,7 +126,7 @@ public sealed class ExtractFaultTests
                 try
                 {
                     Assert.Empty(unmarked);
-                    NoContentWithoutMark(rig);
+                    Assert.Null(Unmarked(rig));
                     if (!faulty.Crashed) Assert.Equal(0, rig.Disk.OpenHandles);
                     Check(rig, result, faulty.Crashed);
                     // One failed call, with the connection still there, never leaves an unmarked or half file.
@@ -172,9 +181,12 @@ public sealed class ExtractFaultTests
         var result = rig.Extract(rig.Engine(faulty, faulty));
         Assert.NotNull(file);
         Assert.NotNull(result);
-        Assert.Equal((ExtractOutcome.Failed, Reason.TargetChanged, 0L), (result.Outcome, result.Reason, result.Files));
+        var reason = scenario == "unavailable" ? Reason.InUse : Reason.TargetChanged;
+        Assert.Equal((ExtractOutcome.Failed, reason, 0L), (result.Outcome, result.Reason, result.Files));
         var failure = Assert.Single(result.Failures);
         Assert.True(failure.Verification);
+        Assert.Equal(reason, failure.Reason);
+        Assert.Empty(rig.Waits);
         Assert.Equal("first.txt", failure.Path);
         Assert.Null(result.Location);
         Assert.Equal(rig.Made!.Path, result.Left);
@@ -476,11 +488,12 @@ public sealed class ExtractFaultTests
         {
             var rig = Rig();
             using var stop = new CancellationTokenSource();
+            var unmarked = new List<string>();
             var faulty = new Faulty(rig.Disk, rig.Journal)
             {
                 Meanwhile = n =>
                 {
-                    NoContentWithoutMark(rig);
+                    Observe(rig, n, unmarked);
                     if (n == at) stop.Cancel();
                 },
             };
@@ -489,8 +502,10 @@ public sealed class ExtractFaultTests
             catch (OperationCanceledException) { }
             try
             {
+                Assert.True(stop.IsCancellationRequested);
+                Assert.Empty(unmarked);
                 Assert.Equal(0, rig.Disk.OpenHandles);
-                NoContentWithoutMark(rig);
+                Assert.Null(Unmarked(rig));
                 Check(rig, result, false);
                 if (result is { Outcome: ExtractOutcome.Cancelled })
                 {
@@ -541,7 +556,36 @@ public sealed class ExtractFaultTests
                 try
                 {
                     Assert.Equal(0, rig.Disk.OpenHandles);
-                    NoContentWithoutMark(rig, what == Meddling.HoldOpen ? null : [.. theirs.Select(t => t.Node)]);
+                    Assert.Null(Unmarked(rig, what == Meddling.HoldOpen ? null : [.. theirs.Select(t => t.Node)]));
+                    var ours = rig.Disk.Find(ExtractRig.Out)!.Children.Where(child =>
+                        child.Name is not ("kept.txt" or "kept") && !theirs.Any(t => t.Node == child)).ToArray();
+                    if (what == Meddling.TakeName && !thenCancel) Assert.Equal(ExtractOutcome.Complete, result?.Outcome);
+                    if (result?.Outcome == ExtractOutcome.Complete) Assert.NotNull(result.Location);
+                    if (result?.Location is { } location)
+                    {
+                        var folder = Assert.Single(ours);
+                        Assert.True(folder.IsFolder);
+                        Assert.Equal(location, folder.Path);
+                        Assert.Null(result.Left);
+                        Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+                        var taken = what == Meddling.TakeName && theirs.Count > 0;
+                        Assert.Equal(taken ? "a (2)" : "a", folder.Name);
+                        if (what == Meddling.TakeName)
+                        {
+                            var below = ExtractRig.Below(folder);
+                            Assert.Equal(Expected.Keys.Order(), below.Keys.Order());
+                            foreach (var (path, file) in below) Whole(rig.Disk, file, path);
+                        }
+                    }
+                    else if (result?.Left is { } left)
+                    {
+                        var temp = Assert.Single(ours);
+                        Assert.True(temp.IsFolder);
+                        Assert.Equal(left, temp.Path);
+                        Assert.Matches(@"^~ff-[0-9a-f]{32}\.tmp$", temp.Name);
+                        Assert.Equal(Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended).TempName, temp.Name);
+                    }
+                    else Assert.Empty(ours);
                     // Changes before the last write are visible to the final verification. An
                     // intervention after a particular check has finished need not be observable.
                     if (theirs.Count > 0 && what is Meddling.AddFile or Meddling.Change or Meddling.ChangeSameSize
@@ -550,6 +594,7 @@ public sealed class ExtractFaultTests
                     rig.Kept();
                     foreach (var (node, content) in theirs)
                     {
+                        if (what == Meddling.TakeName) Assert.Equal(ExtractRig.Out + @"\a", node.Path);
                         Assert.Contains(node, node.Parent!.Children);
                         Assert.Same(node, rig.Disk.Find(node.Path));
                         Assert.Equal(content, rig.Disk.Text(node));
@@ -566,8 +611,8 @@ public sealed class ExtractFaultTests
                     var made = rig.Made;
                     if (what == Meddling.TakeName)
                     {
-                        if (rig.Disk.Find(ExtractRig.Out + @"\a") is null)
-                            theirs.Add((rig.Disk.AddFile(ExtractRig.Out, "a", "theirs"), "theirs"));
+                        if (rig.Disk.Find(ExtractRig.Out + @"\a") is not null) return;
+                        theirs.Add((rig.Disk.AddFile(ExtractRig.Out, "a", "theirs"), "theirs"));
                     }
                     else if (made is null) return;
                     else if (what == Meddling.AddFile)

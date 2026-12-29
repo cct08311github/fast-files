@@ -550,6 +550,7 @@ internal sealed partial class MainWindow : Window
         var screen = pane.List.PointToScreen(at);
         var visit = pane.Visit;
         var result = await Helper.ShowMenu(pane.Folder, names, screen.X, screen.Y);
-        if (visit == pane.Visit && !_hidden && !_closed && !pane.ReadFailed) note.Finish(result);
+        // The names were already handed off. A later read warning can coexist with this result.
+        if (visit == pane.Visit && !_hidden && !_closed) note.Finish(result);
     }
 }

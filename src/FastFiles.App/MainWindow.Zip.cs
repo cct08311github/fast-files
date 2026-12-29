@@ -96,7 +96,14 @@ internal sealed partial class MainWindow
         {
             // Closing a file on a share can block. Never cancel the close or hold the file while showing the result.
             if (archive is not null)
-                await Task.Factory.StartNew(archive.Dispose, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            {
+                await Task.Factory.StartNew(() =>
+                {
+                    // A close error must not replace a result or hide the original failure.
+                    try { archive.Dispose(); }
+                    catch (Exception error) { Program.Reports?.Report(DiagnosticStage.Interface, error); }
+                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
         }
         // A cancellation after submission has an actual result, including anything left behind.
         if (_closed || _hidden || result is null) return;

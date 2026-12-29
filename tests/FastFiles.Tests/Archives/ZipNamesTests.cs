@@ -143,12 +143,47 @@ public sealed class ZipNamesTests
     [InlineData("CON")]
     [InlineData("con.txt")]
     [InlineData("a/NUL/b")]
+    [InlineData("AUX")]
+    [InlineData("PRN")]
+    [InlineData("COM1")]
+    [InlineData("COM\u00B9")]
+    [InlineData("CONIN$")]
+    [InlineData("LPT1.txt")]
+    [InlineData("a./b")]
+    [InlineData("a /b")]
+    [InlineData("a?b")]
+    [InlineData("a<b")]
+    [InlineData("a|b")]
+    [InlineData("a\"b")]
+    [InlineData("a\u0001b")]
     [InlineData("a.")]
     [InlineData("a ")]
     [InlineData("a*b")]
     [InlineData("a\0b")]
     [InlineData("a\u202Eb")]
     public void NamesThatAreNotTaken(string name) => Assert.False(ZipNames.TrySplit(name, out _, out _));
+
+    [Theory]
+    [InlineData("name.txt", false, false)]
+    [InlineData("other.txt", false, false)]
+    [InlineData("other.txt", true, false)]
+    [InlineData("other.txt", false, true)]
+    public void AnOptionalUnicodePathDoesNotOverrideEitherHeader(string alias, bool badCrc, bool repeated)
+    {
+        var zip = new ZipBytes();
+        var item = zip.Add("name.txt", "data");
+        var crc = ZipBytes.CrcOf(item.Name);
+        byte[] Field(string name) => ZipBytes.Field(0x7075,
+            [1, .. ZipBytes.U32(badCrc ? ~crc : crc), .. System.Text.Encoding.UTF8.GetBytes(name)]);
+        item.LocalExtra = Field(alias);
+        item.Extra = repeated ? [.. Field(alias), .. Field("extra.txt")] : Field(alias);
+        var reader = ZipBytes.Open(zip.Build());
+        var contents = ZipContents.Build(reader, ZipNames.For(reader.Entries, ZipNameCoding.Automatic, 437), default);
+        var file = Assert.Single(contents.Root.Children);
+        Assert.Equal("name.txt", file.Name);
+        Assert.True(file.CanExtract);
+        Assert.Equal(ZipFault.None, reader.Extract(file.Entry!, _ => { }, default));
+    }
 
     [Fact]
     public void ALongPartIsNotTaken()

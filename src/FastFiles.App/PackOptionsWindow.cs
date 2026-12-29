@@ -34,6 +34,7 @@ internal sealed class PackOptionsWindow : OperationWindow
         };
         AutomationProperties.SetAutomationId(target, "PackTarget");
         AutomationProperties.SetName(target, "建立在");
+        GuardWheel(target);
         Body.Children.AddRange([
             Label("PackNameLabel", "ZIP 名稱", Palette.Ink, true), name, problem,
             Label("PackTargetLabel", "建立在", Palette.Ink, true), target,

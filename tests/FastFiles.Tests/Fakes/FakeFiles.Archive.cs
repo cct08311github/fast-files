@@ -25,11 +25,14 @@ internal sealed partial class FakeFiles
         if (bytes.IsEmpty) return default;
         if (at > Array.MaxLength - bytes.Length) return Error(FsKind.DiskFull);
         var length = Math.Max(node.Data.Length, at + bytes.Length);
-        if (length > node.Volume.Free) return Error(FsKind.DiskFull);
+        var growth = length - node.Data.Length;
+        if (growth > node.Volume.Free) return Error(FsKind.DiskFull);
         var data = new byte[length];
         node.Data.CopyTo(data, 0);
         bytes.CopyTo(data.AsSpan((int)at));
         node.Data = data;
+        node.Volume.Free -= growth;
+        node.Body.ChargedBytes += growth;
         if (!handle.Written)
         {
             handle.Written = true;

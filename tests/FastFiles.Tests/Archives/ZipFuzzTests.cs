@@ -5,6 +5,7 @@ using static FastFiles.Tests.Archives.ZipBytes;
 
 namespace FastFiles.Tests.Archives;
 
+[Collection(nameof(ZipViewSpeed))]
 public sealed class ZipFuzzTests
 {
     private static byte[][] Samples()
@@ -29,8 +30,11 @@ public sealed class ZipFuzzTests
     }
 
     /// <summary>Returns how many entries passed. Any exception but a refusal of the file fails the test.</summary>
-    private static int Try(byte[] bytes)
+    private static int Try(byte[] bytes) => Try(bytes, out _);
+
+    private static int Try(byte[] bytes, out int attempted)
     {
+        attempted = 0;
         ZipReader reader;
         try { reader = Open(bytes); }
         catch (ZipException) { return 0; }
@@ -42,6 +46,7 @@ public sealed class ZipFuzzTests
         var passed = 0;
         foreach (var entry in reader.Entries.Where(e => e.Refusal == ZipRefusal.None))
         {
+            attempted++;
             long length = 0;
             var crc = new Crc32();
             var fault = reader.Extract(entry, piece =>
@@ -69,7 +74,8 @@ public sealed class ZipFuzzTests
             random.NextBytes(item.Data);
             item.Size = (ulong)random.Next(1000);
         }
-        Try(zip.Build());
+        Try(zip.Build(), out var attempted);
+        Assert.Equal(3000, attempted);
     }
 
     [Fact]

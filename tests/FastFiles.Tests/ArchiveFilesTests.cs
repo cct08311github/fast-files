@@ -125,6 +125,39 @@ public sealed class ArchiveFilesTests
     }
 
     [Fact]
+    public void WritesShareFreeSpaceAndOnlyTheLastNameReleasesTheGrowth()
+    {
+        using var folder = Held();
+        _work.Volume.Free = 5;
+        var first = _files.AddFile(_work.Path, "first", "a");
+        Assert.True(_files.Open(folder, first.Name, Use.Finish, out var writer).Ok);
+        using var second = Made(folder, "second");
+        using (writer)
+        {
+            Assert.True(_files.Write(writer!, 1, "bc"u8).Ok);
+            Assert.Equal(3, _work.Volume.Free);
+            Assert.Equal(FsKind.DiskFull, _files.Write(second, 0, "1234"u8).Kind);
+            Assert.True(_files.Write(second, 0, "123"u8).Ok);
+            Assert.True(_files.FreeSpace(folder, out var free).Ok);
+            Assert.Equal(0, free);
+            Assert.True(_files.Write(writer!, 0, "xyz"u8).Ok);
+            Assert.Equal(FsKind.DiskFull, _files.Write(writer!, 2, "45"u8).Kind);
+            Assert.Equal("xyz", _files.Text(first));
+            Assert.Equal(0, _work.Volume.Free);
+        }
+        var link = _files.HardLink(_work.Path, "alias", first);
+        FakeFiles.Remove(first);
+        Assert.Equal(0, _work.Volume.Free);
+        Assert.Equal("xyz", _files.Text(link));
+        FakeFiles.Remove(link);
+        Assert.Equal(2, _work.Volume.Free);
+        Assert.True(_files.Write(second, 4, "5"u8).Ok);
+        Assert.Equal(0, _work.Volume.Free);
+        Assert.True(_files.Delete(second).Ok);
+        Assert.Equal(5, _work.Volume.Free);
+    }
+
+    [Fact]
     public void EvenAnEmptyListingChecksCancellation()
     {
         using var folder = Held();

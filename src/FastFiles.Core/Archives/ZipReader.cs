@@ -44,8 +44,8 @@ internal sealed class ZipEntry
 internal delegate void ZipSink(ReadOnlySpan<byte> bytes);
 
 /// <summary>
-/// Reads a ZIP of which every byte may be hostile. It accepts one reading of a file only, so that what is shown and
-/// unpacked here is not something else to another program.
+/// Uses the same raw header name for display and extraction. Both headers must match. Other readers may use
+/// extra fields (notably Info-ZIP Unicode Path) or a different code page and show a different name.
 /// </summary>
 internal sealed class ZipReader
 {

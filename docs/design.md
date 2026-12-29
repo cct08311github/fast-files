@@ -123,19 +123,21 @@ mark notice appeared and the source files and clipboard sequence stayed unchange
 ### Updating a folder listing
 
 While a folder is loading it may show cached rows and then partial results. Keep the longest partial result
-until the final reading, even if the final listing is shorter or empty. Only the current visit in a visible
-pane may publish a result. Ignore anything delivered after cancellation, a pause or a change of visit. Keep
-the existing ordering, cursor, mark and tab restoration rules.
+until the final reading. Only the current visit in a visible pane may publish a result. Record unexpected
+errors locally even if a pause, cancellation or later visit prevents a screen update.
 
 Use `PaneReading.cs` in `PaneView.cs` for the eligibility of a listing and the transition from reading to
 success, partial failure or failure without new rows. If a refresh fails without any new rows, keep the old
-ones with a persistent warning, including when reading throws. Dismissing a command message must not dismiss
-that warning. An empty successful listing replaces the old contents. A successful retry clears the warning.
+ones with a persistent warning. If a new partial listing is already visible when reading throws, identify it
+as partial. Retain the cursor and marks when applying a requested sort to the remaining rows. Disk order
+requires a new reading. Dismissing a command message must keep the warning. A successful retry clears it
+and replaces the old contents, including when the folder is empty.
 
 An old or incomplete listing is never a basis for a file operation or byte preview. After a failed reading,
 do not open a file, send its path to a menu or start a drag from those rows. Keep browsing available, including
 navigation to a parent and copying visible names as text. Preserve checks on ordinary paths and executable
-confirmation. Ignore an old error after a newer visit. Never put exception details in the notice.
+confirmation. Explain why opening a file, previewing it or comparing it is unavailable. A menu result
+may update only its own message in the original visible visit. Keep exception details out of the notice.
 
 Run `dotnet test --project tests/FastFiles.Tests` for previous, partial, failed, paused and recovered
 listings. Check the actual pane in `DropProbeWindow.cs` in the Windows measurement build, using only in-memory

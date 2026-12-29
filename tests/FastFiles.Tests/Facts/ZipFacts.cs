@@ -291,7 +291,13 @@ public sealed class ZipFacts : WindowsFacts
     [Fact]
     public void F141_NoNameLeadsOutOfTheNewFolder()
     {
-        var atRoot = Path.Combine(Path.GetPathRoot(Box.Root)!, "x");
+        var atRoot = Path.Combine(Path.GetPathRoot(Box.Root)!, $"ff-{Guid.NewGuid():N}.txt");
+        bool Absent()
+        {
+            // File.Exists would also say false for a directory or a failed query.
+            try { _ = File.GetAttributes(atRoot); return false; }
+            catch (FileNotFoundException) { return true; }
+        }
         string[] refused = [@"..\x", atRoot, "a:b", "CON", "x.", "tail ", "A/x", "a/y"];
         var zip = new ZipBytes();
         foreach (var name in refused) zip.Add(name, "refused");
@@ -302,12 +308,14 @@ public sealed class ZipFacts : WindowsFacts
         var from = Box.Folder("in");
         Zip(from, "names.zip", zip);
         Box.File(Box.Folder("out"), "kept.txt", "kept");
-        var wasAtRoot = File.Exists(atRoot);
 
         foreach (var coding in new[] { ZipNameCoding.Big5, ZipNameCoding.Automatic })
         {
+            Assert.True(Absent(), "The drive-root test name must be unused.");
             var before = Tree(Box.Root);
             var result = Unpack(Engine(), from, "names.zip", Path.Combine(Box.Root, "out"), coding).Result;
+            var absent = Absent();
+            Expect($"{coding}: name at the top of the drive", "absent", absent ? "absent" : "present", absent);
             Expect($"{coding}: outcome", "Complete", Describe(result), result.Outcome == ExtractOutcome.Complete);
             Assert.NotNull(result.Location);
             var made = "out/" + Path.GetFileName(result.Location);
@@ -322,7 +330,6 @@ public sealed class ZipFacts : WindowsFacts
             Expect("Big5: what was made", "[good.txt][功.txt]", names, names == "[good.txt][功.txt]");
             Expect("Big5: count left out", $"{refused.Length}", $"{result.LeftOut.Count}", result.LeftOut.Count == refused.Length);
         }
-        Expect("x at the top of the drive", $"{wasAtRoot}", $"{File.Exists(atRoot)}", File.Exists(atRoot) == wasAtRoot);
     }
 
     [Fact]
@@ -352,9 +359,10 @@ public sealed class ZipFacts : WindowsFacts
         Expect("content of the long one", "long", text, text == "long");
     }
 
-    private sealed class Progress(Action act) : IProgress<OperationProgress>
+    private sealed class Progress(Action<OperationProgress> act) : IProgress<OperationProgress>
     {
-        public void Report(OperationProgress value) => act();
+        public Progress(Action act) : this(_ => act()) { }
+        public void Report(OperationProgress value) => act(value);
     }
 
     // A progress notification may precede creation or arrive while the writer still holds the file.
@@ -364,6 +372,14 @@ public sealed class ZipFacts : WindowsFacts
         catch (FileNotFoundException) { return false; }
         catch (DirectoryNotFoundException) { return false; }
         catch (IOException e) when ((e.HResult & 0xffff) == 32) { return false; }
+    }
+
+    private FileStream? HoldFirstFile(string to, string text)
+    {
+        if (Directory.GetDirectories(to, "~ff-*").SingleOrDefault() is not { } temp) return null;
+        var path = Path.Combine(temp, "a.txt");
+        if (!ClosedWithText(path, text)) return null;
+        return Keep(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
     }
 
     [Theory]
@@ -502,14 +518,22 @@ public sealed class ZipFacts : WindowsFacts
         string? file = null;
         var blocked = false;
         var ready = false;
-        var progress = new Progress(() =>
+        var progress = new Progress(value =>
         {
-            if (file is not null) return;
-            file = pack ? Directory.GetFiles(to, "~ff-*").Single()
-                : Path.Combine(Directory.GetDirectories(to, "~ff-*").Single(), "leaf.bin");
+            // A completed file, a verification pass or a cancellation report cannot prove writer exclusion.
+            if (file is not null || value.Phase != OperationPhase.Copying || value.Files != 0
+                || value.Bytes <= 0 || value.Bytes >= data.Length) return;
+            var temp = pack ? Directory.GetFiles(to, "~ff-*").SingleOrDefault()
+                : Directory.GetDirectories(to, "~ff-*").SingleOrDefault();
+            if (temp is null) return;
+            var candidate = pack ? temp : Path.Combine(temp, "leaf.bin");
             const FileShare share = FileShare.ReadWrite | FileShare.Delete;
-            try { using var writer = File.Open(file, FileMode.Open, FileAccess.Write, share); }
+            try { using var writer = File.Open(candidate, FileMode.Open, FileAccess.Write, share); }
+            catch (FileNotFoundException) { return; }
+            catch (DirectoryNotFoundException) { return; }
             catch (IOException e) when ((e.HResult & 0xffff) == 32) { blocked = true; }
+            file = candidate;
+            if (!blocked) { stop.Cancel(); return; }
             if (add)
             {
                 using var note = File.Open(file + ":note", FileMode.CreateNew, FileAccess.Write, share);
@@ -537,6 +561,7 @@ public sealed class ZipFacts : WindowsFacts
             left = result.Left;
         }
         Expect("cancel during the write", "primary writer excluded", "checked", ready && blocked);
+        Assert.True(ready && blocked);
         Expect("source", "unchanged", "checked", File.ReadAllBytes(source).SequenceEqual(before) && Zone(source) == HostMark);
         if (!add)
         {
@@ -572,8 +597,9 @@ public sealed class ZipFacts : WindowsFacts
         var result = Unpack(Engine(), from, "sample.zip", to, progress: new Progress(() =>
         {
             if (ready) return;
-            var path = Path.Combine(Directory.GetDirectories(to, "~ff-*").Single(), last);
-            if (!File.Exists(path) || File.ReadAllText(path) != "two" || Zone(path) != Mark) return;
+            if (Directory.GetDirectories(to, "~ff-*").SingleOrDefault() is not { } temp) return;
+            var path = Path.Combine(temp, last);
+            if (!ClosedWithText(path, "two") || Zone(path) != Mark) return;
             if (scenario == "mark")
             {
                 using var mark = File.Open(path + ":Zone.Identifier", FileMode.Open, FileAccess.Write, FileShare.None);
@@ -715,9 +741,7 @@ public sealed class ZipFacts : WindowsFacts
         };
         var result = Unpack(engine, from, "sample.zip", to, cancel: stop.Token, progress: new Progress(() =>
         {
-            if (held is not null) return;
-            var path = Path.Combine(Directory.GetDirectories(to, "~ff-*").Single(), "a.txt");
-            held = Keep(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            held ??= HoldFirstFile(to, "one");
         })).Result;
         held?.Dispose();
         Expect("change at the second wait", "observed", $"{changed}, {waits}", changed && waits == 2);
@@ -761,10 +785,10 @@ public sealed class ZipFacts : WindowsFacts
         var result = Unpack(Engine(), from, "sample.zip", to, cancel: stop.Token, progress: new Progress(() =>
         {
             if (ready) return;
-            var folder = Directory.GetDirectories(to, "~ff-*").Single();
+            if (Directory.GetDirectories(to, "~ff-*").SingleOrDefault() is not { } folder) return;
             var nested = Path.Combine(folder, "dir");
             var leaf = Path.Combine(nested, "leaf.txt");
-            if (!File.Exists(leaf) || File.ReadAllText(leaf) != "leaf") return;
+            if (!ClosedWithText(leaf, "leaf")) return;
             if (change == "folder") Directory.CreateDirectory(Path.Combine(nested, "another"));
             if (change is "file" or "cancel")
             {
@@ -829,9 +853,7 @@ public sealed class ZipFacts : WindowsFacts
         };
         var result = Unpack(engine, from, "a.zip", to, progress: new Progress(() =>
         {
-            if (held is not null) return;
-            var file = Directory.GetFiles(Directory.GetDirectories(to, "~ff-*").Single(), "a.txt").Single();
-            held = Keep(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            held ??= HoldFirstFile(to, "first");
         })).Result;
 
         Expect("a file was held in the temporary folder", "yes", held is null ? "no" : "yes", held is not null);
@@ -885,13 +907,7 @@ public sealed class ZipFacts : WindowsFacts
         zip.Add("a.txt", "from the server");
         zip.Add("sub/b.bin", "more");
         File.WriteAllText(Zip(local, "a.zip", zip) + ":Zone.Identifier", HostMark);
-        string seen;
-        try { seen = Share(Box.Root).Of(local); }
-        catch (InvalidOperationException e)
-        {
-            Note("a share of this computer", "could not be made: " + e.Message);
-            return;
-        }
+        var seen = Share(Box.Root).Of(local);
         var made = Whole("from the share", Unpack(Engine(), seen, "a.zip", Box.Folder("out")).Result);
         ExpectText("first file", Path.Combine(made, "a.txt"), "from the server");
         ExpectText("second file", Path.Combine(made, "sub", "b.bin"), "more");
@@ -909,11 +925,7 @@ public sealed class ZipFacts : WindowsFacts
         // Of that many zeros, computed elsewhere.
         const uint crc = 0xB1C2A1A3;
         var free = new DriveInfo(Path.GetPathRoot(Box.Root)!).AvailableFreeSpace;
-        if (free < 6L << 30)
-        {
-            Note("free space", $"{free} bytes, too little for a source of 4 GB");
-            return;
-        }
+        Assert.True(free >= 6L << 30, $"The Zip64 check requires 6 GiB free, found {free} bytes.");
         var watch = Stopwatch.StartNew();
         var source = Box.Folder("big");
         using (var file = new FileStream(Path.Combine(source, "zeros.bin"), FileMode.CreateNew))

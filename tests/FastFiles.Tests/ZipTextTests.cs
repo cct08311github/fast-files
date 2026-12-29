@@ -106,8 +106,12 @@ public sealed class ZipTextTests
     }
 
     // What no control may be given.
-    private static void Harmless(string text) =>
-        Assert.DoesNotContain(text, c => c != '\n' && (char.IsControl(c) || FastFiles.Core.SafeNames.TurnsText(c)));
+    private static void Harmless(string text, int lines = 1)
+    {
+        var parts = text.Split('\n');
+        Assert.Equal(lines, parts.Length);
+        Assert.All(parts, line => Assert.DoesNotContain(line, c => char.IsControl(c) || FastFiles.Core.SafeNames.TurnsText(c)));
+    }
 
     [Fact]
     public void EveryProblemRefusalFaultCodingAndOrderHasItsOwnWords()
@@ -316,13 +320,30 @@ public sealed class ZipTextTests
         var failure = new ExtractFailure(Hostile, false, ZipFault.Data, Reason.None, 0);
         foreach (var text in (string[])
         [
-            ZipText.Name(Hostile), ZipText.LeftOutItem(contents.LeftOut.Single()), ZipText.Failure(failure),
+            ZipText.Name(Hostile), ZipText.Name("first\nsecond"), ZipText.Name("first\r\nsecond"),
             ZipText.Source(Plan()), ZipText.CurrentPath(Hostile), ZipText.Destination(true, false, Hostile),
-            ZipText.NotPackedItem(new(Hostile, Reason.InvalidName)), ZipText.Refused(Pack() with { Refused = Reason.NotSupported, Problem = Hostile }),
-            ZipText.Summary(Plan(), Result(ExtractOutcome.Failed) with { Left = Hostile }, Size),
-            ZipText.Summary(Pack(), new(PackOutcome.Failed, Reason.SystemError, 5) { Item = Hostile }, Size),
+            ZipText.Refused(Pack() with { Refused = Reason.NotSupported, Problem = Hostile }),
         ]) Harmless(text);
+        // The refusal, the quoted name and the replacement notice each own one line.
+        Harmless(ZipText.LeftOutItem(contents.LeftOut.Single()), 3);
+        Harmless(ZipText.Failure(failure), 3);
+        Harmless(ZipText.NotPackedItem(new(Hostile, Reason.InvalidName)), 3);
+        string UnpackSummary(string path) => ZipText.Summary(Plan(), Result(ExtractOutcome.Failed) with { Left = path }, Size);
+        string PackSummary(string path) => ZipText.Summary(Pack(), new(PackOutcome.Failed, Reason.SystemError, 5) { Item = path }, Size);
+        Harmless(UnpackSummary(Hostile), UnpackSummary("ordinary").Split('\n').Length);
+        Harmless(PackSummary(Hostile), PackSummary("ordinary").Split('\n').Length);
         Assert.Contains(ZipText.Replaced, ZipText.Failure(failure));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ProcessedFilesAreNotShownAsRetainedAfterCleanup(bool cancelled)
+    {
+        var result = Result(cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed) with { Files = 1, Bytes = 12 };
+        var text = ZipText.Summary(Plan(), result, Size);
+        Assert.DoesNotContain("已解出", text);
+        Assert.Contains("沒有留下新資料夾", text);
     }
 
     [Fact]

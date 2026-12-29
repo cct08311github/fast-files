@@ -37,6 +37,8 @@ internal sealed partial class FakeFiles : IFileSystem
         public FileAttributes Attributes;
         public uint Tag, Links = 1;
         public byte[] Data = [];
+        // Only growth charged by Write, shared across all names of this file.
+        public long ChargedBytes;
         public readonly Dictionary<string, byte[]> Streams = new(StringComparer.OrdinalIgnoreCase);
         public AccessList? Access = Everyone(AccessList.ObjectInherit | AccessList.ContainerInherit);
         public bool Protected;
@@ -204,7 +206,9 @@ internal sealed partial class FakeFiles : IFileSystem
 
     public static void Remove(Node node)
     {
-        if (node.Parent!.Children.Remove(node)) node.Body.Links--;
+        if (!node.Parent!.Children.Remove(node) || --node.Body.Links != 0) return;
+        node.Volume.Free += node.Body.ChargedBytes;
+        node.Body.ChargedBytes = 0;
     }
 
     /// <summary>A second name for a file.</summary>

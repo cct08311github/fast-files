@@ -63,6 +63,11 @@ internal abstract class OperationWindow : Window
         return button;
     }
 
+    // A wheel intended for the page must not change a collapsed choice, even when it has focus.
+    protected static void GuardWheel(ComboBox choice) =>
+        choice.AddHandler(PointerWheelChangedEvent, (_, e) => { if (!choice.IsDropDownOpen) e.Handled = true; },
+            RoutingStrategies.Tunnel);
+
     // A press belongs to the row that was shown then. The button may also be invoked without a press.
     protected void OnRowClick<T>(Button button, Func<T?> current, Action<T> choose, Action? changed = null)
         where T : class

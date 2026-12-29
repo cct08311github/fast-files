@@ -19,7 +19,8 @@ namespace FastFiles.Tests;
 [SupportedOSPlatform("windows")]
 public sealed class ZipMeasurement
 {
-    // All of it, the making of the sources too. Skip additional runs that no longer fit.
+    // This includes making the sources. Each FastFiles operation needs at least one run.
+    // A later round may be skipped before it starts. Every FastFiles run we start must succeed.
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(270);
     private const int RunLimit = 120_000;
 

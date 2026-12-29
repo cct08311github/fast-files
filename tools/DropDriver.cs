@@ -281,6 +281,7 @@ namespace FastFilesCheck
 
         internal static void CheckFormats()
         {
+            CheckRelease();
             if (Marshal.SizeOf<MouseInput>() != (IntPtr.Size == 8 ? 40 : 28))
                 throw new InvalidOperationException("Unexpected mouse input size.");
             if (!TimedOut("pair starting OLE").Message.Contains("pair starting OLE"))
@@ -444,6 +445,56 @@ namespace FastFilesCheck
                 throw new InvalidOperationException("Could not send a mouse button transition.");
         }
 
+        // Only retry a failed up. Moving back to the saved point while still dragging could offer
+        // the files to a different window. Leave the pointer in place and fail the desktop check.
+        static void FinishOutgoing(Exception? failure, Action? up, Action waitForEnd, Func<bool> restore)
+        {
+            if (up != null)
+            {
+                var errors = new List<Exception>();
+                for (var attempt = 1; ; attempt++)
+                {
+                    try { up(); break; }
+                    catch (Exception error)
+                    {
+                        errors.Add(error);
+                        if (attempt == 3)
+                        {
+                            if (failure != null) errors.Insert(0, failure);
+                            throw new AggregateException("Left button may still be down. Cursor not restored.", errors);
+                        }
+                        Thread.Sleep(20);
+                    }
+                }
+                if (failure == null)
+                {
+                    try { waitForEnd(); }
+                    catch (Exception error) { failure = error; }
+                }
+            }
+            Finish(true, failure, restore());
+        }
+
+        // No desktop input. Exercise a recovered release and a failed drag followed by three failed releases.
+        static void CheckRelease()
+        {
+            int attempts = 0, waits = 0, restores = 0;
+            void Wait() => waits++;
+            bool Restore() { restores++; return true; }
+            void Retry() { if (++attempts < 3) throw new InvalidOperationException(); }
+            FinishOutgoing(null, Retry, Wait, Restore);
+            if (attempts != 3 || waits != 1 || restores != 1)
+                throw new InvalidOperationException("Incorrect release retry.");
+
+            attempts = waits = restores = 0;
+            var original = new InvalidOperationException("drag");
+            void Fail() { attempts++; throw new InvalidOperationException("release"); }
+            try { FinishOutgoing(original, Fail, Wait, Restore); }
+            catch (AggregateException error) when (attempts == 3 && waits == 0 && restores == 0
+                && error.InnerExceptions.Count == 4 && error.InnerExceptions[0] == original) { return; }
+            throw new InvalidOperationException("A failed release lost the drag error or moved the cursor.");
+        }
+
         // The receiver belongs to this check. It covers part of the other pane, never the row being dragged.
         public static void DragOut(IntPtr root, uint process, IntPtr receiver, Func<int> pump, bool leave)
         {
@@ -490,6 +541,7 @@ namespace FastFilesCheck
 
             var sequence = GetClipboardSequenceNumber();
             Exception? failure = null;
+            var buttonDown = false;
             try
             {
                 Move(root, from, false);
@@ -497,50 +549,37 @@ namespace FastFilesCheck
                 if (!At(root, from, false) || WindowFromPoint(to) != receiver || sequence == 0)
                     throw new InvalidOperationException("The drag source, receiver or clipboard is unavailable.");
                 Button(2);
-                try
+                buttonDown = true;
+                Thread.Sleep(100);
+                Move(root, near, true);
+                Thread.Sleep(200);
+                Move(receiver, to, true);
+                var clock = Stopwatch.StartNew();
+                while (pump() == 0)
                 {
-                    Thread.Sleep(100);
+                    if (clock.ElapsedMilliseconds > 4000 || !At(receiver, to, true))
+                        throw new InvalidOperationException("No outgoing drag reached the test receiver.");
+                    Thread.Sleep(20);
+                }
+                if (leave)
+                {
+                    // Observe DragLeave while still holding the button. A refused release can also cause it.
                     Move(root, near, true);
-                    Thread.Sleep(200);
-                    Move(receiver, to, true);
-                    var clock = Stopwatch.StartNew();
-                    while (pump() == 0)
+                    clock.Restart();
+                    while (pump() < 2)
                     {
-                        if (clock.ElapsedMilliseconds > 4000 || !At(receiver, to, true))
-                            throw new InvalidOperationException("No outgoing drag reached the test receiver.");
+                        if (clock.ElapsedMilliseconds > 4000 || !At(root, near, true))
+                            throw new InvalidOperationException("No DragLeave before release.");
                         Thread.Sleep(20);
                     }
-                    if (leave)
-                    {
-                        // Observe DragLeave while still holding the button. A refused release can also cause it.
-                        Move(root, near, true);
-                        clock.Restart();
-                        while (pump() < 2)
-                        {
-                            if (clock.ElapsedMilliseconds > 4000 || !At(root, near, true))
-                                throw new InvalidOperationException("No DragLeave before release.");
-                            Thread.Sleep(20);
-                        }
-                    }
-                    if (!(leave ? At(root, near, true) : At(receiver, to, true)))
-                        throw new InvalidOperationException("The drag target changed before release.");
                 }
-                catch (Exception error)
-                {
-                    failure = error;
-                    throw;
-                }
-                finally
-                {
-                    // If a check failed mid-drag, return to the original row when still available.
-                    if (failure != null && Belongs(root, process) && WindowFromPoint(from) == root)
-                        SetCursorPos(from.X, from.Y);
-                    try { Button(4); }
-                    catch (Exception release) when (failure != null)
-                    {
-                        throw new AggregateException("Drag and button release failed.", failure, release);
-                    }
-                }
+                if (!(leave ? At(root, near, true) : At(receiver, to, true)))
+                    throw new InvalidOperationException("The drag target changed before release.");
+            }
+            catch (Exception error) { failure = error; }
+
+            void WaitForEnd()
+            {
                 // Keep pumping this STA while the source calls the receiver synchronously.
                 var finish = Stopwatch.StartNew();
                 while (pump() < 2 || finish.ElapsedMilliseconds < 700)
@@ -550,8 +589,10 @@ namespace FastFilesCheck
                     Thread.Sleep(20);
                 }
             }
-            catch (Exception error) { failure = error; }
-            Finish(true, failure, SetCursorPos(saved.X, saved.Y));
+            // On a failed check, aim at our own row before releasing if it is still available.
+            if (buttonDown && failure != null && Belongs(root, process) && WindowFromPoint(from) == root)
+                SetCursorPos(from.X, from.Y);
+            FinishOutgoing(failure, buttonDown ? () => Button(4) : null, WaitForEnd, () => SetCursorPos(saved.X, saved.Y));
             if (!Ready() || !Idle() || sequence != GetClipboardSequenceNumber())
                 throw new InvalidOperationException("The foreground, input or clipboard changed during the drag.");
         }

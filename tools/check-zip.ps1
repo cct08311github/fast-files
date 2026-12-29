@@ -129,6 +129,24 @@ function Test-ZipEscape($Dialog, [string]$Id) {
     Assert-Front $Dialog.Handle
 }
 
+function Test-ZipProceedEnter($Dialog, [string]$CancelId, [string]$ProceedId) {
+    $cancelButton = Find-Control $Dialog $CancelId
+    $proceedButton = Find-Control $Dialog $ProceedId
+    Wait-Until { $cancelButton.Current.HasKeyboardFocus } "Missing initial focus on $CancelId."
+    Assert-Front $Dialog.Handle
+    [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
+    Wait-Until { $proceedButton.Current.HasKeyboardFocus -and $proceedButton.Current.IsEnabled -and
+        !$proceedButton.Current.IsOffscreen } "Could not focus $ProceedId."
+    Assert-Front $Dialog.Handle
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    # Receiving the next Tab in the same dialog proves that Enter was handled before we proceed.
+    Assert-Front $Dialog.Handle
+    if (!$proceedButton.Current.HasKeyboardFocus) { throw "Enter moved focus off $ProceedId." }
+    [System.Windows.Forms.SendKeys]::SendWait('{TAB}')
+    Wait-Until { $cancelButton.Current.HasKeyboardFocus } "Enter dismissed the confirmation for $ProceedId."
+    Assert-Front $Dialog.Handle
+}
+
 function Select-ZipCoding($Dialog, [string]$Name, [int]$Page) {
     $box = Find-Control $Dialog ZipCoding
     $opening = $box.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
@@ -529,6 +547,7 @@ Wait-Label $confirm ZipConfirmPromise '不會覆寫任何既有項目。' 'Missi
 if (!(Read-Label $confirm ZipConfirmPaths).EndsWith('\solo (2)', [StringComparison]::Ordinal)) {
     throw 'The confirmation did not show the numbered folder.'
 }
+Test-ZipProceedEnter $confirm ZipConfirmCancel ZipConfirmProceed
 Assert-ZipTree $destination @{ 'solo' = 'keep' } -Marked
 Invoke-Choice $confirm ZipConfirmProceed '解壓縮'
 $result = Wait-Dialog '解壓縮結果' ZipResultTitle
@@ -560,6 +579,39 @@ foreach ($name in 'sub\inner.txt', 'note.txt') {
 }
 [IO.Directory]::SetLastWriteTimeUtc($sub, $time)
 Assert-ZipTree $source $originals
+
+# Try the same selection and default name in a separate destination where that name is taken.
+$emptyDestination = $destination
+$destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Occupied')).FullName
+Assert-PlainPath $destination
+$existing = Join-Path $destination 'Left.zip'
+New-Sample $existing 'keep'
+New-Sample ($existing + ':Zone.Identifier') $mark
+New-Sample ($existing + ':notes') 'before'
+[IO.File]::SetLastWriteTimeUtc($existing, $time)
+$existingFacts = Get-FileFacts $existing
+$app = Start-App ('"{0}" "{1}"' -f $source, $destination)
+$window = Get-Window $app
+Invoke-ZipCommand '建立 ZIP' '1 個資料夾、1 個檔案，4 B' '2 個已選，4 B' -RightTotal '1 個檔案，4 B'
+$dialog = Wait-Dialog '建立 ZIP' PackName
+if ((Find-Control $dialog PackName).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -cne 'Left.zip') {
+    throw 'The existing file did not have the proposed name.'
+}
+Invoke-Choice $dialog PackContinue '繼續'
+$confirm = Wait-Dialog '確認建立 ZIP' PackRefused
+Wait-Label $confirm PackRefused '無法建立 ZIP。名稱已被占用，請換一個名稱。' 'An occupied ZIP name was not refused.'
+$unavailable = Find-Control $confirm PackProceed
+if ($unavailable -and !$unavailable.Current.IsOffscreen) { throw 'Packing was offered for an occupied name.' }
+Assert-ZipTree $destination @{ 'Left.zip' = 'keep' } -Marked
+Invoke-Choice $confirm PackConfirmCancel '關閉'
+Close-ZipApp $confirm '1 個資料夾、1 個檔案，4 B' '1 個檔案，4 B'
+Assert-ZipTree $source $originals
+Assert-ZipTree $destination @{ 'Left.zip' = 'keep' } -Marked
+if ((Get-FileFacts $existing) -cne $existingFacts -or [IO.File]::ReadAllText($existing + ':notes') -cne 'before') {
+    throw 'The times, attributes or streams of the existing ZIP changed.'
+}
+$destination = $emptyDestination
+Assert-ZipTree $destination @{}
 $app = Start-App ('"{0}" "{1}"' -f $source, $destination)
 $window = Get-Window $app
 Invoke-ZipCommand '建立 ZIP' '1 個資料夾、1 個檔案，4 B' '2 個已選，4 B'
@@ -570,6 +622,7 @@ if ($value.Current.Value -cne 'Left.zip') { throw 'Unexpected default archive na
 Invoke-Choice $dialog PackContinue '繼續'
 $confirm = Wait-Dialog '確認建立 ZIP' PackConfirmCancel
 Wait-Label $confirm PackAmount '2 個檔案、1 個資料夾，共 8 B' 'Unexpected list of files to compress.'
+Test-ZipProceedEnter $confirm PackConfirmCancel PackProceed
 Assert-ZipTree $destination @{}
 Save-Screen 'zip-pack'
 Invoke-Choice $confirm PackProceed '建立 ZIP'

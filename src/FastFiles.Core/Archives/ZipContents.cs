@@ -40,10 +40,13 @@ internal sealed class ZipContents
         HasUnflaggedNonAscii = hasUnflaggedNonAscii;
     }
 
-    public static ZipContents Build(ZipReader reader, ZipNames names, CancellationToken stop)
+    public static ZipContents Build(ZipReader reader, ZipNames names, CancellationToken stop) =>
+        Build(reader.Entries, names, stop);
+
+    internal static ZipContents Build(IReadOnlyList<ZipEntry> entries, ZipNames names, CancellationToken stop)
     {
         stop.ThrowIfCancellationRequested();
-        return new Builder(reader.Entries, names, stop).Build();
+        return new Builder(entries, names, stop).Build();
     }
 
     private sealed class Builder(IReadOnlyList<ZipEntry> entries, ZipNames names, CancellationToken stop)

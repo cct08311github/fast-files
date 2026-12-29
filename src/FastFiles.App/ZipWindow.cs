@@ -146,6 +146,7 @@ internal sealed partial class ZipWindow : OperationWindow
             IsTextSearchEnabled = false,
         };
         AutomationProperties.SetAutomationId(target, "ZipTarget");
+        GuardWheel(target);
         AutomationProperties.SetName(target, "解壓縮到");
         target.SelectionChanged += (_, _) => view.ToOther = target.SelectedIndex == 0;
 
@@ -182,8 +183,7 @@ internal sealed partial class ZipWindow : OperationWindow
                 e.Handled = true;
                 coding.IsDropDownOpen = true;
             }, RoutingStrategies.Tunnel);
-            coding.AddHandler(PointerWheelChangedEvent, (_, e) => { if (!coding.IsDropDownOpen) e.Handled = true; },
-                RoutingStrategies.Tunnel);
+            GuardWheel(coding);
             var asked = false;
             void Ask() => Dispatcher.UIThread.Post(() =>
             {

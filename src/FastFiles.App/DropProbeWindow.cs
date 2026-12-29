@@ -65,13 +65,13 @@ internal sealed class DropProbeWindow : Window
 
     private async Task CheckThenClose()
     {
-        try { _lifetimeChecked = Content is Grid grid && await _left.CheckLifetime(grid, _right) && CheckNotices(); }
+        try { _lifetimeChecked = Content is Grid grid && await _left.CheckLifetime(grid, _right) && await CheckNotices(); }
         catch (Exception) { _failed = true; }
         if (IsVisible) Close();
     }
 
     // The actual pane and the text exposed to a screen reader. No provider, clipboard or menu is opened.
-    private static bool CheckNotices()
+    private static async Task<bool> CheckNotices()
     {
         var pane = new PaneView(new ListStyle());
         if (pane.Child is not DockPanel body) return false;
@@ -95,7 +95,7 @@ internal sealed class DropProbeWindow : Window
         pane.Note = null;
         late.Copied();
         return !label.IsVisible && pane.Note is null && string.IsNullOrEmpty(AutomationProperties.GetName(label))
-            && pane.CheckReading(Says) && !label.IsVisible && string.IsNullOrEmpty(AutomationProperties.GetName(label));
+            && await pane.CheckReading(Says) && !label.IsVisible && string.IsNullOrEmpty(AutomationProperties.GetName(label));
 
         bool Says(string? text) => label.IsVisible && label.Text == text && AutomationProperties.GetName(label) == text;
     }
@@ -115,7 +115,7 @@ internal sealed class DropProbeWindow : Window
 internal sealed partial class PaneView
 {
     // Use the same failure path as the reader, with a previously successful listing still visible.
-    internal bool CheckReading(Func<string, bool> says)
+    internal async Task<bool> CheckReading(Func<string, bool> says)
     {
         Folder = @"C:\Grove";
         var previous = Listing.Create([new("leaf", 1, 0, default)], _order, true, folder: Folder);
@@ -124,19 +124,51 @@ internal sealed partial class PaneView
         var changes = 0;
         ListingInvalidated += () => changes++;
         _reading.Begin(false);
-        ReadingFailed();
+        var menu = Describe(new Choice([previous[0]], 0));
+        menu.Menu(1);
+        await ReadingFailed();
         const string warning = "讀取這個資料夾時發生錯誤。目前顯示的是上次的內容。";
-        if (changes != 1 || !says(warning) || ReadyForFiles || !ReadFailed || Preview().Problem != PreviewFile.Changed
+        if (changes != 1 || !says(warning) || ReadyForFiles || !ReadFailed
+            || Preview() is not { File: null, Problem: "清單讀取失敗，請重新整理後再預覽。" }
             || !ReferenceEquals(previous, List.Listing)) return false;
+        menu.Finish("選單已關閉。");
+        if (!says(warning + "　選單已關閉。")) return false;
         Note = "已複製。";
         if (!says(warning + "　已複製。")) return false;
         Note = null;
         if (!says(warning) || !ReadFailed || ReadyForFiles) return false;
+
+        // A part reached the pane before the failure, while a new order was still pending.
+        var partial = Listing.Create([new("oak", 1, 0, default), new("ash", 2, 0, default)],
+            new(SortColumn.Name, false), false, folder: Folder);
+        _reading.Begin(true);
+        Accept(partial, "ash", true);
+        _reading.PartShown();
+        List.Marks.Add(partial[0]);
+        _order = new(SortColumn.Name, true);
+        var late = Describe(new Choice([partial[0]], 0));
+        Note = "已複製。";
+        await ReadingFailed();
+        late.Finish("選單已關閉。");
+        if (!says("讀取這個資料夾時發生錯誤。目前只顯示這次讀到的部分內容。　已複製。")
+            || !Kept("oak")) return false;
+        Note = null;
+
+        // A retry without any rows has to keep and reorder the old ones, too.
+        _reading.Begin(false);
+        _order = new(SortColumn.Name, false);
+        if (_reading.Finish(_listing, Listing.Create([], _order, false, "離線。", Folder))) return false;
+        await KeepAfterFailure(markEarlier: true);
+        if (!says("離線。目前顯示的是上次的內容。") || !Kept("ash")) return false;
         _reading.Begin(false);
         var empty = Listing.Create([], _order, true, folder: Folder);
-        if (!_reading.Finish(previous, empty)) return false;
+        if (!_reading.Finish(_listing, empty)) return false;
         Accept(empty, null, false);
         return ReadyForFiles && !ReadFailed && List.Listing.Count == 0;
+
+        bool Kept(string first) => !ReadyForFiles && ReadFailed && !List.Listing.Complete
+            && List.Listing.Order == Order && List.Listing.Count == 2 && List.Listing[0].Name == first
+            && List.CurrentEntry?.Name == "ash" && List.Marks.Contains("ash") && Preview().File is null;
     }
 }
 #endif

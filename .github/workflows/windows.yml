@@ -79,6 +79,8 @@ jobs:
       - name: Check the program on a fresh desktop
         shell: pwsh
         run: ./tools/check-windows.ps1 -Program artifacts/FastFiles/FastFiles.exe -Results artifacts/results
+      - name: Build the ZIP measurement (Release JIT)
+        run: dotnet build tests/FastFiles.Tests -c Release --no-restore
       - name: Measure packing and unpacking ZIP files (Release JIT)
         shell: pwsh
         timeout-minutes: 6
@@ -88,7 +90,7 @@ jobs:
         run: &measure-zip |
           $result = $env:FASTFILES_MEASURE_ZIP_RESULTS
           if (Test-Path -LiteralPath $result) { throw 'Unexpected previous ZIP measurement.' }
-          dotnet test --no-restore -c Release --project tests/FastFiles.Tests -- --filter-class FastFiles.Tests.ZipMeasurement
+          dotnet test --no-build --no-restore -c Release --project tests/FastFiles.Tests -- --filter-class FastFiles.Tests.ZipMeasurement
           $failed = $LASTEXITCODE
           $lines = @()
           if (Test-Path -LiteralPath $result -PathType Leaf) { $lines = @(Get-Content -LiteralPath $result -Encoding utf8) }
@@ -108,6 +110,13 @@ jobs:
               }
             }
           }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && (success() || hashFiles('artifacts/results/measure-zip.txt') != '')
+        with:
+          name: check-package-zip
+          path: artifacts/results/measure-zip.txt
+          retention-days: 14
+          if-no-files-found: error
 
   build:
     runs-on: windows-latest
@@ -169,6 +178,8 @@ jobs:
           $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Force artifacts/measure-names).FullName
           dotnet run -c Release --file tools/measure-names.cs | Tee-Object artifacts/results/measure-names.txt
           exit $LASTEXITCODE
+      - name: Build the ZIP measurement (Release JIT)
+        run: dotnet build tests/FastFiles.Tests -c Release --no-restore
       - name: Measure packing and unpacking ZIP files (Release JIT)
         shell: pwsh
         timeout-minutes: 6

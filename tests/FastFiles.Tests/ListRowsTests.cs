@@ -262,6 +262,25 @@ public class ListRowsTests
         Assert.Contains("note.Drag(data.Items.Count);", drag, StringComparison.Ordinal);
         Assert.Contains("note.Menu(names.Length);", menu, StringComparison.Ordinal);
         Assert.Contains("note.Finish(result);", menu, StringComparison.Ordinal);
+        Assert.Contains("if (pane.ReadFailed) return;", menu, StringComparison.Ordinal);
+        Assert.Contains("if (visit == pane.Visit && !_hidden && !_closed) note.Finish(result);", menu, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BothEnterAndDoubleClickExplainARefusedFileOpenButStillAllowFolderNavigation()
+    {
+        var commands = File.ReadAllText(Path.Combine(Source.App, "MainWindow.Commands.cs")).ReplaceLineEndings("\n");
+        var pane = File.ReadAllText(Path.Combine(Source.App, "PaneView.cs")).ReplaceLineEndings("\n");
+        Assert.Contains("entry.IsFolder || !_active.ReadFailed", commands, StringComparison.Ordinal);
+        Assert.Contains("command.Id == \"file.open\" && _active.ReadFailed && _active.List.CurrentEntry is { IsFolder: false })\n" +
+            "            _active.Note = PaneReading.CannotOpen;", commands, StringComparison.Ordinal);
+        var open = pane.IndexOf("public async void OpenCurrent()", StringComparison.Ordinal);
+        Assert.True(open >= 0);
+        var folder = pane.IndexOf("if (entry.IsFolder)", open, StringComparison.Ordinal);
+        var refusal = pane.IndexOf("if (ReadFailed) { Note = PaneReading.CannotOpen; return; }", open, StringComparison.Ordinal);
+        var launch = pane.IndexOf("await Helper.Open(", open, StringComparison.Ordinal);
+        Assert.True(open < folder && folder < refusal && refusal < launch);
+        Assert.Equal("清單讀取失敗，請重新整理後再開啟檔案。", PaneReading.CannotOpen);
     }
 
     private static void GoTo(ListRows rows, string name) => rows.MoveTo(rows.RowOf(name));

@@ -6,6 +6,19 @@ public sealed partial class FileOperations
     private static readonly TimeSpan[] PlaceWaits =
         [.. new[] { 100, 200, 400, 800, 1500 }.Select(n => TimeSpan.FromMilliseconds(n))];
 
+    // One budget for the whole operation, including attempts to recheck a busy child.
+    private sealed class PlacementRetries(FileOperations engine)
+    {
+        private int _waited;
+
+        public bool Wait()
+        {
+            if (_waited == PlaceWaits.Length) return false;
+            engine.Pause(PlaceWaits[_waited++]);
+            return true;
+        }
+    }
+
     private enum Placing { Done, NotRenamed, Stopped, Unknown }
 
     /// <summary>Name and stamp are those of the finished item, only when it is done.</summary>
@@ -16,9 +29,8 @@ public sealed partial class FileOperations
     /// Keep the temporary item on failure. Only after a definite refusal can a retry be stopped.
     /// </summary>
     private Placement PlaceNew(Step step, Folder target, IHeld made, ItemStamp ours, int first,
-        Func<int, string?> candidate, Action checkAfterWait, CancellationToken stop)
+        Func<int, string?> candidate, Action checkAfterWait, PlacementRetries retries, CancellationToken stop)
     {
-        var waited = 0;
         var error = new FsError(FsKind.NameTaken);
         try
         {
@@ -42,8 +54,7 @@ public sealed partial class FileOperations
                     if (error.Kind == FsKind.NameTaken) break;
                     if (error.Kind is FsKind.InUse or FsKind.AccessDenied)
                     {
-                        if (waited == PlaceWaits.Length) return NotRenamed();
-                        Pause(PlaceWaits[waited++]);
+                        if (!retries.Wait()) return NotRenamed();
                         // The handles do not protect closed children or newly added streams during a wait.
                         try { checkAfterWait(); }
                         catch (Halt halt) { return new(Placing.Stopped, halt.Reason, halt.Code); }
