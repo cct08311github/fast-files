@@ -71,10 +71,14 @@ internal sealed class ExtractRig
         && !_before.ContainsKey(c.Path));
 
     /// <summary>Nothing that was there is gone or different.</summary>
-    public void Kept()
+    public void Kept() => Kept(_before);
+
+    public void KeptDestination() => Kept(_before.Where(item => item.Key.StartsWith(Out + "\\", StringComparison.Ordinal)));
+
+    private void Kept(IEnumerable<KeyValuePair<string, string>> before)
     {
         var after = Disk.Snapshot();
-        foreach (var (path, was) in _before)
+        foreach (var (path, was) in before)
         {
             Assert.True(after.TryGetValue(path, out var now), "gone: " + path);
             Assert.Equal((path, was), (path, now));

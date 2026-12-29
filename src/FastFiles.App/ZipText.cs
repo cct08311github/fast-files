@@ -14,7 +14,7 @@ internal static class ZipText
     internal const string Replaced = "部分字元已替換顯示，請核對原始名稱。";
     internal const string NoOverwrite = "不會覆寫任何既有項目。";
     internal const string OpenFirst = "先解壓縮才能開啟。";
-    internal const string AncestorChecked = "上層資料夾已勾選。";
+    internal const string AncestorChecked = "上層資料夾已勾選。若要單獨選取，請先取消上層資料夾的勾選。";
     internal const string NothingToUnpack = "沒有可處理的項目。";
     internal const string CodingClears = "改用其他編碼會清除勾選。";
     internal const string Kept = "只保存內容、名稱與修改時間；不保存權限與附加資料。";
@@ -107,6 +107,9 @@ internal static class ZipText
     internal static string Choice(ZipNameCoding coding, ZipNameCoding wanted, ZipNameCoding used) =>
         coding == ZipNameCoding.Automatic && wanted == coding ? $"自動（{Coding(used)}）" : Coding(coding);
 
+    internal static string CodingFailed(ZipNameCoding coding, string? problem) =>
+        $"無法改用 {Coding(coding)}。{problem}已保留原本的編碼和勾選。";
+
     internal static string Sort(ZipSort order) => order switch
     {
         ZipSort.Name => "名稱",
@@ -119,7 +122,8 @@ internal static class ZipText
     internal static string Mark(ZipMark mark) => mark switch
     {
         ZipMark.None => "",
-        ZipMark.Checked or ZipMark.Covered => "已勾選",
+        ZipMark.Checked => "已勾選",
+        ZipMark.Covered => "上層勾選",
         ZipMark.Partial => "部分勾選",
         ZipMark.Refused => "不處理",
         _ => throw new ArgumentOutOfRangeException(nameof(mark)),
@@ -308,7 +312,8 @@ internal static class ZipText
 
     internal static string NotPacked(int count) => $"有 {count:N0} 個項目不會放進 ZIP";
 
-    internal static string Unextractable(int count) => $"有 {count:N0} 個名稱在 Windows 上可能無法解壓縮。";
+    internal static string Unextractable(int count) =>
+        $"有 {count:N0} 個項目的名稱或上層資料夾名稱不適用，FastFiles 無法解出這些項目。請保留來源。";
 
     private static string Why(Reason reason) => reason switch
     {
@@ -346,7 +351,7 @@ internal static class ZipText
     };
 
     internal static bool Warns(PackPlan plan, PackResult result) => result.Outcome != PackOutcome.Complete || !Whole(plan)
-        || result.NotRecorded || result.Left is not null;
+        || result.NotRecorded || result.Left is not null || plan.Unextractable > 0;
 
     internal static string Summary(PackPlan plan, PackResult result, Func<long, string> size)
     {
@@ -354,6 +359,7 @@ internal static class ZipText
         void Add(string line) => text.Append(text.Length > 0 ? "\n" : "").Append(line);
         var made = result.Outcome is PackOutcome.Complete or PackOutcome.NotRenamed;
         if (made) Add($"放入 {result.Files:N0} 個檔案，原大小 {size(result.Bytes)}，ZIP 大小 {size(result.Size)}");
+        if (made && plan.Unextractable > 0) Add(Unextractable(plan.Unextractable));
         if (plan.LeftOut.Count > 0) Add($"{plan.LeftOut.Count:N0} 個項目沒有放進 ZIP。");
         if (plan.Items.SaysLeftOut is { } hidden) Add(hidden);
         if (result.Reason != Reason.None && result.Outcome != PackOutcome.Cancelled)

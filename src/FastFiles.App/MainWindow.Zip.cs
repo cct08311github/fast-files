@@ -65,16 +65,16 @@ internal sealed partial class MainWindow
 
             while (true)
             {
-                var request = await new ZipWindow(held.Name, view, here, there, stacked, items.SaysLeftOut)
+                var request = await new ZipWindow(held.Name, view, here, there, stacked, items.SaysLeftOut, problem)
                     .ShowDialog<ZipRequest?>(this);
                 if (!Current()) return;
                 if (request is null) { pane.Note = null; return; }
+                problem = null;
                 if (request.Coding is { } coding)
                 {
                     (view, problem) = await ReadZip(stop, "讀取 ZIP 進度", "正在讀取 ZIP",
-                        _ => ZipView.Read(held.Reader, coding, request.ToOther, stop.Token));
+                        _ => view.ChangeCoding(held.Reader, coding, stop.Token));
                     if (!Current()) return;
-                    if (view is null) { pane.Note = problem; return; }
                     continue;
                 }
 
@@ -97,12 +97,16 @@ internal sealed partial class MainWindow
             // Closing a file on a share can block. Never cancel the close or hold the file while showing the result.
             if (archive is not null)
             {
-                await Task.Factory.StartNew(() =>
+                var closing = Task.Factory.StartNew(archive.Dispose, CancellationToken.None,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                var visit = pane.Visit;
+                try
                 {
-                    // A close error must not replace a result or hide the original failure.
-                    try { archive.Dispose(); }
-                    catch (Exception error) { Program.Reports?.Report(DiagnosticStage.Interface, error); }
-                }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                    await pane.WaitForClose(closing, () => !_closed && !_hidden && pane == _active && pane.Visit == visit,
+                        "正在關閉 ZIP，請等候檔案釋放。");
+                }
+                // A close error must not replace a result or hide the original failure.
+                catch (Exception closeError) { Program.Reports?.Report(DiagnosticStage.Interface, closeError); }
             }
         }
         // A cancellation after submission has an actual result, including anything left behind.

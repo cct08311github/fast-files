@@ -46,7 +46,7 @@ public sealed class ZipViewTests
         Assert.True(first.HasChecks);
         first.Filter = "absent";
         Assert.True(first.HasHiddenChecks);
-        var (next, error) = ZipView.Read(reader, ZipNameCoding.Big5, first.ToOther, default);
+        var (next, error) = first.ChangeCoding(reader, ZipNameCoding.Big5, default);
         Assert.Null(error);
         Assert.NotNull(next);
         Assert.True(next.OfferCoding);
@@ -105,6 +105,42 @@ public sealed class ZipViewTests
             Assert.Equal((view.Files, view.Bytes), view.SelectedTotals);
             Assert.Equal("kept", Assert.Single(view.Selected).Name);
         }
+    }
+
+    [Fact]
+    public void ARefusedCodingKeepsThePreviousTreeSelectionAndPlace()
+    {
+        var zip = new ZipBytes();
+        zip.Add("dir/one.txt", "first");
+        zip.Add("dir/two.txt", "second");
+        // This name cannot be read as UTF-8. Decoding it as Big5 reveals one level too many.
+        var deep = string.Concat(Enumerable.Repeat("d/", ZipContents.MostDepth));
+        zip.Add([.. System.Text.Encoding.ASCII.GetBytes(deep), 0xA4, 0xA4], [1]).Flags = 0;
+        using var stream = new MemoryStream(zip.Build());
+        var reader = ZipReader.Open(stream, TimeZoneInfo.Utc, default);
+        var (first, error) = ZipView.Read(reader, ZipNameCoding.Utf8, false, default);
+        Assert.Null(error);
+        Assert.NotNull(first);
+        Assert.Equal(1, first.LeftOut);
+        Assert.True(first.Enter(At(first, "dir")));
+        first.Sort(ZipSort.Size, true);
+        var chosen = At(first, "one.txt");
+        Assert.Equal(ZipChecking.Done, first.Toggle(chosen));
+        first.Filter = "two";
+        first.Cursor = At(first, "two.txt");
+        var (kept, warning) = first.ChangeCoding(reader, ZipNameCoding.Big5, default);
+        Assert.Same(first, kept);
+        Assert.Equal("無法改用 Big5。" + ZipText.Problem(ZipProblem.TooDeep) + "已保留原本的編碼和勾選。", warning);
+        Assert.Equal(ZipNameCoding.Utf8, kept.Wanted);
+        Assert.False(kept.ToOther);
+        Assert.True(kept.HasHiddenChecks);
+        Assert.Same(chosen, Assert.Single(kept.Selected));
+        Assert.Equal("dir", kept.Folder.Name);
+        Assert.Equal("two", kept.Filter);
+        Assert.Equal("two.txt", kept.Cursor!.Name);
+        Assert.Equal(ZipSort.Size, kept.Order);
+        Assert.True(kept.Descending);
+        Assert.Throws<OperationCanceledException>(() => first.ChangeCoding(reader, ZipNameCoding.Big5, new(true)));
     }
 
     [Fact]
@@ -231,13 +267,24 @@ public sealed class ZipViewTests
         view.Enter(dir);
         var one = At(view, "one.txt");
         Assert.Equal(ZipMark.Covered, view.MarkOf(one));
+        Assert.True(view.ChildrenCovered);
+        Assert.Contains("上層勾選", ZipText.Row(one, view.MarkOf(one), n => n.ToString()));
         Assert.Equal(ZipChecking.AncestorChecked, view.Toggle(one));
         Assert.Equal(ZipChecking.AncestorChecked, view.CheckAllShown());
         Assert.Same(dir, Assert.Single(view.Selected));
+        view.Enter(sub);
+        Assert.True(view.ChildrenCovered);
         view.Up();
+        view.Up();
+        Assert.False(view.ChildrenCovered);
         Assert.Equal(ZipChecking.Done, view.Toggle(dir));
         Assert.False(view.HasChecks);
         Assert.Equal(ZipMark.None, view.MarkOf(sub));
+        view.Toggle(dir);
+        view.Enter(dir);
+        view.ClearChecks();
+        Assert.False(view.ChildrenCovered);
+        Assert.Equal(ZipChecking.Done, view.CheckAllShown());
     }
 
     [Fact]

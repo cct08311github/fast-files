@@ -111,7 +111,7 @@ public sealed class ArchiveFacts : WindowsFacts
             _files.WriteStream(file, stream, Encoding.ASCII.GetBytes(mark)));
         var listed = _files.Streams(file, out var streams);
         Expect("the stream is listed", stream, $"{listed.Kind} {string.Join(' ', streams.Select(s => s.Name))}",
-            streams.Any(s => s.Name == stream && s.Size == mark.Length));
+            listed.Ok && streams.Any(s => s.Name == stream && s.Size == mark.Length));
         ExpectKind("the same stream made again", FsKind.NameTaken, _files.WriteStream(file, stream, "x"u8));
 
         var content = new byte[18 << 20];
@@ -155,7 +155,7 @@ public sealed class ArchiveFacts : WindowsFacts
             made?.Dispose();
             ExpectKind($"new file named {name}", FsKind.NameTaken, error);
         }
-        foreach (var name in (string[])["file.txt", "dir"])
+        foreach (var name in names)
         {
             var error = _files.CreateFolder(folder, name, out var made);
             made?.Dispose();

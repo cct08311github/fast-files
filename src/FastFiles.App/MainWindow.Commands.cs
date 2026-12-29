@@ -187,6 +187,7 @@ internal sealed partial class MainWindow
         else if (Can(command)) _actions[command.Id].Run();
         else if (command.Id == "file.open" && _active.ReadFailed && _active.List.CurrentEntry is { IsFolder: false })
             _active.Note = PaneReading.CannotOpen;
+        else if (command.Id == "file.menu" && _active.List.CurrentEntry is not null) _active.RefuseMenu();
         else if (Launching.IsFileAction(command.Id)) _active.Note = "目前無法執行這項操作，請等候資料夾讀取完成。";
     }
 

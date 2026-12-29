@@ -29,6 +29,26 @@ internal sealed class PaneNotes(Action changed)
         return next;
     }
 
+    // A slow close on a share is still part of the operation. It must finish even after cancellation.
+    internal async Task WaitForClose(Task closing, Task delay, Func<bool> current, string message)
+    {
+        Selection? notice = null;
+        try
+        {
+            if (await Task.WhenAny(closing, delay) != closing && !closing.IsCompleted
+                && current() && Text is null && _current is null)
+            {
+                _current = notice = new Selection(this, 0, null);
+                Show(message);
+            }
+        }
+        finally
+        {
+            try { await closing; }
+            finally { notice?.Finish(null); }
+        }
+    }
+
     // Never keep the selection or names alive while the menu, clipboard or another program has control.
     internal sealed class Selection(PaneNotes pane, int count, string? hidden)
     {

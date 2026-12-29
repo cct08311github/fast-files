@@ -727,7 +727,10 @@ public sealed partial class FileOperations
                     using var reader = engine.HoldZipMark(held, mark);
                     engine.CheckZipStreams(held, mark);
                 }
-                catch (Halt halt) { throw CheckFailed(path, was.IsFolder, halt.Reason, halt.Code); }
+                catch (Halt halt) when (halt.Outcome != Outcome.Cancelled)
+                {
+                    throw CheckFailed(path, was.IsFolder, halt.Reason, halt.Code);
+                }
             }
         }
 
@@ -804,6 +807,7 @@ public sealed partial class FileOperations
             var mark = _failures.Count > 0 ? Unfinished : "";
             var placed = engine.PlaceNew(_step, target, made, ours, plan.Number,
                 number => Candidate(plan.BaseName, mark, number), checkAfterWait, _retries, stop);
+            // After a placement attempt keep the whole temporary tree, even on a later cancellation.
             if (placed.How == Placing.Stopped)
                 return new(placed.Reason == Reason.Cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed,
                     placed.Reason, placed.Code) { Left = temp };

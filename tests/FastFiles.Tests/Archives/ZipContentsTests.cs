@@ -61,6 +61,16 @@ public sealed class ZipContentsTests
     }
 
     [Fact]
+    public void CaseConflictsAlsoApplyToNonAsciiFilesAndFolders()
+    {
+        var contents = Build("É/x", "é/y", "Ö.txt", "ö.txt", "e");
+        Assert.Equal(["e None +", "É/ SameName", "É/x SameName", "Ö.txt SameName", "é/ SameName", "é/y SameName", "ö.txt SameName"],
+            Listed(contents));
+        Assert.Equal(["É/x SameName", "é/y SameName", "Ö.txt SameName", "ö.txt SameName"], LeftOut(contents));
+        Assert.Equal(1, contents.Root.Size);
+    }
+
+    [Fact]
     public void AFileAndAFolderThatDifferInSpellingAreTheSameName() =>
         Assert.Equal(["A/ SameName", "A/b SameName", "a SameName"], Listed(Build("a", "A/b")));
 

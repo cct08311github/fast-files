@@ -94,6 +94,28 @@ public sealed class ZipNamesTests
     }
 
     [Theory]
+    [InlineData(12345)]
+    [InlineData(-1)]
+    [InlineData(65536)]
+    [InlineData(int.MaxValue)]
+    public void AnUnavailableOemPageDoesNotOverrideUtf8Flags(int page)
+    {
+        var zip = new ZipBytes();
+        zip.Add([0x82], []).Flags = 0;
+        zip.Add("oak");
+        zip.Add("松");
+        var entries = ZipBytes.Open(zip.Build()).Entries;
+        foreach (var wanted in new[] { ZipNameCoding.Automatic, ZipNameCoding.Oem })
+        {
+            var names = ZipNames.For(entries, wanted, page);
+            Assert.Equal(ZipNameCoding.Oem, names.Used);
+            Assert.Null(names.Decode(entries[0]));
+            Assert.Null(names.Decode(entries[1]));
+            Assert.Equal("松", names.Decode(entries[2]));
+        }
+    }
+
+    [Theory]
     [InlineData(ZipNameCoding.Utf8, new byte[] { 0xC0, 0xAF })]
     [InlineData(ZipNameCoding.Utf8, new byte[] { 0xE0, 0x80, 0xAF })]
     [InlineData(ZipNameCoding.Utf8, new byte[] { 0xED, 0xA0, 0x80 })]
@@ -141,6 +163,7 @@ public sealed class ZipNamesTests
     [InlineData("a//")]
     [InlineData("a:b")]
     [InlineData("CON")]
+    [InlineData("CON .txt")]
     [InlineData("con.txt")]
     [InlineData("a/NUL/b")]
     [InlineData("AUX")]
@@ -148,6 +171,7 @@ public sealed class ZipNamesTests
     [InlineData("COM1")]
     [InlineData("COM\u00B9")]
     [InlineData("CONIN$")]
+    [InlineData("CONOUT$")]
     [InlineData("LPT1.txt")]
     [InlineData("a./b")]
     [InlineData("a /b")]
@@ -160,7 +184,18 @@ public sealed class ZipNamesTests
     [InlineData("a ")]
     [InlineData("a*b")]
     [InlineData("a\0b")]
+    [InlineData("a\u061Cb")]
+    [InlineData("a\u200Eb")]
+    [InlineData("a\u200Fb")]
+    [InlineData("a\u202Ab")]
+    [InlineData("a\u202Bb")]
+    [InlineData("a\u202Cb")]
+    [InlineData("a\u202Db")]
     [InlineData("a\u202Eb")]
+    [InlineData("a\u2066b")]
+    [InlineData("a\u2067b")]
+    [InlineData("a\u2068b")]
+    [InlineData("a\u2069b")]
     public void NamesThatAreNotTaken(string name) => Assert.False(ZipNames.TrySplit(name, out _, out _));
 
     [Theory]

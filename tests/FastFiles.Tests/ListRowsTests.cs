@@ -233,6 +233,8 @@ public class ListRowsTests
         Assert.Equal(hidden, pane.Text);
     }
 
+    private static string OneLine(string source) => System.Text.RegularExpressions.Regex.Replace(source, @"\s+", " ");
+
     [Fact]
     public void EachCommandReportsTheSelectionBeforeWaitingAndKeepsItsOwnNotice()
     {
@@ -244,9 +246,10 @@ public class ListRowsTests
         {
             var start = source.IndexOf(signature, StringComparison.Ordinal);
             Assert.True(start >= 0, signature);
-            var end = source.IndexOf("\n    }\n", start, StringComparison.Ordinal);
+            var indentation = source[(source.LastIndexOf('\n', start) + 1)..start];
+            var end = source.IndexOf("\n" + indentation + "}", start, StringComparison.Ordinal);
             Assert.True(end > start, signature);
-            return System.Text.RegularExpressions.Regex.Replace(source[start..end], @"\s+", " ");
+            return OneLine(source[start..end]);
         }
         var copy = Method(commands, "private async Task Copy(");
         var drag = Method(window, "private async void Moved(");
@@ -262,18 +265,26 @@ public class ListRowsTests
         Assert.Contains("note.Drag(data.Items.Count);", drag, StringComparison.Ordinal);
         Assert.Contains("note.Menu(names.Length);", menu, StringComparison.Ordinal);
         Assert.Contains("note.Finish(result);", menu, StringComparison.Ordinal);
-        Assert.Contains("if (pane.ReadFailed) return;", menu, StringComparison.Ordinal);
+        Assert.Contains("if (pane.RefuseMenu()) return; var note = pane.Describe(choice);", menu, StringComparison.Ordinal);
         Assert.Contains("if (visit == pane.Visit && !_hidden && !_closed) note.Finish(result);", menu, StringComparison.Ordinal);
+
+        var press = Method(window, "private void Pressed(");
+        Assert.Contains("if (right && row >= 0 && pane.List.CurrentEntry is not null && pane.RefuseMenu()) " +
+            "{ _press.Cancel(); e.Handled = true; return; }", press, StringComparison.Ordinal);
+        Assert.Contains("!pane.ReadFailed && row >= 0 && (right || button.IsLeftButtonPressed)", press, StringComparison.Ordinal);
+        var run = Method(commands, "private void Do(");
+        Assert.Contains("command.Id == \"file.menu\" && _active.List.CurrentEntry is not null) _active.RefuseMenu();", run, StringComparison.Ordinal);
+        Assert.Equal("清單讀取失敗，請重新整理後再開啟右鍵選單。", PaneReading.CannotMenu);
     }
 
     [Fact]
     public void BothEnterAndDoubleClickExplainARefusedFileOpenButStillAllowFolderNavigation()
     {
-        var commands = File.ReadAllText(Path.Combine(Source.App, "MainWindow.Commands.cs")).ReplaceLineEndings("\n");
-        var pane = File.ReadAllText(Path.Combine(Source.App, "PaneView.cs")).ReplaceLineEndings("\n");
+        var commands = OneLine(File.ReadAllText(Path.Combine(Source.App, "MainWindow.Commands.cs")));
+        var pane = OneLine(File.ReadAllText(Path.Combine(Source.App, "PaneView.cs")));
         Assert.Contains("entry.IsFolder || !_active.ReadFailed", commands, StringComparison.Ordinal);
-        Assert.Contains("command.Id == \"file.open\" && _active.ReadFailed && _active.List.CurrentEntry is { IsFolder: false })\n" +
-            "            _active.Note = PaneReading.CannotOpen;", commands, StringComparison.Ordinal);
+        Assert.Contains("command.Id == \"file.open\" && _active.ReadFailed && _active.List.CurrentEntry is { IsFolder: false }) " +
+            "_active.Note = PaneReading.CannotOpen;", commands, StringComparison.Ordinal);
         var open = pane.IndexOf("public async void OpenCurrent()", StringComparison.Ordinal);
         Assert.True(open >= 0);
         var folder = pane.IndexOf("if (entry.IsFolder)", open, StringComparison.Ordinal);

@@ -457,7 +457,14 @@ internal sealed partial class MainWindow : Window
         var at = e.GetPosition(pane.List);
         var button = e.GetCurrentPoint(pane.List).Properties;
         var right = button.IsRightButtonPressed;
-        var press = !pane.ReadFailed && pane.List.RowAt(at) is var row and >= 0 && (right || button.IsLeftButtonPressed)
+        var row = pane.List.RowAt(at);
+        if (right && row >= 0 && pane.List.CurrentEntry is not null && pane.RefuseMenu())
+        {
+            _press.Cancel();
+            e.Handled = true;
+            return;
+        }
+        var press = !pane.ReadFailed && row >= 0 && (right || button.IsLeftButtonPressed)
             ? new Press<(PointerPressedEventArgs, PaneView, int)>((e, pane, pane.Visit), pane.Folder, pane.List.ChooseLater(row), right) : null;
         _press.Down(press, at.X, at.Y, e.ClickCount, marking: (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0);
         e.Handled = true;
@@ -530,7 +537,7 @@ internal sealed partial class MainWindow : Window
 
     private async Task ShowMenu(PaneView pane, Choice choice, Point at)
     {
-        if (pane.ReadFailed) return;
+        if (pane.RefuseMenu()) return;
         var note = pane.Describe(choice);
         if (choice.Items.Length == 0) return;
         if (Launching.Refusal(Program.Raised, "file.menu", false) is { } reason)

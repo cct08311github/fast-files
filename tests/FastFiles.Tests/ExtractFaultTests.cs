@@ -14,6 +14,7 @@ public sealed class ExtractFaultTests
         ["a.txt"] = "first content",
         [@"dir\b.txt"] = "second content, longer",
         [@"dir\deep\c.txt"] = "third",
+        ["empty.txt"] = "",
     };
 
     private static ExtractRig Rig()
@@ -24,6 +25,7 @@ public sealed class ExtractFaultTests
         zip.Add("dir/");
         zip.Add("dir/b.txt", "second content, longer", method: 8).Descriptor = true;
         zip.Add("dir/deep/c.txt", "third");
+        zip.Add("empty.txt", method: 8).Descriptor = true;
         return new ExtractRig(zip, mark: ExtractRig.Mark);
     }
 
@@ -134,14 +136,15 @@ public sealed class ExtractFaultTests
                         foreach (var (path, file) in ExtractRig.Below(made))
                         {
                             // A file made by a call whose answer was lost has no handle: it stays, empty, and is told.
-                            if (fault == Fault.LostAfter && faulty.Names[at - 1] == "CreateFile" && file.Data.Length == 0)
+                            if (fault == Fault.LostAfter && faulty.Names[at - 1] == "CreateFile"
+                                && file.Data.Length == 0 && !file.Streams.ContainsKey(ExtractRig.Stream))
                                 Assert.Equal(made.Path, result!.Left);
                             else Whole(rig.Disk, file, path);
                         }
                 }
                 catch (Exception e)
                 {
-                    throw new Xunit.Sdk.XunitException($"{fault} at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+                    throw new Xunit.Sdk.XunitException($"{fault} at {at} ({faulty.DescribeCall(at)}), {result?.Outcome}: {e.Message}", e);
                 }
                 if (result is not null) outcomes.Add(result.Outcome);
             }
@@ -517,7 +520,7 @@ public sealed class ExtractFaultTests
             }
             catch (Exception e)
             {
-                throw new Xunit.Sdk.XunitException($"cancel at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+                throw new Xunit.Sdk.XunitException($"cancel at {at} ({faulty.DescribeCall(at)}), {result?.Outcome}: {e.Message}", e);
             }
         }
         Assert.True(cancelled > 10);
@@ -603,7 +606,7 @@ public sealed class ExtractFaultTests
                 catch (Exception e)
                 {
                     throw new Xunit.Sdk.XunitException(
-                        $"{what} at {at} ({faulty.Names[at - 1]}), cancel at {cancelAt}, {result?.Outcome}: {e.Message}", e);
+                        $"{what} at {at} ({faulty.DescribeCall(at)}), cancel at {cancelAt}, {result?.Outcome}: {e.Message}", e);
                 }
 
                 void Meddle()

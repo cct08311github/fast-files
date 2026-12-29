@@ -17,6 +17,8 @@ internal sealed class PackFolder(PackFolder? parent, string path, FolderRef abou
     public string Path => path;
     public FolderRef Ref => about;
     public string Prefix => prefix;
+    /// <summary>Includes all parents up to the root of the archive.</summary>
+    public bool CanRestorePath { get; init; } = true;
     public List<SelectedItem> Files { get; } = [];
     /// <summary>Whether anything below it is packed; one without gets an entry of its own.</summary>
     public bool HasContent { get; set; }
@@ -35,7 +37,7 @@ internal sealed record PackPlan
     public long Folders { get; init; }
     public long Bytes { get; init; }
     public IReadOnlyList<PackLeftOut> LeftOut { get; init; } = [];
-    /// <summary>Packed items with a name that our own unpacking will not give.</summary>
+    /// <summary>ZIP entries that our reader will leave out because of any part of their name.</summary>
     public int Unextractable { get; init; }
     public Reason Refused { get; init; }
     public int WindowsError { get; init; }
@@ -150,7 +152,7 @@ public sealed partial class FileOperations
                     stop.ThrowIfCancellationRequested();
                     var folder = _tree[i];
                     folder.Parent!.HasContent = true;
-                    if (folder is { HasContent: false, Counted: false }) Count(folder.Prefix);
+                    if (folder is { HasContent: false, Counted: false }) Count(folder.Prefix, folder.CanRestorePath);
                 }
             }
             catch (Over over)
@@ -167,8 +169,9 @@ public sealed partial class FileOperations
         private static string Shown(string prefix, string name) => prefix.Replace('/', '\\') + name;
 
         // One entry of the archive, against what our own reader takes.
-        private void Count(string entry)
+        private void Count(string entry, bool canRestore)
         {
+            if (!canRestore) _unextractable++;
             var length = Encoding.UTF8.GetByteCount(entry);
             _directory += CentralEntry + CentralExtra + length;
             if (++_entries > ZipReader.MostEntries || length > LongestEntryName || _directory > ZipReader.MostDirectory)
@@ -213,18 +216,17 @@ public sealed partial class FileOperations
                     below.Add(new(folder, item));
                     continue;
                 }
-                Count(folder.Prefix + item.Name);
+                Count(folder.Prefix + item.Name, folder.CanRestorePath && ZipNames.CanRestorePart(item.Name));
                 folder.Files.Add(item);
                 folder.HasContent = true;
                 _files++;
                 _bytes += Math.Clamp(item.Size, 0, long.MaxValue / 4 - _bytes);
-                if (!SafeNames.IsNewName(item.Name)) _unextractable++;
                 Found();
             }
             // Surely empty, so it is counted now and not only when all is read.
             if (folder is { Parent: not null, HasContent: false } && below.Count == 0)
             {
-                Count(folder.Prefix);
+                Count(folder.Prefix, folder.CanRestorePath);
                 folder.Counted = true;
             }
             // Backwards, so that they are read in the order of the listing.
@@ -271,10 +273,12 @@ public sealed partial class FileOperations
                         if (engine._files.FinalPath(held.Held, out var now).Ok
                             && now.Equals(held.Ref.FinalPath, StringComparison.Ordinal))
                         {
-                            var folder = new PackFolder(parent, path, held.Ref, parent.Prefix + item.Name + '/');
+                            var folder = new PackFolder(parent, path, held.Ref, parent.Prefix + item.Name + '/')
+                            {
+                                CanRestorePath = parent.CanRestorePath && ZipNames.CanRestorePart(item.Name),
+                            };
                             _tree.Add(folder);
                             _folders++;
-                            if (!SafeNames.IsNewName(item.Name)) _unextractable++;
                             Found();
                             var items = new SelectedItem[listing.Count];
                             for (var i = 0; i < items.Length; i++)
@@ -422,6 +426,7 @@ public sealed partial class FileOperations
                     {
                         Cancelled();
                         var error = _files.Stamp(made!, out var now);
+                        if (error.Kind is FsKind.Cancelled or FsKind.InUse) throw Ends(error);
                         if (!error.Ok || now is not { Id.OnServer: false, Links: 1, IsFolder: false, ReparseTag: 0 }
                             || !now.Id.IsSameAs(ours.Id) || now.Size != _size
                             || !made!.KeepsWritersOut || !PreviewFile.Ordinary(now.Attributes))

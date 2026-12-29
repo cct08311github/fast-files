@@ -128,6 +128,16 @@ internal sealed partial class PaneView : Border
 
     internal PaneNotes.Selection Describe(Choice choice) => _notes.Begin(choice);
 
+    internal Task WaitForClose(Task closing, Func<bool> current, string message) =>
+        _notes.WaitForClose(closing, Task.Delay(350), current, message);
+
+    internal bool RefuseMenu()
+    {
+        if (!ReadFailed) return false;
+        Note = PaneReading.CannotMenu;
+        return true;
+    }
+
     public bool Active
     {
         get => List.Active;
@@ -283,17 +293,8 @@ internal sealed partial class PaneView : Border
         var first = new TaskCompletionSource();
         if (newFolder)
         {
-            var earlier = fresh || search ? null : Memory.Find(folder);
             // Nothing of the folder that was left stays while this one is read or sorted.
             Accept(Listing.Create([], _order), null, true, requireCurrent: search || current is not null);
-            if (earlier is not null && !_paused)
-            {
-                var ordered = await Ordered(earlier);
-                if (!Current()) return;
-                Accept(ordered.Listing, current, false, fromTop: current is null, index: ordered, expectedFolder: expectedFolder);
-                Restore(ordered.Listing);
-                first.SetResult();
-            }
         }
         else if (search)
         {
@@ -301,6 +302,7 @@ internal sealed partial class PaneView : Border
             List.Marks.Clear();
             Accept(_listing, null, false, requireCurrent: true);
         }
+        var earlier = _reading.Earlier(Memory, folder, _listing, newFolder, fresh, search);
         if (_paused)
         {
             // Nothing is read while the window is hidden; Resume reads this folder.
@@ -308,8 +310,15 @@ internal sealed partial class PaneView : Border
             ShowState();
             return;
         }
-        if (first.Task.IsCompleted)
+        if (earlier is not null)
         {
+            var ordered = await Ordered(earlier);
+            if (!Current()) return;
+            _reading.EarlierShown();
+            // On resume an empty cursor can be waiting for a specific entry. Don't substitute a neighbour.
+            Accept(ordered.Listing, current, false, fromTop: newFolder && current is null, index: ordered, expectedFolder: expectedFolder);
+            Restore(ordered.Listing);
+            first.SetResult();
             // Draws what was there before, and only then uses the processor for reading.
             await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
             if (!Current()) return;
@@ -372,8 +381,8 @@ internal sealed partial class PaneView : Border
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception e)
             {
-                Program.Reports?.Report(DiagnosticStage.Interface, e);
-                if (Current()) await ReadingFailed();
+                await PaneReading.Unexpected(e, static error => Program.Reports?.Report(DiagnosticStage.Interface, error),
+                    Current, ReadingFailed);
             }
             finally { first.TrySetResult(); }
         }

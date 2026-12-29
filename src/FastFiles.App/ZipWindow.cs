@@ -55,7 +55,8 @@ internal sealed partial class ZipWindow : OperationWindow
 
     private const int RowsShown = 12;
 
-    internal ZipWindow(string name, ZipView view, string activeFolder, string otherFolder, bool stacked, string? sourceLeftOut)
+    internal ZipWindow(string name, ZipView view, string activeFolder, string otherFolder, bool stacked, string? sourceLeftOut,
+        string? codingWarning = null)
         : base("ZIP：" + ZipText.Name(name), Tokens.ResultWidth, Tokens.WindowHigh)
     {
         AutomationProperties.SetAutomationId(this, "ZipWindow");
@@ -160,6 +161,8 @@ internal sealed partial class ZipWindow : OperationWindow
         close.IsCancel = true;
 
         Body.Children.AddRange([title, summary]);
+        if (codingWarning is not null)
+            Body.Children.Add(Label("ZipCodingError", codingWarning, Palette.Warning, true));
         ComboBox? coding = null;
         if (view.OfferCoding)
         {
@@ -204,14 +207,22 @@ internal sealed partial class ZipWindow : OperationWindow
             count.Text = ZipText.Checked(view, FileList.ShowSize);
             unpack.IsEnabled = view.HasChecks;
             clear.IsEnabled = view.HasChecks;
+            all.IsEnabled = !view.ChildrenCovered && view.Rows.Any(node => node.CanExtract);
         }
         void Display()
         {
             var current = Current();
             if (current is not null) view.Cursor = current;
-            toggle.IsEnabled = current is { CanExtract: true };
-            toggle.Content = current is { } node && view.MarkOf(node) is ZipMark.Checked or ZipMark.Covered ? "取消勾選" : "勾選";
+            var mark = current is null ? ZipMark.Refused : view.MarkOf(current);
+            toggle.IsEnabled = mark is not (ZipMark.Refused or ZipMark.Covered);
+            toggle.Content = mark switch
+            {
+                ZipMark.Checked => "取消勾選",
+                ZipMark.Covered => "上層已勾選",
+                _ => "勾選",
+            };
             detail.Text = current is null ? "" : ZipText.Detail(current);
+            if (mark == ZipMark.Covered) detail.Text += "\n" + ZipText.AncestorChecked;
             detail.FontFamily = Look.FaceOf(detail.Text).FontFamily;
         }
         // Words and accessible name are changed in place, so that selection, keyboard and scrolling stay.
@@ -250,7 +261,6 @@ internal sealed partial class ZipWindow : OperationWindow
             path.Text = ZipText.CurrentPath(view.Path);
             path.FontFamily = Look.FaceOf(path.Text).FontFamily;
             up.IsEnabled = view.Folder.Parent is not null;
-            all.IsEnabled = shown.Any(node => node.CanExtract);
             foreach (var (order, button) in sorts)
             {
                 button.Content = ZipText.Sort(order) + (order != view.Order ? "" : view.Descending ? " ▼" : " ▲");
@@ -284,8 +294,13 @@ internal sealed partial class ZipWindow : OperationWindow
         }
         void Toggle(ZipNode node)
         {
-            var done = view.Toggle(node);
-            note.Text = done == ZipChecking.AncestorChecked ? ZipText.AncestorChecked : "";
+            if (view.Toggle(node) == ZipChecking.AncestorChecked)
+            {
+                // The row detail already explains the action. Announce the keyboard refusal as well.
+                note.Text = "請先取消上層資料夾的勾選。";
+                return;
+            }
+            note.Text = "";
             Refresh();
         }
         foreach (var (order, button) in sorts)

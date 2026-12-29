@@ -64,9 +64,15 @@ internal abstract class OperationWindow : Window
     }
 
     // A wheel intended for the page must not change a collapsed choice, even when it has focus.
-    protected static void GuardWheel(ComboBox choice) =>
-        choice.AddHandler(PointerWheelChangedEvent, (_, e) => { if (!choice.IsDropDownOpen) e.Handled = true; },
-            RoutingStrategies.Tunnel);
+    protected void GuardWheel(ComboBox choice) =>
+        choice.AddHandler(PointerWheelChangedEvent, (_, e) =>
+        {
+            if (choice.IsDropDownOpen) return;
+            e.Handled = true;
+            // The page can be taller than a small desktop. Scroll by three rows just as in FileList.
+            var top = _scroll.Offset.Y - e.Delta.Y * Tokens.RoomyRow * 3;
+            _scroll.Offset = new Vector(0, Math.Clamp(top, 0, Math.Max(0, _scroll.Extent.Height - _scroll.Viewport.Height)));
+        }, RoutingStrategies.Tunnel);
 
     // A press belongs to the row that was shown then. The button may also be invoked without a press.
     protected void OnRowClick<T>(Button button, Func<T?> current, Action<T> choose, Action? changed = null)

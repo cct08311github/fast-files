@@ -6,6 +6,8 @@ namespace FastFiles.App;
 internal sealed class PaneReading
 {
     internal const string CannotOpen = "清單讀取失敗，請重新整理後再開啟檔案。";
+    internal const string CannotMenu = "清單讀取失敗，請重新整理後再開啟右鍵選單。";
+    private Listing? _earlier;
     private bool _partShown;
 
     internal bool Busy { get; private set; }
@@ -13,6 +15,12 @@ internal sealed class PaneReading
 
     internal static bool Current(int visit, int now, bool paused, CancellationToken stop) =>
         visit == now && !paused && !stop.IsCancellationRequested;
+
+    internal static Task Unexpected(Exception error, Action<Exception> report, Func<bool> current, Func<Task> showFailure)
+    {
+        report(error);
+        return current() ? showFailure() : Task.CompletedTask;
+    }
 
     // Only reading the folder again can recover its original disk order.
     internal static Listing InOrder(Listing listing, SortOrder wanted) =>
@@ -31,8 +39,25 @@ internal sealed class PaneReading
     {
         Busy = true;
         _partShown = false;
-        if (newFolder) Stale = null;
+        if (newFolder)
+        {
+            Stale = null;
+            _earlier = null;
+        }
     }
+
+    // A pause can come before a cached listing is displayed, even while it is being sorted.
+    // Resume visits the same folder. Only fill the placeholder left by the original visit.
+    internal Listing? Earlier(FolderMemory memory, string folder, Listing shown, bool newFolder, bool fresh, bool search)
+    {
+        if (fresh || search || shown is not { Count: 0, Complete: false, Problem: null, Folder: null })
+            _earlier = null;
+        else if (newFolder) _earlier = memory.Find(folder);
+        if (_earlier?.Folder != folder) _earlier = null;
+        return _earlier;
+    }
+
+    internal void EarlierShown() => _earlier = null;
 
     internal void Cancel()
     {
@@ -44,6 +69,7 @@ internal sealed class PaneReading
     {
         Cancel();
         Stale = null;
+        _earlier = null;
     }
 
     internal bool TakesPart(bool firstShown, int shown, int incoming) => Busy && (!firstShown || incoming >= shown);

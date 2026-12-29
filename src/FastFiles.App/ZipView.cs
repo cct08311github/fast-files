@@ -45,6 +45,13 @@ internal sealed class ZipView
         catch (ZipException error) { return (null, ZipText.Problem(error.Problem)); }
     }
 
+    // A rejected coding has no tree of its own. Keep the place and the checks on the last valid one.
+    internal (ZipView View, string? Warning) ChangeCoding(ZipReader reader, ZipNameCoding coding, CancellationToken stop)
+    {
+        var (next, problem) = Read(reader, coding, ToOther, stop);
+        return next is null ? (this, ZipText.CodingFailed(coding, problem)) : (next, null);
+    }
+
     internal ZipContents Contents { get; }
     /// <summary>The coding that was asked for, and the one that the names without the flag were read with.</summary>
     internal ZipNameCoding Wanted { get; }
@@ -222,6 +229,7 @@ internal sealed class ZipView
 
     internal int CheckedCount => _checked.Count;
     internal bool HasChecks => CheckedCount > 0;
+    internal bool ChildrenCovered => _checked.Contains(Folder) || Covered(Folder);
 
     // The command takes the checks across folders and filters. Count a checked folder as one visible choice.
     internal bool HasHiddenChecks => HasChecks && !_checked.IsSubsetOf(Rows);
@@ -264,7 +272,7 @@ internal sealed class ZipView
     /// <summary>Checks the rows shown, after the filter, that can be unpacked.</summary>
     internal ZipChecking CheckAllShown()
     {
-        if (_checked.Contains(Folder) || Covered(Folder)) return ZipChecking.AncestorChecked;
+        if (ChildrenCovered) return ZipChecking.AncestorChecked;
         var taken = Rows.Where(node => node.CanExtract).ToHashSet();
         if (taken.Count == 0) return ZipChecking.NotAllowed;
         // One pass over what is checked, however many folders are among the rows.

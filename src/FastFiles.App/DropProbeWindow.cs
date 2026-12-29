@@ -120,7 +120,7 @@ internal sealed partial class PaneView
         Folder = @"C:\Grove";
         var previous = Listing.Create([new("leaf", 1, 0, default)], _order, true, folder: Folder);
         Accept(previous, "leaf", true);
-        if (!ReadyForFiles || ReadFailed) return false;
+        if (!ReadyForFiles || ReadFailed || RefuseMenu()) return false;
         var changes = 0;
         ListingInvalidated += () => changes++;
         _reading.Begin(false);
@@ -133,6 +133,7 @@ internal sealed partial class PaneView
             || !ReferenceEquals(previous, List.Listing)) return false;
         menu.Finish("選單已關閉。");
         if (!says(warning + "　選單已關閉。")) return false;
+        if (!RefuseMenu() || !says(warning + "　" + PaneReading.CannotMenu)) return false;
         Note = "已複製。";
         if (!says(warning + "　已複製。")) return false;
         Note = null;
@@ -164,7 +165,7 @@ internal sealed partial class PaneView
         var empty = Listing.Create([], _order, true, folder: Folder);
         if (!_reading.Finish(_listing, empty)) return false;
         Accept(empty, null, false);
-        return ReadyForFiles && !ReadFailed && List.Listing.Count == 0;
+        return ReadyForFiles && !ReadFailed && !RefuseMenu() && List.Listing.Count == 0;
 
         bool Kept(string first) => !ReadyForFiles && ReadFailed && !List.Listing.Complete
             && List.Listing.Order == Order && List.Listing.Count == 2 && List.Listing[0].Name == first

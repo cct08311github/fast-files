@@ -12,24 +12,38 @@ public sealed partial class FileOperations
     private static bool ExpectedZipStreams(IReadOnlyList<NamedStream> streams, byte[]? mark) => mark is null
         ? streams.Count == 0 : streams is [{ Name: ZoneStream } one] && one.Size == mark.Length;
 
+    // A failed read is different from a mark that we have proved to be wrong.
+    private static Halt ZipStreamFailure(FsError error) => error.Kind switch
+    {
+        FsKind.InUse => new(Outcome.Failed, Reason.InUse, error.Code),
+        FsKind.Cancelled => new(Outcome.Cancelled, Reason.Cancelled, error.Code),
+        _ => new(Outcome.Failed, Reason.CannotKeepStreams, error.Code),
+    };
+
     // Called while the verified mark, if any, is still held against writes.
     private void CheckZipStreams(IHeld file, byte[]? mark)
     {
         var streams = _files.Streams(file, out var names);
         if (!streams.Ok || !ExpectedZipStreams(names, mark))
-            throw new Halt(Outcome.Failed, Reason.CannotKeepStreams, streams.Code);
+            throw ZipStreamFailure(streams);
     }
 
-    private static bool AtZipEnd(IContent stream, long length) =>
-        stream.CheckHandle(out var size).Ok && size == length
-        && stream.Read(length, stackalloc byte[1], out var read).Ok && read == 0;
+    private static bool AtZipEnd(IContent stream, long length)
+    {
+        var error = stream.CheckHandle(out var size);
+        if (!error.Ok) throw ZipStreamFailure(error);
+        if (size != length) return false;
+        error = stream.Read(length, stackalloc byte[1], out var read);
+        if (!error.Ok) throw ZipStreamFailure(error);
+        return read == 0;
+    }
 
     // Keep the checked stream open through the decision. Its reader permits rename but excludes writers.
     private ContentStream? HoldZipMark(IHeld file, byte[]? mark)
     {
         if (mark is null) return null;
         var error = _files.OpenContent(file, ZoneStream, false, true, out var zone);
-        if (!error.Ok || zone is null) throw new Halt(Outcome.Failed, Reason.CannotKeepStreams, error.Code);
+        if (!error.Ok || zone is null) throw ZipStreamFailure(error);
         var reader = new ContentStream(zone, mark.Length);
         try
         {
@@ -42,7 +56,7 @@ public sealed partial class FileOperations
         catch (ArchiveIoException e)
         {
             reader.Dispose();
-            throw new Halt(Outcome.Failed, Reason.CannotKeepStreams, e.Error.Code);
+            throw ZipStreamFailure(e.Error);
         }
         catch
         {

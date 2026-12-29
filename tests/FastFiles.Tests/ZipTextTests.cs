@@ -277,6 +277,21 @@ public sealed class ZipTextTests
     };
 
     [Fact]
+    public void AStoredNameThatCannotBeExtractedIsADifferentWarningFromAnOmission()
+    {
+        var plan = Pack() with { Unextractable = 1 };
+        var made = new PackResult(PackOutcome.Complete, Reason.None, 0) { Location = @"C:\out\a.zip" };
+        const string warning = "有 1 個項目的名稱或上層資料夾名稱不適用，FastFiles 無法解出這些項目。請保留來源。";
+        Assert.Equal(warning, ZipText.Unextractable(1));
+        Assert.True(ZipText.Warns(plan, made));
+        Assert.Contains(warning, ZipText.Summary(plan, made, Size));
+        Assert.DoesNotContain("未放入", ZipText.Title(plan, made));
+        Assert.Contains(warning, ZipText.Summary(plan, made with { Outcome = PackOutcome.NotRenamed }, Size));
+        Assert.DoesNotContain(warning, ZipText.Summary(plan, made with { Outcome = PackOutcome.Cancelled }, Size));
+        Assert.DoesNotContain(warning, ZipText.Summary(Pack(), made, Size));
+    }
+
+    [Fact]
     public void AnArchiveWithItemsLeftOutIsNotCalledWhole()
     {
         foreach (var outcome in Enum.GetValues<PackOutcome>()) Assert.NotEmpty(ZipText.Title(Pack(), new(outcome, Reason.None, 0)));

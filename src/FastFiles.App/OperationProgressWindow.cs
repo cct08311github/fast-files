@@ -159,7 +159,8 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
         else if (p.Files > 0) count += $"　已處理 {p.Files:N0} 個檔案";
         if (p.Bytes > 0 || p.Phase is OperationPhase.Copying or OperationPhase.Comparing)
         {
-            count += $"　{FileList.ShowSize(Math.Max(0, p.Bytes))}";
+            count += _comparing is null ? "　" : "　壓縮與核對合計 ";
+            count += FileList.ShowSize(Math.Max(0, p.Bytes));
             // Streams, skipped items and comparisons can change the amount of work.
             _bar.IsVisible = _bytes > 0 && p.Bytes >= 0 && p.Bytes <= _bytes;
             if (_bar.IsVisible)

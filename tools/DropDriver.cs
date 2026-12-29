@@ -447,7 +447,7 @@ namespace FastFilesCheck
 
         // Only retry a failed up. Moving back to the saved point while still dragging could offer
         // the files to a different window. Leave the pointer in place and fail the desktop check.
-        static void FinishOutgoing(Exception? failure, Action? up, Action waitForEnd, Func<bool> restore)
+        static void FinishOutgoing(Exception? failure, Action? up, Action<bool> waitForEnd, Func<bool> restore)
         {
             if (up != null)
             {
@@ -466,20 +466,24 @@ namespace FastFilesCheck
                         Thread.Sleep(20);
                     }
                 }
-                if (failure == null)
+                try { waitForEnd(failure != null); }
+                catch (Exception error)
                 {
-                    try { waitForEnd(); }
-                    catch (Exception error) { failure = error; }
+                    failure = failure == null ? error : new AggregateException("Drag and message pump failed.", failure, error);
                 }
             }
             Finish(true, failure, restore());
         }
 
-        // No desktop input. Exercise a recovered release and a failed drag followed by three failed releases.
+        // No desktop input. Exercise recovery and check that no restoration precedes the end of the drag.
         static void CheckRelease()
         {
             int attempts = 0, waits = 0, restores = 0;
-            void Wait() => waits++;
+            void Wait(bool failed)
+            {
+                if (failed) throw new InvalidOperationException("Unexpected failed drag.");
+                waits++;
+            }
             bool Restore() { restores++; return true; }
             void Retry() { if (++attempts < 3) throw new InvalidOperationException(); }
             FinishOutgoing(null, Retry, Wait, Restore);
@@ -488,6 +492,25 @@ namespace FastFilesCheck
 
             attempts = waits = restores = 0;
             var original = new InvalidOperationException("drag");
+            var pumpError = new InvalidOperationException("pump");
+            foreach (var failPump in new[] { false, true })
+            {
+                var order = "";
+                void Up() => order += "up ";
+                void Pump(bool failed)
+                {
+                    if (!failed) throw new InvalidOperationException("Expected a failed drag.");
+                    order += "pump ";
+                    if (failPump) throw pumpError;
+                }
+                bool ReturnCursor() { order += "restore"; return true; }
+                try { FinishOutgoing(original, Up, Pump, ReturnCursor); }
+                catch (InvalidOperationException error) when (!failPump && error == original && order == "up pump restore")
+                { continue; }
+                catch (AggregateException error) when (failPump && order == "up pump restore" && error.InnerExceptions.Count == 2
+                    && error.InnerExceptions[0] == original && error.InnerExceptions[1] == pumpError) { continue; }
+                throw new InvalidOperationException("A failed drag skipped the message pump or lost its error.");
+            }
             void Fail() { attempts++; throw new InvalidOperationException("release"); }
             try { FinishOutgoing(original, Fail, Wait, Restore); }
             catch (AggregateException error) when (attempts == 3 && waits == 0 && restores == 0
@@ -578,10 +601,17 @@ namespace FastFilesCheck
             }
             catch (Exception error) { failure = error; }
 
-            void WaitForEnd()
+            void WaitForEnd(bool failed)
             {
                 // Keep pumping this STA while the source calls the receiver synchronously.
                 var finish = Stopwatch.StartNew();
+                if (failed)
+                {
+                    // An aborted drag may never have reached the receiver. Drain pending calls briefly
+                    // without waiting for a drop or leave count that would be impossible in that case.
+                    do { pump(); Thread.Sleep(20); } while (finish.ElapsedMilliseconds < 300);
+                    return;
+                }
                 while (pump() < 2 || finish.ElapsedMilliseconds < 700)
                 {
                     if (finish.ElapsedMilliseconds > 4000)

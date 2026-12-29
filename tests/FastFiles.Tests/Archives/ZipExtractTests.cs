@@ -161,13 +161,44 @@ public sealed class ZipExtractTests
     }
 
     [Theory]
-    [InlineData(4)]
-    [InlineData(8)]
-    [InlineData(12)]
-    public void AWrongDescriptorIsReported(int at)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void TheCrcMayEqualTheOptionalDescriptorSignature(bool signed, bool wide)
     {
-        var (fault, _) = Run(item => item.Descriptor = true, patch: (zip, bytes) => bytes[zip.Items[0].DescriptorAt + at] ^= 1);
+        byte[] content = [0xAC, 0x0A, 0x7A, 0xD5];
+        Assert.Equal(0x08074B50u, CrcOf(content));
+        var zip = new ZipBytes();
+        var item = zip.Add("oak"u8.ToArray(), content);
+        (item.Descriptor, item.Signed) = (true, signed);
+        // A Zip64 compressed size widens both sizes in the descriptor. A Zip64 offset does not.
+        (item.Zip64Compressed, item.Zip64Offset) = (wide, !wide);
+        var reader = Open(zip.Build());
+        Assert.Equal((signed ? 4 : 0) + (wide ? 20 : 12), zip.DirectoryAt - item.DescriptorAt);
+        var (fault, output) = Extract(reader, Assert.Single(reader.Entries));
+        Assert.Equal(ZipFault.None, fault);
+        Assert.Equal(content, output);
+    }
+
+    [Theory]
+    [InlineData(true, false, 0)]  // Signature
+    [InlineData(true, false, 4)]  // CRC
+    [InlineData(true, false, 8)]  // Compressed size
+    [InlineData(true, false, 12)] // Size
+    [InlineData(false, false, 0)]
+    [InlineData(false, false, 4)]
+    [InlineData(false, false, 8)]
+    [InlineData(true, true, 12)] // High halves of the Zip64 sizes
+    [InlineData(true, true, 20)]
+    [InlineData(false, true, 8)]
+    [InlineData(false, true, 16)]
+    public void AWrongDescriptorIsReported(bool signed, bool wide, int at)
+    {
+        var (fault, output) = Run(item => (item.Descriptor, item.Signed, item.Zip64Compressed) = (true, signed, wide),
+            patch: (zip, bytes) => bytes[zip.Items[0].DescriptorAt + at] ^= 1);
         Assert.Equal(ZipFault.Descriptor, fault);
+        Assert.Equal(Text, Encoding.UTF8.GetString(output));
     }
 
     [Fact]
@@ -317,21 +348,51 @@ public sealed class ZipExtractTests
             Assert.Same(thrown, Assert.ThrowsAny<Exception>(() => reader.Extract(reader.Entries[0], _ => throw thrown, default)));
     }
 
-    private sealed class CancelOnRead(byte[] bytes, CancellationTokenSource stop) : MemoryStream(bytes)
+    private sealed class CancelOnRead(byte[] bytes, CancellationTokenSource stop) : ZipReadStream(bytes)
     {
         public long At = -1;
-        public int RequestsAfterCancel, Requested;
+        public int Requests, RequestsAfterCancel, Requested;
         public bool Short;
 
         public override int Read(Span<byte> buffer)
         {
+            Requests++;
             if (stop.IsCancellationRequested) RequestsAfterCancel++;
             if (Position != At) return base.Read(buffer);
             Requested = buffer.Length;
-            var count = base.Read(Short ? buffer[..1] : buffer);
+            var count = base.Read(Short && !buffer.IsEmpty ? buffer[..1] : buffer);
             stop.Cancel();
             return count;
         }
+    }
+
+    [Theory]
+    [InlineData("span", 2)]
+    [InlineData("array", 2)]
+    [InlineData("byte", 1)]
+    public void EachReadIsCountedOnceEvenWhenShort(string kind, int requested)
+    {
+        using var stop = new CancellationTokenSource();
+        using var source = new CancelOnRead([11, 22], stop) { At = 0, Short = true };
+        byte[] buffer = [1, 0, 0, 2];
+        int Read()
+        {
+            if (kind == "byte") return source.ReadByte();
+            var count = kind == "span" ? source.Read(buffer.AsSpan(1, 2)) : source.Read(buffer, 1, 2);
+            Assert.InRange(count, 0, 1);
+            return count == 1 ? buffer[1] : -1;
+        }
+
+        Assert.Equal(11, Read());
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal((1, 0, requested), (source.Requests, source.RequestsAfterCancel, source.Requested));
+        Assert.Equal(22, Read());
+        Assert.Equal((2, 1), (source.Requests, source.RequestsAfterCancel));
+        Assert.Equal(2, source.Position);
+        Assert.Equal(-1, Read());
+        Assert.Equal((3, 2), (source.Requests, source.RequestsAfterCancel));
+        byte[] expected = kind == "byte" ? [1, 0, 0, 2] : [1, 22, 0, 2];
+        Assert.Equal(expected, buffer);
     }
 
     [Theory]

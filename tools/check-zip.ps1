@@ -33,7 +33,7 @@ function Get-ZipCrc([byte[]]$Bytes) {
     return [uint32]($crc -bxor [uint32]::MaxValue)
 }
 
-function New-ZipBytes($Entries, $Encoding, [hashtable]$Blocks = @{}) {
+function New-ZipBytes($Entries, $Encoding, [hashtable]$Blocks = @{}, [string]$Encrypted = '', [string]$Large = '') {
     $memory = [IO.MemoryStream]::new()
     $writer = [IO.BinaryWriter]::new($memory)
     try {
@@ -42,30 +42,39 @@ function New-ZipBytes($Entries, $Encoding, [hashtable]$Blocks = @{}) {
             $name = $Encoding.GetBytes($path)
             $data = [Text.Encoding]::ASCII.GetBytes($Entries[$path])
             $crc = Get-ZipCrc $data
+            $flags = if ($path -ceq $Encrypted) { 1 } else { 0 }
+            $size = [uint32]$data.Length
             $method = 0
             $packed = $data
-            if ($Blocks.ContainsKey($path)) {
+            if ($path -ceq $Large) {
+                # Only the headers claim a large size. This complete DEFLATE block produces zero bytes.
+                if ($size -ne 0) { throw 'The expansion warning sample must be empty.' }
+                $method = 8
+                $size = [uint32](1GB + 1)
+                $packed = [byte[]](3, 0)
+            }
+            elseif ($Blocks.ContainsKey($path)) {
                 $method = 8
                 $packed = [byte[]]$Blocks[$path]
             }
             $offset = [uint32]$memory.Position
             $writer.Write(0x04034B50u)
             # Needed version, flags, method, DOS time and date.
-            foreach ($field in 20, 0, $method, 0, 0x5A21) { $writer.Write([uint16]$field) }
+            foreach ($field in 20, $flags, $method, 0, 0x5A21) { $writer.Write([uint16]$field) }
             $writer.Write($crc)
             $writer.Write([uint32]$packed.Length)
-            $writer.Write([uint32]$data.Length)
+            $writer.Write($size)
             $writer.Write([uint16]$name.Length)
             $writer.Write([uint16]0)
             $writer.Write($name)
             $writer.Write($packed)
-            @{ Name = $name; Crc = $crc; Length = [uint32]$data.Length; Offset = $offset
+            @{ Name = $name; Crc = $crc; Length = $size; Offset = $offset; Flags = $flags
                Method = $method; Packed = [uint32]$packed.Length }
         })
         $start = [uint32]$memory.Position
         foreach ($entry in $directory) {
             $writer.Write(0x02014B50u)
-            foreach ($field in 20, 20, 0, $entry.Method, 0, 0x5A21) { $writer.Write([uint16]$field) }
+            foreach ($field in 20, 20, $entry.Flags, $entry.Method, 0, 0x5A21) { $writer.Write([uint16]$field) }
             $writer.Write($entry.Crc)
             $writer.Write($entry.Packed)
             $writer.Write($entry.Length)
@@ -147,8 +156,8 @@ function Test-ZipProceedEnter($Dialog, [string]$CancelId, [string]$ProceedId) {
     Assert-Front $Dialog.Handle
 }
 
-function Select-ZipCoding($Dialog, [string]$Name, [int]$Page) {
-    $box = Find-Control $Dialog ZipCoding
+function Select-ZipOption($Dialog, [string]$Id, [string[]]$Options) {
+    $box = Find-Control $Dialog $Id
     $opening = $box.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
     Assert-Front $Dialog.Handle
     $opening.Expand()
@@ -159,20 +168,24 @@ function Select-ZipCoding($Dialog, [string]$Name, [int]$Page) {
         $roots = @($box) + @([AutomationElement]::RootElement.FindAll([TreeScope]::Children, $own))
         foreach ($root in $roots) {
             foreach ($item in $root.FindAll([TreeScope]::Descendants, $rowType)) {
-                if ($item.Current.ProcessId -eq $app.Id -and $item.Current.Name -ceq $Name) {
+                if ($item.Current.ProcessId -eq $app.Id -and $Options -ccontains $item.Current.Name) {
                     $found.Item = $item
                     return $true
                 }
             }
         }
         return $false
-    } "The archive did not offer $Name."
+    } "The archive did not offer the expected choice for $Id."
     Assert-Front $Dialog.Handle
     $found.Item.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     try { $opening.Collapse() }
     catch [ElementNotAvailableException] {
         if ([FastFilesCheck.Window]::IsWindowVisible($Dialog.Handle)) { throw }
     }
+}
+
+function Select-ZipCoding($Dialog, [string]$Name, [int]$Page) {
+    Select-ZipOption $Dialog ZipCoding @($Name)
     Wait-Until { ![FastFilesCheck.Window]::IsWindowVisible($Dialog.Handle) } "The old view stayed open for $Name."
     $next = Wait-Dialog $zipTitle ZipRows
     # All original Chinese names are undecodable or in the private use area in both other encodings.
@@ -206,8 +219,8 @@ function Set-ZipFilter($Dialog, [string]$Text) {
 }
 
 # Use the accessible names in screen order. This also checks that a recycled row did not keep its old mark.
-function Wait-ZipFiles($Dialog, [string[]]$Names, [switch]$Checked) {
-    $prefix = if ($Checked) { '已勾選　檔案　' } else { '檔案　' }
+function Wait-ZipFiles($Dialog, [string[]]$Names, [switch]$Checked, [switch]$Refused) {
+    $prefix = if ($Refused) { '不處理　檔案　' } elseif ($Checked) { '已勾選　檔案　' } else { '檔案　' }
     Wait-Until {
         $list = Find-Control $Dialog ZipRows
         if (!$list) { return $false }
@@ -222,9 +235,16 @@ function Wait-ZipFiles($Dialog, [string[]]$Names, [switch]$Checked) {
     } 'Unexpected order, filter or checks on ZIP rows.'
 }
 
-function Assert-ZipSource {
+function Assert-ZipSource([string]$MadeHere = '') {
     foreach ($path in $Work, $folder, $source, $destination, $zipPath) { Assert-PlainPath $path }
-    if (@(Get-ChildItem -LiteralPath $source -Force).Count -ne 1 -or
+    $expectedCount = 1
+    if ($MadeHere) {
+        $made = Get-Item -LiteralPath (Join-Path $source $MadeHere) -Force
+        if (!$made.PSIsContainer -or $made.Name -cne $MadeHere) { throw 'Unexpected same-pane output.' }
+        Assert-PlainPath $made.FullName
+        $expectedCount++
+    }
+    if (@(Get-ChildItem -LiteralPath $source -Force).Count -ne $expectedCount -or
         (Get-FileFacts $zipPath) -cne $zipFacts -or
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($zipPath)) -cne [Convert]::ToBase64String($bytes) -or
         [IO.File]::ReadAllText($zipPath + ':Zone.Identifier') -cne $mark) { throw 'The archive or its mark changed.' }
@@ -416,6 +436,23 @@ Assert-Front $dialog.Handle
 [System.Windows.Forms.SendKeys]::SendWait(' ')
 Wait-Label $dialog ZipChecked '已勾選 3 個檔案，12 B' 'Space did not check the folder.'
 Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+Wait-Label $dialog ZipPath 'ZIP 裡的 garden' 'Could not enter the checked folder.'
+Wait-Until {
+    $toggle = Find-Control $dialog ZipToggle
+    $allShown = Find-Control $dialog ZipCheckShown
+    $toggle -and $allShown -and !$toggle.Current.IsEnabled -and !$allShown.Current.IsEnabled -and
+        $toggle.Current.Name -ceq '上層已勾選' -and (Read-Label $dialog ZipDetail).Contains('上層資料夾已勾選。')
+} 'A check inherited from a folder offered an unavailable action.'
+Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait(' ')
+Wait-Label $dialog ZipNote '請先取消上層資料夾的勾選。' 'Space did not explain the inherited check.'
+Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
+Wait-Label $dialog ZipPath 'ZIP 的最上層' 'Could not leave the checked folder.'
+Wait-Label $dialog ZipDetail 'garden' 'Lost the selection of the checked folder.'
+Wait-Until { (Find-Control $dialog ZipToggle).Current.IsEnabled } 'The selected folder could not be unchecked.'
+Assert-Front $dialog.Handle
 [System.Windows.Forms.SendKeys]::SendWait(' ')
 Wait-Until {
     $checkedButton = Find-Control $dialog ZipUnpackChecked
@@ -559,6 +596,98 @@ Close-ZipApp $result "1 個檔案，$($bytes.Length) B" '1 個資料夾、1 個�
 Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
 if ((Get-FileFacts $taken) -cne $kept) { throw 'The existing file changed during extraction.' }
+
+# A refused entry, an empty stream declaring an oversized result and one ordinary file.
+$folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Choices-' + [guid]::NewGuid().ToString('N')))).FullName
+$source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
+$destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
+foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
+$entries = [ordered]@{ 'blocked.txt' = 'deny'; 'large.txt' = ''; 'plain.txt' = 'seed' }
+$bytes = New-ZipBytes $entries ([Text.Encoding]::ASCII) -Encrypted 'blocked.txt' -Large 'large.txt'
+$zipPath = Join-Path $source 'choices.zip'
+$stream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+try { $stream.Write($bytes, 0, $bytes.Length) }
+finally { $stream.Dispose() }
+New-Sample ($zipPath + ':Zone.Identifier') $mark
+$zipFacts = Get-FileFacts $zipPath
+Assert-ZipSource
+$app = Start-App ('"{0}" "{1}"' -f $source, $destination)
+$window = Get-Window $app
+Invoke-ZipCommand '查看與解壓縮 ZIP' "1 個檔案，$($bytes.Length) B" "1 個已選，$($bytes.Length) B"
+$zipTitle = 'ZIP：choices.zip'
+$dialog = Wait-Dialog $zipTitle ZipRows
+Wait-Label $dialog ZipDetail ('blocked.txt' + [char]10 + '有密碼，目前不支援，請用已安裝的壓縮軟體。') 'Missing encryption refusal.'
+Wait-Until {
+    $list = Find-Control $dialog ZipRows
+    $rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
+    $rows.Count -eq 3 -and $rows[0].Current.ProcessId -eq $app.Id -and
+        $rows[0].Current.Name.StartsWith('不處理　檔案　blocked.txt　', [StringComparison]::Ordinal) -and
+        ($list.Current.HasKeyboardFocus -or $rows[0].Current.HasKeyboardFocus)
+} 'Expected the refused ZIP entry first.'
+Assert-Front $dialog.Handle
+[System.Windows.Forms.SendKeys]::SendWait(' ')
+Set-ZipFilter $dialog 'blocked'
+Wait-ZipFiles $dialog @('blocked.txt') -Refused
+Wait-Until {
+    foreach ($id in 'ZipToggle', 'ZipCheckShown', 'ZipUnpackChecked', 'ZipClear') {
+        $button = Find-Control $dialog $id
+        if (!$button -or $button.Current.IsEnabled) { return $false }
+    }
+    return $true
+} 'The encrypted item could be checked.'
+
+# Only examine the warning. Enter on the default button and Escape must both return to the first question.
+Set-ZipFilter $dialog 'large'
+Wait-ZipFiles $dialog @('large.txt')
+Invoke-Choice $dialog ZipCheckShown '勾選目前顯示的項目'
+Wait-ZipFiles $dialog @('large.txt') -Checked
+Invoke-Choice $dialog ZipUnpackChecked '解壓縮勾選的項目'
+$confirm = Wait-Dialog '確認解壓縮' ZipConfirmProceed
+Wait-Label $confirm ZipConfirmAmount '1 個檔案、0 個資料夾，展開後 1.0 GB' 'Unexpected declared size.'
+foreach ($dismiss in '{ENTER}', '{ESC}') {
+    Invoke-Choice $confirm ZipConfirmProceed '解壓縮'
+    $warning = Wait-Dialog '展開後非常大' ZipExpandsCancel
+    Wait-Label $warning ZipExpandsQuestion '仍要解壓縮嗎？' 'Missing expansion question.'
+    $notice = '壓縮大小只有 2 B，展開後是 1.0 GB。' + [char]10 + '這可能是刻意用小檔案塞滿磁碟，不確定來源時請取消。'
+    Wait-Label $warning ZipExpandsNotice $notice 'Unexpected expansion warning.'
+    Wait-Until { (Find-Control $warning ZipExpandsCancel).Current.HasKeyboardFocus } 'Cancel did not have focus at the warning.'
+    if ($dismiss -eq '{ENTER}') { Test-ZipProceedEnter $warning ZipExpandsCancel ZipExpandsProceed }
+    Assert-Front $warning.Handle
+    [System.Windows.Forms.SendKeys]::SendWait($dismiss)
+    Wait-Until {
+        ![FastFilesCheck.Window]::IsWindowVisible($warning.Handle) -and
+            [FastFilesCheck.Input]::Front($app.Id) -eq $confirm.Handle -and $confirm.Root.Current.IsEnabled
+    } 'Declining the expansion warning did not return to the original confirmation.'
+    Assert-ZipSource
+    Assert-ZipTree $destination @{}
+}
+Invoke-Choice $confirm ZipConfirmCancel '取消'
+$dialog = Wait-Dialog $zipTitle ZipRows
+Wait-ZipFiles $dialog @('large.txt') -Checked
+Invoke-Choice $dialog ZipClear '清除勾選'
+Wait-ZipFiles $dialog @('large.txt')
+Set-ZipFilter $dialog 'plain'
+Wait-ZipFiles $dialog @('plain.txt')
+Invoke-Choice $dialog ZipCheckShown '勾選目前顯示的項目'
+Wait-Label $dialog ZipChecked '已勾選 1 個檔案，4 B' 'Expected just the ordinary file.'
+Select-ZipOption $dialog ZipTarget @(('這一側　' + $source), ('目前的窗格　' + $source))
+Invoke-Choice $dialog ZipUnpackChecked '解壓縮勾選的項目'
+$confirm = Wait-Dialog '確認解壓縮' ZipConfirmProceed
+Wait-Label $confirm ZipConfirmAmount '1 個檔案、0 個資料夾，展開後 4 B' 'The final plan included another item.'
+if (!(Read-Label $confirm ZipConfirmPaths).EndsWith('\Left\choices', [StringComparison]::Ordinal)) {
+    throw 'The confirmation did not name the same pane.'
+}
+Assert-ZipSource
+Assert-ZipTree $destination @{}
+Invoke-Choice $confirm ZipConfirmProceed '解壓縮'
+$result = Wait-Dialog '解壓縮結果' ZipResultTitle
+Wait-Label $result ZipResultTitle '解壓縮完成' 'Unexpected same-pane outcome.'
+Invoke-Choice $result ZipResultClose '關閉'
+Close-ZipApp $result "1 個資料夾、1 個檔案，$($bytes.Length) B" '0 個檔案，0 B'
+Assert-ZipSource 'choices'
+Assert-ZipTree (Join-Path $source 'choices') @{ 'plain.txt' = 'seed' } -Marked
+Assert-ZipTree $destination @{}
+'ZIP choices verified: refused entry, expansion warning, cancellation and same-pane output.' | Tee-Object -FilePath $log -Append
 
 # A separate pair of panes for creating the archive. A nonempty directory has no separate ZIP entry.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Pack-' + [guid]::NewGuid().ToString('N')))).FullName

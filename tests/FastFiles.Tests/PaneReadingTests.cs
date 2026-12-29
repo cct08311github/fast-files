@@ -37,6 +37,91 @@ public sealed class PaneReadingTests
         Assert.Null(read.Stale);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ResumingBeforeTheCacheIsShownRetainsEarlierRowsOnReadFailure(bool threw)
+    {
+        var memory = new FolderMemory();
+        memory.Keep(Folder, Old);
+        var read = new PaneReading();
+        var placeholder = Listing.Create([], default);
+        read.Begin(true);
+        var waiting = read.Earlier(memory, Folder, placeholder, newFolder: true, fresh: false, search: false);
+        Assert.NotNull(waiting);
+        read.Cancel();
+        read.Begin(false);
+        var shown = read.Earlier(memory, Folder, placeholder, newFolder: false, fresh: false, search: false);
+        Assert.NotNull(shown);
+        Assert.Same(waiting, shown);
+        Assert.False(shown.Complete);
+        Assert.Equal("leaf", shown[0].Name);
+        read.EarlierShown();
+        Assert.False(read.Ready(shown, Folder));
+        if (threw) read.Fail("離線。", shown.Count);
+        else Assert.False(read.Finish(shown, Listing.Create([], default, false, "離線。", Folder)));
+        Assert.True(read.Failed(shown));
+        Assert.False(read.Ready(shown, Folder));
+        Assert.Equal("離線。目前顯示的是上次的內容。", read.Stale);
+        read.Begin(false);
+        Assert.Null(read.Earlier(memory, Folder, placeholder, false, false, false));
+        var empty = Listing.Create([], default, true, folder: Folder);
+        Assert.True(read.Finish(shown, empty));
+        Assert.True(read.Ready(empty, Folder));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void ASearchOrFreshReadCannotInheritOrLeaveAPendingCache(bool fresh, bool search)
+    {
+        var memory = new FolderMemory();
+        memory.Keep(Folder, Old);
+        var read = new PaneReading();
+        var placeholder = Listing.Create([], default);
+        read.Begin(true);
+        Assert.Null(read.Earlier(memory, Folder, placeholder, true, fresh, search));
+        read.Cancel();
+        read.Begin(false);
+        Assert.Null(read.Earlier(memory, Folder, placeholder, false, false, false));
+
+        read.Begin(true);
+        Assert.NotNull(read.Earlier(memory, Folder, placeholder, true, false, false));
+        read.Cancel();
+        read.Begin(false);
+        Assert.Null(read.Earlier(memory, Folder, placeholder, false, fresh, search));
+        Assert.Null(read.Earlier(memory, Folder, placeholder, false, false, false));
+    }
+
+    [Fact]
+    public void AWaitingCacheOnlyFillsAPlaceholderForTheSameFolder()
+    {
+        var memory = new FolderMemory();
+        memory.Keep(Folder, Old);
+        var read = new PaneReading();
+        var placeholder = Listing.Create([], default);
+        foreach (var shown in new[] { Old, Old.AsEarlier(), Listing.Create([], default, true, folder: Folder),
+            Listing.Create([], default, false, "離線。", Folder), Listing.Create([], default, false, folder: Folder) })
+        {
+            WaitForCache();
+            Assert.Null(read.Earlier(memory, Folder, shown, false, false, false));
+        }
+        WaitForCache();
+        Assert.Null(read.Earlier(memory, @"C:\grove", placeholder, false, false, false));
+        WaitForCache();
+        read.Reset();
+        read.Begin(false);
+        Assert.Null(read.Earlier(memory, Folder, placeholder, false, false, false));
+
+        void WaitForCache()
+        {
+            read.Begin(true);
+            Assert.NotNull(read.Earlier(memory, Folder, placeholder, true, false, false));
+            read.Cancel();
+            read.Begin(false);
+        }
+    }
+
     [Fact]
     public void OnlyAPartActuallyShownDuringThisReadIsDescribedAsNew()
     {
@@ -181,16 +266,47 @@ public sealed class PaneReadingTests
         Assert.False(PaneReading.Current(7, 7, false, stop.Token));
     }
 
-    [Fact]
-    public void TheReaderReportsUnexpectedErrorsBeforeDecidingWhetherToUpdateThePane()
+    [Theory]
+    [InlineData(7, false, false, true)]
+    [InlineData(8, false, false, false)]
+    [InlineData(7, true, false, false)]
+    [InlineData(7, false, true, false)]
+    public async Task TheReaderReportsUnexpectedErrorsBeforeDecidingWhetherToUpdateThePane(
+        int latest, bool paused, bool cancelled, bool current)
     {
-        var source = File.ReadAllText(Path.Combine(Source.App, "PaneView.cs")).ReplaceLineEndings("\n");
-        var cancelled = source.IndexOf("catch (OperationCanceledException) when (stop.IsCancellationRequested) { }", StringComparison.Ordinal);
-        Assert.True(cancelled >= 0);
-        var report = source.IndexOf("Program.Reports?.Report(DiagnosticStage.Interface, e);", cancelled, StringComparison.Ordinal);
-        Assert.True(report > cancelled);
-        var publish = source.IndexOf("if (Current()) await ReadingFailed();", cancelled, StringComparison.Ordinal);
-        Assert.True(publish > report);
-        Assert.DoesNotContain("Current()", source[cancelled..report]);
+        var read = new PaneReading();
+        read.Begin(false);
+        var exception = new IOException("sample");
+        var events = new List<string>();
+        var update = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handling = PaneReading.Unexpected(exception, error =>
+        {
+            Assert.Same(exception, error);
+            events.Add("report");
+        }, () =>
+        {
+            events.Add("current");
+            return PaneReading.Current(7, latest, paused, new CancellationToken(cancelled));
+        }, () =>
+        {
+            events.Add("failure");
+            read.Fail("離線。", Old.Count);
+            return update.Task;
+        });
+        Assert.Equal(!current, handling.IsCompleted);
+        update.SetResult();
+        await handling;
+        Assert.Equal(current ? new[] { "report", "current", "failure" } : new[] { "report", "current" }, events);
+        Assert.Equal(current, read.Failed(Old));
+        Assert.Equal(!current, read.Busy);
+    }
+
+    [Fact]
+    public void TheReaderOnlyIgnoresRequestedCancellationAndUsesTheReportingPathForOtherErrors()
+    {
+        var source = File.ReadAllText(Path.Combine(Source.App, "PaneView.cs"));
+        Assert.Contains("catch (OperationCanceledException) when (stop.IsCancellationRequested) { } catch (Exception e) { " +
+            "await PaneReading.Unexpected(e, static error => Program.Reports?.Report(DiagnosticStage.Interface, error), " +
+            "Current, ReadingFailed); }", System.Text.RegularExpressions.Regex.Replace(source, @"\s+", " "), StringComparison.Ordinal);
     }
 }

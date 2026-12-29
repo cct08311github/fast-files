@@ -56,8 +56,14 @@ internal sealed partial class ZipNames
         string name;
         try { name = encoding.GetString(entry.RawName.Span); }
         catch (DecoderFallbackException) { return null; }
-        return name.AsSpan().ContainsAnyInRange('\uE000', '\uF8FF') || !SafeNames.IsWellFormedUtf16(name) ? null : name;
+        return Readable(name) ? name : null;
     }
+
+    private static bool Readable(string name) =>
+        !name.AsSpan().ContainsAnyInRange('\uE000', '\uF8FF') && SafeNames.IsWellFormedUtf16(name);
+
+    // Apply the same reading and naming rules to each part before writing a UTF-8 path.
+    internal static bool CanRestorePart(string name) => Readable(name) && SafeNames.IsNewName(name);
 
     // Asked directly, so that nothing is registered for the whole program.
     private static Encoding? Find(int page)

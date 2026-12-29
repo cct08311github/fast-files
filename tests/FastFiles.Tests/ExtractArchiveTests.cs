@@ -64,6 +64,38 @@ public sealed class ExtractArchiveTests
         Assert.Equal(["only.txt"], Tree(rig.Made!));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void EmptyFilesGetTheirTimeAndTheArchivesMarkEvenWithoutAWrite(bool deflated, bool marked)
+    {
+        var zip = new ZipBytes();
+        var entry = zip.Add("empty.txt", method: deflated ? (ushort)8 : (ushort)0);
+        (entry.DosDate, entry.DosTime) = (0x5821, 0x6000);
+        var rig = new ExtractRig(zip, mark: marked ? ExtractRig.Mark : null);
+        long modified;
+        using (var held = Assert.IsType<HeldArchive>(rig.Open(rig.Engine()).Archive))
+            modified = Assert.Single(held.Reader.Entries).ModifiedUtc;
+        Assert.NotEqual(0, modified);
+        var result = rig.Extract();
+        Assert.Equal((ExtractOutcome.Complete, 1, 0L), (result.Outcome, result.Files, result.Bytes));
+        var file = Assert.Single(rig.Made!.Children);
+        Assert.False(file.IsFolder);
+        Assert.Equal("empty.txt", file.Name);
+        Assert.Empty(file.Data);
+        Assert.Equal(FileAttributes.Archive, file.Attributes);
+        Assert.Equal(modified, file.Modified);
+        if (!marked) Assert.Empty(file.Streams);
+        else
+        {
+            var pair = Assert.Single(file.Streams);
+            Assert.Equal(Stream, pair.Key);
+            Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(pair.Value));
+        }
+    }
+
     [Fact]
     public void SelectedItemsKeepTheirPlacesBelowTheNearestCommonFolder()
     {
@@ -240,9 +272,15 @@ public sealed class ExtractArchiveTests
         var rig = new ExtractRig(Zip("x.txt"));
         var added = 0;
         rig.Disk.Added = _ => added++;
-        var result = rig.Extract(rig.Engine(journal: new Refusing()))!;
+        var before = rig.Disk.Snapshot();
+        var calls = new Faulty(rig.Disk, new Refusing());
+        var result = rig.Extract(rig.Engine(calls, calls))!;
         Assert.Equal((ExtractOutcome.Failed, Reason.JournalFailed, true), (result.Outcome, result.Reason, result.NotRecorded));
         Assert.Equal(0, added);
+        Assert.Contains("Journal Intended", calls.Names);
+        Assert.DoesNotContain(calls.Names, n => n is "CreateFile" or "CreateFolder" or "Rename" or "Delete");
+        Assert.Equal(before, rig.Disk.Snapshot());
+        Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
     private sealed class Refusing : IOperationJournal
@@ -472,6 +510,7 @@ public sealed class ExtractArchiveTests
         Assert.Null(result.Location);
         Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
         Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(rig.Zip.Streams[Stream]));
+        rig.KeptDestination();
         if (leaveModifiedOutput)
         {
             Assert.Equal(rig.Made!.Path, result.Left);
@@ -774,7 +813,13 @@ public sealed class ExtractArchiveTests
         Assert.NotNull(result);
         Assert.Equal(ExtractOutcome.Failed, result.Outcome);
         var directory = scenario is "folder identity" or "folder stream";
-        var reason = scenario is "file identity" or "folder identity" ? Reason.TargetChanged : Reason.CannotKeepStreams;
+        var reason = scenario switch
+        {
+            "busy" => Reason.InUse,
+            "file identity" or "folder identity" => Reason.TargetChanged,
+            _ => Reason.CannotKeepStreams,
+        };
+        Assert.Equal(scenario == "busy" ? 5 : 0, rig.Waits.Count);
         var failed = Assert.Single(result.Failures);
         Assert.Equal((reason, directory ? "dir" : @"dir\two.txt", directory, reason),
             (result.Reason, failed.Path, failed.IsFolder, failed.Reason));
@@ -1134,7 +1179,7 @@ public sealed class ExtractArchiveTests
     [InlineData("source", 1, Reason.SourceChanged)]
     [InlineData("stream", 2, Reason.CannotKeepStreams)]
     [InlineData("identity", 3, Reason.TargetChanged)]
-    [InlineData("unreadable", 4, Reason.CannotKeepStreams)]
+    [InlineData("unreadable", 4, Reason.InUse)]
     [InlineData("cancel", 5, Reason.Cancelled)]
     public void CheckAgainAfterWaitingAndLeaveEveryFileIfStopped(string change, int at, Reason reason)
     {
@@ -1165,7 +1210,7 @@ public sealed class ExtractArchiveTests
         var result = rig.Extract(engine, stop.Token)!;
         Assert.Equal(change == "cancel" ? ExtractOutcome.Cancelled : ExtractOutcome.Failed, result.Outcome);
         Assert.Equal(reason, result.Reason);
-        Assert.Equal(at, rig.Waits.Count);
+        Assert.Equal(change == "unreadable" ? 5 : at, rig.Waits.Count);
         Assert.Equal(at, faulty.Names.Count(name => name == "Rename"));
         Assert.Null(result.Location);
         Assert.NotNull(result.Left);

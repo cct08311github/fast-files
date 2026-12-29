@@ -50,7 +50,7 @@ public sealed partial class ZipWindowTests
         }
         foreach (var id in (string[])
         [
-            "ZipWindow", "ZipRows", "ZipFilter", "ZipCoding", "ZipTarget", "ZipUp", "ZipToggle", "ZipCheckShown", "ZipClear",
+            "ZipWindow", "ZipRows", "ZipFilter", "ZipCoding", "ZipCodingError", "ZipTarget", "ZipUp", "ZipToggle", "ZipCheckShown", "ZipClear",
             "ZipSortName", "ZipSortSize", "ZipSortTime",
             "ZipUnpackAll", "ZipUnpackChecked", "ZipClose", "ZipConfirmWindow", "ZipConfirmProceed", "ZipConfirmCancel",
             "ZipExpandsWindow", "ZipExpandsProceed", "ZipExpandsCancel", "PackOptionsWindow", "PackName", "PackTarget",
@@ -120,7 +120,8 @@ public sealed partial class ZipWindowTests
         Assert.Contains("GuardWheel(target);", Read("ZipWindow.cs"));
         Assert.Contains("GuardWheel(coding);", Read("ZipWindow.cs"));
         InOrder(Read("OperationWindow.cs"), "GuardWheel(ComboBox choice)", "choice.AddHandler(PointerWheelChangedEvent",
-            "if (!choice.IsDropDownOpen) e.Handled = true;", "RoutingStrategies.Tunnel");
+            "if (choice.IsDropDownOpen) return;", "e.Handled = true;", "e.Delta.Y", "_scroll.Offset =",
+            "RoutingStrategies.Tunnel");
     }
 
     [Fact]
@@ -132,6 +133,7 @@ public sealed partial class ZipWindowTests
         Assert.DoesNotContain("取消後會移除已解出的項目。", text);
         Assert.DoesNotContain("取消後會移除未完成的 ZIP。", text);
         Assert.Contains("2 * bytes", text);
+        Assert.Contains("壓縮與核對合計", text);
     }
 
     [Fact]
@@ -139,13 +141,57 @@ public sealed partial class ZipWindowTests
     {
         var text = Read("MainWindow.Zip.cs");
         InOrder(text, "HeldArchive? archive", "try\n", "await ReadZip<", "archive = opened.Archive;",
-            "ZipView.Read(archive.Reader", "await new ZipWindow(", "ZipView.Read(held.Reader",
+            "ZipView.Read(archive.Reader", "await new ZipWindow(", "view.ChangeCoding(held.Reader",
             "checking.PrepareExtract(held, view.Contents, request.Selected", "await new ExtractConfirmWindow(",
-            "await RunZip(", "engine.RunExtract(", "finally", "archive.Dispose", "catch (Exception error)", "Program.Reports",
+            "await RunZip(", "engine.RunExtract(", "finally", "archive.Dispose", "CancellationToken.None",
+            "await pane.WaitForClose(closing", "pane.Visit == visit", "catch (Exception closeError)", "Program.Reports",
             "new ZipResultWindow(");
         Assert.Equal(1, text.Split("archive.Dispose").Length - 1);
         InOrder(Read("MainWindow.Files.cs"), "private async Task FileWork(", "_fileStop = stop;", "await work(", "finally", "_fileStop = null;");
         InOrder(Read("MainWindow.Background.cs"), "public void ToBackground()", "if (_fileStop is not null) return;", "_hidden = true;");
+    }
+
+    [Fact]
+    public async Task ASlowCloseWaitsForReleaseAndDoesNotOverwriteASecondNotice()
+    {
+        var shown = new List<string?>();
+        PaneNotes? pane = null;
+        pane = new PaneNotes(() => shown.Add(pane!.Text));
+        const string waiting = "正在關閉 ZIP";
+        await pane.WaitForClose(Task.CompletedTask, Task.CompletedTask, () => true, waiting);
+        Assert.Empty(shown);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var close = pane.WaitForClose(release.Task, Task.CompletedTask, () => true, waiting);
+        Assert.Equal(waiting, pane.Text);
+        Assert.False(close.IsCompleted);
+        release.SetResult();
+        await close;
+        Assert.Equal([waiting, null], shown);
+
+        release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        close = pane.WaitForClose(release.Task, Task.CompletedTask, () => true, waiting);
+        var failure = new IOException();
+        release.SetException(failure);
+        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => close));
+        Assert.Null(pane.Text);
+
+        release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        close = pane.WaitForClose(release.Task, Task.CompletedTask, () => true, waiting);
+        pane.Set(waiting); // The same words, from another operation.
+        release.SetResult();
+        await close;
+        Assert.Equal(waiting, pane.Text);
+        foreach (var current in new[] { false, true })
+        {
+            pane.Set(current ? "留意結果" : null);
+            shown.Clear();
+            release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            close = pane.WaitForClose(release.Task, Task.CompletedTask, () => current, waiting);
+            Assert.False(close.IsCompleted);
+            release.SetResult();
+            await close;
+            Assert.Empty(shown);
+        }
     }
 
     [Fact]
@@ -209,8 +255,9 @@ public sealed partial class ZipWindowTests
         Assert.Null(rig.Made);
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
-        InOrder(Read("MainWindow.Zip.cs"), "while (true)", "new ZipWindow(held.Name, view, here, there, stacked, items.SaysLeftOut)",
-            "ZipView.Read(held.Reader, coding", "continue;");
+        InOrder(Read("MainWindow.Zip.cs"), "while (true)", "new ZipWindow(held.Name, view, here, there, stacked, items.SaysLeftOut, problem)",
+            "view.ChangeCoding(held.Reader, coding", "continue;");
+        Assert.Contains("Label(\"ZipCodingError\", codingWarning,", Read("ZipWindow.cs"));
         Assert.Contains("Label(\"ZipSummary\", ZipText.Summary(view, FileList.ShowSize, sourceLeftOut)", Read("ZipWindow.cs"));
     }
 

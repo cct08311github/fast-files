@@ -35,12 +35,15 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
 
     public int Calls { get; private set; }
     public List<string> Names { get; } = [];
+    public string DescribeCall(int number) =>
+        number >= 1 && number <= Names.Count ? Names[number - 1] : $"not reached ({Names.Count} calls)";
     /// <summary>Runs before the call of that number, as another program would at that moment.</summary>
     public Action<int>? Meanwhile;
     /// <summary>Calls, by name, that are answered as in use and not made, for a fault that lasts more than one call.</summary>
     public Func<string, bool>? Busy;
     /// <summary>Cancellation reported by the file system itself, before the call takes effect.</summary>
     public Func<string, bool>? CancelCall;
+    public Action<IHeld, string>? OpeningContent;
     /// <summary>Change only the length reported by the stream handle. The stamp and stream listing stay as they were.</summary>
     public long HandleSizeDifference;
     /// <summary>Inject one wrong bit in the read buffer without altering either file.</summary>
@@ -264,6 +267,7 @@ internal sealed partial class Faulty(IFileSystem files, IOperationJournal journa
 
     public FsError OpenContent(IHeld file, string stream, bool pastCache, bool noWriters, out IContent? content)
     {
+        (CountWith ?? this).OpeningContent?.Invoke(file, stream);
         IContent? got = null;
         content = null;
         try

@@ -152,6 +152,40 @@ public sealed class CreateArchiveTests
     }
 
     [Fact]
+    public void PackingInTheSourceOrBelowItNeverPacksItsOwnOutput()
+    {
+        foreach (var target in new[] { In, In + @"\dir", In + @"\dir\deep", In + @"\dir\empty" })
+        {
+            var rig = PackRig.Tree();
+            var engine = rig.Engine();
+            var listed = new List<string>();
+            bool writing = false;
+            rig.Disk.Added = _ => writing = true;
+            var plan = engine.PreparePack(rig.Choose(), target, PackRig.Name, null, default,
+                (path, stop) =>
+                {
+                    listed.Add(path);
+                    return rig.List(path, stop);
+                });
+            Assert.Equal(Reason.None, plan.Refused);
+            rig.Unchanged();
+            Assert.False(writing);
+            var scans = listed.Count;
+            Assert.Equal(4, scans);
+            var result = engine.RunPack(plan, null, default);
+            Assert.True(writing);
+            Assert.Equal(scans, listed.Count);
+            Assert.Equal(PackOutcome.Complete, result.Outcome);
+            Assert.Equal(target + @"\a.zip", result.Location);
+            var zip = Assert.Single(rig.Made);
+            Assert.Equal(result.Location, zip.Path);
+            Same(PackRig.TreeEntries, PackRig.Entries(zip));
+            Assert.Equal(0, rig.Disk.OpenHandles);
+            rig.Kept();
+        }
+    }
+
+    [Fact]
     public void OneChosenItemIsNamedInTheJournalAndAPlanRunsOnce()
     {
         var rig = PackRig.Tree();
@@ -284,12 +318,16 @@ public sealed class CreateArchiveTests
         var rig = PackRig.Tree();
         var calls = new Faulty(rig.Disk, rig.Journal);
         using var stop = new CancellationTokenSource();
+        var hooked = false;
         calls.Meanwhile = _ =>
         {
             var call = calls.Names[^1];
             if (call == when && --occurrence == 0) stop.Cancel();
-            if (when == "Close" && call == "Open Look")
-                rig.Disk.Find(In)!.Open.Single().OnClose += stop.Cancel;
+            if (when == "Close" && !hooked && call == "Open Look" && rig.Disk.Find(In)!.Open is [var handle])
+            {
+                handle.OnClose += stop.Cancel;
+                hooked = true;
+            }
         };
         calls.Busy = name => fail && name == when && stop.IsCancellationRequested;
         var reads = 0;
@@ -305,7 +343,7 @@ public sealed class CreateArchiveTests
             Assert.Equal(0, reads);
             Assert.Equal(0, reports);
         }
-        else Assert.True(reads > 0 && reports > 0);
+        else Assert.True(hooked && reads > 0 && reports > 0);
         Assert.Equal(0, rig.Disk.OpenHandles);
         Assert.Empty(rig.Made);
         Assert.Empty(rig.Journal.Records);
@@ -364,6 +402,61 @@ public sealed class CreateArchiveTests
     private sealed class Listener<T>(Action<T> heard) : IProgress<T>
     {
         public void Report(T value) => heard(value);
+    }
+
+    [Fact]
+    public void ExtractionWarningCountsOnlyActualEntriesAndIncludesEveryBadAncestor()
+    {
+        var rig = new PackRig();
+        rig.Disk.AddFile(In, "ok.txt", "safe");
+        rig.Disk.AddFile(In, "first\uE000.txt", "first");
+        rig.Disk.AddFile(In, "last\uF8FF.txt", "last");
+        rig.Disk.AddFile(In, "near\uF900.txt", "ordinary");
+        rig.Disk.AddFolder(In, "p\uE001");
+        var folder = In + "\\p\uE001";
+        rig.Disk.AddFile(folder, "one.txt", "one");
+        rig.Disk.AddFolder(folder, "sub");
+        rig.Disk.AddFile(folder + @"\sub", "two.txt", "two");
+        rig.Disk.AddFolder(folder, "empty");
+        rig.Disk.AddFolder(In, "q\u202E");
+        var other = In + "\\q\u202E";
+        rig.Disk.AddFile(other, "three.txt", "three");
+        rig.Disk.AddFile(other, "four.txt", "four");
+        rig.Disk.AddFolder(other, "skipped");
+        rig.Disk.AddFile(other + @"\skipped", "cloud", "offline").Attributes |= FileAttributes.Offline;
+        rig.Remember();
+        var engine = rig.Engine();
+        var plan = rig.Plan(engine);
+        rig.Unchanged();
+        Assert.Equal(Reason.None, plan.Refused);
+        Assert.Equal(Reason.OnlineOnly, Assert.Single(plan.LeftOut).Why);
+        Assert.Equal(8, plan.Unextractable);
+        Assert.Equal(PackOutcome.Complete, engine.RunPack(plan, null, default).Outcome);
+        var zip = Assert.Single(rig.Made);
+        Same(new()
+        {
+            ["ok.txt"] = "safe", ["near\uF900.txt"] = "ordinary", ["first\uE000.txt"] = "first",
+            ["last\uF8FF.txt"] = "last", ["p\uE001/one.txt"] = "one", ["p\uE001/sub/two.txt"] = "two",
+            ["p\uE001/empty/"] = "", ["q\u202E/three.txt"] = "three", ["q\u202E/four.txt"] = "four",
+            ["q\u202E/skipped/"] = "",
+        }, PackRig.Entries(zip));
+        var opening = engine.OpenArchive(rig.Disk.Choose(Out, "a.zip"), default);
+        using (var held = Assert.IsType<HeldArchive>(opening.Archive))
+        {
+            var contents = ExtractRig.Contents(held);
+            Assert.Equal(plan.Unextractable, contents.LeftOut.Count);
+            Assert.Equal(5, contents.LeftOut.Count(entry => entry.Why == ZipRefusal.Undecodable));
+            Assert.Equal(3, contents.LeftOut.Count(entry => entry.Why == ZipRefusal.Name));
+            var result = engine.RunExtract(engine.PrepareExtract(held, contents, null, Out, default), null, default);
+            Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+            Assert.Equal(plan.Unextractable, result.LeftOut.Count);
+            var made = rig.Disk.Find(result.Location!)!;
+            Assert.Equal(2, made.Children.Count);
+            Assert.Equal("safe", rig.Disk.Text(rig.Disk.Find(made.Path + @"\ok.txt")!));
+            Assert.Equal("ordinary", rig.Disk.Text(rig.Disk.Find(made.Path + "\\near\uF900.txt")!));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
     }
 
     [Fact]
@@ -768,25 +861,48 @@ public sealed class CreateArchiveTests
         rig.Kept();
     }
 
-    [Fact]
-    public void ANewRestrictionBeforeReadingALaterSourceStopsTheArchive()
+    [Theory]
+    [InlineData(false, 3)]
+    [InlineData(false, 4)]
+    [InlineData(true, 4)]
+    public void ANewRestrictionOnALaterSourceMustBeAppliedBeforePackingItOrStopTheArchive(bool marked, int zone)
     {
-        var rig = PackRig.Tree();
-        rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(3);
+        var rig = PackRig.Tree(marked);
         var second = rig.Disk.Find(In + @"\dir\b.txt")!;
         var changed = false;
-        var result = rig.Pack(rig.Engine(), progress: new Listener<OperationProgress>(value =>
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var markAtRead = new List<byte[]?>();
+        calls.OpeningContent = (file, stream) =>
+        {
+            if (stream.Length == 0 && ((FakeFiles.Handle)file).Node == second)
+                markAtRead.Add(rig.Made.Single().Streams.GetValueOrDefault(Stream)?.ToArray());
+        };
+        var result = rig.Pack(rig.Engine(calls, calls), progress: new Listener<OperationProgress>(value =>
         {
             if (changed || value.Phase != OperationPhase.Copying || value.Files != 1) return;
-            second.Streams[Stream] = Mark(4);
+            second.Streams[Stream] = Mark(zone);
             changed = true;
         })).Result!;
         Assert.True(changed);
-        Assert.Equal((PackOutcome.Failed, Reason.SourceChanged, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
-        Assert.Equal(Mark(4), second.Streams[Stream]);
-        Assert.Null(result.Location);
+        Assert.Equal(Mark(zone), second.Streams[Stream]);
+        Assert.Equal(1, calls.Names.Count(call => call == "WriteStream"));
+        if (marked)
+        {
+            Assert.Empty(markAtRead);
+            Assert.Equal((PackOutcome.Failed, Reason.SourceChanged, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
+            Assert.Null(result.Location);
+            Assert.Empty(rig.Made);
+        }
+        else
+        {
+            Assert.Equal(PackOutcome.Complete, result.Outcome);
+            var zip = Assert.Single(rig.Made);
+            Assert.Equal(zip.Path, result.Location);
+            Assert.Equal(Mark(zone), zip.Streams[Stream]);
+            Same(PackRig.TreeEntries, PackRig.Entries(zip));
+            Assert.Equal(Mark(zone), Assert.Single(markAtRead));
+        }
         Assert.Null(result.Left);
-        Assert.Empty(rig.Made);
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
@@ -820,7 +936,7 @@ public sealed class CreateArchiveTests
         })).Result!;
         Assert.NotNull(temp);
         Assert.Equal(PackOutcome.Failed, result.Outcome);
-        Assert.Equal(Reason.CannotKeepStreams, result.Reason);
+        Assert.Equal(scenario == "unknown" ? Reason.InUse : Reason.CannotKeepStreams, result.Reason);
         Assert.Null(result.Location);
         Assert.Same(temp, Assert.Single(rig.Made));
         Assert.Equal(temp.Path, result.Left);
@@ -903,7 +1019,7 @@ public sealed class CreateArchiveTests
             meddled.Meanwhile = n =>
             {
                 // The first open after the flush is the one that reads the archive back.
-                if (meddled.Names[n - 1] != "OpenContent" || meddled.Names[n - 2] != "Stamp"
+                if (n < 2 || meddled.Names[n - 1] != "OpenContent" || meddled.Names[n - 2] != "Stamp"
                     || !meddled.Names.Contains("Flush") || other.Made is not [var temp]) return;
                 temp.Data = [.. temp.Data];
                 temp.Data[at] ^= 1;
@@ -1066,7 +1182,10 @@ public sealed class CreateArchiveTests
 
     [Theory]
     [InlineData("stream", 1, Reason.CannotKeepStreams)]
-    [InlineData("unreadable", 2, Reason.CannotKeepStreams)]
+    [InlineData("unreadable", 2, Reason.InUse)]
+    [InlineData("stamp busy", 1, Reason.InUse)]
+    [InlineData("stamp cancelled", 3, Reason.Cancelled)]
+    [InlineData("streams cancelled", 4, Reason.Cancelled)]
     [InlineData("identity", 3, Reason.TargetChanged)]
     [InlineData("link", 4, Reason.TargetChanged)]
     [InlineData("cancel", 5, Reason.Cancelled)]
@@ -1089,6 +1208,9 @@ public sealed class CreateArchiveTests
                 {
                     case "stream": zip.Streams.Add(":note:$DATA", [7]); break;
                     case "unreadable": faulty.Busy = call => call == "Streams"; break;
+                    case "stamp busy": faulty.Busy = call => call == "Stamp"; break;
+                    case "stamp cancelled": faulty.CancelCall = call => call == "Stamp"; break;
+                    case "streams cancelled": faulty.CancelCall = call => call == "Streams"; break;
                     case "identity": zip.Id++; break;
                     case "link": zip.Body.Links++; break;
                     case "cancel": stop.Cancel(); break;
@@ -1096,8 +1218,10 @@ public sealed class CreateArchiveTests
             },
         };
         var result = rig.Pack(engine, stop.Token).Result!;
-        Assert.Equal(change == "cancel" ? PackOutcome.Cancelled : PackOutcome.Failed, result.Outcome);
+        Assert.Equal(reason == Reason.Cancelled ? PackOutcome.Cancelled : PackOutcome.Failed, result.Outcome);
         Assert.Equal(reason, result.Reason);
+        if (change is "streams cancelled" or "stamp cancelled") Assert.Equal(1235, result.WindowsError);
+        if (reason == Reason.InUse) Assert.Equal(32, result.WindowsError);
         Assert.Equal(at, rig.Waits.Count);
         Assert.Equal(at, faulty.Names.Count(name => name == "Rename"));
         Assert.Null(result.Location);
@@ -1208,7 +1332,7 @@ public sealed class CreateArchiveTests
                 }
                 catch (Exception e)
                 {
-                    throw new Xunit.Sdk.XunitException($"{fault} at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+                    throw new Xunit.Sdk.XunitException($"{fault} at {at} ({faulty.DescribeCall(at)}), {result?.Outcome}: {e.Message}", e);
                 }
                 if (result is not null) outcomes.Add(result.Outcome);
             }
@@ -1227,9 +1351,13 @@ public sealed class CreateArchiveTests
         var added = new List<string>();
         other.Disk.Added = node => added.Add(node.Name);
         var faulty = new Faulty(other.Disk, other.Journal, at, Fault.Refused);
+        var before = other.Disk.Snapshot();
         var result = other.Pack(other.Engine(faulty, faulty)).Result!;
         Assert.Equal((PackOutcome.Failed, Reason.JournalFailed, true), (result.Outcome, result.Reason, result.NotRecorded));
         Assert.Empty(added);
+        Assert.DoesNotContain(faulty.Names, n => n is "CreateFile" or "CreateFolder" or "Rename" or "Delete");
+        Assert.Equal(before, other.Disk.Snapshot());
+        Assert.Equal(0, other.Disk.OpenHandles);
     }
 
     [Theory]
@@ -1269,7 +1397,7 @@ public sealed class CreateArchiveTests
             }
             catch (Exception e)
             {
-                throw new Xunit.Sdk.XunitException($"cancel at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+                throw new Xunit.Sdk.XunitException($"cancel at {at} ({faulty.DescribeCall(at)}), {result?.Outcome}: {e.Message}", e);
             }
         }
         Assert.True(cancelled > 10);
@@ -1364,7 +1492,7 @@ public sealed class CreateArchiveTests
             }
             catch (Exception e)
             {
-                throw new Xunit.Sdk.XunitException($"{what} at {at} ({faulty.Names[at - 1]}), {result?.Outcome}: {e.Message}", e);
+                throw new Xunit.Sdk.XunitException($"{what} at {at} ({faulty.DescribeCall(at)}), {result?.Outcome}: {e.Message}", e);
             }
         }
         Assert.True(met > 0);

@@ -291,6 +291,7 @@ public sealed class ZipFacts : WindowsFacts
     [Fact]
     public void F141_NoNameLeadsOutOfTheNewFolder()
     {
+        // Observe only. Even on failure, nothing outside the sandbox belongs to this test to remove.
         var atRoot = Path.Combine(Path.GetPathRoot(Box.Root)!, $"ff-{Guid.NewGuid():N}.txt");
         bool Absent()
         {
@@ -935,7 +936,7 @@ public sealed class ZipFacts : WindowsFacts
         }
         var zips = Box.Folder("zips");
         Pack(Choose(source), zips, "big.zip");
-        Note("time to pack and read back", $"{watch.Elapsed.TotalSeconds:F1} s");
+        Note("sample setup, packing and built-in verification", $"{watch.Elapsed.TotalSeconds:F1} s");
 
         using var stream = new FileStream(Path.Combine(zips, "big.zip"), FileMode.Open, FileAccess.Read, FileShare.Read, 65536);
         var reader = ZipReader.Open(stream, TimeZoneInfo.Local, Stop);
@@ -951,7 +952,7 @@ public sealed class ZipFacts : WindowsFacts
         }, Stop);
         Expect("read back", $"None, {length} zeros", $"{fault}, {total} {(other ? "bytes, not all zero" : "zeros")}",
             fault == ZipFault.None && total == length && !other);
-        Note("time of the test", $"{watch.Elapsed.TotalSeconds:F1} s");
+        Note("total including separate readback of every byte", $"{watch.Elapsed.TotalSeconds:F1} s");
     }
 
     [Fact]

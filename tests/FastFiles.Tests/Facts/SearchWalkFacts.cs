@@ -80,32 +80,51 @@ public sealed class SearchWalkFacts : WindowsFacts
         var middle = Box.Folder("garden", "ash");
         var last = Box.Folder("garden", "ash", "grove");
         Box.File(last, "seed.txt");
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        var source = FileFinder.Disk with
+        var limit = how == "limit" ? 2 : FileFinder.FolderLimit;
+        foreach (var search in new[] { "name", "content", "duplicates" })
         {
-            Interval = TimeSpan.Zero, Folders = how == "limit" ? 2 : FileFinder.FolderLimit,
-        };
-        var visits = 0;
-        var progress = new During<FileFinder.Counts>(p =>
-        {
-            visits = p.Folders;
-            if (visits != 2) return;
-            if (how == "cancel") stop.Cancel();
-            if (how == "throw") throw new InvalidOperationException("stop in progress");
-        });
-        var hits = new List<FileFinder.Found>();
-        FileFinder.Result Read() => FileFinder.Find(root, new("txt", null, true), default,
-            new During<FileFinder.Found[]>(hits.AddRange), progress, stop.Token, source);
-        if (how == "throw") Assert.Equal("stop in progress", Assert.Throws<InvalidOperationException>(() => Read()).Message);
-        else
-        {
-            var result = Read();
-            Assert.Equal(how == "cancel" ? FileFinder.State.Cancelled : FileFinder.State.Limited, result.Status);
-            Assert.Equal(how == "limit" ? FileFinder.Limits.Folders : FileFinder.Limits.None, result.Reached);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            var visits = 0;
+            void Visit(int folders)
+            {
+                visits = folders;
+                if (visits != 2) return;
+                if (how == "cancel") stop.Cancel();
+                if (how == "throw") throw new InvalidOperationException("stop in progress");
+            }
+
+            if (search == "duplicates")
+            {
+                var source = DuplicateFiles.Disk with { Interval = TimeSpan.Zero, Folders = limit };
+                DuplicateFiles.Result Read() => DuplicateFiles.Find(root, true,
+                    new During<DuplicateFiles.Progress>(p => Visit(p.Folders)), stop.Token, source);
+                if (how == "throw") Assert.Equal("stop in progress", Assert.Throws<InvalidOperationException>(() => Read()).Message);
+                else
+                {
+                    var result = Read();
+                    Assert.Equal(how == "cancel" ? DuplicateFiles.State.Cancelled : DuplicateFiles.State.Limited, result.Status);
+                    Assert.Empty(result.Groups);
+                }
+            }
+            else
+            {
+                var source = FileFinder.Disk with { Interval = TimeSpan.Zero, Folders = limit };
+                var query = new FileFinder.FindQuery("txt", search == "content" ? TextQuery.Create("content", false) : null, true);
+                var hits = new List<FileFinder.Found>();
+                FileFinder.Result Read() => FileFinder.Find(root, query, default, new During<FileFinder.Found[]>(hits.AddRange),
+                    new During<FileFinder.Counts>(p => Visit(p.Folders)), stop.Token, source);
+                if (how == "throw") Assert.Equal("stop in progress", Assert.Throws<InvalidOperationException>(() => Read()).Message);
+                else
+                {
+                    var result = Read();
+                    Assert.Equal(how == "cancel" ? FileFinder.State.Cancelled : FileFinder.State.Limited, result.Status);
+                    Assert.Equal(how == "limit" ? FileFinder.Limits.Folders : FileFinder.Limits.None, result.Reached);
+                }
+                Assert.Empty(hits);
+            }
+            Assert.Equal(2, visits);
+            foreach (var folder in new[] { root, middle })
+                ExpectError($"{search}: stopped parent released", 0, Other.TryOpen(folder, Native.FileListDirectory, Native.ShareNone));
         }
-        Assert.Equal(2, visits);
-        Assert.Empty(hits);
-        foreach (var folder in new[] { root, middle })
-            ExpectError("stopped parent released", 0, Other.TryOpen(folder, Native.FileListDirectory, Native.ShareNone));
     }
 }
