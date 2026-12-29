@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.Versioning;
+using Xunit;
 
 namespace FastFiles.Tests.Facts;
 
@@ -15,7 +16,7 @@ internal static class ZipShell
 
     /// <summary>The script's time of the command itself in milliseconds, without the start of PowerShell.</summary>
     private static double Timed(int milliseconds, string command, params (string Name, string Value)[] environment) =>
-        double.Parse(Run.PowerShellWithin(milliseconds, "$ProgressPreference = 'SilentlyContinue'; " +
+        double.Parse(Run.PowerShellWithin(TestContext.Current.CancellationToken, milliseconds, "$ProgressPreference = 'SilentlyContinue'; " +
             "$watch = [Diagnostics.Stopwatch]::StartNew(); " + command + "; [int]$watch.Elapsed.TotalMilliseconds",
             [.. environment, Modules]).Trim().Split('\n')[^1], CultureInfo.InvariantCulture);
 
@@ -85,7 +86,8 @@ internal static class ZipShell
     {
         try
         {
-            return Run.PowerShellWithin(wait + 15_000, script, [.. environment, ("FF_WAIT", $"{wait}"), Modules])
+            return Run.PowerShellWithin(TestContext.Current.CancellationToken, wait + 15_000, script,
+                [.. environment, ("FF_WAIT", $"{wait}"), Modules])
                 .Trim().ReplaceLineEndings(" ");
         }
         // Also a script that hangs in a dialog that nobody sees.

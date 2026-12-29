@@ -187,7 +187,7 @@ public sealed class ZipFacts : WindowsFacts
         File.WriteAllBytes(Path.Combine(source, "data.bin"), Random(140, 65_536));
         const int files = 3;
         var bytes = Directory.GetFiles(source, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length);
-        var content = Tree(source);
+        var controlContent = Tree(source);
         // The same with names that every code page has, to tell what a program cannot do from what it cannot do with these.
         var ascii = Box.Folder("parent2", "source");
         Box.File(ascii, "notes.txt", "notes");
@@ -195,16 +195,17 @@ public sealed class ZipFacts : WindowsFacts
         File.WriteAllBytes(Path.Combine(ascii, "data.bin"), Random(1400, 65_536));
         var asciiContent = Tree(ascii);
         var zips = Box.Folder("zips");
+        var compress = Path.Combine(zips, "compress.zip");
 
         // Theirs, unpacked here. A single folder at the top becomes the new folder itself.
         Try("Compress-Archive", () =>
         {
-            ZipShell.Compress(source, Path.Combine(zips, "compress.zip"), 60_000);
-            Back("compress.zip", content);
+            ZipShell.Compress(source, compress, 60_000);
+            Back("compress.zip", controlContent);
         });
         var shell = ZipShell.ExplorerCreate(source, Path.Combine(zips, "shell.zip"), files, wait);
         if (shell.StartsWith("done", StringComparison.Ordinal))
-            Try("ZIP made by the Explorer", () => Back("shell.zip", content));
+            Try("ZIP made by the Explorer", () => Back("shell.zip", controlContent));
         else
         {
             Note("ZIP made by the Explorer", "not with these names: " + shell);
@@ -216,7 +217,7 @@ public sealed class ZipFacts : WindowsFacts
 
         // Ours, unpacked by them. An empty folder is kept too.
         Box.Folder("parent", "來源", "空資料夾");
-        content = Tree(source);
+        var content = Tree(source);
         Pack(Choose(parent, "來源"), zips, "ours.zip");
         var ours = Path.Combine(zips, "ours.zip");
 
@@ -232,7 +233,7 @@ public sealed class ZipFacts : WindowsFacts
         var tarredAscii = Box.Folder("tar-ascii");
         Try("tar.exe of English names", () =>
         {
-            Run.Within(60_000, "tar.exe", ["-xf", Path.Combine(zips, "ours-ascii.zip"), "-C", tarredAscii]);
+            Run.Within(Stop, 60_000, "tar.exe", ["-xf", Path.Combine(zips, "ours-ascii.zip"), "-C", tarredAscii]);
             ExpectTree("ours of English names unpacked by tar.exe", asciiContent, Path.Combine(tarredAscii, "source"));
         });
         var tarred = Box.Folder("tar");
@@ -246,21 +247,34 @@ public sealed class ZipFacts : WindowsFacts
                 return;
             }
             // It is ours to mend only if the same tar.exe reads what Windows itself made of these names.
-            var theirs = Path.Combine(zips, "compress.zip");
-            if (!File.Exists(theirs))
+            if (!File.Exists(compress))
             {
                 Expect(what, "done", $"{failure}; no compress.zip to compare with", false);
                 return;
             }
-            var control = Tar(theirs, Box.Folder("tar-control"));
+            var control = Tar(compress, Box.Folder("tar-control"));
             if (control is null) Expect(what, "done", $"{failure}; it unpacks compress.zip", false);
             else Note(what, "tar.exe on this computer reads the Chinese names of neither; " +
                 $"ours: {failure}; of Compress-Archive: {control}");
         });
         var copied = Box.Folder("copied");
         shell = ZipShell.ExplorerExtract(ours, copied, files, bytes, wait);
-        if (shell.StartsWith("nothing", StringComparison.Ordinal)) Note("ours unpacked by the Explorer", "not usable here: " + shell);
-        else ExpectTree("ours unpacked by the Explorer", content, Path.Combine(copied, "來源"));
+        const string explorer = "ours unpacked by the Explorer";
+        if (shell.StartsWith("done ", StringComparison.Ordinal)) ExpectTree(explorer, content, Path.Combine(copied, "來源"));
+        else if (!shell.StartsWith("nothing: ", StringComparison.Ordinal)) Expect(explorer, "done", shell, false);
+        else if (!File.Exists(compress)) Expect(explorer, "done", $"{shell}; no compress.zip to compare with", false);
+        else
+        {
+            var other = Box.Folder("copied-control");
+            var control = ZipShell.ExplorerExtract(compress, other, files, bytes, wait);
+            if (control.StartsWith("done ", StringComparison.Ordinal))
+                ExpectTree("compress.zip unpacked by the Explorer", controlContent, Path.Combine(other, "來源"));
+            var observed = $"ours: {shell}; compress.zip: {control}";
+            if (control == shell && !Directory.EnumerateFileSystemEntries(copied).Any()
+                && !Directory.EnumerateFileSystemEntries(other).Any())
+                Note(explorer, "neither usable here: " + observed);
+            else Expect(explorer, "done", observed, false);
+        }
 
         void Back(string name, string expected)
         {
@@ -274,7 +288,7 @@ public sealed class ZipFacts : WindowsFacts
     {
         try
         {
-            Run.Within(60_000, "tar.exe", ["-xf", zip, "-C", to]);
+            Run.Within(Stop, 60_000, "tar.exe", ["-xf", zip, "-C", to]);
             return null;
         }
         catch (InvalidOperationException e) { return e.Message.ReplaceLineEndings("\n").Split('\n')[0]; }
@@ -340,10 +354,12 @@ public sealed class ZipFacts : WindowsFacts
         const string longName = "a rather long file name.txt";
         // The first such name in a new folder, as the unpacked one is.
         var shortName = Path.GetFileName(Other.ShortPath(Box.File(Box.Folder("probe"), longName)));
-        if (shortName.Length == 0 || shortName.Equals(longName, StringComparison.OrdinalIgnoreCase))
+        if (shortName.Length == 0) Assert.Fail("GetShortPathNameW failed for the long file name.");
+        var independent = shortName.Equals(longName, StringComparison.OrdinalIgnoreCase);
+        if (independent)
         {
-            Note("8.3 name of a long name", "no short names on this volume");
-            return;
+            Note("8.3 name of a long name", "no alias for this file; alias collision not tested");
+            shortName = "SAMPLE~1.TXT";
         }
         var zip = new ZipBytes();
         zip.Add(longName, "long");
@@ -351,12 +367,23 @@ public sealed class ZipFacts : WindowsFacts
         var from = Box.Folder("in");
         Zip(from, "short.zip", zip);
         var result = Unpack(Engine(), from, "short.zip", Box.Folder("out")).Result;
-        var listed = result.Failures is [{ } failure] && failure.Path == shortName && failure.Reason == Reason.NameTaken;
-        Expect($"entry {shortName} listed as failed", "Partial, NameTaken", Describe(result),
-            result.Outcome == ExtractOutcome.Partial && listed);
+        if (independent)
+        {
+            var made = Whole("independent 8.3 entry", result);
+            Assert.Empty(result.Failures);
+            var other = File.ReadAllText(Path.Combine(made, shortName));
+            Expect("content of the independent short one", "short", other, other == "short");
+        }
+        else
+        {
+            var listed = result.Failures is [{ } failure] && failure.Path == shortName && failure.Reason == Reason.NameTaken;
+            Expect($"entry {shortName} listed as failed", "Partial, NameTaken", Describe(result),
+                result.Outcome == ExtractOutcome.Partial && listed);
+        }
         Assert.NotNull(result.Location);
         var names = Names(result.Location!);
-        Expect("what was made", $"[{longName}]", names, names == $"[{longName}]");
+        var expected = independent ? $"[{shortName}][{longName}]" : $"[{longName}]";
+        Expect("what was made", expected, names, names == expected);
         var text = File.ReadAllText(Path.Combine(result.Location!, longName));
         Expect("content of the long one", "long", text, text == "long");
     }

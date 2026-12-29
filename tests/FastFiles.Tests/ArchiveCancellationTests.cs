@@ -63,6 +63,81 @@ public sealed class ArchiveCancellationTests
     }
 
     [Theory]
+    [InlineData("OpenContent")]
+    [InlineData("Read")]
+    [InlineData("CheckHandle")]
+    [InlineData("Read end")]
+    [InlineData("Streams")]
+    public void LossOfTheDriveOrSpaceDuringMarkVerificationKeepsTheReason(string point)
+    {
+        var zip = new ZipBytes();
+        zip.Add("a.txt", "leaf");
+        var sample = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var probe = new Faulty(sample.Disk, sample.Journal);
+        Assert.Equal(ExtractOutcome.Complete, sample.Extract(sample.Engine(probe, probe))!.Outcome);
+        var start = probe.Names.IndexOf("Open Read", probe.Names.IndexOf("CreateFile"));
+        var index = point == "Read end" ? probe.Names.IndexOf("Read", probe.Names.IndexOf("CheckHandle", start))
+            : probe.Names.IndexOf(point, start);
+        Assert.InRange(index, start + 1, probe.Names.IndexOf("Rename") - 1);
+        Check(Fault.Lost, Reason.ConnectionLost, 59);
+        Check(Fault.DiskFull, Reason.DiskFull, 112);
+
+        void Check(Fault fault, Reason reason, int code)
+        {
+            var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+            var calls = new Faulty(rig.Disk, rig.Journal, index + 1, fault);
+            var result = rig.Extract(rig.Engine(calls, calls))!;
+            Assert.Equal((ExtractOutcome.Failed, reason, code), (result.Outcome, result.Reason, result.WindowsError));
+            var failure = Assert.Single(result.Failures);
+            Assert.True(failure.Verification);
+            Assert.Equal(("a.txt", reason, code), (failure.Path, failure.Reason, failure.WindowsError));
+            Assert.DoesNotContain("Rename", calls.Names);
+            Assert.Empty(rig.Waits);
+            Assert.Null(result.Location);
+            Assert.Null(result.Left);
+            Assert.Null(rig.Made);
+            Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+            Assert.Equal(0, rig.Disk.OpenHandles);
+            rig.Kept();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BothEmptyAndWrittenFilesAreFlushedBeforePlacement(bool marked)
+    {
+        var zip = new ZipBytes();
+        zip.Add("a.txt", "leaf").DosDate = 0x5821;
+        zip.Add("b.txt", "").DosDate = 0x5821;
+        var rig = new ExtractRig(zip, mark: marked ? ExtractRig.Mark : null);
+        var probe = new Faulty(rig.Disk, rig.Journal);
+        Assert.Equal(ExtractOutcome.Complete, rig.Extract(rig.Engine(probe, probe))!.Outcome);
+        Assert.Equal(["CreateFile", "SetBasic", "Flush", "CreateFile", "SetBasic", "Flush", "Rename"],
+            probe.Names.Where(n => n is "CreateFile" or "SetBasic" or "Flush" or "Rename"));
+        Assert.InRange(probe.Names.LastIndexOf("Write"), probe.Names.IndexOf("CreateFile") + 1,
+            probe.Names.IndexOf("SetBasic") - 1);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+
+        foreach (var index in new[] { probe.Names.IndexOf("Flush"), probe.Names.LastIndexOf("Flush") })
+        {
+            Assert.Equal("Stamp", probe.Names[index + 1]);
+            var fresh = new ExtractRig(zip, mark: marked ? ExtractRig.Mark : null);
+            var calls = new Faulty(fresh.Disk, fresh.Journal, index + 1, Fault.DiskFull);
+            var result = fresh.Extract(fresh.Engine(calls, calls))!;
+            Assert.Equal((ExtractOutcome.Failed, Reason.DiskFull, 112), (result.Outcome, result.Reason, result.WindowsError));
+            Assert.Null(result.Left);
+            Assert.Null(result.Location);
+            Assert.Null(fresh.Made);
+            Assert.DoesNotContain("Rename", calls.Names);
+            Assert.Equal([JournalStep.Intended, JournalStep.Failed], fresh.Journal.Records.Select(r => r.Step));
+            Assert.Equal(0, fresh.Disk.OpenHandles);
+            fresh.Kept();
+        }
+    }
+
+    [Theory]
     [InlineData("CreateFile")]
     [InlineData("Write")]
     public void PackingReportsCancellationFromTheFileSystem(string call)
@@ -85,11 +160,13 @@ public sealed class ArchiveCancellationTests
     [InlineData("CreateFolder")]
     [InlineData("Read")]
     [InlineData("Write")]
+    [InlineData("SetBasic")]
+    [InlineData("Flush")]
     public void UnpackingReportsCancellationFromTheFileSystem(string call)
     {
         var zip = new ZipBytes();
         // Larger than the archive buffer. A small entry could be served from the directory read alone.
-        zip.Add("a.txt", new string('a', 200_000));
+        zip.Add("a.txt", new string('a', 200_000)).DosDate = 0x5821;
         var rig = new ExtractRig(zip);
         var calls = new Faulty(rig.Disk, rig.Journal);
         calls.CancelCall = name => name == call && calls.Names.Contains("Journal Intended");

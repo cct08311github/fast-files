@@ -180,8 +180,19 @@ function Select-ZipOption($Dialog, [string]$Id, [string[]]$Options) {
     $found.Item.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     try { $opening.Collapse() }
     catch [ElementNotAvailableException] {
-        if ([FastFilesCheck.Window]::IsWindowVisible($Dialog.Handle)) { throw }
+        # Only changing the coding replaces this dialog. Select-ZipCoding waits for it to close.
+        if ($Id -cne 'ZipCoding') { throw }
     }
+}
+
+function Wait-ZipFirstRow($Dialog, [string]$Expected, [string]$Name) {
+    Wait-Until {
+        $list = Find-Control $Dialog ZipRows
+        if (!$list) { return $false }
+        $rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
+        $rows.Count -gt 0 -and $rows[0].Current.ProcessId -eq $app.Id -and !$rows[0].Current.IsOffscreen -and
+            $rows[0].Current.Name.StartsWith($Expected, [StringComparison]::Ordinal)
+    } "The first ZIP row did not start with $Expected for $Name."
 }
 
 function Select-ZipCoding($Dialog, [string]$Name, [int]$Page) {
@@ -194,11 +205,7 @@ function Select-ZipCoding($Dialog, [string]$Name, [int]$Page) {
         [Text.DecoderFallback]::ExceptionFallback)
     $expected = if ($Page -eq 950) { '資料夾　' + $codec.GetString($big5.GetBytes('報表')) + '　' }
         else { '檔案　' + $codec.GetString($big5.GetBytes('中.txt')) + '　' }
-    Wait-Until {
-        $list = Find-Control $next ZipRows
-        $rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
-        $rows.Count -gt 0 -and $rows[0].Current.Name.StartsWith($expected, [StringComparison]::Ordinal)
-    } "The first ZIP row did not start with $expected for $Name."
+    Wait-ZipFirstRow $next $expected $Name
     if ($Page -ne 950) {
         Invoke-Choice $next ZipUnpackAll '解壓縮全部'
         $confirm = Wait-Dialog '確認解壓縮' ZipConfirmCancel
@@ -347,6 +354,8 @@ $app = Start-App ('"{0}" "{1}"' -f $source, $destination)
 $window = Get-Window $app
 Invoke-ZipCommand '查看與解壓縮 ZIP' "1 個檔案，$($bytes.Length) B" "1 個已選，$($bytes.Length) B"
 $dialog = Wait-Dialog $zipTitle ZipCoding
+# Before any manual choice, the hosted runner's OEM 437 must decode the unflagged Big5 bytes B3 F8 AA ED.
+Wait-ZipFirstRow $dialog '資料夾　│°¬φ　' 'automatic OEM 437'
 $dialog = Select-ZipCoding $dialog 'GBK' 936
 $dialog = Select-ZipCoding $dialog 'Shift-JIS' 932
 Invoke-Choice $dialog ZipToggle '勾選'
@@ -751,6 +760,7 @@ if ($value.Current.Value -cne 'Left.zip') { throw 'Unexpected default archive na
 Invoke-Choice $dialog PackContinue '繼續'
 $confirm = Wait-Dialog '確認建立 ZIP' PackConfirmCancel
 Wait-Label $confirm PackAmount '2 個檔案、1 個資料夾，共 8 B' 'Unexpected list of files to compress.'
+Wait-Label $confirm PackScope '列完清單後新增的項目不會放進 ZIP。' 'Missing scope of the confirmed list.'
 Test-ZipProceedEnter $confirm PackConfirmCancel PackProceed
 Assert-ZipTree $destination @{}
 Save-Screen 'zip-pack'

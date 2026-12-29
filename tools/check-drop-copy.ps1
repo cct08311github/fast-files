@@ -70,6 +70,31 @@ function Assert-Active([string]$Side, [string]$Failure) {
 
 function Assert-RightActive { Assert-Active '右' 'The pane that took the drop was not the active one.' }
 
+function Wait-HiddenMarkNotice([bool]$Shown) {
+    $text = '另有 1 個已選取但沒有顯示，這次沒有包含。'
+    $failure = if ($Shown) { 'Missing hidden mark notice on the right.' }
+        else { 'The old hidden mark notice stayed after dragging all files.' }
+    Wait-Until {
+        if ((Get-Front) -ne $window) { return $false }
+        $root = [AutomationElement]::FromHandle($window)
+        if ($root.Current.ProcessId -ne $app.Id -or !$root.Current.IsEnabled) { return $false }
+        $bounds = $root.Current.BoundingRectangle
+        $notes = $root.FindAll([TreeScope]::Descendants,
+            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneNotice'))
+        foreach ($note in $notes) {
+            try {
+                $info = $note.Current
+                if ($info.ProcessId -ne $app.Id -or $info.IsOffscreen -or
+                    $info.BoundingRectangle.Left -lt $bounds.Left + $bounds.Width / 2) { continue }
+                if (!$Shown -and $info.Name.Contains($text, [StringComparison]::Ordinal)) { return $false }
+                if ($Shown -and $info.Name -ceq $text) { return $true }
+            }
+            catch [ElementNotAvailableException] { return $false }
+        }
+        return !$Shown
+    } $failure
+}
+
 function Wait-Dialog([string]$Title, [string]$Id) {
     $found = @{}
     try { Wait-Until {
@@ -301,8 +326,7 @@ try {
         $items.Count -eq 2 -and @($items | Where-Object { $_.Current.Name -like '2 個檔案，*（共 3 項）' }).Count -eq 1
     } 'The list was not filtered to two visible files.'
     Assert-Outgoing @('leaf.txt', 'leaf (2).txt')
-    $notice = Read-Label ([AutomationElement]::FromHandle($window)) PaneNotice
-    if ($notice -cne '另有 1 個已選取但沒有顯示，這次沒有包含。') { throw 'Missing hidden mark notice on drag.' }
+    Wait-HiddenMarkNotice $true
     Wait-Ready
     [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
     Wait-Until {
@@ -311,6 +335,7 @@ try {
         $items.Count -eq 2 -and @($items | Where-Object { $_.Current.Name -like '3 個檔案，*' }).Count -eq 1
     } 'The filter did not clear.'
     Assert-Outgoing @($both.Keys)
+    Wait-HiddenMarkNotice $false
 
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(5000) -or $app.ExitCode -ne 0) {
         throw 'The drop copy window did not close normally.'

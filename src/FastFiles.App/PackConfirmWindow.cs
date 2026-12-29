@@ -26,7 +26,11 @@ internal sealed class PackConfirmWindow : OperationWindow
         paths.FontFamily = Look.FaceOf(places).FontFamily;
         Body.Children.Add(paths);
         // A refused plan has not counted everything.
-        if (!refused) Body.Children.Add(Label("PackAmount", ZipText.Amount(plan, FileList.ShowSize), Palette.Ink, true));
+        if (!refused)
+        {
+            Body.Children.Add(Label("PackAmount", ZipText.Amount(plan, FileList.ShowSize), Palette.Ink, true));
+            Body.Children.Add(Label("PackScope", ZipText.PackScope, Palette.Quiet));
+        }
         if (plan.Unextractable > 0)
             Body.Children.Add(Label("PackUnextractable", ZipText.Unextractable(plan.Unextractable), Palette.Warning));
         Body.Children.Add(Label("PackKept", ZipText.Kept, Palette.Quiet));

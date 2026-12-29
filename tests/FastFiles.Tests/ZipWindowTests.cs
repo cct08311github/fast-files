@@ -54,7 +54,7 @@ public sealed partial class ZipWindowTests
             "ZipSortName", "ZipSortSize", "ZipSortTime",
             "ZipUnpackAll", "ZipUnpackChecked", "ZipClose", "ZipConfirmWindow", "ZipConfirmProceed", "ZipConfirmCancel",
             "ZipExpandsWindow", "ZipExpandsProceed", "ZipExpandsCancel", "PackOptionsWindow", "PackName", "PackTarget",
-            "PackHidden", "PackContinue", "PackCancel", "PackConfirmWindow", "PackConfirmHidden", "PackProceed",
+            "PackHidden", "PackContinue", "PackCancel", "PackConfirmWindow", "PackConfirmHidden", "PackScope", "PackProceed",
             "PackConfirmCancel", "ZipResultWindow",
             "ZipResultClose", "PackResultWindow", "PackResultClose",
         ]) Assert.Contains(id, found);
@@ -235,8 +235,10 @@ public sealed partial class ZipWindowTests
         Assert.Equal(1, text.Split("new FileJournal()").Length - 1);
         InOrder(Source.Method(text, "private async Task OpenZip("), "new ReadOnlyJournal()", "await new ExtractConfirmWindow(",
             "if (!confirmed", "await RunZip(", "engine.RunExtract(");
-        InOrder(Source.Method(text, "private async Task CreateZip("), "new ReadOnlyJournal()", "await new PackConfirmWindow(",
-            "if (!confirmed", "await RunZip(", "engine.RunPack(");
+        InOrder(Source.Method(text, "private async Task CreateZip("), "new ReadOnlyJournal()", "checking.PreparePack(",
+            "await new PackConfirmWindow(plan)", "if (!confirmed", "await RunZip(", "engine.RunPack(plan,");
+        InOrder(Source.Method(Read("PackConfirmWindow.cs"), "internal PackConfirmWindow("), "if (!refused)",
+            "Label(\"PackAmount\", ZipText.Amount(plan,", "Label(\"PackScope\", ZipText.PackScope,", "Press(\"PackProceed\",");
         InOrder(Source.Method(text, "private async Task<T?> RunZip<T>("), "progress.ShowDialog(this)",
             "if (!current())", "_history.Retire();", "submitted();",
             "new FileJournal()", "TaskCreationOptions.LongRunning", "RefreshAfterOperation(_left)", "RefreshAfterOperation(_right)");

@@ -54,10 +54,22 @@ public sealed partial class FileOperations
                     if (error.Kind == FsKind.NameTaken) break;
                     if (error.Kind is FsKind.InUse or FsKind.AccessDenied)
                     {
-                        if (!retries.Wait()) return NotRenamed();
-                        // The handles do not protect closed children or newly added streams during a wait.
-                        try { checkAfterWait(); }
+                        // The rename was definitely refused. A failed wait or recheck cannot have renamed it.
+                        try
+                        {
+                            if (!retries.Wait()) return NotRenamed();
+                            checkAfterWait();
+                        }
                         catch (Halt halt) { return new(Placing.Stopped, halt.Reason, halt.Code); }
+                        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+                        {
+                            return new(Placing.Stopped, Reason.Cancelled);
+                        }
+                        catch (Exception e)
+                        {
+                            step.Fault = e;
+                            return new(Placing.Stopped, Reason.SystemError, e.HResult);
+                        }
                         continue;
                     }
                     var there = LookedAt(target, name);

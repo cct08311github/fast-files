@@ -19,6 +19,7 @@ internal static class ZipText
     internal const string CodingClears = "改用其他編碼會清除勾選。";
     internal const string Kept = "只保存內容、名稱與修改時間；不保存權限與附加資料。";
     internal const string SourceKept = "來源不會變更。";
+    internal const string PackScope = "列完清單後新增的項目不會放進 ZIP。";
     internal const string ZoneNotKept = "ZIP 所在的磁碟區無法保存網路來源標記，解出的檔案不會帶有標記。";
     private const string Journal = "操作紀錄寫入失敗，紀錄可能不完整。";
     private const string Encrypted = "用 EFS 加密的檔案不放進 ZIP，否則內容會變成沒有加密。";

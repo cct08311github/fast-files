@@ -8,11 +8,12 @@ internal static class Run
 {
     /// <summary>Runs a program of Windows to its end; anything but success is a failure of the test.</summary>
     public static string Program(string file, IEnumerable<string> arguments, params (string Name, string Value)[] environment) =>
-        Within(180_000, file, arguments, environment);
+        Within(CancellationToken.None, 180_000, file, arguments, environment);
 
-    public static string Within(int milliseconds, string file, IEnumerable<string> arguments,
+    public static string Within(CancellationToken stop, int milliseconds, string file, IEnumerable<string> arguments,
         params (string Name, string Value)[] environment)
     {
+        stop.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, file))
         {
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
@@ -24,32 +25,49 @@ internal static class Run
         var errors = process.StandardError.ReadToEndAsync();
         // Either pipe can still be in use by a descendant. Observe late read failures independently
         // without waiting for the other pipe or replacing the timeout with a disposal error.
-        InvalidOperationException TimedOut(string reason, Exception? failure = null)
+        void ObservePipes()
         {
             foreach (var read in new[] { output, errors })
                 _ = read.ContinueWith(static done => { _ = done.Exception; }, CancellationToken.None,
                     TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            return new InvalidOperationException($"{file} {reason}", failure);
         }
-        if (!process.WaitForExit(milliseconds))
+        // Only the ZIP checks supply a cancellation token. Cleanup commands must still run on cancellation.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        limit.CancelAfter(milliseconds);
+        try
         {
-            try { process.Kill(true); }
-            catch (Exception error) { throw TimedOut("did not finish.", error); }
-            throw TimedOut("did not finish.");
+            process.WaitForExitAsync(limit.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        {
+            ObservePipes();
+            Exception? failure = null;
+            try { if (!process.HasExited) process.Kill(true); }
+            catch (Exception error) { failure = error; }
+            if (stop.IsCancellationRequested) throw new OperationCanceledException($"{file} cancelled.", failure, stop);
+            throw new InvalidOperationException($"{file} did not finish.", failure);
         }
         // A program it started can keep the pipes open long after it has ended.
-        if (!Task.WaitAll([output, errors], 30_000))
-            throw TimedOut("ended and left its output open.");
+        try
+        {
+            if (!Task.WaitAll([output, errors], 30_000, stop))
+                throw new InvalidOperationException($"{file} ended and left its output open.");
+        }
+        catch
+        {
+            ObservePipes();
+            throw;
+        }
         var text = output.Result + errors.Result;
         return process.ExitCode == 0 ? text : throw new InvalidOperationException($"{file} failed ({process.ExitCode}): {text}");
     }
 
     /// <summary>Values reach the script through the environment, so that no path is read as part of the script.</summary>
     public static string PowerShell(string script, params (string Name, string Value)[] environment) =>
-        PowerShellWithin(180_000, script, environment);
+        PowerShellWithin(CancellationToken.None, 180_000, script, environment);
 
-    public static string PowerShellWithin(int milliseconds, string script, params (string Name, string Value)[] environment) =>
-        Within(milliseconds, @"WindowsPowerShell\v1.0\powershell.exe",
+    public static string PowerShellWithin(CancellationToken stop, int milliseconds, string script, params (string Name, string Value)[] environment) =>
+        Within(stop, milliseconds, @"WindowsPowerShell\v1.0\powershell.exe",
             ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; " + script], environment);
 }
 

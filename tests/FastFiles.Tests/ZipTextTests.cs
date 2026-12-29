@@ -319,6 +319,7 @@ public sealed class ZipTextTests
         Assert.Contains("NTFS", ZipText.Refused(Pack() with { Refused = Reason.NotSupported }));
         Assert.Contains("換一個名稱", ZipText.Refused(Pack() with { Refused = Reason.NameTaken }));
         Assert.Equal("有 2 個項目不會放進 ZIP", ZipText.NotPacked(2));
+        Assert.Equal("列完清單後新增的項目不會放進 ZIP。", ZipText.PackScope);
     }
 
     [Fact]

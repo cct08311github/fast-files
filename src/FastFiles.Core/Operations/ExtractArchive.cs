@@ -646,9 +646,16 @@ public sealed partial class FileOperations
                         made.UnverifiedChild = null;
                         return;
                     }
-                    // Last of the changes, as writing moves the time. A time that cannot be set is left.
-                    if (entry.ModifiedUtc != 0 && _files.SetBasic(held!, FileAttributes.Archive, entry.ModifiedUtc).Ok)
-                        time = entry.ModifiedUtc;
+                    // A timestamp is best effort. Cancellation and loss of storage still stop the operation.
+                    if (entry.ModifiedUtc != 0)
+                    {
+                        error = _files.SetBasic(held!, FileAttributes.Archive, entry.ModifiedUtc);
+                        if (error.Kind is FsKind.Cancelled or FsKind.ConnectionLost or FsKind.DiskFull) throw Ends(error);
+                        if (error.Ok) time = entry.ModifiedUtc;
+                    }
+                    // Surface delayed write failures before accepting even an empty file for placement.
+                    error = _files.Flush(held!);
+                    if (!error.Ok) throw Ends(error);
                     error = _files.Stamp(held!, out var open);
                     if (!error.Ok || open is not { Id.IsKnown: true, Id.OnServer: false }
                         || open.Id.Volume != made.Stamp.Id.Volume)

@@ -307,7 +307,8 @@ public sealed partial class FileOperations
     {
         ArgumentNullException.ThrowIfNull(plan);
         if (!plan.Once.Take()) throw new InvalidOperationException("The plan was run.");
-        if (plan.Refused != Reason.None) return new(PackOutcome.Refused, plan.Refused, plan.WindowsError);
+        if (plan.Refused != Reason.None)
+            return new(PackOutcome.Refused, plan.Refused, plan.WindowsError) { Item = plan.Problem };
         using var packing = new Packing(this, plan, progress, stop);
         return packing.Run();
     }

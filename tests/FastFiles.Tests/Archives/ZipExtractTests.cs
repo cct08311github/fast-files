@@ -141,6 +141,24 @@ public sealed class ZipExtractTests
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyZip64SizesNeedAWideDescriptor(bool signed)
+    {
+        var (offsetOnly, output) = Run(item => (item.Descriptor, item.Signed, item.Zip64Offset) = (true, signed, true));
+        Assert.Equal((ZipFault.None, Text), (offsetOnly, Encoding.UTF8.GetString(output)));
+
+        // Leave a short descriptor with correct CRC and sizes, but require wide sizes in the directory.
+        var (shortRecord, _) = Run(item =>
+        {
+            item.Descriptor = true;
+            item.Signed = signed;
+            item.Extra = Field(1, [.. U64((ulong)Text.Length), .. U64((ulong)Text.Length)]);
+        }, 0, (zip, bytes) => bytes.AsSpan(zip.Items[0].CentralAt + 20, 8).Fill(0xff));
+        Assert.Equal(ZipFault.Descriptor, shortRecord);
+    }
+
+    [Theory]
     [InlineData(true, false, false, false)]
     [InlineData(false, false, false, false)]
     [InlineData(true, true, false, false)]

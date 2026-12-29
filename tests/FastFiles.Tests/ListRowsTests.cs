@@ -292,13 +292,18 @@ public class ListRowsTests
     {
         var commands = File.ReadAllText(Path.Combine(Source.App, "MainWindow.Commands.cs"));
         var bindings = Method(commands, "private void BuildCommands(");
-        Assert.Contains("On(\"file.open\", () => _active.OpenCurrent(), () => List().OnParent " +
-            "|| List().CurrentEntry is { } entry && (entry.IsFolder || !_active.ReadFailed));", bindings, StringComparison.Ordinal);
-        Assert.Contains("command.Id == \"file.open\" && _active.ReadFailed && _active.List.CurrentEntry is { IsFolder: false }) " +
+        Assert.Contains("On(\"file.open\", () => _active.OpenCurrent(), () => _active.Opening is " +
+            "OpenTarget.Parent or OpenTarget.Folder or OpenTarget.File);", bindings, StringComparison.Ordinal);
+        Assert.Contains("On(\"go.into\", () => _active.OpenCurrent(), () => _active.Opening is " +
+            "OpenTarget.Parent or OpenTarget.Folder);", bindings, StringComparison.Ordinal);
+        Assert.Contains("command.Id == \"file.open\" && _active.Opening == OpenTarget.Refused) " +
             "_active.Note = PaneReading.CannotOpen;", Method(commands, "private void Do("), StringComparison.Ordinal);
-        var open = Method(File.ReadAllText(Path.Combine(Source.App, "PaneView.cs")), "public async void OpenCurrent()");
-        var folder = open.IndexOf("if (entry.IsFolder)", StringComparison.Ordinal);
-        var refusal = open.IndexOf("if (ReadFailed) { Note = PaneReading.CannotOpen; return; }", StringComparison.Ordinal);
+        var pane = File.ReadAllText(Path.Combine(Source.App, "PaneView.cs"));
+        Assert.Contains("Opening => _reading.Open(List.Listing, List.OnParent, List.CurrentEntry);", pane, StringComparison.Ordinal);
+        var open = Method(pane, "public async void OpenCurrent()");
+        Assert.Contains("var target = Opening; if (target == OpenTarget.Parent) { Up(); return; }", open, StringComparison.Ordinal);
+        var folder = open.IndexOf("if (target == OpenTarget.Folder)", StringComparison.Ordinal);
+        var refusal = open.IndexOf("if (target == OpenTarget.Refused) { Note = PaneReading.CannotOpen; return; }", StringComparison.Ordinal);
         var launch = open.IndexOf("await Helper.Open(", StringComparison.Ordinal);
         Assert.True(0 <= folder && folder < refusal && refusal < launch);
         Assert.Equal("清單讀取失敗，請重新整理後再開啟檔案。", PaneReading.CannotOpen);

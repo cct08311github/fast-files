@@ -24,6 +24,7 @@ public sealed class ZipMeasurement
     // A later round may be skipped before it starts. Every FastFiles run we start must succeed.
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(270);
     private const int RunLimit = 120_000;
+    private static CancellationToken Stop => TestContext.Current.CancellationToken;
 
     private sealed class Entry(string label, Func<int, double> run, bool required = false)
     {
@@ -47,6 +48,7 @@ public sealed class ZipMeasurement
     {
         Assert.SkipUnless(OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTFILES_MEASURE_ZIP") == "1",
             "Runs on Windows with FASTFILES_MEASURE_ZIP=1.");
+        Stop.ThrowIfCancellationRequested();
         using var results = _results = NewResults();
 #if DEBUG
         const string configuration = "Debug";
@@ -56,14 +58,16 @@ public sealed class ZipMeasurement
         Say($"{RuntimeInformation.OSDescription}, {Environment.ProcessorCount} processors, " +
             $"{RuntimeInformation.FrameworkDescription}, {RuntimeInformation.ProcessArchitecture}, {configuration}, " +
             (RuntimeFeature.IsDynamicCodeCompiled ? "JIT" : "no JIT"));
-        Say("FastFiles: in one warmed-up process; packing includes reading the new ZIP back. PowerShell: the command alone, " +
+        Say("FastFiles: in one warmed-up process with an in-memory journal (no journal disk writes). " +
+            "Packing includes reading the new ZIP back. PowerShell: the command alone, " +
             "without the start of PowerShell. tar.exe: the whole process. Explorer: until the result no longer changes. " +
             "All unpacking is of the ZIP that FastFiles made. Virus scanning is as the computer has it.");
         using var box = _box = Sandbox.Create();
 
         var remaining = Budget - _watch.Elapsed;
         if (remaining <= TimeSpan.Zero) throw new TimeoutException("No time to prepare the ZIP samples.");
-        using var preparation = new CancellationTokenSource(remaining);
+        using var preparation = CancellationTokenSource.CreateLinkedTokenSource(Stop);
+        preparation.CancelAfter(remaining);
         WarmUp(preparation.Token);
         var big = Big(preparation.Token);
         var small = Small(preparation.Token);
@@ -83,6 +87,7 @@ public sealed class ZipMeasurement
             foreach (var entry in entries)
                 Once(entry, round);
 
+        Stop.ThrowIfCancellationRequested();
         Say("median:");
         foreach (var entry in entries)
         {
@@ -113,8 +118,15 @@ public sealed class ZipMeasurement
         if (folder is not [_, ':', '\\', ..] || !char.IsAsciiLetter(folder[0]))
             throw new InvalidOperationException("ZIP measurement results require an absolute drive path.");
         CheckFolder(new DirectoryInfo(folder));
-        return new StreamWriter(new FileStream(Path.Combine(folder, name), FileMode.CreateNew, FileAccess.Write, FileShare.Read))
-            { AutoFlush = true };
+        try
+        {
+            return new StreamWriter(new FileStream(Path.Combine(folder, name), FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+                { AutoFlush = true };
+        }
+        catch (IOException e) when ((e.HResult & 0xffff) is 80 or 183)
+        {
+            throw new IOException("measure-zip.txt already exists. Use a fresh test output folder.", e);
+        }
 
         static void CheckFolder(DirectoryInfo directory)
         {
@@ -132,6 +144,7 @@ public sealed class ZipMeasurement
 
     private void Once(Entry entry, int round)
     {
+        Stop.ThrowIfCancellationRequested();
         if (entry.Stopped is not null) return;
         var left = Budget - _watch.Elapsed;
         // What the last run took with its cleaning up, and some room.
@@ -146,12 +159,14 @@ public sealed class ZipMeasurement
         try
         {
             var time = entry.Run((int)Math.Min(left.TotalMilliseconds, RunLimit));
+            Stop.ThrowIfCancellationRequested();
             if (!double.IsFinite(time) || time <= 0) throw new InvalidOperationException("Invalid elapsed time.");
             entry.Times.Add(time);
             Say($"run {round}, {entry.Label}: {(time / 1000).ToString("F2", CultureInfo.InvariantCulture)} s");
         }
         catch (Exception e)
         {
+            Stop.ThrowIfCancellationRequested();
             var why = e.Message.ReplaceLineEndings(" ");
             if (string.IsNullOrWhiteSpace(why)) why = e.GetType().Name;
             entry.Stopped = why.Length > 200 ? why[..200] : why;
@@ -276,7 +291,11 @@ public sealed class ZipMeasurement
     private void WarmUp(CancellationToken stop)
     {
         var source = _box.Folder("warm", "source");
-        for (var i = 0; i < 20; i++) File.WriteAllBytes(Path.Combine(source, $"{i}.txt"), Text(i, 100_000));
+        for (var i = 0; i < 20; i++)
+        {
+            stop.ThrowIfCancellationRequested();
+            File.WriteAllBytes(Path.Combine(source, $"{i}.txt"), Text(i, 100_000));
+        }
         var zips = _box.Folder("warm", "zips");
         Pack(source, zips, "warm.zip", stop);
         Unpack(Path.Combine(zips, "warm.zip"), _box.Folder("warm", "out"), stop);
@@ -285,7 +304,8 @@ public sealed class ZipMeasurement
     private Entry FastFilesRun(string label, Func<string, CancellationToken, double> run) =>
         new(label + ", FastFiles", limit => InNewFolder(folder =>
         {
-            using var cancel = new CancellationTokenSource(limit);
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Stop);
+            cancel.CancelAfter(limit);
             var time = run(folder, cancel.Token);
             cancel.Token.ThrowIfCancellationRequested();
             return time;
@@ -312,7 +332,7 @@ public sealed class ZipMeasurement
     private Entry Tar(Data data) => new($"{data.Name}, unpack, tar.exe -xf", limit => InNewFolder(folder =>
     {
         var watch = Stopwatch.StartNew();
-        Run.Within(limit, "tar.exe", ["-xf", data.Zip, "-C", folder]);
+        Run.Within(Stop, limit, "tar.exe", ["-xf", data.Zip, "-C", folder]);
         var time = watch.Elapsed.TotalMilliseconds;
         AllThere(data, folder);
         return time;

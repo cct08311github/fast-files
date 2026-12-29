@@ -17,6 +17,7 @@ internal sealed class ExtractRig
     public readonly MemoryJournal Journal = new();
     public readonly FakeFiles.Node Zip;
     public readonly List<TimeSpan> Waits = [];
+    public (Reason Reason, ZipProblem Problem) Refusal { get; private set; }
     private SortedDictionary<string, string> _before = [];
 
     public ExtractRig(ZipBytes zip, string name = "a.zip", string? mark = null)
@@ -47,13 +48,21 @@ internal sealed class ExtractRig
     public ExtractResult? Extract(FileOperations engine, CancellationToken stop = default, Func<ZipContents, ZipNode[]>? select = null,
         IProgress<OperationProgress>? progress = null)
     {
+        Refusal = default;
         var opening = Open(engine, stop);
-        if (opening.Archive is not { } archive) return null;
+        if (opening.Archive is not { } archive) return Refused(opening.Reason, opening.Problem);
         using (archive)
         {
             var contents = Contents(archive);
             var plan = engine.PrepareExtract(archive, contents, select?.Invoke(contents), Out, stop);
-            return plan.Refused != Reason.None ? null : engine.RunExtract(plan, progress, stop);
+            return plan.Refused != Reason.None ? Refused(plan.Refused) : engine.RunExtract(plan, progress, stop);
+        }
+
+        ExtractResult? Refused(Reason reason, ZipProblem problem = ZipProblem.None)
+        {
+            Assert.True(reason != Reason.None || problem != ZipProblem.None);
+            Refusal = (reason, problem);
+            return null;
         }
     }
 

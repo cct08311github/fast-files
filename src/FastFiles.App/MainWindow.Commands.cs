@@ -54,8 +54,7 @@ internal sealed partial class MainWindow
         void Special(Environment.SpecialFolder folder, string below = "") => _ = GoWhenFound(() =>
             Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify) is { Length: > 0 } found ? Path.Combine(found, below) : "");
 
-        On("file.open", () => _active.OpenCurrent(), () => List().OnParent
-            || List().CurrentEntry is { } entry && (entry.IsFolder || !_active.ReadFailed));
+        On("file.open", () => _active.OpenCurrent(), () => _active.Opening is OpenTarget.Parent or OpenTarget.Folder or OpenTarget.File);
         On("file.view", () => Run(ViewFile()), PreviewAllowed);
         On("file.compare", () => Run(CompareFiles()), ComparisonAllowed);
         On("view.quick", ToggleQuick, PreviewAllowed);
@@ -94,7 +93,7 @@ internal sealed partial class MainWindow
             $"{Path.Combine(folder, e.Name)}\t{(e.IsFolder ? "<DIR>" : e.Size.ToString(CultureInfo.InvariantCulture))}\t{FileList.ShowTime(e.Modified)}\t{FileList.ShowAttributes(e.Attributes)}"),
             e => e.Name), OnSomething);
         On("go.up", () => _active.Up(), () => _active.ParentFolder is not null);
-        On("go.into", () => _active.OpenCurrent(), () => List().OnParent || List().CurrentEntry is { IsFolder: true });
+        On("go.into", () => _active.OpenCurrent(), () => _active.Opening is OpenTarget.Parent or OpenTarget.Folder);
         On("go.root", () => _ = _active.Go(Path.GetPathRoot(_active.Folder)!), () => Path.GetPathRoot(_active.Folder) is { Length: > 0 } root && root != _active.Folder);
         On("go.history", () => ShowHistory(_active));
         On("go.back", () => _active.Back(), () => _active.Tabs.Current.History.CanGoBack);
@@ -185,7 +184,7 @@ internal sealed partial class MainWindow
         }
         else if ((Refusal(command.Id) ?? Launching.NoSettings(command.Id, _instance is not null)) is { } reason) _active.Note = reason;
         else if (Can(command)) _actions[command.Id].Run();
-        else if (command.Id == "file.open" && _active.ReadFailed && _active.List.CurrentEntry is { IsFolder: false })
+        else if (command.Id == "file.open" && _active.Opening == OpenTarget.Refused)
             _active.Note = PaneReading.CannotOpen;
         else if (command.Id == "file.menu" && _active.List.CurrentEntry is not null) _active.RefuseMenu();
         else if (Launching.IsFileAction(command.Id)) _active.Note = "目前無法執行這項操作，請等候資料夾讀取完成。";

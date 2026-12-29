@@ -186,6 +186,23 @@ public sealed class CreateArchiveTests
     }
 
     [Fact]
+    public void PackingDoesNotChangeTheConfirmedListWhenMoreFilesArrive()
+    {
+        var rig = PackRig.Tree();
+        var engine = rig.Engine();
+        var plan = rig.Plan(engine);
+        Assert.Equal(Reason.None, plan.Refused);
+        rig.Disk.AddFile(In + @"\dir", "later.txt", "new");
+        rig.Disk.AddFile(In + @"\dir\empty", "later.txt", "new too");
+        rig.Remember();
+        var result = engine.RunPack(plan, null, default);
+        Assert.Equal(PackOutcome.Complete, result.Outcome);
+        Same(PackRig.TreeEntries, PackRig.Entries(Assert.Single(rig.Made)));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Fact]
     public void OneChosenItemIsNamedInTheJournalAndAPlanRunsOnce()
     {
         var rig = PackRig.Tree();
@@ -733,8 +750,12 @@ public sealed class CreateArchiveTests
         var engine = rig.Engine();
         Assert.Equal(Reason.None, rig.Plan(engine).Refused);
         rig.Disk.AddFile(path, "f", "x");
+        rig.Remember();
         var plan = rig.Plan(engine);
         Assert.Equal((Reason.NotSupported, path[(In.Length + 1)..] + @"\f"), (plan.Refused, plan.Problem));
+        var result = engine.RunPack(plan, null, default);
+        Assert.Equal((PackOutcome.Refused, plan.Refused, plan.Problem), (result.Outcome, result.Reason, result.Item));
+        rig.Unchanged();
     }
 
     [Theory]
@@ -1233,6 +1254,8 @@ public sealed class CreateArchiveTests
     [InlineData("stamp busy", 1, Reason.InUse)]
     [InlineData("stamp cancelled", 3, Reason.Cancelled)]
     [InlineData("streams cancelled", 4, Reason.Cancelled)]
+    [InlineData("wait failed", 2, Reason.SystemError)]
+    [InlineData("check failed", 3, Reason.SystemError)]
     [InlineData("identity", 3, Reason.TargetChanged)]
     [InlineData("link", 4, Reason.TargetChanged)]
     [InlineData("cancel", 5, Reason.Cancelled)]
@@ -1258,6 +1281,13 @@ public sealed class CreateArchiveTests
                     case "stamp busy": faulty.Busy = call => call == "Stamp"; break;
                     case "stamp cancelled": faulty.CancelCall = call => call == "Stamp"; break;
                     case "streams cancelled": faulty.CancelCall = call => call == "Streams"; break;
+                    case "wait failed": throw new InvalidOperationException();
+                    case "check failed":
+                        faulty.Meanwhile = _ =>
+                        {
+                            if (faulty.Names[^1] == "Stamp") throw new InvalidOperationException();
+                        };
+                        break;
                     case "identity": zip.Id++; break;
                     case "link": zip.Body.Links++; break;
                     case "cancel": stop.Cancel(); break;
@@ -1268,6 +1298,7 @@ public sealed class CreateArchiveTests
         Assert.Equal(reason == Reason.Cancelled ? PackOutcome.Cancelled : PackOutcome.Failed, result.Outcome);
         Assert.Equal(reason, result.Reason);
         if (change is "streams cancelled" or "stamp cancelled") Assert.Equal(1235, result.WindowsError);
+        if (reason == Reason.SystemError) Assert.Equal(new InvalidOperationException().HResult, result.WindowsError);
         if (reason == Reason.InUse) Assert.Equal(32, result.WindowsError);
         Assert.Equal(at, rig.Waits.Count);
         Assert.Equal(at, faulty.Names.Count(name => name == "Rename"));

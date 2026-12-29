@@ -9,6 +9,35 @@ public sealed class PaneReadingTests
     private const string Folder = @"C:\Grove";
     private static readonly Listing Old = Listing.Create([new("leaf", 1, 2, default)], default, true, folder: Folder);
 
+    [Fact]
+    public void AFailedReadBlocksOpeningAFileButStillAllowsNavigation()
+    {
+        var read = new PaneReading();
+        var folder = new FileEntry("branch", 0, 0, FileAttributes.Directory);
+        var file = Old[0];
+        var complete = Listing.Create([folder, file], default, true, folder: Folder);
+        Check(complete, OpenTarget.File);
+        read.Begin(false);
+        read.Fail("離線。", complete.Count);
+        Check(complete, OpenTarget.Refused);
+        read.Begin(false);
+        Check(complete, OpenTarget.Refused);
+        var partial = Listing.Create([folder, file], default, false, "中斷。", Folder);
+        Assert.True(read.Finish(complete, partial));
+        Check(partial, OpenTarget.Refused);
+        read.Begin(false);
+        Assert.True(read.Finish(partial, complete));
+        Check(complete, OpenTarget.File);
+
+        void Check(Listing listing, OpenTarget expectedFile)
+        {
+            Assert.Equal(OpenTarget.None, read.Open(listing, false, null));
+            Assert.Equal(OpenTarget.Parent, read.Open(listing, true, null));
+            Assert.Equal(OpenTarget.Folder, read.Open(listing, false, folder));
+            Assert.Equal(expectedFile, read.Open(listing, false, file));
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

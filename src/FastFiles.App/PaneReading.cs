@@ -2,6 +2,8 @@ using FastFiles.Core;
 
 namespace FastFiles.App;
 
+internal enum OpenTarget { None, Parent, Folder, File, Refused }
+
 /// <summary>Whether the visible rows may be used, including after a failed refresh of a complete listing.</summary>
 internal sealed class PaneReading
 {
@@ -27,6 +29,15 @@ internal sealed class PaneReading
         listing.Order == wanted || wanted.Column == SortColumn.Unsorted ? listing : listing.SortBy(wanted);
 
     internal bool Failed(Listing listing) => Stale is not null || listing.Problem is not null;
+
+    // Keep folder navigation available even after a read fails.
+    internal OpenTarget Open(Listing listing, bool onParent, FileEntry? entry) => onParent ? OpenTarget.Parent : entry switch
+    {
+        null => OpenTarget.None,
+        { IsFolder: true } => OpenTarget.Folder,
+        _ when Failed(listing) => OpenTarget.Refused,
+        _ => OpenTarget.File,
+    };
 
     internal bool Ready(Listing listing, string folder) =>
         !Busy && !Failed(listing) && listing.Complete && folder.Length != 0 && listing.Folder == folder;

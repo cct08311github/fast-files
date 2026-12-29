@@ -828,9 +828,10 @@ public sealed class ExtractArchiveTests
         {
             if (requested) return;
             requested = true;
-            var other = new Thread(archive.Dispose);
+            var other = new Thread(archive.Dispose) { IsBackground = true };
             other.Start();
-            held = other.Join(TimeSpan.FromSeconds(10)) && archive.Disposed && !rig.Disk.MayWrite(rig.Zip.Path);
+            if (!other.Join(TimeSpan.FromSeconds(10))) return;
+            held = archive.Disposed && !rig.Disk.MayWrite(rig.Zip.Path);
             archive.Dispose();
         });
         Assert.Equal(ExtractOutcome.Complete, engine.RunExtract(plan, progress, default).Outcome);
@@ -1106,7 +1107,8 @@ public sealed class ExtractArchiveTests
         DateTime expected;
         using (var archive = rig.Open(rig.Engine()).Archive!)
             expected = new DateTime(archive.Reader.Entries[0].ModifiedUtc);
-        rig.Extract();
+        Assert.NotEqual(0, expected.Ticks);
+        Assert.Equal(ExtractOutcome.Complete, rig.Extract().Outcome);
         var file = ExtractRig.Below(rig.Made!).Values.Single();
         Assert.Equal(expected.Ticks, file.Modified);
         Assert.Equal(FileAttributes.Archive, file.Attributes);
@@ -1207,14 +1209,38 @@ public sealed class ExtractArchiveTests
             Assert.True(problem.Verification);
             Assert.Equal(("a.txt", Reason.InUse), (problem.Path, problem.Reason));
             Assert.Null(result.Location);
-            Assert.Equal(rig.Made?.Path, result.Left);
-            if (afterRename) Assert.Equal(["a.txt", "b.txt"], Tree(rig.Made!));
         }
         else
         {
             Assert.Empty(result.Failures);
             Assert.Equal((ExtractOutcome.Complete, Out + @"\a"), (result.Outcome, result.Location));
-            Assert.Equal(["a.txt", "b.txt"], Tree(rig.Made!));
+            Assert.Null(result.Left);
+        }
+        if (staysBusy && !afterRename)
+        {
+            // Only Use.Read was blocked. Cleanup uses a different kind of handle.
+            Assert.Equal(2, calls.Names.Count(name => name == "Open ReadForMove"));
+            Assert.Null(result.Left);
+            Assert.Null(rig.Made);
+        }
+        else
+        {
+            Assert.DoesNotContain("Open ReadForMove", calls.Names);
+            var folder = rig.Made;
+            Assert.NotNull(folder);
+            if (staysBusy)
+            {
+                Assert.Equal(folder.Path, result.Left);
+                Assert.Equal(Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended).TempName, folder.Name);
+            }
+            Assert.Equal(["a.txt", "b.txt"], Tree(folder));
+            foreach (var file in folder.Children)
+            {
+                Assert.Equal("content of " + file.Name, rig.Disk.Text(file));
+                var mark = Assert.Single(file.Streams);
+                Assert.Equal(Stream, mark.Key);
+                Assert.Equal(Encoding.ASCII.GetBytes(ExtractRig.Mark), mark.Value);
+            }
         }
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();

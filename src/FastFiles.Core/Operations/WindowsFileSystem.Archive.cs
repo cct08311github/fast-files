@@ -28,7 +28,13 @@ internal sealed partial class WindowsFileSystem
     {
         if (!CanWriteArchive(file)) return new(FsKind.AccessDenied);
         var status = WindowsFiles.CreateStream(Of(file), stream, out var content);
-        using (content) return NtStatus.Ok(status) ? WindowsFiles.Write(content, 0, bytes) : FsError.OfStatus(status);
+        using (content)
+        {
+            if (!NtStatus.Ok(status)) return FsError.OfStatus(status);
+            var written = WindowsFiles.Write(content, 0, bytes);
+            // The named stream has its own handle. Report any delayed error while we still hold it.
+            return written.Ok ? FsError.OfWin32(WindowsFiles.Flush(content)) : written;
+        }
     }
 
     public FsError FreeSpace(IHeld folder, out long bytes)

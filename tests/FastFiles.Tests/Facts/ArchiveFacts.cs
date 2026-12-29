@@ -126,6 +126,7 @@ public sealed class ArchiveFacts : WindowsFacts
 
         var modified = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc).Ticks;
         ExpectKind("modification time set", FsKind.None, _files.SetBasic(file, FileAttributes.Archive, modified));
+        ExpectKind("new file flushed", FsKind.None, _files.Flush(file));
         var read = _files.Stamp(file, out var before);
         Assert.True(read.Ok, $"No stamp: {read}");
         Assert.Equal(content.LongLength, before!.Size);
@@ -154,13 +155,18 @@ public sealed class ArchiveFacts : WindowsFacts
         Box.File(Box.Folder("work", "dir"), "inside.txt", "inside");
         const string longName = "a rather long file name.txt";
         var shortName = Path.GetFileName(Other.ShortPath(Box.File(work, longName, "long")));
+        if (shortName.Length == 0) Assert.Fail("GetShortPathNameW failed for the long file name.");
+        var independent = shortName.Equals(longName, StringComparison.OrdinalIgnoreCase);
+        if (independent)
+        {
+            Note("8.3 name of a long name", "no alias for this file; alias collision not tested");
+            shortName = "SAMPLE~1.TXT";
+            Box.File(work, shortName, "short");
+        }
         var folder = Folder(work);
         var before = Names(work);
 
-        List<string> names = ["file.txt", "FILE.TXT", "dir", "Dir"];
-        if (shortName.Length == 0 || shortName.Equals(longName, StringComparison.OrdinalIgnoreCase))
-            Note("8.3 name of a long name", "no short names on this volume");
-        else names.Add(shortName);
+        string[] names = ["file.txt", "FILE.TXT", "dir", "Dir", shortName];
         foreach (var name in names)
         {
             var error = _files.CreateFile(folder, name, out var made);
@@ -178,6 +184,7 @@ public sealed class ArchiveFacts : WindowsFacts
         ExpectText("the file of the name", Path.Combine(work, "file.txt"), "kept");
         ExpectText("the file in the folder of the name", Path.Combine(work, "dir", "inside.txt"), "inside");
         ExpectText("the file of the long name", Path.Combine(work, longName), "long");
+        ExpectText("the file of the 8.3 name", Path.Combine(work, shortName), independent ? "short" : "long");
     }
 
     [Fact]

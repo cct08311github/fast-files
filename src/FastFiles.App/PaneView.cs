@@ -110,6 +110,7 @@ internal sealed partial class PaneView : Border
     private bool Ready => !_paused && _reading.Ready(List.Listing, Folder);
     public bool ReadyForFiles => Ready && !List.Marks.HasAmbiguousNames;
     internal bool ReadFailed => _reading.Failed(List.Listing);
+    internal OpenTarget Opening => _reading.Open(List.Listing, List.OnParent, List.CurrentEntry);
     public SortOrder Order => _order;
     public Control DriveButton => _drive;
 
@@ -520,7 +521,8 @@ internal sealed partial class PaneView : Border
 
     public async void OpenCurrent()
     {
-        if (List.OnParent) { Up(); return; }
+        var target = Opening;
+        if (target == OpenTarget.Parent) { Up(); return; }
         if (List.CurrentEntry is not { } entry) return;
         if (List.Marks.Ambiguous(entry.Name)) { Note = "同名項目重複，請重新讀取資料夾。"; return; }
         if (!SafeNames.IsExact(entry.Name))
@@ -528,13 +530,13 @@ internal sealed partial class PaneView : Border
             Note = "Windows 會把這個名稱當成另一個檔案，所以不開啟。";
             return;
         }
-        if (entry.IsFolder)
+        if (target == OpenTarget.Folder)
         {
             _ = Go(Path.Combine(Folder, entry.Name));
             return;
         }
         // Also a double click comes here, not only the command.
-        if (ReadFailed) { Note = PaneReading.CannotOpen; return; }
+        if (target == OpenTarget.Refused) { Note = PaneReading.CannotOpen; return; }
         if (Launching.Refusal(Program.Raised, "file.open", true) is { } reason)
         {
             Note = reason;

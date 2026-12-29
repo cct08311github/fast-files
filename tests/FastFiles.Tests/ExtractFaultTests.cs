@@ -86,17 +86,67 @@ public sealed class ExtractFaultTests
         catch (Exception e) { problems.Add($"before call {call}: {e.Message}"); }
     }
 
-    private static void Check(ExtractRig rig, ExtractResult? result, bool interrupted)
+    private static void CheckJournal(ExtractRig rig, ExtractResult result, Faulty calls, int at, Fault? fault)
+    {
+        static bool Journal(string name) => name.StartsWith("Journal ", StringComparison.Ordinal);
+        var attempts = calls.Names.Where(Journal).ToArray();
+        var records = rig.Journal.Records;
+        // LostFrom also breaks later writes to the journal. FilesLostFrom leaves the journal available.
+        var failed = fault switch
+        {
+            null or Fault.FilesLostFrom => false,
+            Fault.LostFrom => calls.Names.Skip(at - 1).Any(Journal),
+            _ => Journal(calls.Names[at - 1]),
+        };
+        Assert.Equal(failed, result.NotRecorded);
+        // LostAfter records the step before losing the reply. The caller still has to report the loss.
+        var written = failed && fault != Fault.LostAfter ? attempts.Length - 1 : attempts.Length;
+        Assert.Equal(attempts.Take(written), records.Select(r => $"Journal {r.Step}"));
+        if (attempts.Length == 0)
+        {
+            Assert.Null(rig.Made);
+            Assert.NotEqual(Reason.JournalFailed, result.Reason);
+            return;
+        }
+        Assert.Equal("Journal Intended", attempts[0]);
+        if (failed && attempts.Length == 1)
+        {
+            Assert.Equal((ExtractOutcome.Failed, Reason.JournalFailed), (result.Outcome, result.Reason));
+            Assert.Null(rig.Made);
+        }
+        else if (result.Outcome == ExtractOutcome.Unknown) Assert.Single(attempts);
+        else
+        {
+            var end = result.Outcome == ExtractOutcome.Complete ? JournalStep.Finished : JournalStep.Failed;
+            Assert.Equal(["Journal Intended", $"Journal {end}"], attempts);
+            if (records.Count == 2) Assert.Equal(records[0].Attempt, records[1].Attempt);
+        }
+    }
+
+    private static void Check(ExtractRig rig, ExtractResult? result, Faulty calls, int at = 0, Fault? fault = null)
     {
         rig.Kept();
         // Single() in Made fails when there is more than one new item.
         var made = rig.Made;
-        if (!rig.Journal.Records.Any(r => r.Step == JournalStep.Intended)) Assert.Null(made);
+        if (made is not null)
+        {
+            var intended = Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended);
+            if (calls.Crashed)
+            {
+                Assert.Contains(made.Name, new[] { intended.TempName, intended.TargetName });
+                if (made.Name == intended.TargetName) WholeTree(rig, made);
+            }
+        }
         if (result is null)
         {
-            if (!interrupted) Assert.Null(made);
+            if (!calls.Crashed)
+            {
+                Assert.Null(made);
+                Assert.Empty(rig.Journal.Records);
+            }
             return;
         }
+        CheckJournal(rig, result, calls, at, fault);
         if (result.Outcome is ExtractOutcome.Complete or ExtractOutcome.Partial) Assert.Equal(Reason.None, result.Reason);
         else Assert.NotEqual(Reason.None, result.Reason);
         Assert.All(result.Failures, f => Assert.True(f.Reason != Reason.None || f.Fault != ZipFault.None));
@@ -150,7 +200,9 @@ public sealed class ExtractFaultTests
         var counting = new Faulty(rig.Disk, rig.Journal);
         var result = rig.Extract(rig.Engine(counting, counting));
         Assert.Equal(ExtractOutcome.Complete, result!.Outcome);
-        Check(rig, result, false);
+        Check(rig, result, counting);
+        Assert.Single(counting.Names, name => name == "SetBasic");
+        Assert.Equal(Expected.Count, counting.Names.Count(name => name == "Flush"));
         Assert.True(counting.Names.LastIndexOf("WriteStream") > counting.Names.LastIndexOf("Write"));
         return counting.Calls;
     }
@@ -176,7 +228,15 @@ public sealed class ExtractFaultTests
                     Assert.Empty(unmarked);
                     Assert.Null(Unmarked(rig));
                     if (!faulty.Crashed) Assert.Equal(0, rig.Disk.OpenHandles);
-                    Check(rig, result, faulty.Crashed);
+                    Check(rig, result, faulty, at, fault);
+                    if (!faulty.Crashed && faulty.Names[at - 1] == "SetBasic")
+                    {
+                        // The time is best effort. A refusal still yields the complete tree checked above.
+                        Assert.NotNull(result);
+                        if (fault is Fault.Refused or Fault.InUse) Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+                        else Assert.Equal((ExtractOutcome.Failed, fault == Fault.DiskFull ? Reason.DiskFull : Reason.ConnectionLost),
+                            (result.Outcome, result.Reason));
+                    }
                     // One failed call, with the connection still there, never leaves an unmarked or half file.
                     if (!faulty.Crashed && fault is not (Fault.LostFrom or Fault.FilesLostFrom) && rig.Made is { } made)
                         foreach (var (path, file) in ExtractRig.Below(made))
@@ -528,6 +588,25 @@ public sealed class ExtractFaultTests
         rig.Kept();
     }
 
+    private static ExtractResult? WithCancellation(ExtractRig rig, Faulty calls, CancellationToken stop,
+        IProgress<OperationProgress>? progress = null)
+    {
+        try
+        {
+            var result = rig.Extract(rig.Engine(calls, calls), stop, progress: progress);
+            if (result is null)
+            {
+                Assert.True(stop.IsCancellationRequested);
+                Assert.Equal((Reason.Cancelled, ZipProblem.None), rig.Refusal);
+            }
+            return result;
+        }
+        catch (OperationCanceledException e) when (stop.IsCancellationRequested && e.CancellationToken == stop)
+        {
+            return null;
+        }
+    }
+
     [Fact]
     public void CancellingAtEveryCallRemovesEverythingOrFinishes()
     {
@@ -547,15 +626,14 @@ public sealed class ExtractFaultTests
                 },
             };
             ExtractResult? result = null;
-            try { result = rig.Extract(rig.Engine(faulty, faulty), stop.Token); }
-            catch (OperationCanceledException) { }
             try
             {
+                result = WithCancellation(rig, faulty, stop.Token);
                 Assert.True(stop.IsCancellationRequested);
                 Assert.Empty(unmarked);
                 Assert.Equal(0, rig.Disk.OpenHandles);
                 Assert.Null(Unmarked(rig));
-                Check(rig, result, false);
+                Check(rig, result, faulty);
                 if (result is { Outcome: ExtractOutcome.Cancelled })
                 {
                     cancelled++;
@@ -627,11 +705,10 @@ public sealed class ExtractFaultTests
                     if (thenCancel && n == cancelAt) stop.Cancel();
                 };
                 ExtractResult? result = null;
-                try { result = rig.Extract(rig.Engine(faulty, faulty), stop.Token, progress: checks); }
-                catch (OperationCanceledException) { }
-                open?.Dispose();
                 try
                 {
+                    try { result = WithCancellation(rig, faulty, stop.Token, checks); }
+                    finally { open?.Dispose(); }
                     Assert.Equal(0, rig.Disk.OpenHandles);
                     var added = what == Meddling.AddFile && theirs.Count > 0 ? theirs[0].Node : null;
                     Assert.Null(Unmarked(rig, added));

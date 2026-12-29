@@ -73,12 +73,14 @@ public sealed class ZipNamesTests
     [InlineData(ZipNameCoding.ShiftJis, new byte[] { 0x95, 0x5C }, "表")]
     [InlineData(ZipNameCoding.Gbk, new byte[] { 0xCB, 0xC9 }, "松")]
     [InlineData(ZipNameCoding.Oem, new byte[] { 0x87, 0x81 }, "çü")]
+    [InlineData(ZipNameCoding.Automatic, new byte[] { 0xB3, 0xF8, 0xAA, 0xED }, "│°¬φ")]
+    [InlineData(ZipNameCoding.Big5, new byte[] { 0xB3, 0xF8, 0xAA, 0xED }, "報表")]
     public void CodePages(object codingValue, byte[] bytes, string expected)
     {
         var coding = (ZipNameCoding)codingValue;
         var name = Decode(coding, bytes)!;
         Assert.Equal(expected, name);
-        // The second byte is a backslash, which must not split the name.
+        // Some names have a backslash as a trail byte. It must not split the name.
         Assert.True(ZipNames.TrySplit(name, out var parts, out _));
         Assert.Equal([expected], parts);
     }

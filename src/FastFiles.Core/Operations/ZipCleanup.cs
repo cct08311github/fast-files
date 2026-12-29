@@ -21,12 +21,8 @@ public sealed partial class FileOperations
         ? streams.Count == 0 : streams is [{ Name: ZoneStream } one] && one.Size == mark.Length;
 
     // A failed read is different from a mark that we have proved to be wrong.
-    private static Halt ZipStreamFailure(FsError error) => error.Kind switch
-    {
-        FsKind.InUse => new(Outcome.Failed, Reason.InUse, error.Code),
-        FsKind.Cancelled => new(Outcome.Cancelled, Reason.Cancelled, error.Code),
-        _ => new(Outcome.Failed, Reason.CannotKeepStreams, error.Code),
-    };
+    private static Halt ZipStreamFailure(FsError error) => error.Kind == FsKind.InUse
+        ? new(Outcome.Failed, Reason.InUse, error.Code) : ZipMarkFailure(error);
 
     // Called while the verified mark, if any, is still held against writes.
     private void CheckZipStreams(IHeld file, byte[]? mark)
