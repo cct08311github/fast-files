@@ -90,9 +90,12 @@ public sealed class ZipTextTests
         var plan = Plan(Reason.NothingSelected) with { Files = 0, Folders = 0, Bytes = 0 };
         Assert.DoesNotContain("只建立新資料夾", ZipText.Amount(plan, Size));
         plan = plan with { Refused = Reason.None };
+        Assert.Equal("只建立新資料夾，0 個檔案，展開後 0 B\n1 個項目不處理。", ZipText.Amount(plan, Size));
+        var done = Result(ExtractOutcome.Complete) with { Location = "new" };
+        Assert.Equal("已建立資料夾，沒有解出檔案。\n位置　「new」", ZipText.Summary(plan, done, Size));
         foreach (var outcome in Enum.GetValues<ExtractOutcome>())
             Assert.DoesNotContain("已建立資料夾", ZipText.Summary(plan, Result(outcome), Size));
-        var incomplete = Result(ExtractOutcome.Complete, failed: true) with { Location = "new" };
+        var incomplete = Result(ExtractOutcome.Complete, failed: true) with { Location = done.Location };
         Assert.DoesNotContain("已建立資料夾", ZipText.Summary(plan, incomplete, Size));
     }
 
@@ -190,12 +193,13 @@ public sealed class ZipTextTests
         foreach (var reason in Enum.GetValues<Reason>().Where(r => r != Reason.None))
             Assert.True(ZipText.Refused(Plan(reason), Size).Length > "無法解壓縮。".Length, reason.ToString());
 
-        var done = Result(ExtractOutcome.Complete) with { Location = @"C:\out\new", Files = 3, NotRecorded = true };
+        var done = Result(ExtractOutcome.Complete) with { Location = @"C:\out\new", Files = 3, Bytes = 12, NotRecorded = true };
         var text = ZipText.Summary(plan, done, Size);
+        Assert.StartsWith("已解出 3 個檔案，12 B\n", text);
         Assert.Contains(@"位置　「C:\out\new」", text);
         Assert.Contains("操作紀錄寫入失敗", text);
         var left = ZipText.Summary(plan, Result(ExtractOutcome.Cancelled) with { Left = @"C:\out\~ff-1.tmp" }, Size);
-        Assert.Contains(@"暫存資料夾留在「C:\out\~ff-1.tmp」", left);
+        Assert.Equal(@"暫存資料夾可能留在「C:\out\~ff-1.tmp」", left);
         Assert.DoesNotContain("已解出", left);
         Assert.Contains("沒有留下新資料夾", ZipText.Summary(plan, Result(ExtractOutcome.Failed) with { Reason = Reason.DiskFull }, Size));
         var unknown = ZipText.Summary(plan, Result(ExtractOutcome.Unknown), Size);
@@ -217,7 +221,7 @@ public sealed class ZipTextTests
         var text = ZipText.Summary(Plan(), failed, Size);
         Assert.Contains("1 個項目無法核對。", text);
         Assert.DoesNotContain("沒有解出", text);
-        Assert.Contains(kept ? @"暫存資料夾留在「C:\out\~ff-1.tmp」" : "沒有留下新資料夾", text);
+        Assert.Contains(kept ? @"暫存資料夾可能留在「C:\out\~ff-1.tmp」" : "沒有留下新資料夾", text);
         var detail = ZipText.Failure(item);
         Assert.StartsWith(directory ? "無法核對資料夾" : "無法核對檔案", detail);
         Assert.Contains(@"「dir\name」", detail);
@@ -238,7 +242,7 @@ public sealed class ZipTextTests
         Assert.Equal(heading + "，請核對暫存資料夾", ZipText.Title(result));
         Assert.True(ZipText.Warns(result));
         var text = ZipText.Summary(Plan(), result, Size);
-        Assert.Contains($"暫存資料夾留在「{folder}」", text);
+        Assert.Contains($"暫存資料夾可能留在「{folder}」", text);
         Assert.DoesNotContain("沒有留下", text);
     }
 
@@ -256,7 +260,17 @@ public sealed class ZipTextTests
         };
         Assert.Equal(heading + "，請核對暫存檔", ZipText.Title(plan, result));
         Assert.True(ZipText.Warns(plan, result));
-        Assert.Contains($"暫存檔留在「{file}」", ZipText.Summary(plan, result, Size));
+        Assert.Contains($"暫存檔可能留在「{file}」", ZipText.Summary(plan, result, Size));
+    }
+
+    [Fact]
+    public void ADefiniteRenameRefusalReportsTheTemporaryName()
+    {
+        const string path = @"C:\out\~ff-1.tmp";
+        var packed = new PackResult(PackOutcome.NotRenamed, Reason.InUse, 32) { Left = path };
+        var extracted = new ExtractResult(ExtractOutcome.NotRenamed, Reason.InUse, 32) { Left = path };
+        Assert.EndsWith($"完整的 ZIP 目前名稱是「{path}」", ZipText.Summary(Pack(), packed, Size));
+        Assert.EndsWith($"暫存資料夾留在「{path}」", ZipText.Summary(Plan(), extracted, Size));
     }
 
     private static Selection Chosen(string folder = @"C:\in")
@@ -312,8 +326,7 @@ public sealed class ZipTextTests
             Item = @"a\b.txt", Left = @"C:\out\~ff-2.tmp",
         }, Size);
         Assert.Contains(@"出問題的項目　「a\b.txt」", failed);
-        Assert.Contains(@"暫存檔留在「C:\out\~ff-2.tmp」", failed);
-        Assert.Contains("完整的 ZIP 目前名稱是", ZipText.Summary(Pack(), new(PackOutcome.NotRenamed, Reason.InUse, 0) { Left = @"C:\out\t" }, Size));
+        Assert.Contains(@"暫存檔可能留在「C:\out\~ff-2.tmp」", failed);
         Assert.Contains("EFS", ZipText.NotPackedItem(new("a.txt", Reason.NotSupported)));
         Assert.Contains("上限", ZipText.Refused(Pack() with { Refused = Reason.NotSupported, Problem = @"deep\x" }));
         Assert.Contains("NTFS", ZipText.Refused(Pack() with { Refused = Reason.NotSupported }));
@@ -435,7 +448,7 @@ public sealed class ZipTextTests
         var result = Result(cancelled ? ExtractOutcome.Cancelled : ExtractOutcome.Failed) with { Files = 1, Bytes = 12 };
         var text = ZipText.Summary(Plan(), result, Size);
         Assert.DoesNotContain("已解出", text);
-        Assert.Contains("沒有留下新資料夾", text);
+        Assert.Equal("目的地資料夾　「C:\\out」\n沒有留下新資料夾。", text);
     }
 
     [Fact]

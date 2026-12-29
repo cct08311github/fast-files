@@ -48,7 +48,7 @@ public class DirectoryEntriesTests
         Assert.Equal(["x", "𠮷"], expected.Order(StringComparer.Ordinal));
         Assert.True(scan.Read([.. Entry("..", 72), .. Entry("𠮷", 72), .. Entry("x")], expected).Ok);
         Assert.Empty(expected);
-        Assert.False(scan.Read(Entry("x"), expected).Ok);
+        Assert.Equal(FsKind.ProofLost, scan.Read(Entry("x"), expected).Kind);
     }
 
     [Theory]
@@ -83,7 +83,8 @@ public class DirectoryEntriesTests
         var scan = new DirectoryEntries();
         HashSet<string> expected = new(StringComparer.Ordinal) { "x" };
         Assert.True(scan.Read([.. Entry(".", 72), .. Entry("..")], expected).Ok);
-        Assert.False(scan.Read(Entry(unexpected), expected).Ok);
+        var kind = unexpected is "." or ".." ? FsKind.Other : FsKind.ProofLost;
+        Assert.Equal(kind, scan.Read(Entry(unexpected), expected).Kind);
         Assert.Equal("x", Assert.Single(expected));
     }
 

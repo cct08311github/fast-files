@@ -31,16 +31,19 @@ public sealed class ZipViewTests
     private static string[] Names(IEnumerable<ZipNode> nodes) => [.. nodes.Select(node => node.Name)];
     private static ZipNode At(ZipView view, string name) => view.Rows.Single(node => node.Name == name);
 
-    [Fact]
-    public void RebuildingTheSameReaderKeepsTheDestinationButClearsChecks()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RebuildingTheSameReaderKeepsTheDestinationButClearsChecks(bool toOther)
     {
         var zip = new ZipBytes();
         zip.Add([0xA4, 0xA4, .. ".txt"u8], [1]).Flags = 0;
         using var bytes = new MemoryStream(zip.Build());
         var reader = ZipReader.Open(bytes, TimeZoneInfo.Utc, default);
-        var (first, problem) = ZipView.Read(reader, ZipNameCoding.Gbk, false, default);
+        var (first, problem) = ZipView.Read(reader, ZipNameCoding.Gbk, toOther, default);
         Assert.Null(problem);
         Assert.NotNull(first);
+        Assert.Equal(toOther, first.ToOther);
         Assert.True(first.OfferCoding);
         Assert.Equal(ZipChecking.Done, first.Toggle(At(first, "い.txt")));
         Assert.True(first.HasChecks);
@@ -50,7 +53,7 @@ public sealed class ZipViewTests
         Assert.Null(error);
         Assert.NotNull(next);
         Assert.True(next.OfferCoding);
-        Assert.False(next.ToOther);
+        Assert.Equal(toOther, next.ToOther);
         Assert.False(next.HasChecks);
         Assert.False(next.HasHiddenChecks);
         Assert.Equal(ZipNameCoding.Big5, next.Used);
@@ -107,8 +110,10 @@ public sealed class ZipViewTests
         }
     }
 
-    [Fact]
-    public void ARefusedCodingKeepsThePreviousTreeSelectionAndPlace()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARefusedCodingKeepsThePreviousTreeSelectionAndPlace(bool toOther)
     {
         var zip = new ZipBytes();
         zip.Add("dir/one.txt", "first");
@@ -118,9 +123,10 @@ public sealed class ZipViewTests
         zip.Add([.. System.Text.Encoding.ASCII.GetBytes(deep), 0xA4, 0xA4], [1]).Flags = 0;
         using var stream = new MemoryStream(zip.Build());
         var reader = ZipReader.Open(stream, TimeZoneInfo.Utc, default);
-        var (first, error) = ZipView.Read(reader, ZipNameCoding.Utf8, false, default);
+        var (first, error) = ZipView.Read(reader, ZipNameCoding.Utf8, toOther, default);
         Assert.Null(error);
         Assert.NotNull(first);
+        Assert.Equal(toOther, first.ToOther);
         Assert.Equal(1, first.LeftOut);
         Assert.True(first.Enter(At(first, "dir")));
         first.Sort(ZipSort.Size, true);
@@ -132,7 +138,7 @@ public sealed class ZipViewTests
         Assert.Same(first, kept);
         Assert.Equal("無法改用 Big5。" + ZipText.Problem(ZipProblem.TooDeep) + "已保留原本的編碼和勾選。", warning);
         Assert.Equal(ZipNameCoding.Utf8, kept.Wanted);
-        Assert.False(kept.ToOther);
+        Assert.Equal(toOther, kept.ToOther);
         Assert.True(kept.HasHiddenChecks);
         Assert.Same(chosen, Assert.Single(kept.Selected));
         Assert.Equal("dir", kept.Folder.Name);
@@ -395,7 +401,6 @@ public sealed class ZipViewSpeedTests(ITestOutputHelper output)
 
     private void CheckTime(string step, Stopwatch clock)
     {
-        clock.Stop();
         var measured = $"{step}: {clock.Elapsed.TotalMilliseconds:F3} ms";
         output.WriteLine(measured);
         Assert.True(clock.ElapsedMilliseconds < 500,
@@ -426,9 +431,10 @@ public sealed class ZipViewSpeedTests(ITestOutputHelper output)
                 var clock = Stopwatch.StartNew();
                 view.Sort(order, descending);
                 var result = view.Rows;
-                CheckTime($"varied {order} {descending}", clock);
+                clock.Stop();
                 var expected = descending ? names.Reverse().OrderByDescending(Value) : names.OrderBy(Value);
                 Assert.True(expected.SequenceEqual(result));
+                CheckTime($"varied {order} {descending}", clock);
             }
         }
     }
@@ -445,6 +451,7 @@ public sealed class ZipViewSpeedTests(ITestOutputHelper output)
         {
             var clock = Stopwatch.StartNew();
             act();
+            clock.Stop();
             CheckTime(what, clock);
         }
         Timed("enter", () => { view.Enter(folder); Assert.Equal(ZipReader.MostEntries, view.Rows.Count); });

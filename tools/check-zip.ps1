@@ -33,16 +33,21 @@ function Get-ZipCrc([byte[]]$Bytes) {
     return [uint32]($crc -bxor [uint32]::MaxValue)
 }
 
-function New-ZipBytes($Entries, $Encoding, [hashtable]$Blocks = @{}, [string]$Encrypted = '', [string]$Large = '') {
+function New-ZipBytes($Entries, $Encoding, [hashtable]$Blocks = @{}, [string]$Encrypted = '', [string]$Large = '',
+                      [string]$Utf8 = '') {
     $memory = [IO.MemoryStream]::new()
     $writer = [IO.BinaryWriter]::new($memory)
     try {
         # A single directory entry is a hashtable whose own Count is the number of fields.
         $directory = @(foreach ($path in $Entries.Keys) {
-            $name = $Encoding.GetBytes($path)
+            $flags = if ($path -ceq $Encrypted) { 1 } else { 0 }
+            if ($Utf8 -and $path -ceq $Utf8) {
+                $flags = $flags -bor 0x0800
+                $name = [Text.Encoding]::UTF8.GetBytes($path)
+            }
+            else { $name = $Encoding.GetBytes($path) }
             $data = [Text.Encoding]::ASCII.GetBytes($Entries[$path])
             $crc = Get-ZipCrc $data
-            $flags = if ($path -ceq $Encrypted) { 1 } else { 0 }
             $size = [uint32]$data.Length
             $method = 0
             $packed = $data
@@ -295,7 +300,8 @@ function Assert-ZipTree([string]$Root, $Expected, [switch]$Marked, [switch]$With
 
 function Assert-PackedFiles([string]$Path, [hashtable]$Files) {
     Assert-PlainPath $Path
-    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    # An unflagged UTF-8 name must not pass just because the reader defaults to UTF-8.
+    $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Read, [Text.Encoding]::Latin1)
     try {
         $remaining = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
         foreach ($name in $Files.Keys) { $remaining.Add($name, $Files[$name]) }
@@ -541,13 +547,15 @@ Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
 Write-Host 'ZIP checked extraction passed for folder, sort, filter, cancellation, hidden checks, contents and marks.'
 
-# All five blocks produce 'abc'. Detect a wrong CRC, a missing final bit and sizes too large and too small.
-# Both size errors must be caught before the CRC. Only the unchanged file should survive.
+# All six blocks produce 'abc'. Detect a wrong CRC, a missing final bit and sizes too large and too small.
+# Both size errors must be caught before the CRC. One stored block and one fixed Huffman block must survive.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Deflate-' + [guid]::NewGuid().ToString('N')))).FullName
 $source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
 $destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
 foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
-$entries = [ordered]@{ 'crc.txt' = 'abd'; 'cut.txt' = 'abc'; 'size.txt' = 'abcd'; 'over.txt' = 'ab'; 'whole.txt' = 'abc' }
+$entries = [ordered]@{
+    'crc.txt' = 'abd'; 'cut.txt' = 'abc'; 'size.txt' = 'abcd'; 'over.txt' = 'ab'; 'whole.txt' = 'abc'; '明細.txt' = 'abc'
+}
 $complete = [byte[]](1, 3, 0, 252, 255, 97, 98, 99)
 $bytes = New-ZipBytes $entries ([Text.Encoding]::ASCII) @{
     'crc.txt' = $complete
@@ -555,7 +563,8 @@ $bytes = New-ZipBytes $entries ([Text.Encoding]::ASCII) @{
     'size.txt' = $complete
     'over.txt' = $complete
     'whole.txt' = $complete
-}
+    '明細.txt' = [byte[]](75, 76, 74, 6, 0)
+} -Utf8 '明細.txt'
 $zipPath = Join-Path $source 'blocks.zip'
 $stream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
 try { $stream.Write($bytes, 0, $bytes.Length) }
@@ -568,7 +577,7 @@ $app = Start-App ('"{0}" "{1}"' -f $source, $destination)
 $window = Get-Window $app
 Invoke-ZipCommand '查看與解壓縮 ZIP' "1 個檔案，$($bytes.Length) B" "1 個已選，$($bytes.Length) B"
 $dialog = Wait-Dialog 'ZIP：blocks.zip' ZipRows
-Wait-Label $dialog ZipSummary '5 個檔案，展開後 15 B' 'Unexpected DEFLATE overview.'
+Wait-Label $dialog ZipSummary '6 個檔案，展開後 18 B' 'Unexpected DEFLATE overview.'
 Invoke-Choice $dialog ZipUnpackAll '解壓縮全部'
 $confirm = Wait-Dialog '確認解壓縮' ZipConfirmProceed
 Assert-ZipTree $destination @{}
@@ -592,14 +601,18 @@ for ($i = 1; $i -le $failureCount; $i++) {
     $expectedFailures.Remove($keys[0])
     if ($i -lt $failureCount) { Invoke-Choice $result OperationNext '下一項' }
 }
-$tree = [ordered]@{ 'blocks（解壓縮未完成）' = $null; 'blocks（解壓縮未完成）\whole.txt' = 'abc' }
+$tree = [ordered]@{
+    'blocks（解壓縮未完成）' = $null
+    'blocks（解壓縮未完成）\whole.txt' = 'abc'
+    'blocks（解壓縮未完成）\明細.txt' = 'abc'
+}
 Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
 Invoke-Choice $result ZipResultClose '關閉'
 Close-ZipApp $result "1 個檔案，$($bytes.Length) B" '1 個資料夾、0 個檔案，0 B'
 Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
-Write-Host 'ZIP final block verified, incomplete, CRC and size failures distinguished, marked complete entry preserved.'
+Write-Host 'ZIP final block verified, incomplete, CRC and size failures distinguished, stored and UTF-8 Huffman entries preserved with marks.'
 
 # A one-entry archive. An existing file has the proposed folder name and must stay untouched.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Occupied-' + [guid]::NewGuid().ToString('N')))).FullName

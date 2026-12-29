@@ -329,7 +329,7 @@ public sealed partial class ZipWindowTests
         }
         Assert.Null(rig.Made);
         Assert.Equal(0, rig.Disk.OpenHandles);
-        rig.Kept();
+        rig.Kept(ExtractRig.In);
         InOrder(Source.Method(Read("MainWindow.Zip.cs"), "private async Task OpenZip("),
             "var target = request.ToOther ? there : here;", "checking.PrepareExtract(");
     }

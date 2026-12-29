@@ -63,7 +63,8 @@ public sealed class ZipNamesTests
         var (names, entries) = For(ZipNameCoding.Automatic, 437, true, [0x82]);
         Assert.Equal(ZipNameCoding.Utf8, names.Used);
         Assert.Null(names.Decode(entries[0]));
-        Assert.Equal("松", Decode(ZipNameCoding.Big5, Encoding.UTF8.GetBytes("松"), flag: true));
+        foreach (var coding in Enum.GetValues<ZipNameCoding>())
+            Assert.Equal("松", Decode(coding, Encoding.UTF8.GetBytes("松"), flag: true));
     }
 
     [Theory]
@@ -142,6 +143,12 @@ public sealed class ZipNamesTests
     [InlineData("a/b.txt", false, "a|b.txt")]
     [InlineData("a\\b", false, "a|b")]
     [InlineData("a\\b/c/", true, "a|b|c")]
+    [InlineData("COM10", false, "COM10")]
+    [InlineData("LPT10.txt", false, "LPT10.txt")]
+    [InlineData("console.txt", false, "console.txt")]
+    [InlineData("auxiliary", false, "auxiliary")]
+    [InlineData(".gitignore", false, ".gitignore")]
+    [InlineData("a.b.c", false, "a.b.c")]
     public void Splitting(string name, bool folder, string parts)
     {
         Assert.True(ZipNames.TrySplit(name, out var found, out var isFolder));

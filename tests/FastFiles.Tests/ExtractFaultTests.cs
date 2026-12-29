@@ -151,6 +151,25 @@ public sealed class ExtractFaultTests
         if (result.Outcome is ExtractOutcome.Complete or ExtractOutcome.Partial) Assert.Equal(Reason.None, result.Reason);
         else Assert.NotEqual(Reason.None, result.Reason);
         Assert.All(result.Failures, f => Assert.True(f.Reason != Reason.None || f.Fault != ZipFault.None));
+        if (made is null)
+        {
+            // A persistent outage prevents checking the first CreateFolder. A file-only outage can
+            // start one call earlier, because it still lets the independent journal take Intended.
+            var create = calls.Names.IndexOf("CreateFolder") + 1;
+            var lostCreate = create > 0 && (fault is Fault.LostFrom or Fault.FilesLostFrom)
+                && (at == create || fault == Fault.FilesLostFrom && calls.Names[at - 1] == "Journal Intended");
+            // A cancellation can also lose the reply after successfully removing the root.
+            var lostDelete = fault == Fault.LostAfter && result.Outcome == ExtractOutcome.Cancelled
+                && at == calls.Names.LastIndexOf("Delete") + 1;
+            if (lostCreate || lostDelete)
+            {
+                if (lostCreate)
+                    Assert.Equal((ExtractOutcome.Failed, Reason.ConnectionLost, 59), (result.Outcome, result.Reason, result.WindowsError));
+                var intended = Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended);
+                Assert.Equal(ExtractRig.Out + "\\" + intended.TempName, result.Left);
+            }
+            else Assert.Null(result.Left);
+        }
         if (result.Outcome == ExtractOutcome.Unknown)
         {
             // The temporary path is a place to check. The rename may have succeeded.
@@ -926,7 +945,7 @@ public sealed class ExtractFaultTests
                         Assert.Equal(Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended).TempName, temp.Name);
                     }
                     else Assert.Empty(ours);
-                    rig.Kept();
+                    rig.Kept(taken: what == Meddling.TakeName ? theirs.SingleOrDefault().Node : null);
                     foreach (var (node, content) in theirs)
                     {
                         if (what == Meddling.TakeName) Assert.Equal(ExtractRig.Out + @"\a", node.Path);

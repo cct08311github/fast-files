@@ -27,7 +27,7 @@ public sealed class ZipFacts : WindowsFacts
         var listing = FolderReader.Read(folder, new SortOrder(SortColumn.Name, false), null, default);
         var indexes = Enumerable.Range(0, listing.Count).Where(i => names.Length == 0 || names.Contains(listing[i].Name));
         var selection = Selection.From(listing, indexes, out var why);
-        Assert.True(selection is not null, $"Nothing selected in {folder}: {why}, {listing.Problem}");
+        Assert.True(selection is not null, $"Nothing selected: {why}, listing problem={listing.Problem is not null}");
         return selection!;
     }
 
@@ -151,7 +151,7 @@ public sealed class ZipFacts : WindowsFacts
         Expect("times of the files within 2 seconds", "all", off.Length == 0 ? "all" : "not " + string.Join(", ", off),
             off.Length == 0);
         var left = Directory.GetFileSystemEntries(Box.Root, "~ff-*", SearchOption.AllDirectories);
-        Expect("temporary items", "none", left.Length == 0 ? "none" : string.Join(", ", left), left.Length == 0);
+        Expect("temporary items", "0", $"{left.Length}", left.Length == 0);
         ExpectTree("content of the source", content, source);
         var after = Times(source);
         Expect("times of the source", times, after, after == times);
@@ -222,11 +222,11 @@ public sealed class ZipFacts : WindowsFacts
             Try("ZIP made by the Explorer", () => Back("shell.zip", controlContent));
         else
         {
-            Note("ZIP made by the Explorer", ExplorerStatus(shell));
+            Note("ZIP made by the Explorer", ExplorerReply.Status(shell));
             shell = External("Explorer packing English names",
                 () => ZipShell.ExplorerCreate(ascii, Path.Combine(zips, "shell-ascii.zip"), files, wait));
             if (!shell.StartsWith("done", StringComparison.Ordinal))
-                Note("ZIP made by the Explorer of English names", ExplorerStatus(shell));
+                Note("ZIP made by the Explorer of English names", ExplorerReply.Status(shell));
             else Try("ZIP made by the Explorer of English names", () => Back("shell-ascii.zip", asciiContent));
         }
 
@@ -279,8 +279,8 @@ public sealed class ZipFacts : WindowsFacts
         shell = External("Explorer extraction", () => ZipShell.ExplorerExtract(ours, copied, files, bytes, wait, folders: 3));
         const string explorer = "ours unpacked by the Explorer";
         if (shell.StartsWith("done ", StringComparison.Ordinal)) ExpectTree(explorer, content, Path.Combine(copied, "來源"));
-        else if (!shell.StartsWith("nothing: ", StringComparison.Ordinal)) Expect(explorer, "done", ExplorerStatus(shell), false);
-        else if (!File.Exists(compress)) Expect(explorer, "done", $"{ExplorerStatus(shell)}; missing comparison archive", false);
+        else if (!ExplorerReply.NeedsControl(shell)) Expect(explorer, "done", ExplorerReply.Status(shell), false);
+        else if (!File.Exists(compress)) Expect(explorer, "done", $"{ExplorerReply.Status(shell)}; missing comparison archive", false);
         else
         {
             var other = Box.Folder("copied-control");
@@ -289,7 +289,7 @@ public sealed class ZipFacts : WindowsFacts
             if (control.StartsWith("done ", StringComparison.Ordinal))
                 ExpectTree("compress.zip unpacked by the Explorer", controlContent, Path.Combine(other, "來源"));
             // Compare the original responses, but never log external command output.
-            var observed = $"ours: {ExplorerStatus(shell)}; control: {ExplorerStatus(control)}";
+            var observed = $"ours: {ExplorerReply.Status(shell)}; control: {ExplorerReply.Status(control)}";
             if (control == shell && !Directory.EnumerateFileSystemEntries(copied).Any()
                 && !Directory.EnumerateFileSystemEntries(other).Any())
                 Note(explorer, "neither usable here: " + observed);
@@ -302,17 +302,6 @@ public sealed class ZipFacts : WindowsFacts
             ExpectTree($"{name} unpacked here", expected, made);
         }
     }
-
-    private static string ExplorerStatus(string response) => response switch
-    {
-        "nothing: no shell folder" => "shell folder unavailable",
-        "nothing: no file appeared" => "no files extracted",
-        _ when response.StartsWith("done ", StringComparison.Ordinal) => "done",
-        _ when response.StartsWith("partial: ", StringComparison.Ordinal) => "partial extraction",
-        _ when response.StartsWith("nothing: after the wait ", StringComparison.Ordinal) => "incomplete archive",
-        _ when response.StartsWith("nothing: ", StringComparison.Ordinal) => "Explorer command failed",
-        _ => "unexpected Explorer response",
-    };
 
     private const string TarUnreadableName = "tar.exe exit 1, unreadable filename";
 
@@ -345,7 +334,11 @@ public sealed class ZipFacts : WindowsFacts
     private void Try(string what, Action action)
     {
         try { action(); }
-        catch (Exception e) when (e is not OperationCanceledException and not Xunit.Sdk.XunitException)
+        catch (Xunit.Sdk.XunitException e)
+        {
+            Expect(what, "done", $"assertion failed ({e.GetType().Name})", false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
         {
             Expect(what, "done", ZipShell.Failure(e), false);
         }
@@ -984,11 +977,12 @@ public sealed class ZipFacts : WindowsFacts
         Expect("outcome", $"{expected}", Describe(result), result.Outcome == expected);
         Expect("tries that waited", released ? "2" : "5", $"{waits}", waits == (released ? 2 : 5));
         var folder = released ? result.Location : result.Left;
-        Expect("the folder is told", "yes", folder ?? "no", folder is not null);
+        Expect("the folder is told", "yes", folder is null ? "no" : "yes", folder is not null);
         Assert.NotNull(folder);
         var name = Path.GetFileName(folder);
-        Expect("its name", released ? "a" : "~ff-*", name,
-            released ? name == "a" : name.StartsWith("~ff-", StringComparison.Ordinal));
+        var wanted = released ? "a" : "~ff-*";
+        var observed = name.StartsWith("~ff-", StringComparison.Ordinal) ? "~ff-*" : name == "a" ? "a" : "other";
+        Expect("its name", wanted, observed, observed == wanted);
         held?.Dispose();
         ExpectText("first file", Path.Combine(folder, "a.txt"), "first");
         ExpectText("second file", Path.Combine(folder, "sub", "b.txt"), "second");

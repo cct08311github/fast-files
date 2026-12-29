@@ -195,6 +195,18 @@ public sealed class ExtractArchiveTests
         Assert.Equal(Out + @"\a (3)", rig.Extract().Location);
     }
 
+    [Theory]
+    [InlineData(ExtractRig.In)]
+    [InlineData(Out + @"\kept")]
+    public void TheSnapshotCheckDetectsAnAdditionOutsideTheOutput(string folder)
+    {
+        var rig = new ExtractRig(Zip("x.txt"));
+        Assert.Equal(ExtractOutcome.Complete, rig.Extract().Outcome);
+        var stray = rig.Disk.AddFile(folder, "stray.txt", "extra");
+        Assert.Contains(stray.Path, Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => rig.Kept()).Message);
+        Assert.Contains(stray.Path, Assert.ThrowsAny<Xunit.Sdk.XunitException>(rig.KeptDestination).Message);
+    }
+
     [Fact]
     public void ALongNameIsCutToFitItsNumberAndItsMark()
     {
@@ -202,7 +214,9 @@ public sealed class ExtractArchiveTests
         var rig = new ExtractRig(Zip("x.txt", "y.txt"), name + ".zip");
         Assert.Equal(Out + '\\' + name, rig.Extract().Location);
         rig.Remember();
-        Assert.Equal(Out + '\\' + name + " (2)", rig.Extract(rig.Engine())!.Location);
+        var numbered = rig.Extract();
+        Assert.Equal(ExtractOutcome.Complete, numbered.Outcome);
+        Assert.Equal(Out + '\\' + name + " (2)", numbered.Location);
 
         var zip = Zip("x.txt", "y.txt");
         zip.Items[1].Crc = 1;
@@ -212,7 +226,8 @@ public sealed class ExtractArchiveTests
         var expected = new string('n', 255 - "（解壓縮未完成）".Length) + "（解壓縮未完成）";
         Assert.Equal(Out + '\\' + expected, result.Location);
         broken.Remember();
-        var again = broken.Extract(broken.Engine())!;
+        var again = broken.Extract();
+        Assert.Equal(ExtractOutcome.Partial, again.Outcome);
         Assert.Equal(255, again.Location!.Length - Out.Length - 1);
         Assert.EndsWith(" (2)（解壓縮未完成）", again.Location);
     }
@@ -307,9 +322,30 @@ public sealed class ExtractArchiveTests
     {
         var rig = new ExtractRig(Zip("x.txt"));
         var counting = new Faulty(rig.Disk, rig.Journal) { Busy = name => name == "Journal Finished" };
-        var result = rig.Extract(rig.Engine(journal: counting))!;
-        Assert.Equal((ExtractOutcome.Complete, true), (result.Outcome, result.NotRecorded));
+        var result = rig.Extract(rig.Engine(journal: counting));
+        Assert.NotNull(result);
+        Assert.Equal((ExtractOutcome.Complete, Reason.None, 0, true),
+            (result.Outcome, result.Reason, result.WindowsError, result.NotRecorded));
+        Assert.Equal(Out + @"\a", result.Location);
+        Assert.Null(result.Left);
+        Assert.Empty(result.Failures);
+        Assert.Empty(result.LeftOut);
+        var expected = "content of x.txt"u8.ToArray();
+        Assert.Equal((1L, expected.LongLength), (result.Files, result.Bytes));
+        Assert.Equal(["Journal Intended", "Journal Finished"], counting.Names);
+        var intended = Assert.Single(rig.Journal.Records);
+        Assert.Equal((JournalStep.Intended, "a.zip", "a"), (intended.Step, intended.SourceName, intended.TargetName));
+        Assert.Matches(@"^~ff-[0-9a-f]{32}\.tmp$", intended.TempName);
+        Assert.Null(intended.Result);
         Assert.NotNull(rig.Made);
+        Assert.Equal(result.Location, rig.Made.Path);
+        var file = Assert.Single(rig.Made.Children);
+        Assert.False(file.IsFolder);
+        Assert.Equal("x.txt", file.Name);
+        Assert.Equal(expected, file.Data);
+        Assert.Empty(file.Streams);
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
     // Marks.
@@ -1415,6 +1451,7 @@ public sealed class ExtractArchiveTests
         Assert.Equal((ExtractOutcome.Complete, Out + @"\a (2)"), (result.Outcome, result.Location));
         Assert.Equal("theirs", rig.Disk.Text(theirs!));
         Assert.Equal("a (2)", rig.Journal.Records[^1].TargetName);
+        rig.Kept(taken: theirs);
     }
 
     [Theory]
@@ -1427,13 +1464,14 @@ public sealed class ExtractArchiveTests
         var engine = rig.Engine(faulty, faulty);
         using var stop = new CancellationTokenSource();
         var final = cancel ? "a" : $"a ({int.MaxValue})";
+        FakeFiles.Node? theirs = null;
         using (var archive = rig.Open(engine).Archive!)
         {
             var plan = Plan(rig, engine, archive) with { Number = cancel ? 1 : int.MaxValue, Name = final };
             faulty.Meanwhile = n =>
             {
                 if (faulty.Names[n - 1] != "Rename") return;
-                rig.Disk.AddFile(Out, final, "theirs");
+                theirs = rig.Disk.AddFile(Out, final, "theirs");
                 if (cancel) stop.Cancel();
             };
             var result = engine.RunExtract(plan, null, stop.Token);
@@ -1445,7 +1483,7 @@ public sealed class ExtractArchiveTests
             Assert.Single(faulty.Names, n => n == "Rename");
         }
         Assert.Equal(0, rig.Disk.OpenHandles);
-        rig.Kept();
+        rig.Kept(taken: theirs);
     }
 
     // Names from anywhere.

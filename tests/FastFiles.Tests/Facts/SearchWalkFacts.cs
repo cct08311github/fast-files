@@ -123,8 +123,8 @@ public sealed class SearchWalkFacts : WindowsFacts
                 Assert.Empty(hits);
             }
             Assert.Equal(2, visits);
-            foreach (var folder in new[] { root, middle })
-                ExpectError($"{search}: stopped parent released", 0, Other.TryOpen(folder, Native.FileListDirectory, Native.ShareNone));
+            foreach (var (level, folder) in new[] { ("root", root), ("middle", middle), ("last", last) })
+                ExpectError($"{search}: {level} released", 0, Other.TryOpen(folder, Native.FileListDirectory, Native.ShareNone));
         }
     }
 }

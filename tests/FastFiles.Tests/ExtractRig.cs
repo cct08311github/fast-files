@@ -79,18 +79,38 @@ internal sealed class ExtractRig
     public FakeFiles.Node? Made => Disk.Find(Out)!.Children.SingleOrDefault(c => c.Name != "kept.txt" && c.Name != "kept"
         && !_before.ContainsKey(c.Path));
 
-    /// <summary>Nothing that was there is gone or different.</summary>
-    public void Kept() => Kept(_before);
+    /// <summary>Keep the original tree. Only our new folder and an explicit name collision may be added.</summary>
+    public void Kept(string destination = Out, FakeFiles.Node? taken = null) => CheckKept(destination, taken, sourceChanged: false);
 
-    public void KeptDestination() => Kept(_before.Where(item => item.Key.StartsWith(Out + "\\", StringComparison.Ordinal)));
+    public void KeptDestination() => CheckKept(Out, null, sourceChanged: true);
 
-    private void Kept(IEnumerable<KeyValuePair<string, string>> before)
+    private void CheckKept(string destination, FakeFiles.Node? taken, bool sourceChanged)
     {
         var after = Disk.Snapshot();
-        foreach (var (path, was) in before)
+        foreach (var (path, was) in _before)
         {
+            if (sourceChanged && path == Zip.Path) continue;
             Assert.True(after.TryGetValue(path, out var now), "gone: " + path);
             Assert.Equal((path, was), (path, now));
+        }
+
+        // Folder snapshots omit their children. Check additions on the entire disk, even if the ZIP changed.
+        var target = Disk.Find(destination)!;
+        if (taken is not null)
+        {
+            Assert.Same(target, taken.Parent);
+            Assert.False(taken.IsFolder);
+        }
+        var made = target.Children.SingleOrDefault(child => child != taken && !_before.ContainsKey(child.Path));
+        if (made is not null) Assert.True(made.IsFolder);
+        var root = made?.Path;
+        var prefix = root + "\\";
+        var occupied = taken?.Path;
+        foreach (var path in after.Keys)
+        {
+            if (_before.ContainsKey(path) || path == occupied) continue;
+            Assert.True(root is not null && (path == root || path.StartsWith(prefix, StringComparison.Ordinal)),
+                "outside the new folder: " + path);
         }
     }
 

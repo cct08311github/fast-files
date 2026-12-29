@@ -790,9 +790,12 @@ public sealed class CreateArchiveTests
         var longer = Listed([fits + "a"]);
         Assert.Equal((Reason.NotSupported, @"d\" + fits + "a"), (longer.Refused, longer.Problem));
 
+        // Each record has a 46-byte header, space for Zip64 and the 1002 bytes of "d/" and the name.
+        const int fit = ZipReader.MostDirectory / (46 + 32 + 1002);
+        Assert.True(fit + 1 < ZipReader.MostEntries);
         var directory = Listed(Enumerable.Range(0, 70_000).Select(i => $"{i:D1000}"));
         Assert.Equal(Reason.NotSupported, directory.Refused);
-        Assert.NotNull(directory.Problem);
+        Assert.Equal($@"d\{fit:D1000}", directory.Problem);
     }
 
     [Fact]
@@ -827,6 +830,31 @@ public sealed class CreateArchiveTests
         var zip = Assert.Single(rig.Made);
         if (zone < 3) Assert.Empty(zip.Streams);
         else Assert.Equal($"[ZoneTransfer]\r\nZoneId={zone}\r\n", Encoding.ASCII.GetString(zip.Streams[Stream]));
+    }
+
+    [Fact]
+    public void ASourceMarkInASubfolderDeterminesTheArchiveMark()
+    {
+        var utf16 = Encoding.Unicode.GetBytes(ExtractRig.Mark);
+        foreach (var (bytes, zone) in new (byte[], int)[]
+        {
+            ([], 4), ("[ZoneTransfer]\r\n"u8.ToArray(), 4), (Mark(5), 4),
+            (utf16, 4), ([0xFF, 0xFE, .. utf16], 3), (Mark(0), 0),
+        })
+        {
+            var rig = PackRig.Tree();
+            rig.Disk.Find(In + @"\dir\b.txt")!.Streams[Stream] = bytes;
+            rig.Remember();
+            Assert.Equal(PackOutcome.Complete, rig.Pack().Outcome);
+            var streams = Assert.Single(rig.Made).Streams;
+            if (zone == 0) Assert.Empty(streams);
+            else
+            {
+                var mark = Assert.Single(streams);
+                Assert.Equal(Stream, mark.Key);
+                Assert.Equal(Mark(zone), mark.Value);
+            }
+        }
     }
 
     [Fact]
@@ -1493,16 +1521,37 @@ public sealed class CreateArchiveTests
                     if (plan is null) rig.Kept();
                     else Check(rig, plan, result, marked);
                     if (plan?.Refused != Reason.None) Assert.Empty(rig.Made);
-                    // One failed call, with the connection still there, leaves nothing that is not told.
-                    if (result is { Outcome: PackOutcome.Failed or PackOutcome.Refused } && fault is Fault.Refused
-                        or Fault.InUse or Fault.DiskFull or Fault.Lost && faulty.Names[at - 1] != "Delete")
+                    if (result is null) continue;
+                    var call = faulty.Names[at - 1];
+                    var missed = fault switch
+                    {
+                        Fault.FilesLostFrom => false,
+                        Fault.LostFrom => faulty.Names.Skip(at - 1).Any(n => n.StartsWith("Journal ", StringComparison.Ordinal)),
+                        _ => call.StartsWith("Journal ", StringComparison.Ordinal),
+                    };
+                    Assert.Equal(missed, result.NotRecorded);
+                    // If creation itself cannot be checked, tell the intended location even when nothing was created.
+                    if (((fault is Fault.LostFrom or Fault.FilesLostFrom) && call == "CreateFile")
+                        || (fault == Fault.FilesLostFrom && call == "Journal Intended"))
+                    {
+                        Assert.Equal((PackOutcome.Failed, Reason.ConnectionLost, 59), (result.Outcome, result.Reason, result.WindowsError));
+                        var intent = Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended);
+                        Assert.Equal(Out + '\\' + intent.TempName, result.Left);
                         Assert.Empty(rig.Made);
+                    }
+                    // A single failed call with the connection still there permits a definite check.
+                    if ((result.Outcome is PackOutcome.Failed or PackOutcome.Refused) && call != "Delete"
+                        && (fault is Fault.Refused or Fault.InUse or Fault.DiskFull or Fault.Lost))
+                    {
+                        Assert.Empty(rig.Made);
+                        Assert.Null(result.Left);
+                    }
+                    outcomes.Add(result.Outcome);
                 }
                 catch (Exception e)
                 {
                     throw new Xunit.Sdk.XunitException($"{fault} at {at} ({faulty.DescribeCall(at)}), {result?.Outcome}: {e.Message}", e);
                 }
-                if (result is not null) outcomes.Add(result.Outcome);
             }
         Assert.Superset(new HashSet<PackOutcome>
             { PackOutcome.Complete, PackOutcome.Failed, PackOutcome.NotRenamed, PackOutcome.Unknown }, outcomes);

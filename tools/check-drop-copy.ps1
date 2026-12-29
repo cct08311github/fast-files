@@ -368,5 +368,5 @@ finally {
 }
 'Drop copy passed for the overlay, confirmation, a conflict and leaving.' |
     Tee-Object -FilePath (Join-Path $Results 'startup.txt') -Append
-'Outgoing copy-only drag passed for refusal, filtered marks, a hidden mark notice and three exact paths.' |
+'Outgoing copy-only drag passed for leaving a rejecting target before release, filtered marks, a hidden mark notice and three exact paths.' |
     Tee-Object -FilePath (Join-Path $Results 'startup.txt') -Append

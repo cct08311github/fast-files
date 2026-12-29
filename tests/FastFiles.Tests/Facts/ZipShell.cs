@@ -4,6 +4,40 @@ using Xunit;
 
 namespace FastFiles.Tests.Facts;
 
+internal static class ExplorerReply
+{
+    public static string Normalize(string output) => output.Trim().ReplaceLineEndings(" ");
+
+    public static bool NeedsControl(string response) => response.StartsWith("nothing: ", StringComparison.Ordinal);
+
+    public static string Status(string response) => response switch
+    {
+        "nothing: no shell folder" => "shell folder unavailable",
+        "nothing: no file appeared" => "no files extracted",
+        "partial:" or "partial: enumeration unavailable" => "partial extraction (enumeration unavailable)",
+        _ when response.StartsWith("done ", StringComparison.Ordinal) => "done",
+        _ when response.StartsWith("partial: ", StringComparison.Ordinal) => "partial extraction",
+        _ when response.StartsWith("nothing: after the wait ", StringComparison.Ordinal) => "incomplete archive",
+        _ when NeedsControl(response) => "Explorer command failed",
+        _ => "unexpected Explorer response",
+    };
+}
+
+public sealed class ZipShellTests
+{
+    [Theory]
+    [InlineData("partial: \r\n", "partial extraction (enumeration unavailable)", false)]
+    [InlineData("partial: enumeration unavailable", "partial extraction (enumeration unavailable)", false)]
+    [InlineData("partial: 1 20 2", "partial extraction", false)]
+    [InlineData("nothing: no file appeared", "no files extracted", true)]
+    public void PartialExtractionCannotBeExcusedByTheControl(string output, string status, bool needsControl)
+    {
+        var response = ExplorerReply.Normalize(output);
+        Assert.Equal(status, ExplorerReply.Status(response));
+        Assert.Equal(needsControl, ExplorerReply.NeedsControl(response));
+    }
+}
+
 /// <summary>
 /// ZIP files as PowerShell and the Explorer make and unpack them. Paths reach the scripts through the environment only.
 /// </summary>
@@ -76,14 +110,16 @@ internal static class ZipShell
                 "done $since"; exit 0
             }
         }
-        if ($seen -eq '0 0 0') { 'nothing: no file appeared' } else { "partial: $seen" }
+        if ($seen -eq '') { 'partial: enumeration unavailable' }
+        elseif ($seen -eq '0 0 0') { 'nothing: no file appeared' }
+        else { "partial: $seen" }
         """;
 
     /// <summary>"done milliseconds", or "nothing: why" when the Explorer gave no whole ZIP here.</summary>
     public static string ExplorerCreate(string item, string zip, int files, int wait) =>
         Explorer(CreateScript, wait, ("FF_ITEM", item), ("FF_ZIP", zip), ("FF_COUNT", $"{files}"));
 
-    /// <summary>"done milliseconds", "partial: count bytes folders", or "nothing: why".</summary>
+    /// <summary>"done milliseconds", "partial: count bytes folders", "partial: enumeration unavailable", or "nothing: why".</summary>
     public static string ExplorerExtract(string zip, string to, int files, long bytes, int wait, int folders) =>
         Explorer(ExtractScript, wait, ("FF_ZIP", zip), ("FF_TO", to), ("FF_COUNT", $"{files}"), ("FF_BYTES", $"{bytes}"),
             ("FF_FOLDERS", $"{folders}"));
@@ -92,9 +128,9 @@ internal static class ZipShell
     {
         try
         {
-            return Run.PowerShellWithin(TestContext.Current.CancellationToken, wait + ZipRunBudget.ExplorerOverheadSeconds * 1000, script,
-                [.. environment, ("FF_WAIT", $"{wait}"), Modules])
-                .Trim().ReplaceLineEndings(" ");
+            var output = Run.PowerShellWithin(TestContext.Current.CancellationToken, wait + ZipRunBudget.ExplorerOverheadSeconds * 1000, script,
+                [.. environment, ("FF_WAIT", $"{wait}"), Modules]);
+            return ExplorerReply.Normalize(output);
         }
         // Also a script that hangs in a dialog that nobody sees.
         catch (InvalidOperationException e) { return "nothing: " + e.Message.ReplaceLineEndings(" "); }

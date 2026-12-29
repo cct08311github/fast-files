@@ -174,6 +174,78 @@ public sealed class OperationJournalTests
         }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ZipIntentStaysPendingWhenCancellationAfterCreationCannotBeRecorded(bool pack, bool failCleanup)
+    {
+        using var box = Sandbox.Create();
+        FileJournalTests.CreateSettings(box.Root);
+        var id = Guid.NewGuid();
+        using var stop = new CancellationTokenSource();
+        var zip = new ZipBytes();
+        zip.Add("oak.txt", "leaf");
+        var unpacking = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var packing = PackRig.Tree();
+        var disk = pack ? packing.Disk : unpacking.Disk;
+        var expected = disk.Snapshot();
+        var created = new List<(string Path, bool Folder, string State)>();
+        disk.Added = node =>
+        {
+            created.Add((node.Path, node.IsFolder, disk.Snapshot()[node.Path]));
+            stop.Cancel();
+        };
+        string? left;
+        string summary;
+        using (var journal = new OperationJournal(() => new FileJournal(box.Root, id), null))
+        {
+            var calls = new Faulty(disk, journal)
+            {
+                Busy = call => call == "Journal Failed" || (failCleanup && call == "Delete"),
+            };
+            var engine = new FileOperations(calls, calls);
+            if (pack)
+            {
+                var plan = packing.Plan(engine, packing.Choose("a.txt"));
+                var result = engine.RunPack(plan, null, stop.Token);
+                Assert.Equal((PackOutcome.Cancelled, Reason.Cancelled, true), (result.Outcome, result.Reason, result.NotRecorded));
+                Assert.Null(result.Location);
+                left = result.Left;
+                summary = ZipText.Summary(plan, result, n => n.ToString());
+            }
+            else
+            {
+                using var archive = unpacking.Open(engine).Archive!;
+                var plan = engine.PrepareExtract(archive, ExtractRig.Contents(archive), null, ExtractRig.Out, default);
+                var result = engine.RunExtract(plan, null, stop.Token);
+                Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled, true), (result.Outcome, result.Reason, result.NotRecorded));
+                Assert.Null(result.Location);
+                left = result.Left;
+                summary = ZipText.Summary(plan, result, n => n.ToString());
+            }
+            Assert.Equal(["Journal Intended", pack ? "CreateFile" : "CreateFolder", "Delete", "Journal Failed"],
+                calls.Names.Where(n => n.StartsWith("Journal ") || n is "CreateFile" or "CreateFolder" or "Rename" or "Delete"));
+        }
+        Assert.Equal(0, disk.OpenHandles);
+        var page = Assert.Single(JournalBrowser.ReadPages(box.Root, id));
+        Assert.Equal(JournalProblem.None, page.Problem);
+        var intent = Assert.Single(page.Records);
+        Assert.Equal(JournalStep.Intended, intent.Step);
+        Assert.NotEqual(Guid.Empty, intent.Attempt);
+        Assert.Equal(intent, Assert.Single(page.Unfinished));
+        Assert.Matches(@"^~ff-[0-9a-f]{32}\.tmp$", intent.TempName);
+        var path = (pack ? PackRig.Out : ExtractRig.Out) + "\\" + intent.TempName;
+        var temp = Assert.Single(created);
+        Assert.Equal((path, !pack), (temp.Path, temp.Folder));
+        Assert.Equal(failCleanup ? path : null, left);
+        Assert.Contains("操作紀錄寫入失敗", summary);
+        Assert.Equal(failCleanup, summary.Contains(path, StringComparison.Ordinal));
+        if (failCleanup) expected.Add(path, temp.State);
+        Assert.Equal(expected, disk.Snapshot());
+    }
+
     [Fact]
     public void AWholeBatchSharesOneReadableJournal()
     {

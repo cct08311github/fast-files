@@ -57,11 +57,11 @@ internal sealed record ExtractResult(ExtractOutcome Outcome, Reason Reason, int 
 {
     /// <summary>The path of the finished folder, only when it is known to be there.</summary>
     public string? Location { get; init; }
-    /// <summary>The path of a temporary folder that stayed.</summary>
+    /// <summary>Where to check for the temporary folder. Creation, cleanup or rename may be unconfirmed.</summary>
     public string? Left { get; init; }
     public IReadOnlyList<ExtractFailure> Failures { get; init; } = [];
     public IReadOnlyList<ZipLeftOut> LeftOut { get; init; } = [];
-    /// <summary>Files processed before any cleanup. Only Location and Left describe what stayed.</summary>
+    /// <summary>Files processed before cleanup. This count does not say what remains.</summary>
     public long Files { get; init; }
     /// <summary>Uncompressed sizes of the processed files.</summary>
     public long Bytes { get; init; }

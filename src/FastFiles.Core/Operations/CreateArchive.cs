@@ -60,11 +60,11 @@ internal sealed record PackResult(PackOutcome Outcome, Reason Reason, int Window
 {
     /// <summary>The path of the finished archive, only when it is known to be there.</summary>
     public string? Location { get; init; }
-    /// <summary>The path of a temporary file that stayed.</summary>
+    /// <summary>Where to check for the temporary file. Creation, cleanup or rename may be unconfirmed.</summary>
     public string? Left { get; init; }
     /// <summary>The item at fault.</summary>
     public string? Item { get; init; }
-    /// <summary>Files processed before any cleanup. Only Location and Left describe what stayed.</summary>
+    /// <summary>Files processed before cleanup. This count does not say what remains.</summary>
     public long Files { get; init; }
     /// <summary>Original sizes of the processed files.</summary>
     public long Bytes { get; init; }

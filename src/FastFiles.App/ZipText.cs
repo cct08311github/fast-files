@@ -271,7 +271,7 @@ internal static class ZipText
             Add("新資料夾可能已經改名，請先核對實際內容，勿直接重做。");
         }
         if (result.Left is { } left)
-            Add((result.Outcome == ExtractOutcome.Unknown ? "暫存資料夾可能留在" : "暫存資料夾留在") + Quoted(left));
+            Add((result.Outcome == ExtractOutcome.NotRenamed ? "暫存資料夾留在" : "暫存資料夾可能留在") + Quoted(left));
         else if (result.Location is null && result.Outcome != ExtractOutcome.Unknown)
         {
             Add("目的地資料夾　" + Quoted(plan.TargetPath));
@@ -392,12 +392,7 @@ internal static class ZipText
             if (result.Outcome == PackOutcome.Unknown) Add("ZIP 可能已經改名，請先核對實際內容，勿直接重做。");
         }
         if (result.Left is { } left)
-            Add(result.Outcome switch
-            {
-                PackOutcome.NotRenamed => "完整的 ZIP 目前名稱是",
-                PackOutcome.Unknown => "暫存檔可能留在",
-                _ => "暫存檔留在",
-            } + Quoted(left));
+            Add((result.Outcome == PackOutcome.NotRenamed ? "完整的 ZIP 目前名稱是" : "暫存檔可能留在") + Quoted(left));
         if (result.NotRecorded && result.Reason != Reason.JournalFailed) Add(Journal);
         return text.ToString();
     }
