@@ -269,9 +269,9 @@ public sealed class ExtractArchiveTests
         rig.Disk.Added = node => order.Add($"{rig.Journal.Records.Count}:{node.Name}");
         var result = rig.Extract();
         Assert.False(result.NotRecorded);
-        Assert.All(order, entry => Assert.StartsWith("1:", entry));
         Assert.Equal([JournalStep.Intended, JournalStep.Finished], rig.Journal.Records.Select(r => r.Step));
         var (first, last) = (rig.Journal.Records[0], rig.Journal.Records[1]);
+        Assert.Equal([$"1:{first.TempName}", "1:x.txt", "1:y.txt"], order);
         Assert.Equal((ExtractRig.In, Out, "a.zip", "a", 0),
             (first.SourceFolder.FinalPath, first.TargetFolder.FinalPath, first.SourceName, first.TargetName, first.Number));
         Assert.Matches(@"^~ff-[0-9a-f]{32}\.tmp$", first.TempName);
@@ -380,15 +380,24 @@ public sealed class ExtractArchiveTests
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
-    [Theory]
-    [InlineData(false), InlineData(true)]
-    public void AFileWhoseMarkCannotBeWrittenIsNotKept(bool full)
+    private static int FirstMarkWrite()
     {
         var rig = new ExtractRig(Zip("x.txt", "y.txt"), mark: ExtractRig.Mark);
         var counting = new Faulty(rig.Disk, rig.Journal);
         Assert.Equal(ExtractOutcome.Complete, rig.Extract(rig.Engine(counting, counting))!.Outcome);
-        var at = counting.Names.IndexOf("WriteStream") + 1;
-        Assert.True(at > 0);
+        // A file may take several writes. Each mark must precede at least one content write.
+        var writes = counting.Names.Where(n => n is "Write" or "WriteStream");
+        Assert.Matches(@"\AWriteStream(?: Write)+ WriteStream(?: Write)+\z", string.Join(' ', writes));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+        return counting.Names.IndexOf("WriteStream") + 1;
+    }
+
+    [Theory]
+    [InlineData(false), InlineData(true)]
+    public void AFileWhoseMarkCannotBeWrittenIsNotKept(bool full)
+    {
+        var at = FirstMarkWrite();
         var fresh = new ExtractRig(Zip("x.txt", "y.txt"), mark: ExtractRig.Mark);
         var faulty = new Faulty(fresh.Disk, fresh.Journal, at, full ? Fault.DiskFull : Fault.Refused);
         var result = fresh.Extract(fresh.Engine(faulty, faulty))!;
@@ -413,11 +422,7 @@ public sealed class ExtractArchiveTests
     [Fact]
     public void ALostOrCancelledMarkStopsBeforeContentAndReportsTheOriginalError()
     {
-        var probe = new ExtractRig(Zip("x.txt", "y.txt"), mark: ExtractRig.Mark);
-        var counting = new Faulty(probe.Disk, probe.Journal);
-        Assert.Equal(ExtractOutcome.Complete, probe.Extract(probe.Engine(counting, counting))!.Outcome);
-        var at = counting.Names.IndexOf("WriteStream") + 1;
-        Assert.True(at > 0);
+        var at = FirstMarkWrite();
         foreach (var fault in (Fault?[])[Fault.Lost, Fault.LostAfter, null])
         {
             var rig = new ExtractRig(Zip("x.txt", "y.txt"), mark: ExtractRig.Mark);
@@ -857,6 +862,7 @@ public sealed class ExtractArchiveTests
     [InlineData("file identity")]
     [InlineData("folder identity")]
     [InlineData("folder stream")]
+    [InlineData("folder streams unknown")]
     [InlineData("mark case")]
     [InlineData("empty mark read")]
     [InlineData("short mark read")]
@@ -864,6 +870,8 @@ public sealed class ExtractArchiveTests
     {
         var rig = new ExtractRig(Zip("one.txt", "dir/two.txt"), mark: scenario == "unmarked" ? null : ExtractRig.Mark);
         var faulty = new Faulty(rig.Disk, rig.Journal);
+        var blockedFolder = false;
+        var blockedChild = false;
         FakeFiles.Node? file = null;
         var result = rig.Extract(rig.Engine(faulty, faulty), progress: new Listener(value =>
         {
@@ -892,20 +900,30 @@ public sealed class ExtractArchiveTests
                 case "file identity": file.Id++; break;
                 case "folder identity": folder.Created++; break;
                 case "folder stream": folder.Streams.Add(":notes:$DATA", [8]); break;
+                case "folder streams unknown":
+                    // Stream enumeration stays unavailable in this subtree, including during cleanup.
+                    faulty.Busy = call =>
+                    {
+                        if (call != "Streams" || !folder.Open.Any(h => h.Use == Use.ChangeFolder)) return false;
+                        if (file.Open.Any(h => h.Use == Use.ReadForMove)) blockedChild = true;
+                        else blockedFolder = true;
+                        return true;
+                    };
+                    break;
             }
         }));
 
         Assert.NotNull(file);
         Assert.NotNull(result);
         Assert.Equal(ExtractOutcome.Failed, result.Outcome);
-        var directory = scenario is "folder identity" or "folder stream";
+        var directory = scenario is "folder identity" or "folder stream" or "folder streams unknown";
         var reason = scenario switch
         {
-            "busy" => Reason.InUse,
+            "busy" or "folder streams unknown" => Reason.InUse,
             "file identity" or "folder identity" => Reason.TargetChanged,
             _ => Reason.CannotKeepStreams,
         };
-        Assert.Equal(scenario == "busy" ? 5 : 0, rig.Waits.Count);
+        Assert.Equal(reason == Reason.InUse ? 5 : 0, rig.Waits.Count);
         var failed = Assert.Single(result.Failures);
         Assert.Equal((reason, directory ? "dir" : @"dir\two.txt", directory, reason),
             (result.Reason, failed.Path, failed.IsFolder, failed.Reason));
@@ -918,11 +936,21 @@ public sealed class ExtractArchiveTests
         var left = Assert.Single(rig.Made.Children);
         Assert.Same(file.Parent, left);
         if (scenario == "folder stream")
+        {
+            Assert.Empty(left.Children);
             Assert.Equal((byte)8, Assert.Single(left.Streams[":notes:$DATA"]));
+        }
         else
         {
             Assert.Same(file, Assert.Single(left.Children));
             Assert.Equal("content of dir/two.txt", rig.Disk.Text(file));
+            if (scenario == "folder streams unknown")
+            {
+                Assert.True(blockedFolder);
+                Assert.True(blockedChild);
+                Assert.Empty(left.Streams);
+                Assert.Equal(Encoding.ASCII.GetBytes(ExtractRig.Mark), file.Streams[Stream]);
+            }
             if (scenario == "changed") Assert.Equal((byte)'2', file.Streams[Stream][^3]);
             if (scenario == "mark case") Assert.Equal(Stream.ToUpperInvariant(), Assert.Single(file.Streams).Key);
             if (scenario == "empty mark read") Assert.Empty(file.Streams[Stream]);
@@ -1449,9 +1477,19 @@ public sealed class ExtractArchiveTests
             made++;
             var top = added[0];
             Assert.Same(rig.Disk.Find(Out), top.Parent);
+            foreach (var node in added)
+            {
+                var name = node.Name;
+                // Check Windows path components independently of the predicate used by the extractor.
+                Assert.False(name is "" or "." or "..", name);
+                Assert.False(name.EndsWith('.') || name.EndsWith(' '), name);
+                Assert.DoesNotContain(name, c => char.IsControl(c) || "\\/:*?\"<>|".Contains(c) || c == '\u202E');
+                var stem = name.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
+                Assert.DoesNotMatch(@"\A(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])\z", stem);
+                Assert.True(SafeNames.IsNewName(name), name);
+            }
             foreach (var node in added.Skip(1))
             {
-                Assert.True(SafeNames.IsNewName(node.Name), node.Name);
                 var at = node.Parent;
                 while (at is not null && at != top) at = at.Parent;
                 Assert.Same(top, at);

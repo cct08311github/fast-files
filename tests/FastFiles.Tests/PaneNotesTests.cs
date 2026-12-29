@@ -71,6 +71,23 @@ public sealed class PaneNotesTests
         Assert.Equal("剪貼簿正被其他程式使用，請再試一次。" + Hidden, b.Text);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("已複製。")]
+    public void DismissingADragInvalidatesItsLateFailureWithOrWithoutANewerMessage(string? newer)
+    {
+        var pane = new PaneNotes(() => { });
+        var old = pane.Begin(Picked);
+        old.Drag(1);
+        Assert.Equal(Hidden + "有 1 個項目的名稱不能交給其他程式，沒有放進拖曳。", pane.Text);
+        pane.Set(null);
+        old.Drag(0);
+        Assert.Null(pane.Text);
+        if (newer is not null) pane.Set(newer);
+        old.Finish("無法拖曳這些項目。");
+        Assert.Equal(newer, pane.Text);
+    }
+
     [Fact]
     public void EmptyChoiceAndAMenuWithoutExclusionsHaveDifferentResults()
     {

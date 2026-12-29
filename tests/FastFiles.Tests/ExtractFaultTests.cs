@@ -237,6 +237,15 @@ public sealed class ExtractFaultTests
                         else Assert.Equal((ExtractOutcome.Failed, fault == Fault.DiskFull ? Reason.DiskFull : Reason.ConnectionLost),
                             (result.Outcome, result.Reason));
                     }
+                    if (faulty.Names[at - 1] == "Rename" && fault is Fault.Lost or Fault.DiskFull)
+                    {
+                        Assert.NotNull(result);
+                        Assert.Equal(fault == Fault.Lost ? (ExtractOutcome.Unknown, Reason.ConnectionLost)
+                            : (ExtractOutcome.NotRenamed, Reason.DiskFull), (result.Outcome, result.Reason));
+                        Assert.NotNull(rig.Made);
+                        Assert.Equal(rig.Made.Path, result.Left);
+                        WholeTree(rig, rig.Made);
+                    }
                     // One failed call, with the connection still there, never leaves an unmarked or half file.
                     if (!faulty.Crashed && fault is not (Fault.LostFrom or Fault.FilesLostFrom) && rig.Made is { } made)
                         foreach (var (path, file) in ExtractRig.Below(made))
@@ -254,7 +263,92 @@ public sealed class ExtractFaultTests
                 }
                 if (result is not null) outcomes.Add(result.Outcome);
             }
-        Assert.Superset(new HashSet<ExtractOutcome> { ExtractOutcome.Complete, ExtractOutcome.Partial, ExtractOutcome.Failed }, outcomes);
+        Assert.Superset(new HashSet<ExtractOutcome>
+            { ExtractOutcome.Complete, ExtractOutcome.Partial, ExtractOutcome.Failed, ExtractOutcome.Unknown, ExtractOutcome.NotRenamed }, outcomes);
+    }
+
+    private sealed class CancelBeforeEmptyFile(Faulty calls, CancellationTokenSource stop) : IProgress<OperationProgress>
+    {
+        public int At { get; private set; }
+        public void Report(OperationProgress value)
+        {
+            if (value.Phase != OperationPhase.Copying || value.Files != Expected.Count - 1) return;
+            At = calls.Calls;
+            stop.Cancel();
+        }
+    }
+
+    [Fact]
+    public void OneFaultDuringCleanupCannotChangeTheReasonForCancelling()
+    {
+        var (before, names) = Run();
+        var cleanup = names.Skip(before).ToArray();
+        Assert.Contains("CheckNames", cleanup);
+        Assert.Contains("Open ReadForMove", cleanup);
+        Assert.Contains("Delete", cleanup);
+        Assert.Equal("Journal Failed", cleanup[^1]);
+        var rootDelete = names.LastIndexOf("Delete") + 1;
+        foreach (var fault in new[] { Fault.Refused, Fault.InUse, Fault.LostAfter, Fault.CrashBefore, Fault.CrashAfter })
+            for (var at = before + 1; at <= names.Count; at++)
+                try
+                {
+                    var (cancelled, seen) = Run(at, fault, rootDelete);
+                    Assert.Equal(before, cancelled);
+                    Assert.Equal(names.Take(at), seen.Take(at));
+                }
+                catch (Exception e)
+                {
+                    throw new Xunit.Sdk.XunitException($"cleanup {fault} at {at} ({names[at - 1]}): {e.Message}", e);
+                }
+
+        static (int BeforeCleanup, List<string> Names) Run(int at = 0, Fault? fault = null, int rootDelete = 0)
+        {
+            var rig = Rig();
+            using var stop = new CancellationTokenSource();
+            var calls = new Faulty(rig.Disk, rig.Journal, at, fault.GetValueOrDefault());
+            var progress = new CancelBeforeEmptyFile(calls, stop);
+            ExtractResult? result = null;
+            try { result = rig.Extract(rig.Engine(calls, calls), stop.Token, progress: progress); }
+            catch (Crash) when (calls.Crashed) { }
+            Assert.True(stop.IsCancellationRequested);
+            Assert.True(progress.At > 0);
+            Assert.Equal(fault is Fault.CrashBefore or Fault.CrashAfter, calls.Crashed);
+            Assert.Equal(0, rig.Disk.OpenHandles);
+            Assert.DoesNotContain("Rename", calls.Names);
+            Check(rig, calls.Crashed ? null : result, calls, at, fault);
+            var intended = Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended);
+            var failedCall = at == 0 ? null : calls.Names[at - 1];
+            if (rig.Made is { } left)
+            {
+                Assert.True(left.IsFolder);
+                Assert.Equal(intended.TempName, left.Name);
+                var files = ExtractRig.Below(left);
+                Assert.DoesNotContain(@"dir\deep\empty.txt", files.Keys);
+                foreach (var (path, file) in files) Whole(rig.Disk, file, path);
+            }
+            if (calls.Crashed)
+            {
+                if (at > rootDelete || at == rootDelete && fault == Fault.CrashAfter) Assert.Null(rig.Made);
+                else Assert.NotNull(rig.Made);
+                var logged = failedCall == "Journal Failed" && fault == Fault.CrashAfter;
+                JournalStep[] steps = logged ? [JournalStep.Intended, JournalStep.Failed] : [JournalStep.Intended];
+                Assert.Equal(steps, rig.Journal.Records.Select(r => r.Step));
+            }
+            else
+            {
+                Assert.NotNull(result);
+                Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled, Expected.Count - 1L),
+                    (result.Outcome, result.Reason, result.Files));
+                Assert.Empty(result.Failures);
+                // A lost reply to the last delete leaves a path to check even though the folder is gone.
+                var deleted = failedCall == "Delete" && fault == Fault.LostAfter;
+                if (fault is null || failedCall == "Journal Failed" || deleted) Assert.Null(rig.Made);
+                else Assert.NotNull(rig.Made);
+                var uncertain = deleted && at == rootDelete;
+                Assert.Equal(uncertain ? ExtractRig.Out + "\\" + intended.TempName : rig.Made?.Path, result.Left);
+            }
+            return (progress.At, calls.Names);
+        }
     }
 
     [Theory]
@@ -688,9 +782,26 @@ public sealed class ExtractFaultTests
     {
         var calls = Count();
         var met = 0;
-        // With cancelling, every later call at which the run can be stopped, so that the clean-up meets it.
+        var beyondNormalRun = 0;
         for (var at = 1; at <= calls; at++)
-            for (var cancelAt = at; cancelAt <= (thenCancel ? calls : at); cancelAt++)
+        {
+            // Measure this intervention once, without cancelling. Retries can make its path much longer.
+            // The cleanup caused by cancellation must never extend this loop.
+            var (intervened, last) = Run(null);
+            if (!intervened) continue;
+            if (!thenCancel)
+            {
+                met++;
+                continue;
+            }
+            for (var cancelAt = at; cancelAt <= last; cancelAt++)
+            {
+                Run(cancelAt);
+                met++;
+                if (cancelAt > calls) beyondNormalRun++;
+            }
+
+            (bool Intervened, int Calls) Run(int? cancelAt)
             {
                 var rig = Rig();
                 using var stop = new CancellationTokenSource();
@@ -702,19 +813,22 @@ public sealed class ExtractFaultTests
                 {
                     if (n < at) checks.Observe(rig, faulty.Names[^1]);
                     else if (n == at) Meddle();
-                    if (thenCancel && n == cancelAt) stop.Cancel();
+                    if (n == cancelAt) stop.Cancel();
                 };
                 ExtractResult? result = null;
                 try
                 {
                     try { result = WithCancellation(rig, faulty, stop.Token, checks); }
                     finally { open?.Dispose(); }
+                    Assert.True(faulty.Calls >= at);
+                    Assert.Equal(cancelAt.HasValue, stop.IsCancellationRequested);
+                    if (cancelAt.HasValue) Assert.Single(theirs);
                     Assert.Equal(0, rig.Disk.OpenHandles);
                     var added = what == Meddling.AddFile && theirs.Count > 0 ? theirs[0].Node : null;
                     Assert.Null(Unmarked(rig, added));
                     var ours = rig.Disk.Find(ExtractRig.Out)!.Children.Where(child =>
                         child.Name is not ("kept.txt" or "kept") && !theirs.Any(t => t.Node == child)).ToArray();
-                    if (what == Meddling.TakeName && !thenCancel) Assert.Equal(ExtractOutcome.Complete, result?.Outcome);
+                    if (what == Meddling.TakeName && !cancelAt.HasValue) Assert.Equal(ExtractOutcome.Complete, result?.Outcome);
                     if (result?.Outcome == ExtractOutcome.Complete) Assert.NotNull(result.Location);
                     if (result?.Location is { } location)
                     {
@@ -751,6 +865,7 @@ public sealed class ExtractFaultTests
                         Assert.Same(node, rig.Disk.Find(node.Path));
                         Assert.Equal(content, rig.Disk.Text(node));
                     }
+                    return (theirs.Count > 0, faulty.Calls);
                 }
                 catch (Exception e)
                 {
@@ -785,10 +900,10 @@ public sealed class ExtractFaultTests
                             theirs.Add((file, content));
                         }
                     }
-                    else return;
-                    met++;
                 }
             }
+        }
         Assert.True(met > 0);
+        if (thenCancel && what is Meddling.HoldOpen or Meddling.TakeName) Assert.True(beyondNormalRun > 0);
     }
 }

@@ -58,7 +58,7 @@ public sealed class DiagnosticsTests
     }
 
     [Fact]
-    public void InterfaceErrorsWhileClosingAZipDoNotReportItsPathOrName()
+    public void TheLoggerOmitsZipPathsAndNamesFromInterfaceErrors()
     {
         var reports = new Reports();
         var error = new IOException(@"Cannot close C:\Orchard\private-harvest.zip", unchecked((int)0x80070020));

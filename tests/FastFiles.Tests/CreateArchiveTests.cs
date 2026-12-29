@@ -646,11 +646,13 @@ public sealed class CreateArchiveTests
         {
             (@"d\NUL", Reason.InvalidName), (@"d\TWIN", Reason.CaseTwin), (@"d\Twin", Reason.CaseTwin),
             (@"d\a*b", Reason.InvalidName), (@"d\cloud", Reason.OnlineOnly), (@"d\dot.", Reason.InvalidName),
-            (@"d\half", Reason.SystemError), ("d\\half\uD800", Reason.InvalidName),
+            (@"d\half", Reason.IncompleteListing), ("d\\half\uD800", Reason.InvalidName),
             (@"d\junction", Reason.UnsupportedLink), (@"d\secret", Reason.NotSupported),
-            (@"d\swapped", Reason.SystemError), (@"d\twin", Reason.CaseTwin), (@"d\unread", Reason.SystemError),
+            (@"d\swapped", Reason.SourceChanged), (@"d\twin", Reason.CaseTwin), (@"d\unread", Reason.IncompleteListing),
         }.OrderBy(e => e.Item1, StringComparer.Ordinal),
             plan.LeftOut.Select(l => (l.Path, l.Why)).OrderBy(e => e.Path, StringComparer.Ordinal));
+        Assert.Equal([@"d\half", @"d\swapped", @"d\unread"],
+            plan.LeftOut.Where(l => l.IsFolder).Select(l => l.Path).Order(StringComparer.Ordinal));
         Assert.Equal(1, plan.Unextractable);
         Assert.Equal((2L, 1L), (plan.Files, plan.Folders));
 
@@ -659,6 +661,34 @@ public sealed class CreateArchiveTests
         Same(new() { ["d/ok.txt"] = "ok", ["d/odd\u202Egpj.txt"] = "odd" }, PackRig.Entries(Assert.Single(rig.Made)));
         rig.Kept();
         Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void AFolderThatCannotBeListedHasItsOwnReasonAndNoEntriesInThePlan()
+    {
+        Check(Reason.SourceChanged, _ => throw new DirectoryNotFoundException());
+        Check(Reason.IncompleteListing, _ => throw new IOException());
+        Check(Reason.IncompleteListing, rig => Listing.Create([], default, false, folder: In + @"\dir"));
+        Check(Reason.InUse, rig => rig.Disk.List(In + @"\dir"), blockFinalPath: true);
+
+        static void Check(Reason expected, Func<PackRig, Listing> list, bool blockFinalPath = false)
+        {
+            var rig = PackRig.Tree();
+            var calls = new Faulty(rig.Disk, rig.Journal);
+            var listed = new List<string>();
+            rig.List = (path, _) =>
+            {
+                listed.Add(path);
+                if (blockFinalPath) calls.Busy = call => call == "FinalPath";
+                return list(rig);
+            };
+            var plan = rig.Plan(rig.Engine(calls));
+            Assert.Equal([In + @"\dir"], listed);
+            Assert.Equal(Reason.None, plan.Refused);
+            Assert.Equal(new PackLeftOut("dir", expected) { IsFolder = true }, Assert.Single(plan.LeftOut));
+            Assert.Equal("a.txt", Assert.Single(Assert.Single(plan.Tree).Files).Name);
+            rig.Unchanged();
+        }
     }
 
     [Fact]
@@ -1249,6 +1279,38 @@ public sealed class CreateArchiveTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(6)]
+    public void CancellationWithADefinitelyBusyRenameDoesNotStartAnotherWait(int cancelAt)
+    {
+        var rig = PackRig.Tree(marked: true);
+        using var stop = new CancellationTokenSource();
+        var tries = 0;
+        var calls = new Faulty(rig.Disk, rig.Journal)
+        {
+            Busy = call =>
+            {
+                if (call != "Rename") return false;
+                if (++tries == cancelAt) stop.Cancel();
+                return true;
+            },
+        };
+        var result = rig.Pack(rig.Engine(calls), stop.Token).Result!;
+        Assert.Equal(cancelAt, tries);
+        Assert.Equal(cancelAt - 1, rig.Waits.Count);
+        Assert.Equal((PackOutcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+        Assert.Null(result.Location);
+        var temp = Assert.Single(rig.Made);
+        Assert.Equal(temp.Path, result.Left);
+        Assert.StartsWith("~ff-", temp.Name);
+        Same(PackRig.TreeEntries, PackRig.Entries(temp));
+        CheckMark(temp, true);
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
     [InlineData("stream", 1, Reason.CannotKeepStreams)]
     [InlineData("unreadable", 2, Reason.InUse)]
     [InlineData("stamp busy", 1, Reason.InUse)]
@@ -1456,11 +1518,19 @@ public sealed class CreateArchiveTests
             try
             {
                 plan = rig.Plan(engine, stop: stop.Token);
-                if (plan.Refused == Reason.None) result = engine.RunPack(plan, null, stop.Token);
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException error) when (stop.IsCancellationRequested)
+            {
+                Assert.Equal(stop.Token, error.CancellationToken);
+            }
             try
             {
+                if (plan is not null)
+                {
+                    Assert.Equal(Reason.None, plan.Refused);
+                    result = engine.RunPack(plan, null, stop.Token);
+                    Assert.NotNull(result);
+                }
                 Assert.True(stop.IsCancellationRequested);
                 Assert.Equal(0, rig.Disk.OpenHandles);
                 if (plan is null) rig.Kept();
@@ -1468,6 +1538,7 @@ public sealed class CreateArchiveTests
                 if (result is null or { Outcome: PackOutcome.Cancelled })
                 {
                     cancelled++;
+                    if (result is not null) Assert.Equal(Reason.Cancelled, result.Reason);
                     Assert.Null(result?.Left);
                     Assert.Empty(rig.Made);
                 }
@@ -1493,12 +1564,20 @@ public sealed class CreateArchiveTests
     {
         var calls = Count(marked);
         var met = 0;
+        var finishedWithChange = 0;
+        var additionsAfterListing = 0;
         for (var at = 1; at <= calls; at++)
         {
             var rig = PackRig.Tree(marked);
             var faulty = new Faulty(rig.Disk, rig.Journal);
             var theirs = new List<(FakeFiles.Node Node, string Content)>();
             var did = false;
+            var addedBeforeListing = false;
+            rig.List = (path, _) =>
+            {
+                if (path == In + @"\dir") addedBeforeListing = did && what == Meddling.AddFile;
+                return rig.Disk.List(path);
+            };
             faulty.Meanwhile = n =>
             {
                 if (n != at) return;
@@ -1537,14 +1616,21 @@ public sealed class CreateArchiveTests
                 }
                 var ours = rig.Made.Where(m => !theirs.Any(t => t.Node == m)).ToArray();
                 Assert.Null(result?.Left);
+                if (what == Meddling.AddFile) Assert.Equal(PackOutcome.Complete, result?.Outcome);
                 if (result?.Location is { } location)
                 {
+                    if (did) finishedWithChange++;
                     Assert.Equal(PackOutcome.Complete, result.Outcome);
                     Assert.Equal(what == Meddling.TakeName && did ? Out + @"\a (2).zip" : Out + @"\a.zip", location);
                     var zip = Assert.Single(ours);
                     Assert.Equal(location, zip.Path);
                     CheckMark(zip, marked);
                     var entries = PackRig.Entries(zip);
+                    if (what == Meddling.AddFile)
+                    {
+                        Assert.Equal(addedBeforeListing, entries.ContainsKey("dir/theirs.txt"));
+                        if (!addedBeforeListing && did) additionsAfterListing++;
+                    }
                     // The list was fixed before, so what was added after it is not in; before it, it is.
                     // A change before the listing is what is packed; a file is never half of one and half of another.
                     foreach (var (name, content) in entries)
@@ -1574,5 +1660,7 @@ public sealed class CreateArchiveTests
             }
         }
         Assert.True(met > 0);
+        Assert.True(finishedWithChange > 0);
+        if (what == Meddling.AddFile) Assert.InRange(additionsAfterListing, 1, met - 1);
     }
 }

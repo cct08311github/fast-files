@@ -94,9 +94,28 @@ internal sealed class DropProbeWindow : Window
         var late = pane.Describe(choice);
         pane.Note = null;
         late.Copied();
-        return !label.IsVisible && pane.Note is null && string.IsNullOrEmpty(AutomationProperties.GetName(label))
-            && await pane.CheckReading(Says) && !label.IsVisible && string.IsNullOrEmpty(AutomationProperties.GetName(label));
+        if (!Clear() || !await pane.CheckReading(Says) || !Clear()) return false;
 
+        // Clear the filter without Escape, so the next drag itself must clear the previous notice.
+        pane.ShowSample(Listing.Create([choice.Items[0], new("oak", 1, 0, default), new("ash", 1, 0, default)], default));
+        pane.List.Marks.All(pane.List.Shown);
+        pane.FilterBy("leaf");
+        var visible = pane.List.ChooseLater(0).Value;
+        if (visible.Items.Length != 1 || visible.Hidden != 2) return false;
+        var filtered = pane.Describe(visible);
+        filtered.Drag(visible.Items.Length);
+        if (!Says(choice.SaysLeftOut)) return false;
+        pane.FilterBy("");
+        var all = pane.List.ChooseLater(0).Value;
+        if (all.Items.Length != 3 || all.Hidden != 0 || !Says(choice.SaysLeftOut)) return false;
+        var full = pane.Describe(all);
+        if (!Clear()) return false;
+        full.Drag(all.Items.Length);
+        filtered.Finish("無法拖曳這些項目。");
+        return Clear();
+
+        bool Clear() => !label.IsVisible && pane.Note is null && string.IsNullOrEmpty(label.Text)
+            && string.IsNullOrEmpty(AutomationProperties.GetName(label));
         bool Says(string? text) => label.IsVisible && label.Text == text && AutomationProperties.GetName(label) == text;
     }
 
@@ -127,7 +146,7 @@ internal sealed partial class PaneView
         var menu = Describe(new Choice([previous[0]], 0));
         menu.Menu(1);
         await ReadingFailed();
-        const string warning = "讀取這個資料夾時發生錯誤。目前顯示的是上次的內容。";
+        const string warning = "讀取這個資料夾時發生錯誤。目前顯示的是上次的內容。無法拖出項目，請先重新整理。";
         if (changes != 1 || !says(warning) || ReadyForFiles || !ReadFailed
             || Preview() is not { File: null, Problem: "清單讀取失敗，請重新整理後再預覽。" }
             || !ReferenceEquals(previous, List.Listing)) return false;
@@ -151,7 +170,7 @@ internal sealed partial class PaneView
         Note = "已複製。";
         await ReadingFailed();
         late.Finish("選單已關閉。");
-        if (!says("讀取這個資料夾時發生錯誤。目前只顯示這次讀到的部分內容。　已複製。")
+        if (!says("讀取這個資料夾時發生錯誤。目前只顯示這次讀到的部分內容。無法拖出項目，請先重新整理。　已複製。")
             || !Kept("oak")) return false;
         Note = null;
 
@@ -160,7 +179,7 @@ internal sealed partial class PaneView
         _order = new(SortColumn.Name, false);
         if (_reading.Finish(_listing, Listing.Create([], _order, false, "離線。", Folder))) return false;
         await KeepAfterFailure(markEarlier: true);
-        if (!says("離線。目前顯示的是上次的內容。") || !Kept("ash")) return false;
+        if (!says("離線。目前顯示的是上次的內容。無法拖出項目，請先重新整理。") || !Kept("ash")) return false;
         _reading.Begin(false);
         var empty = Listing.Create([], _order, true, folder: Folder);
         if (!_reading.Finish(_listing, empty)) return false;

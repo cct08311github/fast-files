@@ -5,7 +5,10 @@ using FastFiles.Core.Archives;
 namespace FastFiles.Core.Operations;
 
 /// <summary>An item that is not packed. The path is relative to the folder of the chosen items.</summary>
-internal sealed record PackLeftOut(string Path, Reason Why);
+internal sealed record PackLeftOut(string Path, Reason Why)
+{
+    public bool IsFolder { get; init; }
+}
 
 /// <summary>
 /// One folder of the frozen list. The prefix is what the names of its entries begin with: "" for the folder of the
@@ -206,7 +209,7 @@ public sealed partial class FileOperations
                     : Reason.None;
                 if (why != Reason.None)
                 {
-                    _leftOut.Add(new(path, why));
+                    _leftOut.Add(new(path, why) { IsFolder = (item.Attributes & FileAttributes.Directory) != 0 });
                     continue;
                 }
                 // Names can make many levels and nodes from few entries, which our own reader refuses too.
@@ -254,10 +257,10 @@ public sealed partial class FileOperations
             var (parent, item) = next;
             var path = PathBelow(parent.Path, item.Name);
             var relative = Shown(parent.Prefix, item.Name);
-            var why = Reason.SystemError;
+            var why = Reason.SourceChanged;
             try
             {
-                using var held = engine.Hold(path);
+                using var held = engine.HoldSource(path);
                 stop.ThrowIfCancellationRequested();
                 var stamp = engine.Read(held.Held, "", false);
                 stop.ThrowIfCancellationRequested();
@@ -267,13 +270,16 @@ public sealed partial class FileOperations
                 {
                     var listing = list(path, stop);
                     stop.ThrowIfCancellationRequested();
-                    if (listing is { Complete: true, Problem: null })
+                    if (listing is not { Complete: true, Problem: null }) why = Reason.IncompleteListing;
+                    else
                     {
-                        engine.StillThatFolder(held);
+                        engine.StillThatFolder(held, Reason.SourceChanged);
                         stop.ThrowIfCancellationRequested();
                         // The listing was read by path, so the held folder must still be where that path led.
-                        if (engine._files.FinalPath(held.Held, out var now).Ok
-                            && now.Equals(held.Ref.FinalPath, StringComparison.Ordinal))
+                        var error = engine._files.FinalPath(held.Held, out var now);
+                        stop.ThrowIfCancellationRequested();
+                        if (!error.Ok) throw Fail(error, "", false);
+                        if (now.Equals(held.Ref.FinalPath, StringComparison.Ordinal))
                         {
                             var folder = new PackFolder(parent, path, held.Ref, parent.Prefix + item.Name + '/')
                             {
@@ -297,9 +303,13 @@ public sealed partial class FileOperations
                 }
             }
             catch (Halt halt) { why = halt.Reason; }
-            catch (Exception e) when (FileComparison.Unreadable(e)) { }
+            catch (Exception e) when (FileComparison.Unreadable(e))
+            {
+                why = e is FileNotFoundException or DirectoryNotFoundException
+                    ? Reason.SourceChanged : Reason.IncompleteListing;
+            }
             stop.ThrowIfCancellationRequested();
-            _leftOut.Add(new(relative, why));
+            _leftOut.Add(new(relative, why) { IsFolder = true });
         }
     }
 

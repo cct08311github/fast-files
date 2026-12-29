@@ -7,7 +7,7 @@ using Xunit;
 
 namespace FastFiles.Tests;
 
-// Run the decisions without a window system. The wiring is also checked here and on the packaged desktop.
+// Exercise the decisions in memory. Source checks supplement the packaged desktop's keyboard and file tests.
 public sealed partial class ZipWindowTests
 {
     private static readonly string[] Files =
@@ -21,7 +21,7 @@ public sealed partial class ZipWindowTests
     private static partial Regex Ids();
 
     [Fact]
-    public void EveryControlHasAnIdOfItsOwnKindAndNothingIsReported()
+    public void ArchiveWindowSourcesDeclareExpectedIdsAndAvoidDirectReportAndFileOperationReferences()
     {
         var found = new HashSet<string>();
         foreach (var file in Files)
@@ -44,7 +44,7 @@ public sealed partial class ZipWindowTests
                 Assert.True(here.Add(id), $"Duplicate control in {file}: {id}");
                 found.Add(id);
             }
-            // Names of archives must not reach the diagnostic log, and the windows do nothing with files.
+            // File work and reporting belong to the caller.
             Assert.DoesNotContain("Reports", text);
             Assert.DoesNotContain("FileOperations", text);
         }
@@ -63,7 +63,7 @@ public sealed partial class ZipWindowTests
     [Theory]
     [InlineData("ExtractConfirmWindow.cs", 2)]
     [InlineData("PackConfirmWindow.cs", 1)]
-    public void TheQuestionsDefaultToCancelAndEnterNeverProceeds(string file, int questions)
+    public void ConfirmationSourcesSetCancelAsDefaultAndGuardEnterAndEscape(string file, int questions)
     {
         var text = Read(file);
         Assert.Equal(questions, Count(text, "cancel.IsDefault = true;"));
@@ -76,7 +76,7 @@ public sealed partial class ZipWindowTests
     }
 
     [Fact]
-    public async Task AFailedSecondQuestionCancelsAndReturnsTheErrorToFileWork()
+    public async Task AFailedSecondQuestionCancelsAndRethrowsWhenReadingTheResult()
     {
         var text = Read("ExtractConfirmWindow.cs");
         Assert.Contains("internal async Task<bool> Confirm(Window owner) => _confirmation.Result(await ShowDialog<bool>(owner));",
@@ -142,7 +142,7 @@ public sealed partial class ZipWindowTests
     }
 
     [Fact]
-    public void CollapsedDestinationAndCodingChoicesDoNotAcceptTheWheel()
+    public void TheDestinationAndCodingSelectorsAreWiredToTheWheelGuard()
     {
         Assert.Contains("GuardWheel(target);", Read("PackOptionsWindow.cs"));
         Assert.Contains("GuardWheel(target);", Read("ZipWindow.cs"));
@@ -153,7 +153,7 @@ public sealed partial class ZipWindowTests
     }
 
     [Fact]
-    public void ProgressOfAnArchiveSaysWhatCancellingDoes()
+    public void TheProgressWindowSourceDescribesCleanupAndVerification()
     {
         var text = Read("OperationProgressWindow.cs");
         Assert.Contains("取消時只清理確認未變動的檔案。若有保留，結果會列出位置。", text);
@@ -165,7 +165,7 @@ public sealed partial class ZipWindowTests
     }
 
     [Fact]
-    public void TheHeldFileOutlivesTheReadAndTheWriteButNotTheResultWindow()
+    public void OpenZipSourceAwaitsArchiveReleaseBeforeShowingTheResult()
     {
         var text = Read("MainWindow.Zip.cs");
         InOrder(Source.Method(text, "private async Task OpenZip("), "HeldArchive? archive", "try\n", "await ReadZip<", "archive = opened.Archive;",
@@ -225,7 +225,7 @@ public sealed partial class ZipWindowTests
     }
 
     [Fact]
-    public void OnlyTheTwoConfirmedRunsRetireUndoAndCreateAJournal()
+    public void TheArchiveCommandsAreWiredToRetireUndoAndCreateAJournalAfterConfirmation()
     {
         var text = Read("MainWindow.Zip.cs");
         Assert.Equal(2, text.Split("await RunZip(").Length - 1);

@@ -28,15 +28,26 @@ internal static class ZipText
     private const int LongestShown = 600;
 
     /// <summary>A name or a path as it may be drawn and read aloud, without its middle when it is very long.</summary>
-    internal static string Name(string name)
+    internal static string Name(string name) => Name(name, out _);
+
+    private static string Name(string name, out bool changed)
     {
         var shown = FolderDifferences.Shown(name);
+        changed = shown != name;
         return shown.Length <= LongestShown ? shown : SafeNames.Shortened(shown, LongestShown / 2, LongestShown / 3);
     }
 
     private static bool Changed(string name) => FolderDifferences.Shown(name) != name;
 
-    private static string Quoted(string path) => $"「{Name(path)}」";
+    // Keep the warning outside the path, on the same line even in a destination picker.
+    private static string Place(string path, bool quoted = false)
+    {
+        var shown = Name(path, out var changed);
+        var text = quoted ? $"「{shown}」" : shown;
+        return changed ? text + "　" + Replaced : text;
+    }
+
+    private static string Quoted(string path) => Place(path, quoted: true);
 
     private static string Code(int error) => error == 0 ? "" : $"（代碼 0x{error:X8}）";
 
@@ -165,7 +176,7 @@ internal static class ZipText
         + (view.LeftOut > 0 ? $"，{view.LeftOut:N0} 個項目不處理" : "")
         + (sourceLeftOut is null ? "" : "。來源窗格" + sourceLeftOut);
 
-    internal static string CurrentPath(string path) => path.Length == 0 ? "ZIP 的最上層" : "ZIP 裡的 " + Name(path);
+    internal static string CurrentPath(string path) => path.Length == 0 ? "ZIP 的最上層" : "ZIP 裡的 " + Place(path);
 
     internal static string Checked(ZipView view, Func<long, string> size)
     {
@@ -177,21 +188,25 @@ internal static class ZipText
     }
 
     internal static string Destination(bool other, bool stacked, string folder) =>
-        (stacked ? other ? "另一個窗格" : "目前的窗格" : other ? "另一側" : "這一側") + "　" + Name(folder);
+        (stacked ? other ? "另一個窗格" : "目前的窗格" : other ? "另一側" : "這一側") + "　" + Place(folder);
 
     // A path that ends as a program dressed as a document, said as in the file list.
-    private static string Note(string path) => SafeNames.IsDisguised(path) ? SafeNames.DisguisedNote : "";
+    private static string Item(string path, bool isFolder = false)
+    {
+        var shown = Name(path, out var changed);
+        var note = !isFolder && SafeNames.IsDisguised(path) ? SafeNames.DisguisedNote : "";
+        return $"「{shown}」" + note + (changed ? "\n" + Replaced : "");
+    }
 
-    internal static string LeftOutItem(ZipLeftOut left) => Refusal(left.Why) + "\n" + Quoted(left.Name) + Note(left.Name)
-        + (Changed(left.Name) ? "\n" + Replaced : "");
+    internal static string LeftOutItem(ZipLeftOut left) => Refusal(left.Why) + "\n" + Item(left.Name);
 
     // Unpacking: the question before.
 
     private static string Join(string folder, string name) => folder.TrimEnd('\\') + '\\' + name;
 
-    internal static string Source(ExtractPlan plan) => "來源　" + Name(Join(plan.Archive.Folder.FinalPath, plan.Archive.Name));
+    internal static string Source(ExtractPlan plan) => "來源　" + Place(Join(plan.Archive.Folder.FinalPath, plan.Archive.Name));
 
-    internal static string NewFolder(ExtractPlan plan) => "新資料夾　" + Name(Join(plan.TargetPath, plan.Name));
+    internal static string NewFolder(ExtractPlan plan) => "新資料夾　" + Place(Join(plan.TargetPath, plan.Name));
 
     internal static string Amount(ExtractPlan plan, Func<long, string> size) =>
         (plan is { Refused: Reason.None, Files: 0, Folders: 0 } ? $"只建立新資料夾，0 個檔案，展開後 {size(plan.Bytes)}"
@@ -271,9 +286,7 @@ internal static class ZipText
         var why = failure.Fault != ZipFault.None ? Fault(failure.Fault)
             : OperationText.ReasonText(failure.Reason) + Code(failure.WindowsError);
         var action = failure.Verification ? "無法核對" : "沒有解出";
-        return $"{action}{(failure.IsFolder ? "資料夾" : "檔案")}。{why}\n{Quoted(failure.Path)}"
-            + (failure.IsFolder ? "" : Note(failure.Path))
-            + (Changed(failure.Path) ? "\n" + Replaced : "");
+        return $"{action}{(failure.IsFolder ? "資料夾" : "檔案")}。{why}\n{Item(failure.Path, failure.IsFolder)}";
     }
 
     // Packing.
@@ -308,9 +321,9 @@ internal static class ZipText
             : "這個名稱無法使用。不可包含 \\ / : * ? \" < > | 或看不見的字元，也不可以是裝置名稱。";
     }
 
-    internal static string Sources(PackPlan plan) => "來源資料夾　" + Name(plan.Items.Folder);
+    internal static string Sources(PackPlan plan) => "來源資料夾　" + Place(plan.Items.Folder);
 
-    internal static string Target(PackPlan plan) => "ZIP　" + Name(Join(plan.TargetPath, plan.Name));
+    internal static string Target(PackPlan plan) => "ZIP　" + Place(Join(plan.TargetPath, plan.Name));
 
     internal static string Amount(PackPlan plan, Func<long, string> size) =>
         $"{plan.Files:N0} 個檔案、{plan.Folders:N0} 個資料夾，共 {size(plan.Bytes)}";
@@ -323,12 +336,12 @@ internal static class ZipText
     private static string Why(Reason reason) => reason switch
     {
         Reason.NotSupported => Encrypted,
+        Reason.IncompleteListing => "資料夾無法完整讀取，請核對權限或稍後再試。",
         Reason.InvalidName => "名稱無法可靠指定。",
         _ => OperationText.ReasonText(reason),
     };
 
-    internal static string NotPackedItem(PackLeftOut left) => Why(left.Why) + "\n" + Quoted(left.Path) + Note(left.Path)
-        + (Changed(left.Path) ? "\n" + Replaced : "");
+    internal static string NotPackedItem(PackLeftOut left) => Why(left.Why) + "\n" + Item(left.Path, left.IsFolder);
 
     internal static string Refused(PackPlan plan) => "無法建立 ZIP。" + plan.Refused switch
     {

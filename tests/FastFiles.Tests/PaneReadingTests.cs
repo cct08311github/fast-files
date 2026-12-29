@@ -53,6 +53,7 @@ public sealed class PaneReadingTests
         Assert.False(read.Ready(Old, Folder));
         Assert.True(read.Failed(Old));
         Assert.Equal("離線。目前顯示的是上次的內容。", read.Stale);
+        Assert.Equal("離線。目前顯示的是上次的內容。無法拖出項目，請先重新整理。", read.Warning(Old));
         read.Begin(false);
         Assert.True(read.Failed(Old));
         Assert.False(read.Ready(Old, Folder));
@@ -64,6 +65,7 @@ public sealed class PaneReadingTests
         Assert.True(read.Ready(empty, Folder));
         Assert.False(read.Failed(empty));
         Assert.Null(read.Stale);
+        Assert.Null(read.Warning(empty));
     }
 
     [Theory]
@@ -168,6 +170,7 @@ public sealed class PaneReadingTests
         var sorted = PaneReading.InOrder(partial, new(SortColumn.Size, true));
         read.Fail("中斷。", sorted.Count);
         Assert.Equal("中斷。目前只顯示這次讀到的部分內容。", read.Stale);
+        Assert.Equal("中斷。目前只顯示這次讀到的部分內容。無法拖出項目，請先重新整理。", read.Warning(sorted));
         Assert.False(read.Ready(sorted, Folder));
         Assert.False(read.TakesPart(true, 1, 5));
         read.Begin(false);
@@ -234,6 +237,7 @@ public sealed class PaneReadingTests
         Assert.True(read.Failed(partial));
         Assert.False(read.Ready(partial, Folder));
         Assert.Null(read.Stale);
+        Assert.Equal("離線。無法拖出項目，請先重新整理。", read.Warning(partial));
         Assert.False(read.TakesPart(true, 1, 2));
     }
 
@@ -246,6 +250,7 @@ public sealed class PaneReadingTests
         Assert.True(read.Finish(Listing.Empty, problem));
         Assert.True(read.Failed(problem));
         Assert.Null(read.Stale);
+        Assert.Equal("離線。", read.Warning(problem));
         read.Begin(false);
         read.Fail("中斷。", 0);
         Assert.Equal("中斷。", read.Stale);
@@ -308,14 +313,15 @@ public sealed class PaneReadingTests
         var exception = new IOException("sample");
         var events = new List<string>();
         var update = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var handling = PaneReading.Unexpected(exception, error =>
+        var stop = new CancellationToken(cancelled);
+        var handling = PaneReading.HandleError(exception, stop, error =>
         {
             Assert.Same(exception, error);
             events.Add("report");
         }, () =>
         {
             events.Add("current");
-            return PaneReading.Current(7, latest, paused, new CancellationToken(cancelled));
+            return PaneReading.Current(7, latest, paused, stop);
         }, () =>
         {
             events.Add("failure");
@@ -330,12 +336,38 @@ public sealed class PaneReadingTests
         Assert.Equal(!current, read.Busy);
     }
 
-    [Fact]
-    public void TheReaderOnlyIgnoresRequestedCancellationAndUsesTheReportingPathForOtherErrors()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyCancellationRequestedByTheReaderIsSilent(bool requested)
     {
-        var source = File.ReadAllText(Path.Combine(Source.App, "PaneView.cs"));
-        Assert.Contains("catch (OperationCanceledException) when (stop.IsCancellationRequested) { } catch (Exception e) { " +
-            "await PaneReading.Unexpected(e, static error => Program.Reports?.Report(DiagnosticStage.Interface, error), " +
-            "Current, ReadingFailed); }", System.Text.RegularExpressions.Regex.Replace(source, @"\s+", " "), StringComparison.Ordinal);
+        var stop = new CancellationToken(requested);
+        var exception = new OperationCanceledException(stop);
+        var events = new List<string>();
+        await PaneReading.HandleError(exception, stop, error =>
+        {
+            Assert.Same(exception, error);
+            events.Add("report");
+        }, () =>
+        {
+            events.Add("current");
+            return true;
+        }, () =>
+        {
+            events.Add("failure");
+            return Task.CompletedTask;
+        });
+        if (requested) Assert.Empty(events);
+        else Assert.Equal(["report", "current", "failure"], events);
+    }
+
+    [Fact]
+    public void ThePanePassesItsReadTokenAndErrorToTheSharedHandler()
+    {
+        var source = Source.Method(File.ReadAllText(Path.Combine(Source.App, "PaneView.cs")), "async Task ReadAll()");
+        Assert.DoesNotContain("catch (OperationCanceledException", source, StringComparison.Ordinal);
+        Assert.Contains("catch (Exception e) { await PaneReading.HandleError(e, stop, " +
+            "static error => Program.Reports?.Report(DiagnosticStage.Interface, error), Current, ReadingFailed); }",
+            System.Text.RegularExpressions.Regex.Replace(source, @"\s+", " "), StringComparison.Ordinal);
     }
 }

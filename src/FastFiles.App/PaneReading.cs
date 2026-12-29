@@ -18,8 +18,10 @@ internal sealed class PaneReading
     internal static bool Current(int visit, int now, bool paused, CancellationToken stop) =>
         visit == now && !paused && !stop.IsCancellationRequested;
 
-    internal static Task Unexpected(Exception error, Action<Exception> report, Func<bool> current, Func<Task> showFailure)
+    internal static Task HandleError(Exception error, CancellationToken stop, Action<Exception> report,
+        Func<bool> current, Func<Task> showFailure)
     {
+        if (error is OperationCanceledException && stop.IsCancellationRequested) return Task.CompletedTask;
         report(error);
         return current() ? showFailure() : Task.CompletedTask;
     }
@@ -29,6 +31,12 @@ internal sealed class PaneReading
         listing.Order == wanted || wanted.Column == SortColumn.Unsorted ? listing : listing.SortBy(wanted);
 
     internal bool Failed(Listing listing) => Stale is not null || listing.Problem is not null;
+
+    internal string? Warning(Listing listing)
+    {
+        var problem = Stale ?? listing.Problem;
+        return problem is not null && listing.Count > 0 ? problem + "無法拖出項目，請先重新整理。" : problem;
+    }
 
     // Keep folder navigation available even after a read fails.
     internal OpenTarget Open(Listing listing, bool onParent, FileEntry? entry) => onParent ? OpenTarget.Parent : entry switch

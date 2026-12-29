@@ -13,6 +13,32 @@ using Xunit;
 
 namespace FastFiles.Tests;
 
+internal static class ZipRunBudget
+{
+    public const int ExplorerOverheadSeconds = 15;
+
+    // Leave room for at least 15 seconds of actual work after allowing for the Explorer script.
+    // The previous cost already includes launching the process and cleaning up.
+    public static int Limit(TimeSpan left, double previousSeconds, int reserveSeconds)
+    {
+        if (left.TotalSeconds < Math.Max(15 + reserveSeconds, previousSeconds * 1.2 + 3)) return 0;
+        return (int)Math.Min(left.TotalMilliseconds, 120_000) - reserveSeconds * 1000;
+    }
+}
+
+public sealed class ZipRunBudgetTests
+{
+    [Theory]
+    [InlineData(16, 0, 0, 16_000)]
+    [InlineData(16, 0, ZipRunBudget.ExplorerOverheadSeconds, 0)]
+    [InlineData(30, 0, ZipRunBudget.ExplorerOverheadSeconds, 15_000)]
+    [InlineData(31, 25, ZipRunBudget.ExplorerOverheadSeconds, 0)]
+    [InlineData(270, 0, ZipRunBudget.ExplorerOverheadSeconds, 105_000)]
+    [InlineData(270, 0, 0, 120_000)]
+    public void OnlyStartWhenThereIsTimeForTheOperation(int left, int previous, int reserve, int expected) =>
+        Assert.Equal(expected, ZipRunBudget.Limit(TimeSpan.FromSeconds(left), previous, reserve));
+}
+
 /// <summary>
 /// How long packing and unpacking take beside what Windows brings, on synthetic files. No speed target;
 /// the Release check requires a complete measurement of each FastFiles operation.
@@ -23,14 +49,14 @@ public sealed class ZipMeasurement
     // This includes making the sources. Each FastFiles operation needs at least one run.
     // A later round may be skipped before it starts. Every FastFiles run we start must succeed.
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(270);
-    private const int RunLimit = 120_000;
     private static CancellationToken Stop => TestContext.Current.CancellationToken;
 
-    private sealed class Entry(string label, Func<int, double> run, bool required = false)
+    private sealed class Entry(string label, Func<int, double> run, bool required = false, int reserve = 0)
     {
         public string Label => label;
         public Func<int, double> Run => run;
         public bool Required => required;
+        public int Reserve => reserve;
         public List<double> Times { get; } = [];
         public double Cost;
         public string? Stopped;
@@ -146,9 +172,8 @@ public sealed class ZipMeasurement
     {
         Stop.ThrowIfCancellationRequested();
         if (entry.Stopped is not null) return;
-        var left = Budget - _watch.Elapsed;
-        // What the last run took with its cleaning up, and some room.
-        if (left.TotalSeconds < Math.Max(15, entry.Cost * 1.2 + 3))
+        var limit = ZipRunBudget.Limit(Budget - _watch.Elapsed, entry.Cost, entry.Reserve);
+        if (limit <= 0)
         {
             entry.Stopped = "no time for more runs";
             if (entry.Required && entry.Times.Count == 0)
@@ -158,7 +183,7 @@ public sealed class ZipMeasurement
         var started = _watch.Elapsed;
         try
         {
-            var time = entry.Run((int)Math.Min(left.TotalMilliseconds, RunLimit));
+            var time = entry.Run(limit);
             Stop.ThrowIfCancellationRequested();
             if (!double.IsFinite(time) || time <= 0) throw new InvalidOperationException("Invalid elapsed time.");
             entry.Times.Add(time);
@@ -355,20 +380,20 @@ public sealed class ZipMeasurement
 
     private Entry ExplorerUnpacking(Data data) => new($"{data.Name}, unpack, Explorer CopyHere", limit => InNewFolder(folder =>
     {
-        var result = ZipShell.ExplorerExtract(data.Zip, folder, data.Files, data.Bytes, Math.Max(1000, limit - 15_000));
+        var result = ZipShell.ExplorerExtract(data.Zip, folder, data.Files, data.Bytes, limit, folders: 1);
         var time = Milliseconds(result);
         // The ZIP has the folder of the source in it.
         AllThere(data, folder);
         return time;
-    }));
+    }), reserve: ZipRunBudget.ExplorerOverheadSeconds);
 
     private Entry ExplorerPacking(Data data) => new($"{data.Name}, pack, Explorer CopyHere", limit => InNewFolder(folder =>
     {
         var zip = Path.Combine(folder, "a.zip");
-        var time = Milliseconds(ZipShell.ExplorerCreate(data.Source, zip, data.Files, Math.Max(1000, limit - 15_000)));
+        var time = Milliseconds(ZipShell.ExplorerCreate(data.Source, zip, data.Files, limit));
         AllPacked(data, zip);
         return time;
-    }));
+    }), reserve: ZipRunBudget.ExplorerOverheadSeconds);
 
     private static double Milliseconds(string result) => result.StartsWith("done ", StringComparison.Ordinal)
         ? double.Parse(result[5..], CultureInfo.InvariantCulture) : throw new InvalidOperationException(result);

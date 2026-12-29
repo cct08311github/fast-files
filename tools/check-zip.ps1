@@ -436,6 +436,7 @@ Wait-Label $dialog ZipSummary '4 個檔案，展開後 16 B，1 個項目不處�
 Wait-Label $dialog ZipDetail 'garden' 'Expected the first folder.'
 Wait-Until {
     $list = Find-Control $dialog ZipRows
+    if (!$list) { return $false }
     $rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
     $rows.Count -gt 0 -and $rows[0].Current.ProcessId -eq $app.Id -and
         $rows[0].Current.Name.StartsWith('資料夾　garden　', [StringComparison]::Ordinal) -and
@@ -522,15 +523,19 @@ Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
 Write-Host 'ZIP checked extraction passed for folder, sort, filter, cancellation, hidden checks, contents and marks.'
 
-# Two identical stored DEFLATE blocks except for BFINAL. Both produce 'abc' with the expected CRC.
+# All four blocks produce 'abc'. One has a wrong CRC, one lacks the final bit and one declares 'abcd'
+# (the size difference must be caught before the CRC). Only the unchanged file should survive.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Deflate-' + [guid]::NewGuid().ToString('N')))).FullName
 $source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
 $destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
 foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
-$entries = [ordered]@{ 'cut.txt' = 'abc'; 'whole.txt' = 'abc' }
+$entries = [ordered]@{ 'crc.txt' = 'abd'; 'cut.txt' = 'abc'; 'size.txt' = 'abcd'; 'whole.txt' = 'abc' }
+$complete = [byte[]](1, 3, 0, 252, 255, 97, 98, 99)
 $bytes = New-ZipBytes $entries ([Text.Encoding]::ASCII) @{
+    'crc.txt' = $complete
     'cut.txt' = [byte[]](0, 3, 0, 252, 255, 97, 98, 99)
-    'whole.txt' = [byte[]](1, 3, 0, 252, 255, 97, 98, 99)
+    'size.txt' = $complete
+    'whole.txt' = $complete
 }
 $zipPath = Join-Path $source 'blocks.zip'
 $stream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -544,17 +549,28 @@ $app = Start-App ('"{0}" "{1}"' -f $source, $destination)
 $window = Get-Window $app
 Invoke-ZipCommand '查看與解壓縮 ZIP' "1 個檔案，$($bytes.Length) B" "1 個已選，$($bytes.Length) B"
 $dialog = Wait-Dialog 'ZIP：blocks.zip' ZipRows
-Wait-Label $dialog ZipSummary '2 個檔案，展開後 6 B' 'Unexpected DEFLATE overview.'
+Wait-Label $dialog ZipSummary '4 個檔案，展開後 13 B' 'Unexpected DEFLATE overview.'
 Invoke-Choice $dialog ZipUnpackAll '解壓縮全部'
 $confirm = Wait-Dialog '確認解壓縮' ZipConfirmProceed
 Assert-ZipTree $destination @{}
 Invoke-Choice $confirm ZipConfirmProceed '解壓縮'
 $result = Wait-Dialog '解壓縮結果' ZipResultTitle
 Wait-Label $result ZipResultTitle '解壓縮未完成' 'Missing DEFLATE failure.'
-Wait-Label $result OperationPosition '第 1 項，共 1 項　請留意' 'Unexpected DEFLATE failure count.'
-$detail = Read-Label $result OperationDetail
-if (!$detail.Contains('壓縮資料已損壞。', [StringComparison]::Ordinal) -or
-    !$detail.Contains('「cut.txt」', [StringComparison]::Ordinal)) { throw 'Incorrect DEFLATE failure detail.' }
+$expectedFailures = @{
+    '「crc.txt」' = '內容核對碼（CRC）不符。'
+    '「cut.txt」' = '壓縮資料已損壞。'
+    '「size.txt」' = '內容大小與宣告的不同。'
+}
+for ($i = 1; $i -le 3; $i++) {
+    Wait-Label $result OperationPosition "第 $i 項，共 3 項　請留意" 'Unexpected DEFLATE failure position.'
+    $detail = Read-Label $result OperationDetail
+    $keys = @($expectedFailures.Keys | Where-Object { $detail.Contains($_, [StringComparison]::Ordinal) })
+    if ($keys.Count -ne 1 -or $detail -cne ('沒有解出檔案。' + $expectedFailures[$keys[0]] + [char]10 + $keys[0])) {
+        throw "Incorrect DEFLATE failure detail at item $i."
+    }
+    $expectedFailures.Remove($keys[0])
+    if ($i -lt 3) { Invoke-Choice $result OperationNext '下一項' }
+}
 $tree = [ordered]@{ 'blocks（解壓縮未完成）' = $null; 'blocks（解壓縮未完成）\whole.txt' = 'abc' }
 Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
@@ -562,7 +578,7 @@ Invoke-Choice $result ZipResultClose '關閉'
 Close-ZipApp $result "1 個檔案，$($bytes.Length) B" '1 個資料夾、0 個檔案，0 B'
 Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
-Write-Host 'ZIP final block verified, incomplete entry rejected, marked complete entry preserved.'
+Write-Host 'ZIP final block verified, incomplete, CRC and size failures distinguished, marked complete entry preserved.'
 
 # A one-entry archive. An existing file has the proposed folder name and must stay untouched.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Occupied-' + [guid]::NewGuid().ToString('N')))).FullName
@@ -628,6 +644,7 @@ $dialog = Wait-Dialog $zipTitle ZipRows
 Wait-Label $dialog ZipDetail ('blocked.txt' + [char]10 + '有密碼，目前不支援，請用已安裝的壓縮軟體。') 'Missing encryption refusal.'
 Wait-Until {
     $list = Find-Control $dialog ZipRows
+    if (!$list) { return $false }
     $rows = @($list.FindAll([TreeScope]::Descendants, $rowType) | Sort-Object { $_.Current.BoundingRectangle.Top })
     $rows.Count -eq 3 -and $rows[0].Current.ProcessId -eq $app.Id -and
         $rows[0].Current.Name.StartsWith('不處理　檔案　blocked.txt　', [StringComparison]::Ordinal) -and

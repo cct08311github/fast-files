@@ -489,7 +489,7 @@ public sealed partial class FileOperations
                                     _verification = null;
                                     Cancelled();
                                 }
-                                if (!_retries.Wait()) throw;
+                                if (!_retries.Wait(stop)) throw;
                                 _verification = null;
                             }
                         }

@@ -22,8 +22,8 @@ public sealed partial class FileOperations
     // Only for saying when a run was last heard of; nothing is decided by it, and there is no timer.
     private readonly TimeProvider _clock;
 
-    // Waiting for another program to let go of what is to be renamed.
-    internal Action<TimeSpan> Pause { get; init; } = Thread.Sleep;
+    // Tests can advance a wait without a timer. Real waits can be interrupted by the user.
+    internal Action<TimeSpan>? Pause { get; init; }
 
     [SupportedOSPlatform("windows")]
     public static FileOperations ForWindows(IOperationJournal journal, DiagnosticEvents? reports = null) =>

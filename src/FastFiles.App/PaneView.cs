@@ -380,10 +380,9 @@ internal sealed partial class PaneView : Border
                 }
                 else WarnOfFailure();
             }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (Exception e)
             {
-                await PaneReading.Unexpected(e, static error => Program.Reports?.Report(DiagnosticStage.Interface, error),
+                await PaneReading.HandleError(e, stop, static error => Program.Reports?.Report(DiagnosticStage.Interface, error),
                     Current, ReadingFailed);
             }
             finally { first.TrySetResult(); }
@@ -624,7 +623,7 @@ internal sealed partial class PaneView : Border
     private void ShowState()
     {
         var (files, folders, size, allFiles, allFolders, allSize) = List.Totals();
-        var problem = _reading.Stale ?? _listing.Problem;
+        var problem = _reading.Warning(_listing);
         _note.Text = Note is not null && problem is not null ? $"{problem}　{Note}" : Note ?? problem;
         Avalonia.Automation.AutomationProperties.SetName(_note, _note.Text ?? "");
         _note.IsVisible = _note.Text is not null;

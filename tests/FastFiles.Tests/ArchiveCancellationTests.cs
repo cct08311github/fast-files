@@ -8,6 +8,62 @@ namespace FastFiles.Tests;
 public sealed class ArchiveCancellationTests
 {
     [Theory]
+    [InlineData(0)]
+    [InlineData(6)]
+    public void AnUnconfirmedMarkAfterRunningOutOfSpaceCannotAuthorizeDeletionOrContent(int length)
+    {
+        var bytes = System.Text.Encoding.ASCII.GetBytes(ExtractRig.Mark)[..length];
+        var zip = new ZipBytes();
+        zip.Add("a.txt", "leaf");
+        var unpack = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var baseline = new Faulty(unpack.Disk, unpack.Journal);
+        Assert.Equal(ExtractOutcome.Complete, unpack.Extract(unpack.Engine(baseline, baseline))!.Outcome);
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var calls = Interrupt(rig.Disk, rig.Journal, () => Assert.Single(rig.Made!.Children));
+        var result = rig.Extract(rig.Engine(calls, calls))!;
+        Assert.Equal((ExtractOutcome.Failed, Reason.DiskFull, 112), (result.Outcome, result.Reason, result.WindowsError));
+        Assert.Null(result.Location);
+        Assert.Equal(rig.Made!.Path, result.Left);
+        Check(Assert.Single(rig.Made.Children), calls, rig.Disk, rig.Journal);
+        rig.Kept();
+
+        var packing = PackRig.Tree(marked: true);
+        baseline = new Faulty(packing.Disk, packing.Journal);
+        Assert.Equal(PackOutcome.Complete, packing.Pack(packing.Engine(baseline, baseline)).Result!.Outcome);
+        var pack = PackRig.Tree(marked: true);
+        calls = Interrupt(pack.Disk, pack.Journal, () => Assert.Single(pack.Made));
+        var made = pack.Pack(pack.Engine(calls, calls)).Result!;
+        Assert.Equal((PackOutcome.Failed, Reason.DiskFull, 112), (made.Outcome, made.Reason, made.WindowsError));
+        Assert.Null(made.Location);
+        var temp = Assert.Single(pack.Made);
+        Assert.Equal(temp.Path, made.Left);
+        Check(temp, calls, pack.Disk, pack.Journal);
+        pack.Kept();
+
+        Faulty Interrupt(FakeFiles disk, MemoryJournal journal, Func<FakeFiles.Node> file)
+        {
+            var at = baseline.Names.IndexOf("WriteStream") + 1;
+            Assert.InRange(at, 1, baseline.Names.IndexOf("Write"));
+            // A named stream can already exist by the time the write reports disk full.
+            return new Faulty(disk, journal, at, Fault.DiskFull)
+            {
+                Meanwhile = n => { if (n == at) file().Streams.Add(ExtractRig.Stream, [.. bytes]); },
+            };
+        }
+
+        void Check(FakeFiles.Node file, Faulty faulty, FakeFiles disk, MemoryJournal journal)
+        {
+            Assert.Empty(file.Data);
+            Assert.Equal(bytes, file.Streams[ExtractRig.Stream]);
+            Assert.Contains("WriteStream", faulty.Names);
+            Assert.DoesNotContain("Write", faulty.Names);
+            Assert.DoesNotContain("Rename", faulty.Names);
+            Assert.Equal([JournalStep.Intended, JournalStep.Failed], journal.Records.Select(r => r.Step));
+            Assert.Equal(0, disk.OpenHandles);
+        }
+    }
+
+    [Theory]
     [InlineData("OpenContent", false)]
     [InlineData("OpenContent", true)]
     [InlineData("Read", false)]

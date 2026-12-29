@@ -259,9 +259,9 @@ public sealed class ZipTextTests
         Assert.Contains($"暫存檔留在「{file}」", ZipText.Summary(plan, result, Size));
     }
 
-    private static Selection Chosen()
+    private static Selection Chosen(string folder = @"C:\in")
     {
-        var listing = Listing.Create([new("a", 0, 0, FileAttributes.Archive)], default, true, folder: @"C:\in");
+        var listing = Listing.Create([new("a", 0, 0, FileAttributes.Archive)], default, true, folder: folder);
         var items = Selection.From(listing, [0], out var why);
         Assert.Equal(Reason.None, why);
         Assert.NotNull(items);
@@ -340,22 +340,62 @@ public sealed class ZipTextTests
     }
 
     [Fact]
+    public void AnOmittedFolderIsNotLabelledAsAProgramAndExplainsAnIncompleteRead()
+    {
+        const string name = "說明.pdf.exe";
+        var folder = new PackLeftOut(name, Reason.IncompleteListing) { IsFolder = true };
+        Assert.Equal("資料夾無法完整讀取，請核對權限或稍後再試。\n「說明.pdf.exe」", ZipText.NotPackedItem(folder));
+        Assert.Contains(FastFiles.Core.SafeNames.DisguisedNote, ZipText.NotPackedItem(new(name, Reason.UnsupportedLink)));
+        Assert.DoesNotContain(FastFiles.Core.SafeNames.DisguisedNote,
+            ZipText.NotPackedItem(folder with { Why = Reason.SourceChanged }));
+        foreach (var ending in new[] { "/", "\\" })
+            Assert.DoesNotContain(FastFiles.Core.SafeNames.DisguisedNote,
+                ZipText.LeftOutItem(new(null!, name + ending, ZipRefusal.Name)));
+    }
+
+    [Fact]
     public void SuccessfulResultsAndTheirDestinationsReplaceInvisibleCharacters()
     {
         const string folder = @"C:\out\" + Hostile;
-        var pack = Pack() with { TargetPath = folder };
+        var pack = Pack() with { TargetPath = folder, Items = Chosen("C:\\in\\a\u200Bb") };
         var unpack = Plan() with { TargetPath = folder };
         var location = folder + @"\a.zip";
         var made = new PackResult(PackOutcome.Complete, Reason.None, 0) { Location = location, Files = 1 };
         var extracted = Result(ExtractOutcome.Complete) with { Location = folder + @"\new", Files = 1 };
         var archive = ZipText.Summary(pack, made, Size);
         var files = ZipText.Summary(unpack, extracted, Size);
-        Harmless(ZipText.Target(pack));
-        Harmless(ZipText.NewFolder(unpack));
+        foreach (var text in new[] { ZipText.Sources(pack), ZipText.Target(pack), ZipText.Source(unpack), ZipText.NewFolder(unpack),
+            ZipText.CurrentPath(Hostile), ZipText.Destination(true, false, folder) })
+        {
+            Harmless(text);
+            Assert.DoesNotContain('\u200B', text);
+            Assert.EndsWith("　" + ZipText.Replaced, text);
+        }
         Harmless(archive, 2);
         Harmless(files, 2);
-        Assert.EndsWith("位置　「" + FastFiles.Core.SafeNames.Shown(location) + "」", archive);
-        Assert.EndsWith("位置　「" + FastFiles.Core.SafeNames.Shown(extracted.Location!) + "」", files);
+        Assert.EndsWith("位置　「" + FastFiles.Core.SafeNames.Shown(location) + "」　" + ZipText.Replaced, archive);
+        Assert.EndsWith("位置　「" + FastFiles.Core.SafeNames.Shown(extracted.Location!) + "」　" + ZipText.Replaced, files);
+        Assert.Equal(@"來源資料夾　C:\in", ZipText.Sources(Pack()));
+        Assert.Equal(@"ZIP　C:\out\a.zip", ZipText.Target(Pack()));
+    }
+
+    [Fact]
+    public void EachChangedPathInARefusalOrAnUncertainResultCarriesItsOwnWarning()
+    {
+        var pack = Pack() with { TargetPath = Hostile };
+        var refusal = ZipText.Refused(pack with { Refused = Reason.NotSupported, Problem = Hostile });
+        Assert.EndsWith("」　" + ZipText.Replaced, refusal);
+        var packing = new PackResult(PackOutcome.Unknown, Reason.SystemError, 5) { Item = Hostile, Left = Hostile };
+        var unpacking = Result(ExtractOutcome.Unknown) with { Left = Hostile };
+        var path = "「" + FastFiles.Core.SafeNames.Shown(Hostile) + "」　" + ZipText.Replaced;
+        var packed = ZipText.Summary(pack, packing, Size);
+        var unpacked = ZipText.Summary(Plan() with { TargetPath = Hostile }, unpacking, Size);
+        Assert.Contains("出問題的項目　" + path, packed);
+        Assert.Contains("目的地資料夾　" + path, packed);
+        Assert.Contains("暫存檔可能留在" + path, packed);
+        Assert.Contains("目的地資料夾　" + path, unpacked);
+        Assert.Contains("暫存資料夾可能留在" + path, unpacked);
+        Assert.DoesNotContain(ZipText.Replaced, ZipText.Summary(Pack(), packing with { Item = "leaf", Left = "safe" }, Size));
     }
 
     [Fact]
@@ -405,6 +445,7 @@ public sealed class ZipTextTests
         var shown = ZipText.Name(name);
         Assert.True(shown.Length <= 600);
         Assert.EndsWith(".pdf.exe", shown);
+        Assert.DoesNotContain(ZipText.Replaced, ZipText.CurrentPath(name));
         Assert.True(FastFiles.Core.SafeNames.IsWellFormedUtf16(shown));
     }
 

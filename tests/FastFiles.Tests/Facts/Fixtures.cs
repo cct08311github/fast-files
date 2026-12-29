@@ -20,6 +20,9 @@ internal static class Run
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         foreach (var (name, value) in environment) start.Environment[name] = value;
+        // Only the ZIP checks supply a cancellation token. Cleanup commands must still run on cancellation.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        limit.CancelAfter(milliseconds);
         using var process = Process.Start(start)!;
         var output = process.StandardOutput.ReadToEndAsync();
         var errors = process.StandardError.ReadToEndAsync();
@@ -31,27 +34,35 @@ internal static class Run
                 _ = read.ContinueWith(static done => { _ = done.Exception; }, CancellationToken.None,
                     TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
-        // Only the ZIP checks supply a cancellation token. Cleanup commands must still run on cancellation.
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        limit.CancelAfter(milliseconds);
+        var exited = false;
+        var openPipes = $"{file} ended and left its output open.";
         try
         {
             process.WaitForExitAsync(limit.Token).GetAwaiter().GetResult();
+            exited = true;
+            // Descendants may keep either pipe open. Give them only what remains of the same deadline.
+            if (!Task.WaitAll([output, errors], 30_000, limit.Token))
+                throw new InvalidOperationException(openPipes);
         }
-        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        catch (OperationCanceledException cancellation) when (limit.IsCancellationRequested)
         {
+            var cancelled = stop.IsCancellationRequested;
             ObservePipes();
-            Exception? failure = null;
-            try { if (!process.HasExited) process.Kill(true); }
-            catch (Exception error) { failure = error; }
-            if (stop.IsCancellationRequested) throw new OperationCanceledException($"{file} cancelled.", failure, stop);
-            throw new InvalidOperationException($"{file} did not finish.", failure);
-        }
-        // A program it started can keep the pipes open long after it has ended.
-        try
-        {
-            if (!Task.WaitAll([output, errors], 30_000, stop))
-                throw new InvalidOperationException($"{file} ended and left its output open.");
+            Exception failure = cancellation;
+            if (!exited)
+            {
+                // Kill is asynchronous. Wait only for our process. Once it exits we cannot safely
+                // identify or reap any surviving descendants by their process IDs.
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                catch (Exception error) { failure = new AggregateException(failure, error); }
+                try
+                {
+                    if (!process.WaitForExit(5_000)) throw new TimeoutException($"{file} did not exit after termination.");
+                }
+                catch (Exception error) { failure = new AggregateException(failure, error); }
+            }
+            if (cancelled) throw new OperationCanceledException($"{file} cancelled.", failure, stop);
+            throw new InvalidOperationException(exited ? openPipes : $"{file} did not finish.", failure);
         }
         catch
         {

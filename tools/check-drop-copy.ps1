@@ -70,10 +70,8 @@ function Assert-Active([string]$Side, [string]$Failure) {
 
 function Assert-RightActive { Assert-Active '右' 'The pane that took the drop was not the active one.' }
 
-function Wait-HiddenMarkNotice([bool]$Shown) {
+function Wait-HiddenMarkNotice([bool]$Shown, [string]$Failure) {
     $text = '另有 1 個已選取但沒有顯示，這次沒有包含。'
-    $failure = if ($Shown) { 'Missing hidden mark notice on the right.' }
-        else { 'The old hidden mark notice stayed after dragging all files.' }
     Wait-Until {
         if ((Get-Front) -ne $window) { return $false }
         $root = [AutomationElement]::FromHandle($window)
@@ -92,7 +90,7 @@ function Wait-HiddenMarkNotice([bool]$Shown) {
             catch [ElementNotAvailableException] { return $false }
         }
         return !$Shown
-    } $failure
+    } $Failure
 }
 
 function Wait-Dialog([string]$Title, [string]$Id) {
@@ -326,7 +324,7 @@ try {
         $items.Count -eq 2 -and @($items | Where-Object { $_.Current.Name -like '2 個檔案，*（共 3 項）' }).Count -eq 1
     } 'The list was not filtered to two visible files.'
     Assert-Outgoing @('leaf.txt', 'leaf (2).txt')
-    Wait-HiddenMarkNotice $true
+    Wait-HiddenMarkNotice $true 'Missing hidden mark notice on the right after the filtered drag.'
     Wait-Ready
     [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
     Wait-Until {
@@ -334,8 +332,9 @@ try {
             [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneTotals'))
         $items.Count -eq 2 -and @($items | Where-Object { $_.Current.Name -like '3 個檔案，*' }).Count -eq 1
     } 'The filter did not clear.'
+    Wait-HiddenMarkNotice $false 'The hidden mark notice on the right did not clear after Escape.'
     Assert-Outgoing @($both.Keys)
-    Wait-HiddenMarkNotice $false
+    Wait-HiddenMarkNotice $false 'The hidden mark notice on the right reappeared after dragging all three files.'
 
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(5000) -or $app.ExitCode -ne 0) {
         throw 'The drop copy window did not close normally.'

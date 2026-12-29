@@ -11,10 +11,13 @@ public sealed partial class FileOperations
     {
         private int _waited;
 
-        public bool Wait()
+        public bool Wait(CancellationToken stop)
         {
             if (_waited == PlaceWaits.Length) return false;
-            engine.Pause(PlaceWaits[_waited++]);
+            var delay = PlaceWaits[_waited++];
+            if (engine.Pause is { } pause) pause(delay);
+            else if (stop.CanBeCanceled) stop.WaitHandle.WaitOne(delay);
+            else Thread.Sleep(delay);
             return true;
         }
     }
@@ -57,7 +60,8 @@ public sealed partial class FileOperations
                         // The rename was definitely refused. A failed wait or recheck cannot have renamed it.
                         try
                         {
-                            if (!retries.Wait()) return NotRenamed();
+                            stop.ThrowIfCancellationRequested();
+                            if (!retries.Wait(stop)) return NotRenamed();
                             checkAfterWait();
                         }
                         catch (Halt halt) { return new(Placing.Stopped, halt.Reason, halt.Code); }

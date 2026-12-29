@@ -185,6 +185,19 @@ public sealed class ArchiveFilesTests
     }
 
     [Fact]
+    public void ADirectoryHandleThatNoLongerAnswersIsDifferentFromOneWithoutListAccess()
+    {
+        using var folder = Held();
+        Assert.Equal(FsKind.AccessDenied, _files.CheckNames(folder, [], default).Kind);
+        Assert.True(_files.Reopen(folder, Use.ListFolder, out var listing).Ok);
+        using (listing)
+        {
+            Assert.IsType<FakeFiles.Handle>(listing).Dead = true;
+            Assert.Equal(FsKind.Other, _files.CheckNames(listing!, [], default).Kind);
+        }
+    }
+
+    [Fact]
     public void ANamedStreamIsMadeOnce()
     {
         const string stream = ":Zone.Identifier:$DATA";

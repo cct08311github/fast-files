@@ -234,10 +234,15 @@ public sealed class SyncScanTests
 
     [Theory]
     [InlineData(false, false, "never")]
+    [InlineData(false, true, "never")]
     [InlineData(true, false, "never")]
     [InlineData(true, true, "never")]
     [InlineData(false, false, "read")]
+    [InlineData(false, true, "read")]
     [InlineData(true, false, "read")]
+    [InlineData(true, true, "read")]
+    [InlineData(false, false, "restore")]
+    [InlineData(false, true, "restore")]
     [InlineData(true, false, "restore")]
     [InlineData(true, true, "restore")]
     public void AFailedRestoreDropsAllActionsAndStopsBeforeVisitingAnotherFolder(bool child, bool throws, string cancel)

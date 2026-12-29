@@ -58,35 +58,38 @@ internal static class ZipShell
         if ($null -eq $from -or $null -eq $to) { 'nothing: no shell folder'; exit 0 }
         $watch = [Diagnostics.Stopwatch]::StartNew()
         $to.CopyHere($from.Items(), 1044)
-        $seen = ''; $since = 0; $count = 0
+        $target = [IO.DirectoryInfo]$env:FF_TO
+        $seen = ''; $since = 0
         while ($watch.ElapsedMilliseconds -lt [int]$env:FF_WAIT) {
             Start-Sleep -Milliseconds 200
             try {
-                $files = @(([IO.DirectoryInfo]$env:FF_TO).GetFiles('*', 'AllDirectories'))
+                $files = @($target.GetFiles('*', 'AllDirectories'))
                 $count = $files.Count
+                $folders = $target.GetDirectories('*', 'AllDirectories').Length
                 $bytes = [long]0; foreach ($file in $files) { $bytes += $file.Length }
-            } catch { continue }
-            if ("$count $bytes" -ne $seen) { $seen = "$count $bytes"; $since = $watch.ElapsedMilliseconds; continue }
-            if ($seen -eq "$env:FF_COUNT $env:FF_BYTES" -and $watch.ElapsedMilliseconds - $since -ge 1000) {
+            } catch { $seen = ''; continue }
+            if ("$count $bytes $folders" -ne $seen) { $seen = "$count $bytes $folders"; $since = $watch.ElapsedMilliseconds; continue }
+            if ($seen -eq "$env:FF_COUNT $env:FF_BYTES $env:FF_FOLDERS" -and $watch.ElapsedMilliseconds - $since -ge 1000) {
                 "done $since"; exit 0
             }
         }
-        if ($count -eq 0) { 'nothing: no file appeared' } else { "partial: $seen" }
+        if ($seen -eq '0 0 0') { 'nothing: no file appeared' } else { "partial: $seen" }
         """;
 
     /// <summary>"done milliseconds", or "nothing: why" when the Explorer gave no whole ZIP here.</summary>
     public static string ExplorerCreate(string item, string zip, int files, int wait) =>
         Explorer(CreateScript, wait, ("FF_ITEM", item), ("FF_ZIP", zip), ("FF_COUNT", $"{files}"));
 
-    /// <summary>"done milliseconds", "partial: count bytes", or "nothing: why".</summary>
-    public static string ExplorerExtract(string zip, string to, int files, long bytes, int wait) =>
-        Explorer(ExtractScript, wait, ("FF_ZIP", zip), ("FF_TO", to), ("FF_COUNT", $"{files}"), ("FF_BYTES", $"{bytes}"));
+    /// <summary>"done milliseconds", "partial: count bytes folders", or "nothing: why".</summary>
+    public static string ExplorerExtract(string zip, string to, int files, long bytes, int wait, int folders) =>
+        Explorer(ExtractScript, wait, ("FF_ZIP", zip), ("FF_TO", to), ("FF_COUNT", $"{files}"), ("FF_BYTES", $"{bytes}"),
+            ("FF_FOLDERS", $"{folders}"));
 
     private static string Explorer(string script, int wait, params (string Name, string Value)[] environment)
     {
         try
         {
-            return Run.PowerShellWithin(TestContext.Current.CancellationToken, wait + 15_000, script,
+            return Run.PowerShellWithin(TestContext.Current.CancellationToken, wait + ZipRunBudget.ExplorerOverheadSeconds * 1000, script,
                 [.. environment, ("FF_WAIT", $"{wait}"), Modules])
                 .Trim().ReplaceLineEndings(" ");
         }
