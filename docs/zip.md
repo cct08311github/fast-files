@@ -7,6 +7,7 @@
 - [#6](https://github.com/cct08311github/fast-files/issues/6) 從 `293d372` 接續。依 `01502be` 的檔案內容納入 ZIP、搜尋、選取、拖放、同步與檔案保護修正及所有對應測試。未開放的資源回收實驗與失敗紀錄留在[原提交](https://github.com/cct08311github/fast-files/blob/01502be192b96b88c8c53d8a8bf6975096ee9c48/docs/recycle.md)。保留原有回收拒絕檢查及 F123，不啟用刪除、不變更帳戶與權限。
 - 沿用 `FactCountTests` 與 Windows build 的連號檢查。原分支 F151 至 F155、F157 至 F158 依序為本版 ZIP 的 F148 至 F154。原 F160 至 F162 為本版搜尋的 F155 至 F157。舊執行紀錄保留當時編號。逐一比對方法、測試資料和預期值，並把 Windows 測試集合的隔離設定放回 `WindowsFacts.cs`。任何缺項或不符都停止整合。
 - 在 macOS 和 Linux ARM64 執行全套測試，Windows 執行 `dotnet test --project tests/FastFiles.Tests`，核對 157 組、455 案、測試結束碼及各筆觀察。另以封裝版驗證 Ctrl+K、選取、拒絕不安全路徑、來源標記、取消與檔案讀回，並執行 Release 量測。驗收通過後凍結，依[工作方式](workflow.md)完成整批審查。
+- `f785af5` 的 [Windows 主檢查](https://github.com/cct08311github/fast-files/actions/runs/52411249745/job/162125152146) 及[獨立封裝檢查](https://github.com/cct08311github/fast-files/actions/runs/52411249745/job/162125152551)均通過。主檢查 4,975 筆觀察均相符。兩份封裝均核對編碼、篩選、勾選、取消、截斷、路徑限制、來源標記、建立與讀回。主檢查的 Release JIT 量測各跑兩次，1 GiB 單檔的中位數為壓縮 29.29 秒、解壓 2.91 秒，一萬個 4 KiB 檔案為壓縮 1.73 秒、解壓 1.85 秒。
 
 ## 要做到的事
 
