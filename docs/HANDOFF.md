@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒：** 進行中（送審凍結）：Codex（2026-12-29 UTC+8）。[#6](https://github.com/cct08311github/fast-files/issues/6) 的整合分支 `codex/zip-integration` 先併入 `claude/project-thread-sxvr5v`。核對含 [a618ebb](https://github.com/cct08311github/fast-files/commit/a618ebbfd428330863e132df81a295e9cb68be6a) 的整合 PR，合併後以 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 為準。PR #1 合併並確認完工後，本次整合在 `main` 視為可接手。`codex/zip` 保留回收實驗，進度見下一步第 2 項。
+**接力棒：** 進行中：Codex（2026-12-29 UTC+8）。[#6](https://github.com/cct08311github/fast-files/issues/6) 的整合分支 `codex/zip-integration` 先併入 `claude/project-thread-sxvr5v`。核對含 [a618ebb](https://github.com/cct08311github/fast-files/commit/a618ebbfd428330863e132df81a295e9cb68be6a) 的整合 PR，合併後以 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 為準。PR #1 合併並確認完工後，本次整合在 `main` 視為可接手。`codex/zip` 保留回收實驗，進度見下一步第 2 項。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。逐次的審查與測試紀錄在 [history.md](history.md)，查證時才讀。
 
@@ -21,7 +21,7 @@
 
 - 每個正式版本發佈前，要以 `ai-review` 技能審完全部程式碼（含安全）並通過，由哪一層模型審都算；寫程式的對話自己檢查不算。屬實的問題修正並複查，合併前以 `review_gate.py` 核對收據。
 - 舊差異 `4ae67a7..a357958` 已分 45 段全部審完並逐項查證，屬實的已修正；沒有查到會直接遺失檔案的問題。修正與資料夾同步（`a357958` 之後）的審查結果與收據記在 PR #11，`ai-review` 第五輪全過。
-- #6 本次整合 [ZIP 與同階段已完成的修正](zip.md#本次整合的驗收範圍)。`c43bd1e` 首輪十段已核對，`a618ebb` 完成修正。macOS 與 Linux ARM64 各通過 4,562 項，另 457 項略過。[Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52426857408)主測試通過 5,018 項，另跑的 Release 量測通過，157 組、455 案相符。凍結後重驗並獨立複審，結果記在整合 PR。主線審查、合併與清理紀錄見 [PR #1](https://github.com/cct08311github/fast-files/pull/1)。
+- #6 本次整合 [ZIP 與同階段已完成的修正](zip.md#本次整合的驗收範圍)。`c43bd1e` 首輪十段已核對，`a618ebb` 完成修正。macOS 與 Linux ARM64 各通過 4,562 項，另 457 項略過。[Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52426857408)主測試通過 5,018 項，另跑的 Release 量測通過，157 組、455 案相符。`a2de04a` 已解除送審凍結。驗收未完成，禁止合併與發佈。後續主線整合與清理紀錄見 [PR #1](https://github.com/cct08311github/fast-files/pull/1)。
 - 同一階段的功能、修正與文件先累積，Linux 與 Windows 檢查都過、提交凍結後才整批送審；一輪的意見一次修完才送下一輪。
 - 確認後不改的事項：空檔案另外計數，不算漏看；代表檔中途變更時整組重複丟棄；UTF-8 命中後不再驗證檔案後段的編碼（理由見 [find.md](find.md)）。覆寫提交後來源再也打不開時回報「結果無法確認」，不改報完成。
 - 驗收和審查通過後，依[工作方式](workflow.md)主動合併並清理已整合的任務分支。合併前先核對發佈條件。正式發佈及會自動發佈的合併都須先取得該版本的同意，只交付完整的正式版。
