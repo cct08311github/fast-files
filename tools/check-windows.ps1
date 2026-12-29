@@ -46,6 +46,20 @@ Add-Type -Namespace FastFilesCheck -Name Window -MemberDefinition @'
 [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(System.IntPtr token, int kind, out int value, int size, out int needed);
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint process);
+[StructLayout(LayoutKind.Sequential)]
+private struct GuiThreadInfo {
+    public uint Size, Flags;
+    public System.IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+    public int Left, Top, Right, Bottom;
+}
+[DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+public static uint ForegroundPopupOwner() {
+    const uint popupMenuMode = 0x10;
+    var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+    if (!GetGUIThreadInfo(0, ref info) || (info.Flags & popupMenuMode) == 0 || info.MenuOwner == System.IntPtr.Zero) return 0;
+    uint process;
+    return GetWindowThreadProcessId(info.MenuOwner, out process) == 0 ? 0 : process;
+}
 '@
 function Wait-Until([scriptblock]$Done, [string]$Failure, [int]$Tries = 100) {
     for ($i = 0; $i -lt $Tries; $i++) {
@@ -291,18 +305,18 @@ $app = Start-Process $Program -PassThru -ArgumentList "`"$demo`"", "`"$work/ten`
 function Send-AppKeys([string]$Keys) {
     Wait-Until {
         $front = Get-FrontProcess
-        $front -and ($front.Id -eq $app.Id -or ($front.ProcessName -eq 'FastFiles.Shell' -and $front.Path -eq $menuProgram))
+        $front -and $front.Id -eq $app.Id -and -not $app.HasExited
     } 'The program under test is not in front; no keys were sent.' 25
     [System.Windows.Forms.SendKeys]::SendWait($Keys)
 }
-try {
-    $null = $app.Handle
-    Start-Sleep -Seconds 3
-    Send-AppKeys '{DOWN}{DOWN}{DOWN}'
-    Save-Screen 'window'
+function Open-AppMenu {
     Send-AppKeys '+{F10}'
-    Start-Sleep -Seconds 3
-    Save-Screen 'menu'
+    # Starting the helper is not enough. Until it shows the Windows menu an exit is a startup failure.
+    Wait-Until {
+        $front = Get-FrontProcess
+        $front -and $front.ProcessName -eq 'FastFiles.Shell' -and $front.Path -eq $menuProgram -and
+            [FastFilesCheck.Window]::ForegroundPopupOwner() -eq $front.Id
+    } 'The Windows file menu did not come to the foreground.' 40
     $menus = @(Get-Process FastFiles.Shell -ErrorAction SilentlyContinue)
     if ($menus.Count -ne 1) { throw 'The menu program is not running alone.' }
     $child = $menus[0]
@@ -311,12 +325,29 @@ try {
     if ($child.HasExited -or $child.Path -ne $menuProgram -or $parent.ParentProcessId -ne $app.Id -or $app.HasExited) {
         throw 'The menu process does not belong to this test window.'
     }
+    return $child
+}
+function Assert-AppMenu($Menu) {
+    $front = Get-FrontProcess
+    if ($app.HasExited -or $Menu.HasExited -or -not $front -or $front.Id -ne $Menu.Id -or
+        [FastFilesCheck.Window]::ForegroundPopupOwner() -ne $Menu.Id) {
+        throw 'The file menu lost the foreground.'
+    }
+}
+try {
+    $null = $app.Handle
+    Start-Sleep -Seconds 3
+    Send-AppKeys '{DOWN}{DOWN}{DOWN}'
+    Save-Screen 'window'
+    $child = Open-AppMenu
+    Save-Screen 'menu'
     # Inspect only newly written reports on the isolated CI account, never send reports to the results folder.
     if ($env:CI -eq 'true') {
         $candidates = @(1..64 | ForEach-Object { Join-Path $reports ('error-{0:D3}.log' -f $_) } |
             Where-Object { -not (Test-Path -LiteralPath $_) })
         if (-not $candidates.Count) { throw 'The test profile has no free diagnostic slot.' }
     }
+    Assert-AppMenu $child
     $child.Kill()
     if (-not $child.WaitForExit(5000)) { throw 'The menu program did not end.' }
     Start-Sleep -Seconds 1
@@ -361,10 +392,10 @@ try {
         if (-not $confirmed) { throw 'No diagnostic for the unexpected menu exit.' }
         'Diagnostics: the packaged program recorded the menu exit with bounded fields.' | Tee-Object "$Results/startup.txt" -Append
     }
-    Send-AppKeys '+{F10}'
-    Start-Sleep -Seconds 2
+    $second = Open-AppMenu
     # The first command can only be "open", which must not be carried out.
-    Send-AppKeys '{DOWN}{ENTER}'
+    Assert-AppMenu $second
+    [System.Windows.Forms.SendKeys]::SendWait('{DOWN}{ENTER}')
     Start-Sleep -Seconds 1
     Save-Screen 'menu-chosen'
     # The window says what was chosen and that it was not carried out.

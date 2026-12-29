@@ -67,6 +67,18 @@ public sealed class CommandTests
     [InlineData("Ctrl+PageUp", false)]
     public void OnlyKeysThatEditTextGiveWayToIt(string key, bool gives) => Assert.Equal(gives, KeyChord.Parse(key)!.Value.GivesWayToText);
 
+    [Theory]
+    [InlineData("Apps")]
+    [InlineData("Shift+F10")]
+    public void Menu_keys_belong_to_the_list_even_while_filtering_unless_unassigned(string key)
+    {
+        var chord = KeyChord.Parse(key)!.Value;
+        Assert.False(chord.GivesWayToText);
+        Assert.Equal("file.menu", new Keymap().Find(chord)?.Id);
+        var unbound = new Keymap(new Dictionary<string, string[]> { ["file.menu"] = [] });
+        Assert.Null(unbound.Find(chord));
+    }
+
     [Fact]
     public void EveryDefaultKeyIsUnderstoodAndNoneIsTakenTwice()
     {

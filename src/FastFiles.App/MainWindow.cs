@@ -116,6 +116,7 @@ internal sealed partial class MainWindow : Window
         foreach (var pane in (PaneView[])[_left, _right])
         {
             pane.Filter.GotFocus += (_, _) => Activate(pane);
+            pane.Filter.AddHandler(KeyUpEvent, FilterKeyUp, RoutingStrategies.Tunnel);
             // A click anywhere on a pane makes it the one that keys and commands work on.
             pane.AddHandler(PointerPressedEvent, (_, e) =>
             {
@@ -442,6 +443,15 @@ internal sealed partial class MainWindow : Window
         if (CommandFor(e) is not { } command || !empty && ChordOf(e).GivesWayToText) e.Handled = false;
         else if (!Launching.IsFileAction(command.Id) || !FileKeys.TryGetValue(e.Key, out var held) || !held.Down(e))
             Do(command);
+    }
+
+    // The list takes its commands on key down. On key up the text box would also open its
+    // editing menu (Apps or Shift+F10 on Windows). Leave unassigned keys and the mouse alone.
+    private void FilterKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (CommandFor(e) is null || Application.Current?.PlatformSettings is not { } platform) return;
+        foreach (var gesture in platform.HotkeyConfiguration.OpenContextMenu)
+            if (gesture.Matches(e)) { e.Handled = true; return; }
     }
 
     private bool UsesCursor(string id) =>
