@@ -38,6 +38,44 @@ public sealed class PaneNotesTests
     }
 
     [Fact]
+    public async Task ACompletedDragOrEmptyChoiceLeavesRoomForASlowArchiveClose()
+    {
+        var updates = new List<string?>();
+        PaneNotes pane = null!;
+        pane = new PaneNotes(() => updates.Add(pane.Text));
+        foreach (var choice in new[] { Picked with { Hidden = 0 }, new Choice([], 0) })
+        {
+            updates.Clear();
+            var selection = pane.Begin(choice);
+            if (choice.Items.Length > 0) selection.Drag(choice.Items.Length);
+            selection.Dispose();
+            Assert.Empty(updates);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var closing = pane.WaitForClose(release.Task, Task.CompletedTask, () => true, "關閉中");
+            selection.Finish("過期的訊息");
+            Assert.Equal("關閉中", pane.Text);
+            release.SetResult();
+            await closing;
+            Assert.Equal(["關閉中", null], updates);
+        }
+    }
+
+    [Fact]
+    public void EndingAnOfferPreservesWarningsAndLeavesANewerCommandAlone()
+    {
+        var pane = new PaneNotes(() => { });
+        var prior = pane.Begin(Picked);
+        prior.Drag(2);
+        prior.Dispose();
+        prior.Copied();
+        Assert.Equal(Hidden, pane.Text);
+        var current = pane.Begin(Picked);
+        prior.Dispose();
+        current.Copied();
+        Assert.Equal("已複製 2 個名稱到剪貼簿。" + Hidden, pane.Text);
+    }
+
+    [Fact]
     public void ReusingTheSameTextDoesNotGiveAnEarlierCommandBackItsTurn()
     {
         var pane = new PaneNotes(() => { });

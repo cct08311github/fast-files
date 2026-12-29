@@ -388,7 +388,7 @@ internal sealed partial class MainWindow
         var (folder, visit) = (pane.Folder, pane.Visit);
         _paneClipboard.Forget();
         var choice = pane.List.Choose();
-        var note = pane.Describe(choice);
+        using var note = pane.Describe(choice);
         if (choice.Items.Length == 0) return;
         var unsafeNames = choice.Items.Count(e => !CopyText.IsSafe(of is null ? line(folder, e) : of(e)) || !namesOnly && !CopyText.IsSafe(folder));
         if (unsafeNames > 0)

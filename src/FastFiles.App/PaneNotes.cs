@@ -50,7 +50,7 @@ internal sealed class PaneNotes(Action changed)
     }
 
     // Never keep the selection or names alive while the menu, clipboard or another program has control.
-    internal sealed class Selection(PaneNotes pane, int count, string? hidden)
+    internal sealed class Selection(PaneNotes pane, int count, string? hidden) : IDisposable
     {
         private string? _excluded;
         private string? Omitted => _excluded is null ? hidden : hidden + _excluded;
@@ -80,6 +80,12 @@ internal sealed class PaneNotes(Action changed)
         internal void Finish(string? result)
         {
             if (pane._current == this) pane.Set(string.IsNullOrEmpty(result) ? Omitted : result + Omitted);
+        }
+
+        // A drag can end without a result. Retire its right to report without clearing a warning.
+        public void Dispose()
+        {
+            if (pane._current == this) pane._current = null;
         }
     }
 }

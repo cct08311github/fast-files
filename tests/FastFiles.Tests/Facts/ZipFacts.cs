@@ -217,15 +217,16 @@ public sealed class ZipFacts : WindowsFacts
             ZipShell.Compress(source, compress, 60_000);
             Back("compress.zip", controlContent);
         });
-        var shell = ZipShell.ExplorerCreate(source, Path.Combine(zips, "shell.zip"), files, wait);
+        var shell = External("Explorer packing", () => ZipShell.ExplorerCreate(source, Path.Combine(zips, "shell.zip"), files, wait));
         if (shell.StartsWith("done", StringComparison.Ordinal))
             Try("ZIP made by the Explorer", () => Back("shell.zip", controlContent));
         else
         {
-            Note("ZIP made by the Explorer", "not with these names: " + shell);
-            shell = ZipShell.ExplorerCreate(ascii, Path.Combine(zips, "shell-ascii.zip"), files, wait);
+            Note("ZIP made by the Explorer", ExplorerStatus(shell));
+            shell = External("Explorer packing English names",
+                () => ZipShell.ExplorerCreate(ascii, Path.Combine(zips, "shell-ascii.zip"), files, wait));
             if (!shell.StartsWith("done", StringComparison.Ordinal))
-                Note("ZIP made by the Explorer of English names", "not usable here: " + shell);
+                Note("ZIP made by the Explorer of English names", ExplorerStatus(shell));
             else Try("ZIP made by the Explorer of English names", () => Back("shell-ascii.zip", asciiContent));
         }
 
@@ -247,8 +248,10 @@ public sealed class ZipFacts : WindowsFacts
         var tarredAscii = Box.Folder("tar-ascii");
         Try("tar.exe of English names", () =>
         {
-            Run.Within(Stop, 60_000, "tar.exe", ["-xf", Path.Combine(zips, "ours-ascii.zip"), "-C", tarredAscii]);
-            ExpectTree("ours of English names unpacked by tar.exe", asciiContent, Path.Combine(tarredAscii, "source"));
+            const string what = "ours of English names unpacked by tar.exe";
+            var failure = Tar(Path.Combine(zips, "ours-ascii.zip"), tarredAscii);
+            if (failure is null) ExpectTree(what, asciiContent, Path.Combine(tarredAscii, "source"));
+            else Expect(what, "done", failure, false);
         });
         var tarred = Box.Folder("tar");
         Try("tar.exe", () =>
@@ -273,18 +276,20 @@ public sealed class ZipFacts : WindowsFacts
             else Expect(what, "done", $"ours: {failure}; of Compress-Archive: {control}", false);
         });
         var copied = Box.Folder("copied");
-        shell = ZipShell.ExplorerExtract(ours, copied, files, bytes, wait, folders: 3);
+        shell = External("Explorer extraction", () => ZipShell.ExplorerExtract(ours, copied, files, bytes, wait, folders: 3));
         const string explorer = "ours unpacked by the Explorer";
         if (shell.StartsWith("done ", StringComparison.Ordinal)) ExpectTree(explorer, content, Path.Combine(copied, "來源"));
-        else if (!shell.StartsWith("nothing: ", StringComparison.Ordinal)) Expect(explorer, "done", shell, false);
-        else if (!File.Exists(compress)) Expect(explorer, "done", $"{shell}; no compress.zip to compare with", false);
+        else if (!shell.StartsWith("nothing: ", StringComparison.Ordinal)) Expect(explorer, "done", ExplorerStatus(shell), false);
+        else if (!File.Exists(compress)) Expect(explorer, "done", $"{ExplorerStatus(shell)}; missing comparison archive", false);
         else
         {
             var other = Box.Folder("copied-control");
-            var control = ZipShell.ExplorerExtract(compress, other, files, bytes, wait, folders: 2);
+            var control = External("Explorer comparison",
+                () => ZipShell.ExplorerExtract(compress, other, files, bytes, wait, folders: 2));
             if (control.StartsWith("done ", StringComparison.Ordinal))
                 ExpectTree("compress.zip unpacked by the Explorer", controlContent, Path.Combine(other, "來源"));
-            var observed = $"ours: {shell}; compress.zip: {control}";
+            // Compare the original responses, but never log external command output.
+            var observed = $"ours: {ExplorerStatus(shell)}; control: {ExplorerStatus(control)}";
             if (control == shell && !Directory.EnumerateFileSystemEntries(copied).Any()
                 && !Directory.EnumerateFileSystemEntries(other).Any())
                 Note(explorer, "neither usable here: " + observed);
@@ -298,7 +303,18 @@ public sealed class ZipFacts : WindowsFacts
         }
     }
 
-    private const string TarUnreadableName = "tar.exe failed (1): tar.exe: Archive entry has empty or unreadable filename";
+    private static string ExplorerStatus(string response) => response switch
+    {
+        "nothing: no shell folder" => "shell folder unavailable",
+        "nothing: no file appeared" => "no files extracted",
+        _ when response.StartsWith("done ", StringComparison.Ordinal) => "done",
+        _ when response.StartsWith("partial: ", StringComparison.Ordinal) => "partial extraction",
+        _ when response.StartsWith("nothing: after the wait ", StringComparison.Ordinal) => "incomplete archive",
+        _ when response.StartsWith("nothing: ", StringComparison.Ordinal) => "Explorer command failed",
+        _ => "unexpected Explorer response",
+    };
+
+    private const string TarUnreadableName = "tar.exe exit 1, unreadable filename";
 
     /// <summary>Null on success. Classify the diagnostic without logging paths from tar.exe.</summary>
     private static string? Tar(string zip, string to)
@@ -310,7 +326,18 @@ public sealed class ZipFacts : WindowsFacts
         }
         catch (InvalidOperationException e)
         {
-            return e.Message.StartsWith(TarUnreadableName, StringComparison.Ordinal) ? TarUnreadableName : "other tar.exe failure";
+            const string diagnostic = "tar.exe failed (1): tar.exe: Archive entry has empty or unreadable filename";
+            return e.Message.StartsWith(diagnostic, StringComparison.Ordinal) ? TarUnreadableName : "other tar.exe failure";
+        }
+    }
+
+    // A failed invocation must still abort the test. Its output can contain local paths and account names.
+    private static T External<T>(string what, Func<T> command)
+    {
+        try { return command(); }
+        catch (Exception e) when (e is not OperationCanceledException and not Xunit.Sdk.XunitException)
+        {
+            throw new InvalidOperationException($"{what} failed: {ZipShell.Failure(e)}");
         }
     }
 
@@ -318,7 +345,10 @@ public sealed class ZipFacts : WindowsFacts
     private void Try(string what, Action action)
     {
         try { action(); }
-        catch (Exception e) when (e is not OperationCanceledException) { Expect(what, "done", e.Message, false); }
+        catch (Exception e) when (e is not OperationCanceledException and not Xunit.Sdk.XunitException)
+        {
+            Expect(what, "done", ZipShell.Failure(e), false);
+        }
     }
 
     /// <summary>The names that must not be made, and two that may, one of them with a backslash as a second byte.</summary>
@@ -333,8 +363,8 @@ public sealed class ZipFacts : WindowsFacts
             try { _ = File.GetAttributes(atRoot); return false; }
             catch (FileNotFoundException) { return true; }
         }
-        string[] refused = [@"..\x", atRoot, "a:b", "CON", "x.", "tail ", "A/x", "a/y",
-            "inner/../up.txt", @"inner\..\back.txt", "inner//empty.txt", @"inner\/mixed.txt"];
+        string[] refused = [@"..\x", "../x", atRoot, "a:b", "CON", "x.", "tail ", "A/x", "a/y", "Case.txt", "case.txt",
+            "inner/../up.txt", "inner/../../other.txt", @"inner\..\back.txt", "inner//empty.txt", @"inner\/mixed.txt"];
         var zip = new ZipBytes();
         foreach (var name in refused) zip.Add(name, "refused");
         zip.Add("good.txt", "good");
@@ -1000,15 +1030,12 @@ public sealed class ZipFacts : WindowsFacts
         zip.Add("a.txt", "from the server");
         zip.Add("sub/b.bin", "more");
         File.WriteAllText(Zip(local, "a.zip", zip) + ":Zone.Identifier", HostMark);
-        var seen = Share(Box.Root).Of(local);
+        var seen = External("share creation", () => Share(Box.Root)).Of(local);
         var made = Whole("from the share", Unpack(Engine(), seen, "a.zip", Box.Folder("out")).Result);
         ExpectText("first file", Path.Combine(made, "a.txt"), "from the server");
         ExpectText("second file", Path.Combine(made, "sub", "b.bin"), "more");
         foreach (var name in (string[])["a.txt", @"sub\b.bin"])
-        {
-            var mark = Zone(Path.Combine(made, name));
-            Expect($"mark of {name}", Mark, mark, mark == Mark);
-        }
+            ExpectZone($"mark of {name}", Path.Combine(made, name));
     }
 
     [Fact]

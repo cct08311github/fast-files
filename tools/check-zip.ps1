@@ -262,7 +262,7 @@ function Assert-ZipSource([string]$MadeHere = '') {
 }
 
 # The exact tree, including hidden entries. A null value means a folder.
-function Assert-ZipTree([string]$Root, $Expected, [switch]$Marked) {
+function Assert-ZipTree([string]$Root, $Expected, [switch]$Marked, [switch]$WithNotes) {
     Assert-PlainPath $Root
     $items = @(Get-ChildItem -LiteralPath $Root -Force -Recurse)
     if ($items.Count -ne $Expected.Count) { throw 'Unexpected ZIP item count or leftover temporary item.' }
@@ -277,8 +277,17 @@ function Assert-ZipTree([string]$Root, $Expected, [switch]$Marked) {
             if ([Convert]::ToBase64String($actual) -cne [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($Expected[$name]))) {
                 throw 'Unexpected ZIP test contents.'
             }
-            if ($Marked -and [IO.File]::ReadAllText($item.FullName + ':Zone.Identifier') -cne $mark) {
-                throw 'The internet mark was not preserved.'
+            if ($Marked) {
+                $streams = @(Get-Item -LiteralPath $item.FullName -Force -Stream * | ForEach-Object Stream)
+                $expectedStreams = @(':$DATA', 'Zone.Identifier')
+                if ($WithNotes) { $expectedStreams += 'notes' }
+                if ($streams.Count -ne $expectedStreams.Count -or
+                    @($expectedStreams | Where-Object { $streams -cnotcontains $_ }).Count) {
+                    throw 'Unexpected streams on a marked file.'
+                }
+                if ([IO.File]::ReadAllText($item.FullName + ':Zone.Identifier') -cne $mark) {
+                    throw 'The internet mark was not preserved.'
+                }
             }
         }
     }
@@ -294,6 +303,7 @@ function Assert-PackedFiles([string]$Path, [hashtable]$Files) {
             if (!$remaining.ContainsKey($entry.FullName)) { throw 'Unexpected or repeated entry in the new ZIP.' }
             $expected = [Text.Encoding]::ASCII.GetBytes($remaining[$entry.FullName])
             if ($entry.Length -ne $expected.Length) { throw 'Unexpected length in the new ZIP.' }
+            if ($entry.Crc32 -ne (Get-ZipCrc $expected)) { throw 'Wrong CRC in the new ZIP.' }
             $inputStream = $entry.Open()
             try {
                 foreach ($byte in $expected) {
@@ -336,7 +346,11 @@ foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
 $big5 = [Text.CodePagesEncodingProvider]::Instance.GetEncoding(950, [Text.EncoderFallback]::ExceptionFallback,
     [Text.DecoderFallback]::ExceptionFallback)
 if ((Get-ZipCrc ([Text.Encoding]::ASCII.GetBytes('123456789'))) -ne 0xCBF43926u) { throw 'Incorrect test CRC.' }
-$entries = [ordered]@{ '報表/一月.txt' = 'jan'; '報表/二月.txt' = 'feb'; '說明.txt' = 'read'; '中.txt' = 'test'; '../out.txt' = 'deny' }
+# 功 ends in 0x5C in Big5. Only a decoded backslash can be a path separator.
+$entries = [ordered]@{
+    '報表/一月.txt' = 'jan'; '報表/二月.txt' = 'feb'; '報表/功能.txt' = 'run'; '說明.txt' = 'read'; '中.txt' = 'test'
+    '../out.txt' = 'deny'; '..\back.txt' = 'deny'; '中.txt:extra' = 'deny'
+}
 $bytes = New-ZipBytes $entries $big5
 $zipPath = Join-Path $source 'sample.zip'
 $stream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -366,9 +380,9 @@ Wait-Until {
     $clearButton = Find-Control $dialog ZipClear
     $checkedButton -and !$checkedButton.Current.IsEnabled -and $clearButton -and !$clearButton.Current.IsEnabled
 } 'Changing the encoding did not clear the checks.'
-Wait-Label $dialog ZipSummary '4 個檔案，展開後 14 B，1 個項目不處理' 'Unexpected Big5 archive summary.'
+Wait-Label $dialog ZipSummary '5 個檔案，展開後 17 B，3 個項目不處理' 'Unexpected Big5 archive summary.'
 Invoke-Choice $dialog ZipToggle '勾選'
-Wait-Label $dialog ZipChecked '已勾選 2 個檔案，6 B' 'The folder was not checked.'
+Wait-Label $dialog ZipChecked '已勾選 3 個檔案，9 B' 'The folder was not checked.'
 Test-ZipEscape $dialog ZipTarget
 Save-Screen 'zip-window'
 
@@ -379,20 +393,24 @@ Wait-Until { (Find-Control $confirm ZipConfirmCancel).Current.HasKeyboardFocus }
 Assert-Front $confirm.Handle
 [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 $dialog = Wait-Dialog $zipTitle ZipRows
-Wait-Label $dialog ZipChecked '已勾選 2 個檔案，6 B' 'Cancellation lost the checked folder.'
+Wait-Label $dialog ZipChecked '已勾選 3 個檔案，9 B' 'Cancellation lost the checked folder.'
 Assert-ZipSource
 Assert-ZipTree $destination @{}
 
 Invoke-Choice $dialog ZipUnpackAll '解壓縮全部'
 $confirm = Wait-Dialog '確認解壓縮' ZipConfirmProceed
-if (!(Read-Label $confirm OperationDetail).Contains('「../out.txt」', [StringComparison]::Ordinal) -or
-    (Read-Label $confirm OperationPosition) -cne '第 1 項，共 1 項') { throw 'The parent path was not excluded.' }
+$refused = @('../out.txt', '..\back.txt', '中.txt:extra')
+for ($i = 0; $i -lt $refused.Count; $i++) {
+    Wait-Label $confirm OperationPosition "第 $($i+1) 項，共 3 項" 'Unexpected omitted entry position.'
+    Wait-Label $confirm OperationDetail ("名稱無法在 Windows 上使用，不處理。" + [char]10 + "「$($refused[$i])」") 'Unexpected omitted name or reason.'
+    if ($i + 1 -lt $refused.Count) { Invoke-Choice $confirm OperationNext '下一項' }
+}
 Invoke-Choice $confirm ZipConfirmProceed '解壓縮'
 $result = Wait-Dialog '解壓縮結果' ZipResultTitle
 Wait-Label $result ZipResultTitle '解壓縮完成，有項目未處理' 'Unexpected extraction outcome.'
 $tree = [ordered]@{
     'sample' = $null; 'sample\報表' = $null; 'sample\報表\一月.txt' = 'jan'; 'sample\報表\二月.txt' = 'feb'
-    'sample\說明.txt' = 'read'; 'sample\中.txt' = 'test'
+    'sample\報表\功能.txt' = 'run'; 'sample\說明.txt' = 'read'; 'sample\中.txt' = 'test'
 }
 Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
@@ -523,18 +541,19 @@ Assert-ZipSource
 Assert-ZipTree $destination $tree -Marked
 Write-Host 'ZIP checked extraction passed for folder, sort, filter, cancellation, hidden checks, contents and marks.'
 
-# All four blocks produce 'abc'. One has a wrong CRC, one lacks the final bit and one declares 'abcd'
-# (the size difference must be caught before the CRC). Only the unchanged file should survive.
+# All five blocks produce 'abc'. Detect a wrong CRC, a missing final bit and sizes too large and too small.
+# Both size errors must be caught before the CRC. Only the unchanged file should survive.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Deflate-' + [guid]::NewGuid().ToString('N')))).FullName
 $source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
 $destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
 foreach ($path in $folder, $source, $destination) { Assert-PlainPath $path }
-$entries = [ordered]@{ 'crc.txt' = 'abd'; 'cut.txt' = 'abc'; 'size.txt' = 'abcd'; 'whole.txt' = 'abc' }
+$entries = [ordered]@{ 'crc.txt' = 'abd'; 'cut.txt' = 'abc'; 'size.txt' = 'abcd'; 'over.txt' = 'ab'; 'whole.txt' = 'abc' }
 $complete = [byte[]](1, 3, 0, 252, 255, 97, 98, 99)
 $bytes = New-ZipBytes $entries ([Text.Encoding]::ASCII) @{
     'crc.txt' = $complete
     'cut.txt' = [byte[]](0, 3, 0, 252, 255, 97, 98, 99)
     'size.txt' = $complete
+    'over.txt' = $complete
     'whole.txt' = $complete
 }
 $zipPath = Join-Path $source 'blocks.zip'
@@ -549,7 +568,7 @@ $app = Start-App ('"{0}" "{1}"' -f $source, $destination)
 $window = Get-Window $app
 Invoke-ZipCommand '查看與解壓縮 ZIP' "1 個檔案，$($bytes.Length) B" "1 個已選，$($bytes.Length) B"
 $dialog = Wait-Dialog 'ZIP：blocks.zip' ZipRows
-Wait-Label $dialog ZipSummary '4 個檔案，展開後 13 B' 'Unexpected DEFLATE overview.'
+Wait-Label $dialog ZipSummary '5 個檔案，展開後 15 B' 'Unexpected DEFLATE overview.'
 Invoke-Choice $dialog ZipUnpackAll '解壓縮全部'
 $confirm = Wait-Dialog '確認解壓縮' ZipConfirmProceed
 Assert-ZipTree $destination @{}
@@ -560,16 +579,18 @@ $expectedFailures = @{
     '「crc.txt」' = '內容核對碼（CRC）不符。'
     '「cut.txt」' = '壓縮資料已損壞。'
     '「size.txt」' = '內容大小與宣告的不同。'
+    '「over.txt」' = '內容大小與宣告的不同。'
 }
-for ($i = 1; $i -le 3; $i++) {
-    Wait-Label $result OperationPosition "第 $i 項，共 3 項　請留意" 'Unexpected DEFLATE failure position.'
+$failureCount = $expectedFailures.Count
+for ($i = 1; $i -le $failureCount; $i++) {
+    Wait-Label $result OperationPosition "第 $i 項，共 $failureCount 項　請留意" 'Unexpected DEFLATE failure position.'
     $detail = Read-Label $result OperationDetail
     $keys = @($expectedFailures.Keys | Where-Object { $detail.Contains($_, [StringComparison]::Ordinal) })
     if ($keys.Count -ne 1 -or $detail -cne ('沒有解出檔案。' + $expectedFailures[$keys[0]] + [char]10 + $keys[0])) {
         throw "Incorrect DEFLATE failure detail at item $i."
     }
     $expectedFailures.Remove($keys[0])
-    if ($i -lt 3) { Invoke-Choice $result OperationNext '下一項' }
+    if ($i -lt $failureCount) { Invoke-Choice $result OperationNext '下一項' }
 }
 $tree = [ordered]@{ 'blocks（解壓縮未完成）' = $null; 'blocks（解壓縮未完成）\whole.txt' = 'abc' }
 Assert-ZipSource
@@ -720,19 +741,23 @@ $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('Pack-' + [guid]
 $source = (New-Item -ItemType Directory -Path (Join-Path $folder 'Left')).FullName
 $destination = (New-Item -ItemType Directory -Path (Join-Path $folder 'Right')).FullName
 $sub = (New-Item -ItemType Directory -Path (Join-Path $source 'sub')).FullName
-foreach ($path in $folder, $source, $destination, $sub) { Assert-PlainPath $path }
-$originals = [ordered]@{ 'sub' = $null; 'sub\inner.txt' = 'leaf'; 'note.txt' = 'seed' }
+$nested = (New-Item -ItemType Directory -Path (Join-Path $sub '資料')).FullName
+foreach ($path in $folder, $source, $destination, $sub, $nested) { Assert-PlainPath $path }
+$originals = [ordered]@{
+    'sub' = $null; 'sub\inner.txt' = 'leaf'; 'note.txt' = 'seed'
+    'sub\資料' = $null; 'sub\資料\明細.txt' = 'line'
+}
 $restricted = $mark.Replace('ZoneId=3', 'ZoneId=4')
-$origins = @{ 'sub\inner.txt' = $restricted; 'note.txt' = $mark }
+$origins = @{ 'sub\inner.txt' = $restricted; 'note.txt' = $mark; 'sub\資料\明細.txt' = $mark }
 $facts = @{}
-foreach ($name in 'sub\inner.txt', 'note.txt') {
+foreach ($name in $origins.Keys) {
     $path = Join-Path $source $name
     New-Sample $path $originals[$name]
     New-Sample ($path + ':Zone.Identifier') $origins[$name]
     [IO.File]::SetLastWriteTimeUtc($path, $time)
     $facts[$path] = Get-FileFacts $path
 }
-[IO.Directory]::SetLastWriteTimeUtc($sub, $time)
+foreach ($path in $sub, $nested) { [IO.Directory]::SetLastWriteTimeUtc($path, $time) }
 Assert-ZipTree $source $originals
 
 # Try the same selection and default name in a separate destination where that name is taken.
@@ -757,11 +782,11 @@ $confirm = Wait-Dialog '確認建立 ZIP' PackRefused
 Wait-Label $confirm PackRefused '無法建立 ZIP。名稱已被占用，請換一個名稱。' 'An occupied ZIP name was not refused.'
 $unavailable = Find-Control $confirm PackProceed
 if ($unavailable -and !$unavailable.Current.IsOffscreen) { throw 'Packing was offered for an occupied name.' }
-Assert-ZipTree $destination @{ 'Left.zip' = 'keep' } -Marked
+Assert-ZipTree $destination @{ 'Left.zip' = 'keep' } -Marked -WithNotes
 Invoke-Choice $confirm PackConfirmCancel '關閉'
 Close-ZipApp $confirm '1 個資料夾、1 個檔案，4 B' '1 個檔案，4 B'
 Assert-ZipTree $source $originals
-Assert-ZipTree $destination @{ 'Left.zip' = 'keep' } -Marked
+Assert-ZipTree $destination @{ 'Left.zip' = 'keep' } -Marked -WithNotes
 if ((Get-FileFacts $existing) -cne $existingFacts -or [IO.File]::ReadAllText($existing + ':notes') -cne 'before') {
     throw 'The times, attributes or streams of the existing ZIP changed.'
 }
@@ -776,7 +801,7 @@ $value = (Find-Control $dialog PackName).GetCurrentPattern([ValuePattern]::Patte
 if ($value.Current.Value -cne 'Left.zip') { throw 'Unexpected default archive name.' }
 Invoke-Choice $dialog PackContinue '繼續'
 $confirm = Wait-Dialog '確認建立 ZIP' PackConfirmCancel
-Wait-Label $confirm PackAmount '2 個檔案、1 個資料夾，共 8 B' 'Unexpected list of files to compress.'
+Wait-Label $confirm PackAmount '3 個檔案、2 個資料夾，共 12 B' 'Unexpected list of files to compress.'
 Wait-Label $confirm PackScope '列完清單後新增的項目不會放進 ZIP。' 'Missing scope of the confirmed list.'
 Test-ZipProceedEnter $confirm PackConfirmCancel PackProceed
 Assert-ZipTree $destination @{}
@@ -787,12 +812,14 @@ Wait-Label $result PackResultTitle '已建立 ZIP' 'Unexpected packing outcome.'
 $created = Join-Path $destination 'Left.zip'
 Assert-PlainPath $created
 $length = (Get-Item -LiteralPath $created -Force).Length
-if ($length -le 0 -or $length -ge 1000) { throw 'Unexpected size for the two small ZIP entries.' }
+if ($length -le 0 -or $length -ge 1000) { throw 'Unexpected size for the three small ZIP entries.' }
 Invoke-Choice $result PackResultClose '關閉'
 Close-ZipApp $result '1 個資料夾、1 個檔案，4 B' "1 個檔案，$length B"
 
 Assert-ZipTree $source $originals
-if ([IO.Directory]::GetLastWriteTimeUtc($sub) -ne $time) { throw 'The source folder time changed.' }
+foreach ($path in $sub, $nested) {
+    if ([IO.Directory]::GetLastWriteTimeUtc($path) -ne $time) { throw 'The source folder time changed.' }
+}
 foreach ($path in $facts.Keys) {
     if ((Get-FileFacts $path) -cne $facts[$path]) { throw 'The times, attributes or streams of a source changed.' }
     $name = $path.Substring($source.Length + 1)
@@ -802,9 +829,9 @@ Assert-PlainPath $created
 if ([IO.File]::ReadAllText($created + ':Zone.Identifier') -cne $restricted) {
     throw 'The ZIP did not retain the restricted zone of a nested file.'
 }
-Write-Host 'ZIP mixed marks verified, both sources unchanged and restricted zone retained.'
 if (@(Get-ChildItem -LiteralPath $destination -Force).Count -ne 1) { throw 'Unexpected file beside the new ZIP.' }
-Assert-PackedFiles $created @{ 'sub/inner.txt' = 'leaf'; 'note.txt' = 'seed' }
+Assert-PackedFiles $created @{ 'sub/inner.txt' = 'leaf'; 'note.txt' = 'seed'; 'sub/資料/明細.txt' = 'line' }
+Write-Host 'ZIP mixed marks verified, three sources unchanged, Chinese names and CRC checked, restricted zone retained.'
 
 # Marks in the pane are different from checks inside an archive. Only the visible file is packed.
 $folder = (New-Item -ItemType Directory -Path (Join-Path $Work ('FilteredPack-' + [guid]::NewGuid().ToString('N')))).FullName

@@ -115,6 +115,6 @@ void Measure(int absent, int pass)
         for (var i = files - absent; i < files; i++)
             Require(actual.Contains(Path.Combine(Folder(group), Name(i))), "A source name is missing.");
     Console.WriteLine($"Pass {pass}: {scan.Visited} visited, {scan.SameTime} alike, {scan.Rows.Length} additions, " +
-        $"{clock.Elapsed.TotalMilliseconds:F0} ms, retained heap delta {delta} bytes, process peak {peak} bytes.");
+        $"{clock.Elapsed.TotalMilliseconds:F0} ms, retained heap delta {delta} bytes, cumulative process peak {peak} bytes.");
     GC.KeepAlive(scan);
 }

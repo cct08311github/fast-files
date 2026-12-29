@@ -111,6 +111,8 @@ internal sealed class DropProbeWindow : Window
         var full = pane.Describe(all);
         if (!Clear()) return false;
         full.Drag(all.Items.Length);
+        full.Dispose();
+        full.Finish("無法拖曳這些項目。");
         filtered.Finish("無法拖曳這些項目。");
         return Clear();
 

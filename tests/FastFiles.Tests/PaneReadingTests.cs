@@ -361,8 +361,9 @@ public sealed class PaneReadingTests
         else Assert.Equal(["report", "current", "failure"], events);
     }
 
+    // Wiring only. The cases above exercise the handler. The Windows probe calls PaneView.CheckReading on a real pane.
     [Fact]
-    public void ThePanePassesItsReadTokenAndErrorToTheSharedHandler()
+    public void PaneViewSourceWiresReadAllToTheSharedErrorHandler()
     {
         var source = Source.Method(File.ReadAllText(Path.Combine(Source.App, "PaneView.cs")), "async Task ReadAll()");
         Assert.DoesNotContain("catch (OperationCanceledException", source, StringComparison.Ordinal);

@@ -584,11 +584,12 @@ public sealed class ExtractArchiveTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
+    [InlineData(true, true)]
     public void KeepTheSourceZoneReaderThroughTheRunOnly(bool cancel, bool oversized)
     {
         var mark = oversized ? new string('z', 4100) : ExtractRig.Mark + "HostUrl=https://example.invalid/source\r\n";
-        var rig = new ExtractRig(Zip("one.txt"), mark: mark);
-        var blocked = false;
+        var rig = new ExtractRig(Zip("one.txt", "two.txt", "three.txt"), mark: mark);
+        var copying = new List<(long Files, bool Writable)>();
         using var stop = new CancellationTokenSource();
         var engine = rig.Engine();
         using (var archive = rig.Open(engine).Archive!)
@@ -597,16 +598,23 @@ public sealed class ExtractArchiveTests
             var result = engine.RunExtract(Plan(rig, engine, archive), new Listener(value =>
             {
                 if (value.Phase != OperationPhase.Copying) return;
-                blocked = !rig.Disk.MayWrite(rig.Zip.Path, Stream);
-                if (cancel) stop.Cancel();
+                copying.Add((value.Files, rig.Disk.MayWrite(rig.Zip.Path, Stream)));
+                if (cancel && value.Files == 2) stop.Cancel();
             }), stop.Token);
-            Assert.True(blocked);
+            long[] expected = cancel ? [1, 2] : [1, 2, 3];
+            Assert.Equal(expected, copying.Select(c => c.Files));
+            Assert.All(copying, c => Assert.False(c.Writable));
+            Assert.Equal(expected[^1], result.Files);
             Assert.Equal(cancel ? ExtractOutcome.Cancelled : ExtractOutcome.Complete, result.Outcome);
             Assert.True(rig.Disk.MayWrite(rig.Zip.Path, Stream));
             Assert.False(rig.Disk.MayWrite(rig.Zip.Path));
             if (cancel) Assert.Null(rig.Made);
-            else Assert.Equal(oversized ? "[ZoneTransfer]\r\nZoneId=4\r\n" : ExtractRig.Mark,
-                Encoding.ASCII.GetString(Assert.Single(rig.Made!.Children).Streams[Stream]));
+            else
+            {
+                Assert.Equal(["one.txt", "three.txt", "two.txt"], Tree(rig.Made!));
+                Assert.All(rig.Made!.Children, file => Assert.Equal(oversized ? "[ZoneTransfer]\r\nZoneId=4\r\n" : ExtractRig.Mark,
+                    Encoding.ASCII.GetString(file.Streams[Stream])));
+            }
         }
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
@@ -1445,6 +1453,8 @@ public sealed class ExtractArchiveTests
     [Fact]
     public void NothingIsEverMadeOutsideTheNewFolder()
     {
+        // Guarantee an actual 8.3 collision, independently of the random sample.
+        Assert.True(Check(Zip("LONGNAME HERE/first.txt", "LONGNA~1/second.txt"), alias: true));
         string[] parts =
         [
             "a", "A", "b", "c.txt", "..", ".", "", " ", "x ", "x.", "con", "NUL.txt", "com1", "C:", "d:e", "a:b",
@@ -1463,18 +1473,27 @@ public sealed class ExtractArchiveTests
                 if (random.Next(5) == 0) name += "/";
                 if (name.Length > 0) zip.Add(name, name.EndsWith('/') || name.EndsWith('\\') ? "" : "data");
             }
+            if (Check(zip)) made++;
+        }
+        Assert.True(made > 200, made.ToString());
+
+        static bool Check(ZipBytes zip, bool alias = false)
+        {
             var rig = new ExtractRig(zip);
             var added = new List<FakeFiles.Node>();
-            rig.Disk.Added = added.Add;
+            rig.Disk.Added = node =>
+            {
+                added.Add(node);
+                if (alias && node.Name == "LONGNAME HERE") node.ShortName = "LONGNA~1";
+            };
             var result = rig.Extract(rig.Engine());
             rig.Kept();
             Assert.Equal(0, rig.Disk.OpenHandles);
             if (result is null)
             {
                 Assert.Empty(added);
-                continue;
+                return false;
             }
-            made++;
             var top = added[0];
             Assert.Same(rig.Disk.Find(Out), top.Parent);
             foreach (var node in added)
@@ -1494,7 +1513,18 @@ public sealed class ExtractArchiveTests
                 while (at is not null && at != top) at = at.Parent;
                 Assert.Same(top, at);
             }
+            if (alias)
+            {
+                Assert.Equal(ExtractOutcome.Partial, result.Outcome);
+                Assert.Equal(["LONGNA~1", @"LONGNA~1\second.txt"], result.Failures.Select(f => f.Path));
+                Assert.All(result.Failures, f => Assert.Equal(Reason.NameTaken, f.Reason));
+                Assert.Equal([@"LONGNAME HERE\", @"LONGNAME HERE\first.txt"], Tree(top));
+            }
+            if (result.Outcome is not (ExtractOutcome.Complete or ExtractOutcome.Partial)) return false;
+            Assert.True(top.IsFolder);
+            Assert.Same(top, rig.Made);
+            Assert.Equal(top.Path, result.Location);
+            return true;
         }
-        Assert.True(made > 200, made.ToString());
     }
 }

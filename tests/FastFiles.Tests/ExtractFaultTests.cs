@@ -86,7 +86,8 @@ public sealed class ExtractFaultTests
         catch (Exception e) { problems.Add($"before call {call}: {e.Message}"); }
     }
 
-    private static void CheckJournal(ExtractRig rig, ExtractResult result, Faulty calls, int at, Fault? fault)
+    private static void CheckJournal(ExtractRig rig, ExtractResult result, Faulty calls, FakeFiles.Node? made,
+        int at = 0, Fault? fault = null)
     {
         static bool Journal(string name) => name.StartsWith("Journal ", StringComparison.Ordinal);
         var attempts = calls.Names.Where(Journal).ToArray();
@@ -104,7 +105,7 @@ public sealed class ExtractFaultTests
         Assert.Equal(attempts.Take(written), records.Select(r => $"Journal {r.Step}"));
         if (attempts.Length == 0)
         {
-            Assert.Null(rig.Made);
+            Assert.Null(made);
             Assert.NotEqual(Reason.JournalFailed, result.Reason);
             return;
         }
@@ -112,7 +113,7 @@ public sealed class ExtractFaultTests
         if (failed && attempts.Length == 1)
         {
             Assert.Equal((ExtractOutcome.Failed, Reason.JournalFailed), (result.Outcome, result.Reason));
-            Assert.Null(rig.Made);
+            Assert.Null(made);
         }
         else if (result.Outcome == ExtractOutcome.Unknown) Assert.Single(attempts);
         else
@@ -146,7 +147,7 @@ public sealed class ExtractFaultTests
             }
             return;
         }
-        CheckJournal(rig, result, calls, at, fault);
+        CheckJournal(rig, result, calls, made, at, fault);
         if (result.Outcome is ExtractOutcome.Complete or ExtractOutcome.Partial) Assert.Equal(Reason.None, result.Reason);
         else Assert.NotEqual(Reason.None, result.Reason);
         Assert.All(result.Failures, f => Assert.True(f.Reason != Reason.None || f.Fault != ZipFault.None));
@@ -288,10 +289,12 @@ public sealed class ExtractFaultTests
         Assert.Contains("Delete", cleanup);
         Assert.Equal("Journal Failed", cleanup[^1]);
         var rootDelete = names.LastIndexOf("Delete") + 1;
-        foreach (var fault in new[] { Fault.Refused, Fault.InUse, Fault.LostAfter, Fault.CrashBefore, Fault.CrashAfter })
+        foreach (var fault in Faults)
             for (var at = before + 1; at <= names.Count; at++)
                 try
                 {
+                    // A file-only outage starting at the last journal entry would affect no call.
+                    if (fault == Fault.FilesLostFrom && names[at - 1] == "Journal Failed") continue;
                     var (cancelled, seen) = Run(at, fault, rootDelete);
                     Assert.Equal(before, cancelled);
                     Assert.Equal(names.Take(at), seen.Take(at));
@@ -307,6 +310,9 @@ public sealed class ExtractFaultTests
             using var stop = new CancellationTokenSource();
             var calls = new Faulty(rig.Disk, rig.Journal, at, fault.GetValueOrDefault());
             var progress = new CancelBeforeEmptyFile(calls, stop);
+            SortedDictionary<string, string>? beforeLoss = null;
+            if (fault is Fault.LostFrom or Fault.FilesLostFrom)
+                calls.Meanwhile = n => { if (n == at) beforeLoss = rig.Disk.Snapshot(); };
             ExtractResult? result = null;
             try { result = rig.Extract(rig.Engine(calls, calls), stop.Token, progress: progress); }
             catch (Crash) when (calls.Crashed) { }
@@ -340,6 +346,15 @@ public sealed class ExtractFaultTests
                 Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled, Expected.Count - 1L),
                     (result.Outcome, result.Reason, result.Files));
                 Assert.Empty(result.Failures);
+                if (fault is Fault.LostFrom or Fault.FilesLostFrom)
+                {
+                    Assert.NotNull(beforeLoss);
+                    Assert.Equal(beforeLoss, rig.Disk.Snapshot());
+                    Assert.Equal("Journal Failed", calls.Names[^1]);
+                    Assert.Equal(fault == Fault.LostFrom, result.NotRecorded);
+                    Assert.Equal(fault == Fault.LostFrom ? JournalStep.Intended : JournalStep.Failed,
+                        rig.Journal.Records[^1].Step);
+                }
                 // A lost reply to the last delete leaves a path to check even though the folder is gone.
                 var deleted = failedCall == "Delete" && fault == Fault.LostAfter;
                 if (fault is null || failedCall == "Journal Failed" || deleted) Assert.Null(rig.Made);
@@ -772,6 +787,58 @@ public sealed class ExtractFaultTests
         }
     }
 
+    private static void CheckIntervention(ExtractRig rig, ExtractResult? result, Faulty calls, Meddling what,
+        bool cancelled, FakeFiles.Node? made, FakeFiles.Node? other)
+    {
+        if (result is null)
+        {
+            Assert.True(cancelled);
+            Assert.Equal(Meddling.TakeName, what);
+            Assert.Null(made);
+            Assert.Empty(rig.Journal.Records);
+            return;
+        }
+        CheckJournal(rig, result, calls, made);
+        Assert.Empty(result.LeftOut);
+        if (other is null) Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+        if (result.Outcome == ExtractOutcome.Complete)
+        {
+            Assert.NotNull(made);
+            Assert.NotNull(result.Location);
+            Assert.Equal(Expected.Count, result.Files);
+            var finished = rig.Journal.Records[^1];
+            Assert.Equal(made.Name, finished.TargetName);
+            Assert.Equal(made.Id, (ulong)finished.Result!.Id.File);
+            return;
+        }
+        Assert.Null(result.Location);
+        if (what != Meddling.TakeName) Assert.NotNull(result.Left);
+        if (result.Outcome == ExtractOutcome.Cancelled)
+        {
+            Assert.True(cancelled);
+            Assert.Equal(Reason.Cancelled, result.Reason);
+            Assert.Empty(result.Failures);
+            // Only a cancellation between placement attempts can leave our folder after a name collision.
+            if (what == Meddling.TakeName && made is not null) WholeTree(rig, made);
+            return;
+        }
+        Assert.NotNull(made);
+        Assert.NotNull(other);
+        if (what == Meddling.HoldOpen)
+        {
+            Assert.Equal((ExtractOutcome.NotRenamed, Reason.InUse), (result.Outcome, result.Reason));
+            Assert.Empty(result.Failures);
+            WholeTree(rig, made);
+            return;
+        }
+        Assert.True(what is Meddling.AddFile or Meddling.Change or Meddling.ChangeSameSize);
+        Assert.Equal((ExtractOutcome.Failed, Reason.TargetChanged), (result.Outcome, result.Reason));
+        var folder = what == Meddling.AddFile;
+        var path = folder ? "a" : Assert.Single(ExtractRig.Below(made), p => p.Value == other).Key;
+        Assert.Equal(new ExtractFailure(path, folder, ZipFault.None, Reason.TargetChanged, result.WindowsError)
+            { Verification = true }, Assert.Single(result.Failures));
+    }
+
     [Theory]
     [InlineData(Meddling.AddFile, false), InlineData(Meddling.AddFile, true)]
     [InlineData(Meddling.Change, false), InlineData(Meddling.Change, true)]
@@ -828,8 +895,10 @@ public sealed class ExtractFaultTests
                     Assert.Null(Unmarked(rig, added));
                     var ours = rig.Disk.Find(ExtractRig.Out)!.Children.Where(child =>
                         child.Name is not ("kept.txt" or "kept") && !theirs.Any(t => t.Node == child)).ToArray();
+                    // TakeName can leave two new entries at the top. Only our own folder belongs in the journal.
+                    CheckIntervention(rig, result, faulty, what, stop.IsCancellationRequested,
+                        ours.SingleOrDefault(), theirs.SingleOrDefault().Node);
                     if (what == Meddling.TakeName && !cancelAt.HasValue) Assert.Equal(ExtractOutcome.Complete, result?.Outcome);
-                    if (result?.Outcome == ExtractOutcome.Complete) Assert.NotNull(result.Location);
                     if (result?.Location is { } location)
                     {
                         var folder = Assert.Single(ours);

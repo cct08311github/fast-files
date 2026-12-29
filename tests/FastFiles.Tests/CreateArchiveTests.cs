@@ -476,8 +476,7 @@ public sealed class CreateArchiveTests
         rig.Kept();
     }
 
-    [Fact]
-    public async Task WhatIsPackedComesBackByOurOwnUnpackingAndByOthers()
+    private static (PackRig Rig, FakeFiles.Node Zip, Dictionary<string, string> Expected) PackForReaders()
     {
         var rig = new PackRig();
         var expected = new Dictionary<string, string>
@@ -512,6 +511,13 @@ public sealed class CreateArchiveTests
         var result = rig.Pack();
         Assert.Equal(PackOutcome.Complete, result.Outcome);
         var zip = Assert.Single(rig.Made);
+        return (rig, zip, expected);
+    }
+
+    [Fact]
+    public void WhatIsPackedComesBackByOurOwnUnpackingAndByOthers()
+    {
+        var (rig, zip, expected) = PackForReaders();
         Same(expected, PackRig.Entries(zip));
         using (var archive = new ZipArchive(new MemoryStream(zip.Data), ZipArchiveMode.Read))
         {
@@ -519,8 +525,6 @@ public sealed class CreateArchiveTests
             foreach (var name in (string[])["早.txt", "晚.txt"])
                 Assert.Equal(new DateTime(1980, 1, 1), archive.GetEntry(name)!.LastWriteTime.DateTime);
         }
-        await ReadByPython(zip.Data, expected);
-
         var engine = rig.Engine();
         var opening = engine.OpenArchive(rig.Disk.Choose(Out, "a.zip"), default);
         using var held = opening.Archive!;
@@ -550,22 +554,46 @@ public sealed class CreateArchiveTests
         }
     }
 
-    // Python is optional. Establish availability without a ZIP, then require the reader to succeed.
-    private static async Task ReadByPython(byte[] zip, Dictionary<string, string> expected)
+    // A separate result keeps a missing optional local interpreter distinct from a successful read.
+    // Windows acceptance requires Python. A working interpreter must read every entry on any platform.
+    [Fact]
+    public async Task PythonReadsThePackedNamesAndContents()
     {
-        const string script = "import sys,io,zipfile,json\nz=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))\n"
-            + "assert z.testzip() is None\nprint(json.dumps({n:z.read(n).decode('utf-8') for n in z.namelist()}))";
+        const string script = """
+            import sys, io, zipfile, json, struct, zlib
+            data = sys.stdin.buffer.read()
+            z = zipfile.ZipFile(io.BytesIO(data))
+            entries = {}
+            for item in z.infolist():
+                name = item.filename
+                assert name not in entries
+                flags = struct.unpack_from('<H', data, item.header_offset + 6)[0]
+                assert flags == item.flag_bits
+                if any(ord(c) > 127 for c in name):
+                    assert flags & 0x800
+                content = z.read(item)
+                assert zlib.crc32(content) == item.CRC
+                if not flags & 8:
+                    assert struct.unpack_from('<I', data, item.header_offset + 14)[0] == item.CRC
+                entries[name] = content.decode('utf-8')
+            assert z.testzip() is None
+            print(json.dumps(entries))
+            """;
         string[] commands = OperatingSystem.IsWindows() ? ["python.exe", "python3.exe"] : ["python3"];
         foreach (var command in commands)
         {
             var version = await Run(command, "import sys; print(sys.version_info.major)", null);
             if (version?.Trim() != "3") continue;
-            var output = await Run(command, script, zip);
+            var (_, zip, expected) = PackForReaders();
+            var output = await Run(command, script, zip.Data);
             Assert.False(string.IsNullOrWhiteSpace(output), "The ZIP reader returned no data.");
             Same(expected, JsonSerializer.Deserialize<Dictionary<string, string>>(output)!);
             return;
         }
-        TestContext.Current.TestOutputHelper?.WriteLine("No Python 3 installation. Using the .NET and FastFiles readers.");
+        TestContext.Current.CancellationToken.ThrowIfCancellationRequested();
+        if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("FASTFILES_SYSTEM_TESTS") == "1")
+            Assert.Fail("Windows ZIP acceptance requires an isolated Python 3 reader.");
+        Assert.Skip("No isolated Python 3 interpreter. The .NET and FastFiles readers run separately.");
 
         static async Task<string?> Run(string command, string code, byte[]? input)
         {
@@ -1566,22 +1594,26 @@ public sealed class CreateArchiveTests
         var met = 0;
         var finishedWithChange = 0;
         var additionsAfterListing = 0;
+        const string source = In + @"\dir\b.txt";
+        const string entry = "dir/b.txt";
+        var replacement = what == Meddling.Change ? "changed" : new string('x', PackRig.TreeEntries[entry].Length);
         for (var at = 1; at <= calls; at++)
         {
             var rig = PackRig.Tree(marked);
+            var original = rig.Disk.Snapshot();
             var faulty = new Faulty(rig.Disk, rig.Journal);
             var theirs = new List<(FakeFiles.Node Node, string Content)>();
             var did = false;
-            var addedBeforeListing = false;
+            bool? changedBeforeListing = null;
             rig.List = (path, _) =>
             {
-                if (path == In + @"\dir") addedBeforeListing = did && what == Meddling.AddFile;
+                if (path == In + @"\dir") changedBeforeListing ??= did;
                 return rig.Disk.List(path);
             };
             faulty.Meanwhile = n =>
             {
                 if (n != at) return;
-                var file = rig.Disk.Find(In + @"\dir\b.txt")!;
+                var file = rig.Disk.Find(source)!;
                 if (what == Meddling.TakeName)
                 {
                     if (rig.Disk.Find(Out + @"\a.zip") is not null) return;
@@ -1594,11 +1626,16 @@ public sealed class CreateArchiveTests
                     theirs.Add((rig.Disk.AddFile(In + @"\dir", "theirs.txt", "theirs"), "theirs"));
                 }
                 else if (!FakeFiles.Allows(file, what == Meddling.Delete ? FakeFiles.Right.Delete : FakeFiles.Right.Write)) return;
-                else if (what == Meddling.Delete) FakeFiles.Remove(file);
+                else if (what == Meddling.Delete)
+                {
+                    FakeFiles.Remove(file);
+                    original.Remove(source);
+                }
                 else
                 {
-                    file.Data = Encoding.UTF8.GetBytes(what == Meddling.Change ? "changed" : new string('x', file.Data.Length));
+                    file.Data = Encoding.UTF8.GetBytes(replacement);
                     file.Modified = file.Changed = rig.Disk.Now();
+                    original[source] = rig.Disk.Snapshot()[source];
                 }
                 did = true;
                 met++;
@@ -1609,6 +1646,9 @@ public sealed class CreateArchiveTests
             {
                 Assert.True(faulty.Calls >= at);
                 Assert.Equal(0, rig.Disk.OpenHandles);
+                var after = rig.Disk.Snapshot();
+                foreach (var (path, expected) in original) Assert.Equal(expected, after[path]);
+                if (did && what == Meddling.Delete) Assert.False(after.ContainsKey(source));
                 foreach (var (node, content) in theirs)
                 {
                     Assert.Same(node, rig.Disk.Find(node.Path));
@@ -1625,27 +1665,17 @@ public sealed class CreateArchiveTests
                     var zip = Assert.Single(ours);
                     Assert.Equal(location, zip.Path);
                     CheckMark(zip, marked);
-                    var entries = PackRig.Entries(zip);
-                    if (what == Meddling.AddFile)
+                    // A completed archive must match the first listing, even if a file changed after reading.
+                    Assert.NotNull(changedBeforeListing);
+                    var contents = new Dictionary<string, string>(PackRig.TreeEntries, StringComparer.Ordinal);
+                    if (changedBeforeListing.Value)
                     {
-                        Assert.Equal(addedBeforeListing, entries.ContainsKey("dir/theirs.txt"));
-                        if (!addedBeforeListing && did) additionsAfterListing++;
+                        if (what == Meddling.AddFile) contents.Add("dir/theirs.txt", "theirs");
+                        if (what == Meddling.Delete) Assert.True(contents.Remove(entry));
+                        if (what is Meddling.Change or Meddling.ChangeSameSize) contents[entry] = replacement;
                     }
-                    // The list was fixed before, so what was added after it is not in; before it, it is.
-                    // A change before the listing is what is packed; a file is never half of one and half of another.
-                    foreach (var (name, content) in entries)
-                        if (name == "dir/b.txt" && did && what is Meddling.Change or Meddling.ChangeSameSize)
-                            Assert.Contains(content, new[]
-                            {
-                                PackRig.TreeEntries[name],
-                                what == Meddling.Change ? "changed" : new string('x', PackRig.TreeEntries[name].Length),
-                            });
-                        else Assert.Equal(name == "dir/theirs.txt" ? "theirs" : PackRig.TreeEntries[name], content);
-                    var missing = PackRig.TreeEntries.Keys.Except(entries.Keys).ToArray();
-                    // Only what was gone before it was listed is not in the archive.
-                    if (what == Meddling.Delete && did)
-                        Assert.All(missing, name => Assert.Equal("dir/b.txt", name));
-                    else Assert.Empty(missing);
+                    else if (did && what == Meddling.AddFile) additionsAfterListing++;
+                    Same(contents, PackRig.Entries(zip));
                 }
                 else
                 {

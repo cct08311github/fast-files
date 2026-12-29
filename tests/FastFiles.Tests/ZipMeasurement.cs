@@ -192,9 +192,7 @@ public sealed class ZipMeasurement
         catch (Exception e)
         {
             Stop.ThrowIfCancellationRequested();
-            var why = e.Message.ReplaceLineEndings(" ");
-            if (string.IsNullOrWhiteSpace(why)) why = e.GetType().Name;
-            entry.Stopped = why.Length > 200 ? why[..200] : why;
+            entry.Stopped = ZipShell.Failure(e);
             Say($"run {round}, {entry.Label}: failed: {entry.Stopped}");
             if (entry.Required) throw;
         }

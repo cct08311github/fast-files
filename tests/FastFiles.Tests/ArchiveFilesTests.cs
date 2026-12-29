@@ -168,6 +168,9 @@ public sealed class ArchiveFilesTests
         Assert.Equal(2, _work.Volume.Free);
         Assert.True(_files.Write(second, 4, "5"u8).Ok);
         Assert.Equal(0, _work.Volume.Free);
+        Assert.True(_files.Rename(second, null, "renamed").Ok);
+        Assert.True(_files.FreeSpace(folder, out var afterRename).Ok);
+        Assert.Equal(0, afterRename);
         Assert.True(_files.Delete(second).Ok);
         Assert.Equal(5, _work.Volume.Free);
     }

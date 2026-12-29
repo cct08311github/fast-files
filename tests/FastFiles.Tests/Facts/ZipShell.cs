@@ -10,6 +10,9 @@ namespace FastFiles.Tests.Facts;
 [SupportedOSPlatform("windows")]
 internal static class ZipShell
 {
+    // Diagnostic output from an external program may include paths or account names.
+    internal static string Failure(Exception error) => $"{error.GetType().Name}, HRESULT 0x{error.HResult:X8}";
+
     // A test started from PowerShell 7 would hand its module folders to Windows PowerShell.
     private static (string, string) Modules =>
         ("PSModulePath", Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\Modules"));

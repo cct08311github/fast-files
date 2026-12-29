@@ -525,6 +525,7 @@ internal sealed partial class MainWindow : Window
             if (data.CurrentAt(pane.Visit, _hidden, _closed))
                 note?.Finish("無法拖曳這些項目。");
         }
+        finally { note?.Dispose(); }
     }
 
     private void Released(PaneView pane, PointerReleasedEventArgs e)
@@ -539,7 +540,7 @@ internal sealed partial class MainWindow : Window
     private async Task ShowMenu(PaneView pane, Choice choice, Point at)
     {
         if (pane.RefuseMenu()) return;
-        var note = pane.Describe(choice);
+        using var note = pane.Describe(choice);
         if (choice.Items.Length == 0) return;
         if (Launching.Refusal(Program.Raised, "file.menu", false) is { } reason)
         {

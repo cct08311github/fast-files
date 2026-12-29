@@ -27,9 +27,17 @@ if (![FastFilesCheck.Place]::SetProcessDpiAwarenessContext([IntPtr]::new(-4)) -a
     throw 'The check could not make itself aware of the scale of the screen.'
 }
 
-function Wait-Until([scriptblock]$Done, [string]$Failure) {
+function Wait-Until([scriptblock]$Done, [string]$Failure, [int]$Consecutive = 1) {
+    $streak = 0
     for ($i = 0; $i -lt 100; $i++) {
-        if (& $Done) { return }
+        # A refresh can replace a UI Automation element between finding it and reading its properties.
+        try { $ready = & $Done }
+        catch [ElementNotAvailableException] { $ready = $false }
+        if ($ready) {
+            $streak++
+            if ($streak -ge $Consecutive) { return }
+        }
+        else { $streak = 0 }
         Start-Sleep -Milliseconds 100
     }
     throw $Failure
@@ -70,8 +78,26 @@ function Assert-Active([string]$Side, [string]$Failure) {
 
 function Assert-RightActive { Assert-Active '右' 'The pane that took the drop was not the active one.' }
 
-function Wait-HiddenMarkNotice([bool]$Shown, [string]$Failure) {
+function Test-RightPaneTotals($Root, [string]$Expected) {
+    $bounds = $Root.Current.BoundingRectangle
+    $items = $Root.FindAll([TreeScope]::Descendants,
+        [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneTotals'))
+    if ($items.Count -ne 2 -or $bounds.Width -le 0) { return $false }
+    $found = $false
+    foreach ($item in $items) {
+        $info = $item.Current
+        if ($info.Name -notlike $Expected) { continue }
+        if ($found -or $info.ProcessId -ne $app.Id -or $info.IsOffscreen -or $info.BoundingRectangle.Width -le 0 -or
+            $info.BoundingRectangle.Left -lt $bounds.Left + $bounds.Width / 2) { return $false }
+        $found = $true
+    }
+    return $found
+}
+
+function Wait-HiddenMarkNotice([bool]$Shown, [string]$Failure, [switch]$StayClear) {
     $text = '另有 1 個已選取但沒有顯示，這次沒有包含。'
+    # Eleven consecutive observations, 100 ms apart, cover at least one second after the last drag.
+    $samples = if ($StayClear) { 11 } else { 1 }
     Wait-Until {
         if ((Get-Front) -ne $window) { return $false }
         $root = [AutomationElement]::FromHandle($window)
@@ -80,17 +106,18 @@ function Wait-HiddenMarkNotice([bool]$Shown, [string]$Failure) {
         $notes = $root.FindAll([TreeScope]::Descendants,
             [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneNotice'))
         foreach ($note in $notes) {
-            try {
-                $info = $note.Current
-                if ($info.ProcessId -ne $app.Id -or $info.IsOffscreen -or
-                    $info.BoundingRectangle.Left -lt $bounds.Left + $bounds.Width / 2) { continue }
-                if (!$Shown -and $info.Name.Contains($text, [StringComparison]::Ordinal)) { return $false }
-                if ($Shown -and $info.Name -ceq $text) { return $true }
+            $info = $note.Current
+            if ($info.ProcessId -ne $app.Id -or $info.IsOffscreen -or
+                $info.BoundingRectangle.Left -lt $bounds.Left + $bounds.Width / 2) { continue }
+            if (!$Shown -and $info.Name.Contains($text, [StringComparison]::Ordinal)) {
+                if ($StayClear) { throw 'The hidden mark notice on the right reappeared after dragging all three files.' }
+                return $false
             }
-            catch [ElementNotAvailableException] { return $false }
+            if ($Shown -and $info.Name -ceq $text) { return $true }
         }
-        return !$Shown
-    } $Failure
+        # An unavailable right pane cannot establish that its notice is absent.
+        return !$Shown -and (Test-RightPaneTotals $root '3 個檔案，13 B')
+    } $Failure $samples
 }
 
 function Wait-Dialog([string]$Title, [string]$Id) {
@@ -98,11 +125,8 @@ function Wait-Dialog([string]$Title, [string]$Id) {
     try { Wait-Until {
         $handle = Get-Front
         if ($handle -eq [IntPtr]::Zero -or $handle -eq $window) { return $false }
-        try {
-            $found.Root = [AutomationElement]::FromHandle($handle)
-            $found.Root.Current.Name -ceq $Title -and $null -ne (Find-Id $found.Root $Id)
-        }
-        catch [ElementNotAvailableException] { return $false }
+        $found.Root = [AutomationElement]::FromHandle($handle)
+        $found.Root.Current.Name -ceq $Title -and $null -ne (Find-Id $found.Root $Id)
     } "Expected the dialog containing $Id." }
     catch { throw "$($_.Exception.Message) $(Get-Seen)" }
     return $found.Root
@@ -319,22 +343,20 @@ try {
     Wait-Ready
     [System.Windows.Forms.SendKeys]::SendWait('txt')
     Wait-Until {
-        $items = [AutomationElement]::FromHandle($window).FindAll([TreeScope]::Descendants,
-            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneTotals'))
-        $items.Count -eq 2 -and @($items | Where-Object { $_.Current.Name -like '2 個檔案，*（共 3 項）' }).Count -eq 1
+        if ((Get-Front) -ne $window) { return $false }
+        Test-RightPaneTotals ([AutomationElement]::FromHandle($window)) '2 個檔案，*（共 3 項）'
     } 'The list was not filtered to two visible files.'
     Assert-Outgoing @('leaf.txt', 'leaf (2).txt')
     Wait-HiddenMarkNotice $true 'Missing hidden mark notice on the right after the filtered drag.'
     Wait-Ready
     [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
     Wait-Until {
-        $items = [AutomationElement]::FromHandle($window).FindAll([TreeScope]::Descendants,
-            [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, 'PaneTotals'))
-        $items.Count -eq 2 -and @($items | Where-Object { $_.Current.Name -like '3 個檔案，*' }).Count -eq 1
+        if ((Get-Front) -ne $window) { return $false }
+        Test-RightPaneTotals ([AutomationElement]::FromHandle($window)) '3 個檔案，*'
     } 'The filter did not clear.'
     Wait-HiddenMarkNotice $false 'The hidden mark notice on the right did not clear after Escape.'
     Assert-Outgoing @($both.Keys)
-    Wait-HiddenMarkNotice $false 'The hidden mark notice on the right reappeared after dragging all three files.'
+    Wait-HiddenMarkNotice $false 'Could not observe the right pane continuously after dragging all three files.' -StayClear
 
     if (!$app.CloseMainWindow() -or !$app.WaitForExit(5000) -or $app.ExitCode -ne 0) {
         throw 'The drop copy window did not close normally.'

@@ -272,7 +272,9 @@ public class ListRowsTests
         Assert.Contains("note.Drag(data.Items.Count);", drag, StringComparison.Ordinal);
         Assert.Contains("note.Menu(names.Length);", menu, StringComparison.Ordinal);
         Assert.Contains("note.Finish(result);", menu, StringComparison.Ordinal);
-        Assert.Contains("if (pane.RefuseMenu()) return; var note = pane.Describe(choice);", menu, StringComparison.Ordinal);
+        Assert.Contains("if (pane.RefuseMenu()) return; using var note = pane.Describe(choice);", menu, StringComparison.Ordinal);
+        Assert.Contains("using var note = pane.Describe(choice);", copy, StringComparison.Ordinal);
+        Assert.Contains("finally { note?.Dispose(); }", drag, StringComparison.Ordinal);
         Assert.Contains("if (visit == pane.Visit && !_hidden && !_closed) note.Finish(result);", menu, StringComparison.Ordinal);
 
         var press = Method(window, "private void Pressed(");
