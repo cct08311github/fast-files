@@ -19,7 +19,7 @@
 - 2026-12-30 覆寫與跨磁碟搬移不再用交易式檔案（[#13](https://github.com/cct08311github/fast-files/issues/13)）。本機與共用的 NTFS、exFAT、FAT32 和本機 ReFS 可以覆寫；後方是 ReFS 的共用只能搬進新名稱，不能覆寫。做法見 [file-operations.md](file-operations.md) 2.5 與 3.1，實測見 [transfer-measurements.md](transfer-measurements.md)。
   - 實測：[52558359986](https://github.com/cct08311github/fast-files/actions/runs/52558359986) 與 [52563891590](https://github.com/cct08311github/fast-files/actions/runs/52563891590)。`8710e60` 的 [Windows build](https://github.com/cct08311github/fast-files/actions/runs/52586909120)：共 5,241 項，5,226 項通過、0 失敗、15 項需另外指定才執行（實測與量測），159 組、479 案相符，封裝檢查通過。
   - 沒參與撰寫的審查者做了 Code Review 與安全檢查，涵蓋 `70e0b6a..8710e60` 的程式，修正後沒有剩下必修。這不是 `ai-review`，這一段仍**待審**。
-- 還沒做完：刪除（資源回收）、資料夾的複製與搬到別的磁碟、文字與圖片預覽、Office 內容、和其他工具互相呼叫。
+- 還沒做完（完整清單見「下一步」）：刪除（資源回收）、資料夾的複製與搬到別的磁碟、文字與圖片預覽、Office 內容、和其他工具互相呼叫。
 - [PR #11](https://github.com/cct08311github/fast-files/pull/11) 已合入資料夾同步（`3bf9c84`）。三庫流程維護由 [PR #12](https://github.com/cct08311github/fast-files/pull/12) 完成，`8814f06` 通過 Gemini 4 Neon Medium 獨立複審與 4,217 項 Windows 測試，整合提交 `293d372` 的檔案樹相同。
 
 ### 審查與交付
@@ -40,16 +40,17 @@
 3. **刪除。** 先做資源回收，再做永久刪除，設計見 [file-operations.md](file-operations.md) 第 4 節。[回收實驗](https://github.com/cct08311github/fast-files/blob/01502be192b96b88c8c53d8a8bf6975096ee9c48/docs/recycle.md)單獨留在 `codex/zip` 的 `01502be`，驗收前不合併、不清理。原分支的 [Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52365544111/job/161968177063) 通過 F148，F149、F150 尚未驗證實際回收、容量警告和獨立讀回。接續時先核對與主線的差異及[測試編號](zip.md#本次整合的驗收範圍)。驗收與審查前不開放回收或永久刪除。
 4. **資料夾的複製，以及資料夾搬到別的磁碟。** 目前只處理檔案。設計見 [file-operations.md](file-operations.md)（資料夾樹、合併、連結一律不進入）。每個檔案沿用現有的複製、覆寫與核對，不另做一條路。
 5. **預覽。** 文字與圖片，再做 Office 內容。Office 內容的預覽與比對依 [FastProbe 於 2026-12-28 的紀錄](https://github.com/cct08311github/fast-common/blob/02655229976c54cdf868655e2909083eb0f610a9/docs/HANDOFF.md#L32)，最嚴格的隔離在當時的目標電腦可用。等第 2 項換版後重驗再接。隔離啟動失敗就不提供該功能，不可改在主程式裡讀。
-6. **整批審查與合併。** 上面各項在 Linux 與 Windows 都通過後，和覆寫與搬移的變更一起送 `ai-review`。核對全部收據後先問使用者，同意後併回 `claude/project-thread-sxvr5v`。
-7. **實機測試，發佈前要完成。** 只用自造的檔案。
+6. **補齊[完整計畫](https://github.com/cct08311github/fast-hub/blob/main/docs/plans/fast-files.md)裡還沒做的功能。** 正式版的定義是能取代日常使用的完整版本，見該計畫「功能與分期」。先逐項對照程式，列出已做、未做與要延後的項目，要延後的先問使用者。2026-12-30 用文字搜尋 `src` 沒有找到下列項目（未逐項確認）：操作佇列的暫停、常用資料夾、歷史紀錄、資料夾大小、攤平子資料夾、快速鍵自訂、圖片縮圖、從 Total Commander 匯入設定、和上次來過相比的變動、收集籃、示範改名、保留舊版再覆蓋、另存成下一版，以及和 FastEdit 的整合。
+7. **整批審查與合併。** 上面各項在 Linux 與 Windows 都通過後，和覆寫與搬移的變更一起送 `ai-review`。核對全部收據後先問使用者，同意後併回 `claude/project-thread-sxvr5v`。
+8. **實機測試，發佈前要完成。** 只用自造的檔案。
    - 實體 USB（FAT32、exFAT、NTFS）：覆寫、搬移，以及複製途中拔除。
    - 真實檔案伺服器或 NAS：覆寫、搬移與中途斷線。含只給「變更」權限的共用；NAS 若不支援「擁有者權限」（S-1-3-4），覆寫應被拒絕而且舊檔完整。
    - 外接 NTFS 磁碟的同步覆寫（[sync.md](sync.md)）。
    - 搜尋與清單在伺服器上的速度、防毒影響、注音與倉頡、拖到 Outlook。
    - 斷電只能說明限制，不可宣稱已驗證。
-8. **全版審查與驗收。** 對 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 做全部程式碼的 `ai-review`（含安全），核對收據、完整 Windows 檢查與封裝檢查。
-9. **請使用者試用一次，** 附短清單。問題修完並補審。
-10. **發佈正式版。** 先問使用者是否合併到 `main`，再取得該版本的發佈同意。發佈後驗證下載檔，清理已整合的分支。
+9. **全版審查與驗收。** 對 [PR #1](https://github.com/cct08311github/fast-files/pull/1) 做全部程式碼的 `ai-review`（含安全），核對收據、完整 Windows 檢查與封裝檢查。
+10. **請使用者試用一次，** 附短清單。問題修完並補審。
+11. **發佈正式版。** 先問使用者是否合併到 `main`，再取得該版本的發佈同意。發佈後驗證下載檔，清理已整合的分支。
 
 不列入第一個正式版：伺服器端參與的同步（另一項設計，目前只支援本機 NTFS）。
 
