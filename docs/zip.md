@@ -6,7 +6,7 @@
 
 - [#6](https://github.com/cct08311github/fast-files/issues/6) 從 `293d372` 接續。依 `01502be` 的檔案內容納入 ZIP、搜尋、選取、拖放、同步與檔案保護修正及所有對應測試。未開放的資源回收實驗與失敗紀錄留在[原提交](https://github.com/cct08311github/fast-files/blob/01502be192b96b88c8c53d8a8bf6975096ee9c48/docs/recycle.md)。保留原有回收拒絕檢查及 F123，不啟用刪除、不變更帳戶與權限。
 - 沿用 `FactCountTests` 與 Windows build 的連號檢查。整合前後的對照見下表。舊執行紀錄保留當時編號。逐一比對方法、測試資料和預期值，並把 Windows 測試集合的隔離設定放回 `WindowsFacts.cs`。任何缺項或不符都停止整合。
-- 在 macOS 和 Linux ARM64 執行全套測試，Windows 執行 `dotnet test --project tests/FastFiles.Tests`，按 `FactCount.cs` 核對 160 組、485 案、測試結束碼及各筆觀察。另以封裝版驗證 Ctrl+K、選取、拒絕不安全路徑、來源標記、取消與檔案讀回，並執行 Release 量測。驗收通過後凍結，依[工作方式](workflow.md)完成整批審查。
+- 在 macOS 和 Linux ARM64 執行全套測試，Windows 執行 `dotnet test --project tests/FastFiles.Tests`，按 `FactCount.cs` 核對 161 組、488 案、測試結束碼及各筆觀察。另以封裝版驗證 Ctrl+K、選取、拒絕不安全路徑、來源標記、取消與檔案讀回，並執行 Release 量測。驗收通過後凍結，依[工作方式](workflow.md)完成整批審查。
 - F140 只在檔案總管明確回覆「無法開啟資料夾」或「未出現任何檔案」時才以另一份 ZIP 對照。`ZipShell` 不將 PowerShell 執行失敗、逾時或非預期回覆當成對照結果。失敗由 `External` 記錄不含命令輸出的分類。`ZipShellTests` 核對可用的對照條件。
 - 補驗 `ZipNamesTests` 的裝置名稱、`CreateArchiveTests` 的讀回和失敗保留、`ExtractArchiveTests` 的區域傳遞與已關閉來源、`ExtractFaultTests` 的取消時點，以及 `ZipTextTests` 的警告。測試只用自造資料，不改動解壓的名稱規則、權限或來源。
 - `f785af5` 的 [Windows 主檢查](https://github.com/cct08311github/fast-files/actions/runs/52411249745/job/162125152146) 及[獨立封裝檢查](https://github.com/cct08311github/fast-files/actions/runs/52411249745/job/162125152551)均通過。主檢查 4,975 筆觀察均相符。兩份封裝均核對編碼、篩選、勾選、取消、截斷、路徑限制、來源標記、建立與讀回。主檢查的 Release JIT 量測各跑兩次，1 GiB 單檔的中位數為壓縮 29.29 秒、解壓 2.91 秒，一萬個 4 KiB 檔案為壓縮 1.73 秒、解壓 1.85 秒。
@@ -52,6 +52,17 @@
 
 - `a857c85` 的 [Windows 主測試](https://github.com/cct08311github/fast-files/actions/runs/52515262614)通過 5,272 項，另跑的 Release 量測通過。157 組、455 案、5,037 筆觀察相符。macOS 與 Linux ARM64 各通過 4,816 項，另 457 項略過。[前一次](https://github.com/cct08311github/fast-files/actions/runs/52512074373)主工作未取得 ZIP 高對比檢查的成功訊號，原因未明，同一版重驗時兩部機器都通過這項檢查。
 - 獨立封裝驗收曾在 Shift+F10 後拍到篩選框的文字選單，未驗到檔案選單顯示後異常結束的紀錄。現在清單已接手的選單快捷鍵在放開時不再開啟篩選框的選單。滑鼠右鍵仍可編輯文字。桌面檢查等到前景選單確實屬於測試視窗的選單程序，才模擬異常結束或選擇指令，仍須核對異常紀錄、主視窗回應及檔案不變。
+
+### 2026-12-30 關檔後的內容核對
+
+`55f643a` 在改名前用同一個不允許其他程式寫入的控制代碼讀回主資料流，核對寫入時的 SHA-256、長度與結尾。等待後重試時重新核對。偵測到改寫時，不把暫存資料夾改成目的名稱，並保留已改寫的檔案。檢查只涵蓋逐一開啟的檔案，無法排除檔案核對結束後的變動。
+
+- 舊版用記憶體檔案系統重現 6 個失敗案例。修正後以沒有時間、設定時間被拒絕、正常設定三種條件，分別驗證等長改寫和未改寫的結果，另測保留時間、短讀、取消、忙碌後重試與長度不符。
+- [Windows 整合驗收](https://github.com/cct08311github/fast-files/actions/runs/52677816325)（`c55308e`）的 F160 在 NTFS 上做 6 案、36 筆觀察。3 個改寫案例都回報 `TargetChanged`，保留原來的 ZIP、來源標記與改寫後的內容。3 個對照案例都正常完成。設定時間被拒絕由測試替身模擬。
+- 兩份封裝都通過高對比程式路徑、勾選、取消、編碼、網路來源標記、建立及讀回。F140 中檔案總管建立含中文名稱的 ZIP 未完成，`tar.exe` 無法讀取兩種來源的中文名稱，英文名稱對照均通過。FastFiles 建立的 ZIP 可由檔案總管和 PowerShell 解開。
+- 主工作與獨立封裝以 Release JIT 解壓 1 GiB 單檔分別為 6.46 秒（兩次的中位數）、6.74 秒（一次）。一萬個 4 KiB 檔案為 5.87 秒、6.23 秒（各一次）。執行機不同，僅供參考。
+
+`4b360b8` 補驗建立與開啟 ZIP 時更換來源、缺少建立時間及預查來源標記。這次 [Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52686707823) 的 F160 再次通過全部 6 案。主工作與獨立封裝都通過桌面操作及 Release 量測。檔案總管建立中文名稱 ZIP 和 `tar.exe` 讀取中文名稱的限制仍在。高對比使用測試程式的配色路徑，仍須在實機驗證實際系統主題。
 
 ## 要做到的事
 
