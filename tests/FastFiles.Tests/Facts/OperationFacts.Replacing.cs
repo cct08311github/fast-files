@@ -1,0 +1,282 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
+using FastFiles.Core.Operations;
+using Xunit;
+
+namespace FastFiles.Tests.Facts;
+
+// Overwriting with the engine itself, on every kind of storage where it is offered and where it is not.
+public sealed partial class OperationFacts
+{
+    [Theory]
+    [InlineData("ntfs")]
+    [InlineData("refs")]
+    [InlineData("exfat")]
+    [InlineData("fat32")]
+    [InlineData("smb-ntfs")]
+    [InlineData("smb-exfat")]
+    public void F69_ACopyOverwritesWithTheComparedFile(string kind) => OverwriteFromThisDisk(kind, move: false);
+
+    [Theory]
+    [InlineData("ntfs")]
+    [InlineData("refs")]
+    [InlineData("exfat")]
+    [InlineData("fat32")]
+    [InlineData("smb-ntfs")]
+    [InlineData("smb-exfat")]
+    public void F70_AMoveFromAnotherVolumeOverwritesAndRemovesTheSource(string kind) =>
+        OverwriteFromThisDisk(kind, move: true);
+
+    private void OverwriteFromThisDisk(string kind, bool move)
+    {
+        var from = Box.Folder("from");
+        var (local, seen) = Storage(kind);
+        var data = Payload(69);
+        File.WriteAllBytes(Path.Combine(from, Alder), data);
+        File.WriteAllBytes(Path.Combine(local, Alder), [3, 5, 7]);
+        var (planned, item) = Transfer(move ? Moving(from, seen, Alder) : Copying(from, seen, Alder),
+            ConflictChoice.Overwrite);
+        Expect("overwrite offered", "yes", $"{planned.Conflict?.WhyNot}", planned.Conflict is { MayOverwrite: true });
+        ExpectResult(item, Outcome.Done, Reason.None);
+        ExpectContent("new file", Path.Combine(local, Alder), data);
+        ExpectNames("no temporary file", local, Alder);
+        if (move) ExpectNames("source removed", from);
+        else ExpectContent("source kept", Path.Combine(from, Alder), data);
+        Expect("journal", "a finished replacement", $"{_journal.Records.LastOrDefault()?.Step}",
+            _journal.Records.LastOrDefault() is { Step: JournalStep.Finished, DidReplace: true });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void F71_NothingIsOverwrittenOnAReFsShare(bool move)
+    {
+        var from = Box.Folder("from");
+        var (local, seen) = Storage("smb-refs");
+        var data = Payload(71);
+        File.WriteAllBytes(Path.Combine(from, Alder), data);
+        File.WriteAllBytes(Path.Combine(local, Alder), [3, 5, 7]);
+        var (planned, item) = Transfer(move ? Moving(from, seen, Alder) : Copying(from, seen, Alder),
+            ConflictChoice.Overwrite);
+        Expect("overwrite", "not offered", $"{planned.Conflict?.MayOverwrite}, {planned.Conflict?.WhyNot}",
+            planned.Conflict is not { MayOverwrite: true });
+        Expect("nothing done", "not done", $"{item.Outcome}", item.Outcome != Outcome.Done);
+        ExpectContent("old file", Path.Combine(local, Alder), [3, 5, 7]);
+        ExpectContent("source", Path.Combine(from, Alder), data);
+        ExpectNames("names", local, Alder);
+    }
+
+    [Theory]
+    [InlineData("ntfs", false)]
+    [InlineData("ntfs", true)]
+    [InlineData("refs", false)]
+    [InlineData("refs", true)]
+    [InlineData("exfat", false)]
+    [InlineData("exfat", true)]
+    [InlineData("fat32", false)]
+    [InlineData("smb-ntfs", false)]
+    [InlineData("smb-ntfs", true)]
+    public void F73_ATargetThatIsOpenElsewhereStaysWhole(string kind, bool mapped)
+    {
+        var from = Box.Folder("from");
+        var (local, seen) = Storage(kind);
+        var data = Payload(73);
+        byte[] old = [3, 5, 7];
+        var target = Path.Combine(local, Alder);
+        File.WriteAllBytes(Path.Combine(from, Alder), data);
+        File.WriteAllBytes(target, old);
+        FileStream? reader = null;
+        Mapping? view = null;
+        try
+        {
+            var (_, item) = Transfer(Copying(from, seen, Alder), ConflictChoice.Overwrite, between: () =>
+            {
+                if (mapped) view = new Mapping(target);
+                else reader = new(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            });
+            // Only the posix rename of ReFS replaces a file that another program has open and shares delete. That program
+            // keeps the old content. A writable view stops the opening of the old file, on ReFS too.
+            if (kind == "refs" && !mapped)
+            {
+                ExpectResult(item, Outcome.Done, Reason.None);
+                ExpectContent("new file", target, data);
+                var still = new byte[8];
+                var read = reader!.ReadAtLeast(still, still.Length, false);
+                Expect("what was open", "the old content", $"{read} bytes", still.AsSpan(0, read).SequenceEqual(old));
+            }
+            else
+            {
+                ExpectResult(item, Outcome.Refused, Reason.InUse);
+                // The file cannot be read as a whole while a writable view of it is there.
+                view?.Dispose();
+                view = null;
+                ExpectContent("old file", target, old);
+            }
+            ExpectContent("source", Path.Combine(from, Alder), data);
+        }
+        finally
+        {
+            reader?.Dispose();
+            view?.Dispose();
+        }
+        ExpectNames("no temporary file", local, Alder);
+    }
+
+    [Theory]
+    [InlineData("ntfs")]
+    [InlineData("exfat")]
+    [InlineData("smb-ntfs")]
+    public void F74_AReadOnlyTargetIsNotOverwritten(string kind)
+    {
+        var from = Box.Folder("from");
+        var (local, seen) = Storage(kind);
+        var data = Payload(74);
+        var target = Path.Combine(local, Alder);
+        File.WriteAllBytes(Path.Combine(from, Alder), data);
+        File.WriteAllBytes(target, [3, 5, 7]);
+        File.SetAttributes(target, FileAttributes.ReadOnly);
+        try
+        {
+            var (planned, item) = Transfer(Moving(from, seen, Alder), ConflictChoice.Overwrite);
+            Expect("overwrite", "not offered", $"{planned.Conflict?.WhyNot}",
+                planned.Conflict is { MayOverwrite: false, WhyNot: Reason.ReadOnlyTarget });
+            Expect("nothing done", "not done", $"{item.Outcome}", item.Outcome != Outcome.Done);
+            ExpectContent("old file", target, [3, 5, 7]);
+            ExpectContent("source", Path.Combine(from, Alder), data);
+            Expect("attribute", "read-only", $"{File.GetAttributes(target)}",
+                File.GetAttributes(target).HasFlag(FileAttributes.ReadOnly));
+        }
+        finally { File.SetAttributes(target, FileAttributes.Normal); }
+    }
+
+    [Theory]
+    [InlineData("ntfs")]
+    [InlineData("refs")]
+    [InlineData("smb-ntfs")]
+    public void F76_AnOverwriteKeepsTheAccessListAndTheStreams(string kind)
+    {
+        var from = Box.Folder("from");
+        var (local, seen) = Storage(kind);
+        var (data, extra) = (Payload(76), Payload(77, 5001));
+        var source = Path.Combine(from, Alder);
+        var target = Path.Combine(local, Alder);
+        NewStream(source, data);
+        NewStream(source + ":bud", extra);
+        NewStream(target, [3, 5, 7]);
+        NewStream(target + ":leaf", [11, 13]);
+        RestrictFixture(target, true);
+        var wanted = Rules(target);
+        // The list of the temporary file, each time it is seen while it is being written.
+        var during = new List<string>();
+        var progress = new Heard(p =>
+        {
+            if (p.Phase != OperationPhase.Copying) return;
+            foreach (var temp in Directory.GetFiles(local, "~ff-*.tmp")) during.Add(Rules(temp));
+        });
+        var (planned, item) = Transfer(Moving(from, seen, Alder), ConflictChoice.Overwrite, progress: progress);
+        var alone = $"True: S-1-3-4 Allow {(int)FileSystemRights.FullControl}";
+        Expect("list of the temporary file while it is written", alone,
+            during.Count == 0 ? "never seen" : string.Join(" | ", during.Distinct()),
+            during.Count > 0 && during.All(list => list == alone));
+        Expect("overwrite offered", "yes", $"{planned.Conflict?.WhyNot}", planned.Conflict is { MayOverwrite: true });
+        ExpectResult(item, Outcome.Done, Reason.None);
+        ExpectContent("main stream", target, data);
+        ExpectContent("named stream of the source", target + ":bud", extra);
+        Expect("named stream of the old file", "gone", File.Exists(target + ":leaf") ? "there" : "gone",
+            !File.Exists(target + ":leaf"));
+        Expect("access list", "that of the old file", Rules(target) == wanted ? "kept" : "different", Rules(target) == wanted);
+        ExpectNames("source removed", from);
+
+        static string Rules(string path)
+        {
+            var security = new FileInfo(path).GetAccessControl(AccessControlSections.Access);
+            var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+                .Select(r => $"{r.IdentityReference} {r.AccessControlType} {(int)r.FileSystemRights}");
+            return $"{security.AreAccessRulesProtected}: {string.Join("; ", rules)}";
+        }
+    }
+
+    // The usual share of a company gives the right to change and not to set access lists.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void F159_AnOverwriteThroughAChangeOnlyShare(bool move, bool ownList)
+    {
+        var from = Box.Folder("from");
+        var disk = Keep(new TestDisk(Box, "ntfs", 256));
+        var local = Directory.CreateDirectory(Path.Combine(disk.Root, "there")).FullName;
+        var seen = Share(disk.Root, true).Of(local);
+        var data = Payload(159);
+        var source = Path.Combine(from, Alder);
+        var target = Path.Combine(local, Alder);
+        NewStream(source, data);
+        NewStream(target, [3, 5, 7]);
+        if (ownList) RestrictFixture(target, true);
+        var request = move ? Moving(from, seen, Alder) : Copying(from, seen, Alder);
+        var (planned, item) = Transfer(request, ConflictChoice.Overwrite);
+        Expect("overwrite offered", "yes", $"{planned.Conflict?.WhyNot}", planned.Conflict is { MayOverwrite: true });
+        if (ownList)
+        {
+            ExpectResult(item, Outcome.Refused, Reason.CannotKeepPermissions);
+            ExpectContent("old file", target, [3, 5, 7]);
+            ExpectContent("source", source, data);
+        }
+        else
+        {
+            ExpectResult(item, Outcome.Done, Reason.None);
+            ExpectContent("new file", target, data);
+            if (move) ExpectNames("source removed", from);
+            else ExpectContent("source", source, data);
+        }
+        ExpectNames("no temporary file", local, Alder);
+    }
+
+    [Theory]
+    [InlineData("ntfs", false)]
+    [InlineData("ntfs", true)]
+    [InlineData("refs", false)]
+    [InlineData("refs", true)]
+    [InlineData("exfat", false)]
+    [InlineData("exfat", true)]
+    [InlineData("fat32", false)]
+    [InlineData("fat32", true)]
+    [InlineData("smb-ntfs", false)]
+    [InlineData("smb-ntfs", true)]
+    public void F86_OverwritingWithinOneVolume(string kind, bool move)
+    {
+        var (local, seen) = Storage(kind);
+        var from = Directory.CreateDirectory(Path.Combine(local, "from")).FullName;
+        var to = Directory.CreateDirectory(Path.Combine(local, "to")).FullName;
+        var (there, here) = (Path.Combine(seen, "from"), Path.Combine(seen, "to"));
+        var data = Payload(86);
+        File.WriteAllBytes(Path.Combine(from, Alder), data);
+        File.WriteAllBytes(Path.Combine(to, Alder), [3, 5, 7]);
+        var (_, item) = Transfer(move ? Moving(there, here, Alder) : Copying(there, here, Alder), ConflictChoice.Overwrite);
+        ExpectResult(item, Outcome.Done, Reason.None);
+        ExpectContent("new file", Path.Combine(to, Alder), data);
+        ExpectNames("no temporary file", to, Alder);
+        if (move) ExpectNames("source removed", from);
+        else ExpectContent("source kept", Path.Combine(from, Alder), data);
+    }
+
+    [Theory]
+    [InlineData("ntfs", false)]
+    [InlineData("ntfs", true)]
+    [InlineData("exfat", false)]
+    [InlineData("exfat", true)]
+    public void F87_AFileReachedByTwoPathsIsNeverOverwrittenWithItself(string kind, bool move)
+    {
+        var (local, _) = Storage(kind);
+        var seen = Share(local).Unc;
+        var data = Payload(87);
+        File.WriteAllBytes(Path.Combine(local, Alder), data);
+        var (planned, item) = Transfer(move ? Moving(seen, local, Alder) : Copying(seen, local, Alder),
+            ConflictChoice.Overwrite);
+        Expect("overwrite", "not offered", $"{planned.Conflict?.WhyNot}", planned.Conflict is not { MayOverwrite: true });
+        Expect("nothing done", "not done", $"{item.Outcome}, {item.Reason}", item.Outcome != Outcome.Done);
+        ExpectContent("the file", Path.Combine(local, Alder), data);
+        ExpectNames("names", local, Alder);
+    }
+}

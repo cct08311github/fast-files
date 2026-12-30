@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>FastFiles.Shell</AssemblyName>
+    <RootNamespace>FastFiles.Shell</RootNamespace>
+    <ApplicationManifest>../FastFiles.App/app.manifest</ApplicationManifest>
+    <PublishAot>true</PublishAot>
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <ControlFlowGuard>Guard</ControlFlowGuard>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../FastFiles.Core/SafeNames.Paths.cs" Link="SafeNames.Paths.cs" />
+    <Compile Include="../FastFiles.Core/Launching.cs" Link="Launching.cs" />
+    <Compile Include="../FastFiles.Core/ShellInput.cs" Link="ShellInput.cs" />
+    <Compile Include="../FastFiles.Core/Operations/RecycleInput.cs" Link="RecycleInput.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <!-- Windows loads this program's own dependencies from System32 only, even before Main runs. -->
+    <LinkerArg Include="/DEPENDENTLOADFLAG:0x800" />
+  </ItemGroup>
+</Project>

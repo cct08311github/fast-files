@@ -1,0 +1,4 @@
+# These files are checked by their SHA-256, so Git must not change their line ends.
+shared/** -text
+# Git for Windows runs the hook with sh, which needs these line ends.
+.githooks/* text eol=lf

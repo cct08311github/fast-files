@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/FastFiles.Core/FastFiles.Core.csproj" />
+  <Project Path="src/FastFiles.App/FastFiles.App.csproj" />
+  <Project Path="src/FastFiles.Shell/FastFiles.Shell.csproj" />
+  <Project Path="tests/FastFiles.Tests/FastFiles.Tests.csproj" />
+</Solution>

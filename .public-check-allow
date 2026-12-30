@@ -1,0 +1,5 @@
+# 看過、可以公開的內容。寫法見 fast-common 的 public-check/README.md。
+# 上游授權文字裡的作者信箱
+email licenses/* (bob_jenkins@burtleburtle\.net|c-tsai4@uiuc\.edu|dotnet@microsoft\.com|freetype-devel@nongnu\.org|freetype@nongnu\.org|gparker@cs\.stanford\.edu|jbevain@gmail\.com|m-ou\.se@m-ou\.se|saari@netscape\.com|seander@cs\.stanford\.edu|slouken@libsdl\.org|vigna@acm\.org)
+# 2026-12-27 以前的歷史已逐項看過；其中部分提交帶著舊的提交信箱
+reviewed 162d1b5c51bee51bda00335b643eed13124a43c6

@@ -1,0 +1,249 @@
+name: Windows build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      check_package:
+        description: Check the desktop package independently without uploading it
+        type: boolean
+        default: false
+      measure_sync:
+        description: Measure sync scans on one million NTFS names
+        type: boolean
+        default: false
+      measure_transfer:
+        description: Measure what a plain replace and move leave behind on several file systems
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Every commit on main is checked to the end. A shared group would also drop the one that waits.
+  # A manual measurement has its own group, so that it cancels no build and no build cancels it.
+  group: windows-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.measure_transfer && '-measure-transfer' || '' }}
+  cancel-in-progress: true
+
+env:
+  AVALONIA_TELEMETRY_OPTOUT: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  DOTNET_NOLOGO: 1
+
+jobs:
+  measure-sync:
+    if: github.event_name == 'workflow_dispatch' && inputs.measure_sync
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - name: Measure one million names on NTFS (Release Native AOT)
+        shell: pwsh
+        env:
+          FASTFILES_MEASURE_SYNC: 1
+        run: |
+          $folder = New-Item -ItemType Directory artifacts/measure-sync
+          $env:TEMP = $env:TMP = $folder.FullName
+          dotnet publish tools/measure-sync.cs -c Release -r win-x64 -p:RestoreLockedMode=true -o $folder.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & (Join-Path $folder.FullName 'measure-sync.exe') | Tee-Object artifacts/measure-sync.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content artifacts/measure-sync.txt -Tail 1) -ne 'Verified all six scans.') { throw 'Incomplete measurement' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && (success() || hashFiles('artifacts/measure-sync.txt') != '')
+        with:
+          name: measure-sync
+          path: artifacts/measure-sync.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  measure-transfer:
+    if: github.event_name == 'workflow_dispatch' && inputs.measure_transfer
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [local, ntfs, refs, exfat, fat32, smb-ntfs, smb-exfat, smb-refs]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastFiles.slnx --locked-mode
+      - name: Measure a plain replace and move
+        shell: pwsh
+        env:
+          FASTFILES_MEASURE_TRANSFER: 1
+          FASTFILES_TRANSFER_ENV: ${{ matrix.environment }}
+          FASTFILES_TRANSFER_RESULTS: ${{ github.workspace }}/artifacts/results/transfer-${{ matrix.environment }}.txt
+        run: |
+          dotnet test --no-restore --project tests/FastFiles.Tests -- --filter-class FastFiles.Tests.Measurements.PlainTransferMeasurement
+          $failed = $LASTEXITCODE
+          $lines = @()
+          if (Test-Path -LiteralPath $env:FASTFILES_TRANSFER_RESULTS -PathType Leaf) {
+            $lines = @(Get-Content -LiteralPath $env:FASTFILES_TRANSFER_RESULTS -Encoding utf8)
+          }
+          $lines
+          if (!$lines.Count) { Write-Host '::error::No measurement results.'; exit 1 }
+          exit $failed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: measure-transfer-${{ matrix.environment }}
+          path: artifacts/results/transfer-${{ matrix.environment }}.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  # Manual diagnostics only. The main build still requires every fact before it can offer a download.
+  check-package:
+    if: github.event_name == 'workflow_dispatch' && inputs.check_package
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastFiles.slnx --locked-mode
+      - name: Build an isolated copy for the desktop checks
+        shell: pwsh
+        run: ./tools/pack.ps1
+      - name: Check the program on a fresh desktop
+        shell: pwsh
+        run: ./tools/check-windows.ps1 -Program artifacts/FastFiles/FastFiles.exe -Results artifacts/results
+      - name: Build the ZIP measurement (Release JIT)
+        run: dotnet build tests/FastFiles.Tests -c Release --no-restore
+      - name: Measure packing and unpacking ZIP files (Release JIT)
+        shell: pwsh
+        timeout-minutes: 6
+        env:
+          FASTFILES_MEASURE_ZIP: 1
+          FASTFILES_MEASURE_ZIP_RESULTS: ${{ github.workspace }}/artifacts/results/measure-zip.txt
+        run: &measure-zip |
+          $result = $env:FASTFILES_MEASURE_ZIP_RESULTS
+          if (Test-Path -LiteralPath $result) { throw 'Unexpected previous ZIP measurement.' }
+          dotnet test --no-build --no-restore -c Release --project tests/FastFiles.Tests -- --filter-class FastFiles.Tests.ZipMeasurement
+          $failed = $LASTEXITCODE
+          $lines = @()
+          if (Test-Path -LiteralPath $result -PathType Leaf) { $lines = @(Get-Content -LiteralPath $result -Encoding utf8) }
+          $lines
+          if ($failed) { exit $failed }
+          if (!$lines.Count -or $lines[-1] -cnotmatch '^whole measurement [0-9]+ s$' -or $lines -cnotcontains 'median:' -or
+              $lines -cmatch '^run [0-9]+, .+, FastFiles: failed:') {
+            throw 'Missing or incomplete ZIP measurement.'
+          }
+          foreach ($sample in '1 GB file', '10,000 files of 4 KB') {
+            foreach ($operation in 'pack', 'unpack') {
+              $label = "$sample, $operation, FastFiles"
+              $summary = @($lines | Where-Object { $_.StartsWith($label + ': ', [StringComparison]::Ordinal) })
+              if ($summary.Count -ne 1 -or
+                  $summary[0].Substring($label.Length + 2) -cnotmatch '^(?!0\.00 )[0-9]+\.[0-9]{2} s of [1-3] run\(s\)( \(no time for more runs\))?$') {
+                throw "Missing or invalid ZIP measurement for $label."
+              }
+            }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && (success() || hashFiles('artifacts/results/measure-zip.txt') != '')
+        with:
+          name: check-package-zip
+          path: artifacts/results/measure-zip.txt
+          retention-days: 14
+          if-no-files-found: error
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
+        with:
+          global-json-file: global.json
+      - run: dotnet restore FastFiles.slnx --locked-mode
+      - name: Test reading, sorting, searching and what Windows does with files
+        shell: pwsh
+        env:
+          FASTFILES_SYSTEM_TESTS: 1
+          FASTFILES_FACTS: ${{ github.workspace }}/artifacts/results/facts.txt
+        run: |
+          dotnet test --no-restore --project tests/FastFiles.Tests
+          $failed = $LASTEXITCODE
+          $source = Get-Content tests/FastFiles.Tests/Facts/FactCount.cs -Raw
+          if ($source -notmatch 'Tests = (\d+), Cases = (\d+);') { Write-Host '::error::FactCount.cs has no counts.'; exit 1 }
+          $tests = [int]$Matches[1]
+          $cases = [int]$Matches[2]
+          $lines = @()
+          if (Test-Path $env:FASTFILES_FACTS) { $lines = @(Get-Content $env:FASTFILES_FACTS -Encoding utf8) }
+          $lines
+          # A test that says it did not run has shown nothing.
+          $ran = @($lines | Where-Object { $_ -notmatch '^FACT [^|]*\| not run \|' })
+          $names = @($ran | ForEach-Object { if ($_ -match '^FACT [^|]*?\.(F[0-9]{2,})_') { $Matches[1] } } | Sort-Object -Unique)
+          $shown = @($ran | ForEach-Object { if ($_ -match '^FACT ([^|]+?) \|') { $Matches[1] } } | Sort-Object -Unique -CaseSensitive)
+          $different = @($lines | Where-Object { $_ -match '\| DIFFERS$' })
+          "Facts: $($names.Count) of $tests tests and $($shown.Count) of $cases cases ran; $($lines.Count) lines, $($different.Count) DIFFERS, tests exit $failed."
+          $different
+          if ($lines.Count -eq 0) { Write-Host '::error::facts.txt is missing or empty.'; exit 1 }
+          if ($names.Count -lt $tests) { Write-Host "::error::Only $($names.Count) of $tests fact tests ran."; exit 1 }
+          for ($number = 1; $number -le $tests; $number++) {
+            $required = 'F{0:D2}' -f $number
+            if ($names -cnotcontains $required) { Write-Host "::error::Missing fact test $required."; exit 1 }
+          }
+          if ($shown.Count -lt $cases) { Write-Host "::error::Only $($shown.Count) of $cases fact test cases ran."; exit 1 }
+          if ($different.Count -gt 0) { Write-Host "::error::$($different.Count) facts differ from the design."; exit 1 }
+          exit $failed
+      - name: Build the program folder and the download
+        shell: pwsh
+        run: ./tools/pack.ps1
+      - name: Read the version for the name of the download
+        id: version
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Run the program and measure it
+        shell: pwsh
+        run: ./tools/check-windows.ps1 -Program artifacts/FastFiles/FastFiles.exe -Results artifacts/results
+      - name: Measure version grouping on synthetic names (Release JIT)
+        shell: pwsh
+        run: |
+          $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Force artifacts/measure-names).FullName
+          dotnet run -c Release --file tools/measure-names.cs | Tee-Object artifacts/results/measure-names.txt
+          exit $LASTEXITCODE
+      - name: Build the ZIP measurement (Release JIT)
+        run: dotnet build tests/FastFiles.Tests -c Release --no-restore
+      - name: Measure packing and unpacking ZIP files (Release JIT)
+        shell: pwsh
+        timeout-minutes: 6
+        env:
+          FASTFILES_MEASURE_ZIP: 1
+          FASTFILES_MEASURE_ZIP_RESULTS: ${{ github.workspace }}/artifacts/results/measure-zip.txt
+        run: *measure-zip
+      # Only after the checks: what failed them is not offered for download.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FastFiles-${{ steps.version.outputs.version }}-win-x64
+          path: |
+            artifacts/FastFiles-*.zip
+            artifacts/FastFiles-*.sha256
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: check-results
+          path: artifacts/results
+          retention-days: 14
