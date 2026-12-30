@@ -10,7 +10,7 @@ namespace FastFiles.Tests;
 public sealed class DiagnosticsTests
 {
     private const string Folder = @"C:\Grove\Seed";
-    private static readonly Version Build = new(1, 2, 3);
+    private static readonly Version Build = new(1, 2, 3, 4);
 
     private sealed class Reports
     {
@@ -53,7 +53,7 @@ public sealed class DiagnosticsTests
         error.Data["content"] = "outside";
         Assert.True(reports.Start().TryWrite(DiagnosticStage.Browsing, error, 5, line: 31));
         var report = reports.Read("error-001.log");
-        Assert.Matches(@"\Autc=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z version=1\.2\.3 kind=error stage=Browsing\n"
+        Assert.Matches(@"\Autc=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z version=1\.2\.3\.4 kind=error stage=Browsing\n"
             + @"code=0x00000005 exception=FileNotFoundException hresult=0x[0-9A-F]{8} reportLine=31\n\z", report);
     }
 

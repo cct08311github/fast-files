@@ -4,6 +4,9 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $folder = "$Output/FastFiles"
 $version = ([xml](Get-Content "$root/Directory.Build.props")).Project.PropertyGroup.Version
+if ($version -cnotmatch '\A(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}\z' -or @($version.Split('.') | Where-Object { [double]$_ -gt 65535 }).Count) {
+    throw "The version '$version' is not A.B.C.D with parts up to 65535."
+}
 # Before the build: the release job accepts only these first lines. UTF-8, and a byte order mark stays part of the line.
 $notes = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$root/tools/release-notes.md"))
 $title = ($notes -split "`n")[0] -replace "`r\z"

@@ -277,7 +277,7 @@ jobs:
           unzip -q artifact.zip -d release
           cd release
           version=$(cat version.txt)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){3}$ ]]
           title=$(head -n 1 release-notes.md | tr -d '\r')
           if [ "$title" = '## 尚未發佈' ]; then
             echo "Version $version is not to be released yet."

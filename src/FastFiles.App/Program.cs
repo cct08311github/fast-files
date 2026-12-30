@@ -32,7 +32,7 @@ internal static partial class Program
     /// <summary>How this window is drawn.</summary>
     public static string Drawing { get; private set; } = "";
 
-    public static string Version { get; } = typeof(Program).Assembly.GetName().Version!.ToString(3);
+    public static string Version { get; } = typeof(Program).Assembly.GetName().Version!.ToString(4);
 
     // Only a normal window started by Main installs the handlers. In-process tests create windows
     // without touching the profile. A report never takes a directory or a name from the command line.
