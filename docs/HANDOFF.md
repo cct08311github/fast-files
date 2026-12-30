@@ -1,8 +1,8 @@
 # FastFiles 交接
 
-**接力棒**　進行中（送審凍結）。Codex，2026-12-30 14:07 UTC+8，見 [#6 進度](https://github.com/cct08311github/fast-files/issues/6#issuecomment-8211867785)。已核對 [#13](https://github.com/cct08311github/fast-files/issues/13) 的交棒。`claude/project-thread-weyth2` 已包含 `codex/zip-integration` 至 `cb5790e`。本批目標 `claude/project-thread-sxvr5v`，合併後由該分支的本檔接續。未通過仍由原負責人處理，要修改或交棒先解除凍結。`codex/zip` 的回收實驗保持獨立。驗收未完成，禁止合併與發佈。
+**接力棒**　進行中。Codex，2026-12-30 18:48 UTC+8，見 [#6 進度](https://github.com/cct08311github/fast-files/issues/6#issuecomment-8218400291)。已核對 [#13](https://github.com/cct08311github/fast-files/issues/13) 的交棒。`claude/project-thread-weyth2` 已包含 `codex/zip-integration` 至 `cb5790e`。本批目標 `claude/project-thread-sxvr5v`，合併後由該分支的本檔接續。`cc72830` 本輪已結束，解除凍結。`codex/zip` 的回收實驗保持獨立。驗收未完成，禁止合併與發佈。
 
-**本批審查**　依[工作方式](workflow.md#審查與交付)，原則上最多三輪，僅剩低風險時一次列出決議。#6 已超過三輪，本次獲同意在整批修正、完整驗收後加審一輪。其他階段和正式版全版審查仍依原規則。
+**本批審查**　依[工作方式](workflow.md#審查與交付)，原則上最多三輪，僅剩低風險時一次列出決議。#6 已超過三輪。`cc72830` 本輪 21 段報告已核對，原版不重送。已獲同意整批處理本輪意見並完整驗收後，僅就必要變更補審一輪。接續前向使用者核對待辦。其他階段和正式版全版審查仍依原規則。
 
 接手與交棒的步驟見 [AGENTS.md](../AGENTS.md)，合併與分支清理依[工作方式](workflow.md)辦理。逐次的審查與測試紀錄在 [history.md](history.md)，查證時才讀。
 
