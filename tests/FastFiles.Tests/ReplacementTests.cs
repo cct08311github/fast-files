@@ -530,6 +530,15 @@ public sealed partial class ReplacementTests
         Assert.Equal(3, _source.Streams[Bud].Length);
         Assert.Equal(2, _old.Streams[Previous].Length);
         Assert.Empty(_disk.Changes);
+        if (change == "prepared stream")
+        {
+            Assert.Equal(JournalStep.TempComplete, _journal.Records[^1].Step);
+            Assert.NotNull(result.TempLeft);
+            Assert.Equal(_journal.Records[^1].TempName, result.TempLeft);
+            var copy = _disk.Find(_to + @"\" + result.TempLeft);
+            Assert.NotNull(copy);
+            Assert.Equal(new byte[] { 4 }, copy.Streams[":new:$DATA"]);
+        }
         Assert.Equal(change switch
         {
             // A new stream of the source shows as a difference from the copy.

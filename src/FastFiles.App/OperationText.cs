@@ -30,12 +30,72 @@ internal static class OperationText
     internal static bool TooManyRenames(OperationPlan plan) => plan.Request.Kind == OperationKind.Rename
         && plan.Items.Count > UndoHistory.BatchLimit && plan.Items.All(item => item.Refused == Reason.None);
 
-    /// <summary>Show each kind once, before confirmation. Only the plan determines which warnings require consent.</summary>
-    public static string Warnings(OperationPlan plan)
+    // Only these conflicts can change whether the user has to agree to a move inheriting new permissions.
+    public static bool ChooseBeforeConfirming(OperationPlan plan) => plan.Request.Kind == OperationKind.Move
+        && plan.Warnings.Any(w => w.Kind == WarningKind.LosesPermissions && (uint)w.Number < (uint)plan.Items.Count
+            && plan.Items[w.Number] is { Refused: Reason.None, Conflict: not null });
+
+    internal static string Planned(OperationPlan plan, PlannedItem item, string? note, FileOperations.ConflictDecisions? decisions)
     {
-        if (plan.Warnings.Count == 0) return "";
+        var request = plan.Request;
+        var from = request.Items?.Folder ?? plan.SourceFolder?.FinalPath;
+        var to = request.Kind == OperationKind.Rename ? from : request.TargetFolder ?? plan.TargetFolder?.FinalPath;
+        var name = Target(plan, item);
+        var choice = decisions?.ChoiceFor(item.Number);
+        var text = new StringBuilder();
+        if (item.Refused != Reason.None) text.Append("無法處理。").AppendLine(ReasonText(item.Refused));
+        else if (item.Conflict is { } conflict)
+        {
+            switch (choice)
+            {
+                case ConflictChoice.Overwrite:
+                    text.AppendLine("覆寫目的檔，保留目的檔原有的權限。");
+                    name = conflict.ExistingName ?? name;
+                    break;
+                case ConflictChoice.Skip:
+                    text.AppendLine("略過，不移動這個項目。");
+                    break;
+                case ConflictChoice.KeepBoth:
+                    name = decisions!.NewNameFor(item.Number);
+                    text.AppendLine(name is null ? "保留兩者，移動時另取未使用的名稱。" : "更名並保留兩者。");
+                    break;
+                default:
+                    text.AppendLine("目的地有同名項目，尚未決定如何處理。");
+                    break;
+            }
+        }
+        if (note is not null) text.AppendLine(note);
+        var changed = false;
+        void Place(string label, string? folder, string? file, bool folderOnly = false)
+        {
+            var path = string.IsNullOrEmpty(folder) ? "（資料夾未確認）" : folder;
+            if (!folderOnly)
+                path = path.TrimEnd('\\', '/') + "\\" + (string.IsNullOrEmpty(file) ? "（名稱未確認）" : file);
+            var shown = SafeNames.Shown(path);
+            if (!SafeNames.IsWellFormedUtf16(shown)) shown = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(shown));
+            changed |= shown != path;
+            text.Append(label).Append("　「").Append(shown).Append('」');
+            if (!item.Source.IsFolder && file is not null && SafeNames.IsDisguised(file))
+                text.Append(SafeNames.DisguisedNote);
+        }
+        if (request.Kind != OperationKind.CreateFolder) Place("來源", from, item.RelativePath);
+        if (request.Kind != OperationKind.Delete && choice != ConflictChoice.Skip)
+        {
+            if (request.Kind != OperationKind.CreateFolder) text.Append('\n');
+            if (choice == ConflictChoice.KeepBoth && name is null)
+                Place("目的資料夾", to, null, folderOnly: true);
+            else Place("預定位置", to, name);
+        }
+        if (changed) text.Append("\n部分字元已替換顯示，請核對原始名稱。");
+        return text.ToString();
+    }
+
+    /// <summary>Show the same list that drives the consent checkboxes.</summary>
+    public static string Warnings(IReadOnlyList<Warning> warnings)
+    {
+        if (warnings.Count == 0) return "";
         int delete = 0, access = 0, streams = 0, hard = 0, links = 0, open = 0, own = 0, unknown = 0;
-        foreach (var warning in plan.Warnings)
+        foreach (var warning in warnings)
         {
             switch (warning.Kind)
             {

@@ -43,7 +43,7 @@ public sealed partial class FileOperations
         var keeps = run.Streams ??= KeepsStreams(target);
         if (planned.TransferStreams.Length > 0 && keeps != true) throw Refuse(Reason.CannotKeepStreams);
         Cancelled(run);
-        var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
+        var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp", planned.TransferStreams);
         var record = Record(plan.Id, number, source, target, name, destination, planned.Source)
             with { TempName = temp.Name, Replaced = conflict.Target };
         var published = false;

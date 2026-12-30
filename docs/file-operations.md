@@ -136,7 +136,9 @@ What each part achieves:
 7. Rename on the same handle with `NtSetInformationFile(FileRenameInformation)`, `RootDirectory = NULL`, simple name, no replace. [D: valid for a same-folder rename; T over SMB]
 8. Write `Committed`.
 
-On failure or cancel, delete the temp through its verified handle. Never delete by name alone.
+On failure or cancel, delete the temp through its verified handle. Never delete by name alone. For a copy, a drop, a move across volumes or a replacement, check the named streams before clearing read-only and again before removal. An interrupted copy can have no named streams yet. Any nonempty list must match the expected names and lengths. If another stream appeared or the list cannot be read, leave the file, report `TempLeft` and keep the record available for inspection. This does not exclude changes between the last check and removal.
+
+Verify both cleanup handles in `CopyOperationTests` and `VerifiedCopyTests`. Cancel with and without a new stream, change a stream length, and make enumeration fail. In `ReplacementTests` also verify the actual bytes left after a failed comparison. Reuse the existing temporary-file identity checks in `CopyFile` and the source stream list already held by `Replace`. On NTFS, F161 writes a new stream before each cleanup open in separate cases and compares them with a cancellation without a change. Check the bytes, reported name and last journal entry.
 
 | Property | Behaviour |
 |---|---|
@@ -305,7 +307,7 @@ Where both file IDs are complete they must differ. Without them, both handles mu
 
 F72 moves to a new name in both directions, F75 refuses to lose a stream, F78 has a view of the source mapped, F80 has another reader on it and F83 a writer. F79 adds Keep Both, cancellation, a writable view and one wrong bit injected into a read buffer of the main or named stream. These tests do not establish recovery after power loss. The application requests this path through `PrepareInteractive`; `Prepare` alone does not.
 
-**From this computer to a server:** before the source is removed the flush and the closing must have succeeded, and the file is opened again by its final name and compared by identity, size, times and list of streams. Its contents are read back from the server. How long that takes on a slow server is measured; it is not left out without a decision.
+**From this computer to a server.** Flush the copy and keep its handle open through comparison and removal of the source. Check its final name separately against that handle. Read the contents back from the server and check identity, size, times and the list of streams. An inconclusive check leaves the source in place. Measure the cost on a slow server before considering any change.
 
 **What is a server:** mapped drives and UNC paths alike, asked from the open handle and not from the path. When that gives no clear answer it is taken as a server.
 
@@ -390,6 +392,8 @@ A same-volume move keeps the old permissions. [D: [KB 310316](https://learn.micr
 - On a NAS where files belong to other accounts this warns on every move. The window therefore asks once for the whole batch, never file by file.
 - Not covered: nested groups, share permissions, deeper items with their own DACL. The text must say "may".
 - A move to another volume under a new name gives the file the list of its new folder. When the source keeps lists and the file has a line that is not inherited, no line, or a list that cannot be read, the user confirms this once for the batch (`LosesPermissions`); a new name that brings back the creation time of a file just deleted there is corrected as in 2.5 step 6. An overwrite keeps the list of the old file and does not ask.
+- When the decision on a name determines whether this warning applies, resolve the conflicts before confirming the batch. Show the choices in the confirmation window. Count only files going to new names, including Keep Both. Overwrite and Skip require no permission-loss consent and receive none. Cancelling either dialog leaves all files untouched. Keep the original plan and bind the choices once, after confirmation.
+- Exercise `ConflictDecisions`, the text and warning list used by `OperationConfirmWindow`, and execution with mixed new, skipped, renamed and overwritten files. Verify the checkbox is needed only for affected files. Run `dotnet test --project tests/FastFiles.Tests` and the Windows desktop checks.
 
 ## 7. What is on disk after a failure
 

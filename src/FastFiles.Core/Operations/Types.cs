@@ -245,7 +245,12 @@ public enum WarningKind
     PermanentDelete, KeepsOldPermissions, LosesStreams, HardLinked, LinkSkipped, OpenElsewhere, LosesPermissions,
 }
 
-public sealed record Warning(WarningKind Kind, int Number);
+public sealed record Warning(WarningKind Kind, int Number)
+{
+    // Only a move under a new name can inherit the permissions of the destination folder.
+    internal bool AppliesTo(ConflictChoice choice) =>
+        Kind != WarningKind.LosesPermissions || choice is not (ConflictChoice.Overwrite or ConflictChoice.Skip);
+}
 
 public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyList<PlannedItem> Items,
     long Files, long Bytes, IReadOnlyList<Warning> Warnings)
@@ -345,10 +350,12 @@ public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts,
     internal static Answers ForPlan(OperationPlan plan, IReadOnlyDictionary<int, ConflictChoice> conflicts,
         Confirmed confirmed, IReadOnlyDictionary<int, string> names)
     {
+        var choices = conflicts.ToFrozenDictionary();
         var byItem = new Dictionary<int, Confirmed>();
         var shown = Confirmed.None;
         foreach (var warning in plan.Warnings)
         {
+            if (!warning.AppliesTo(choices.GetValueOrDefault(warning.Number))) continue;
             var permission = confirmed & (warning.Kind switch
             {
                 WarningKind.KeepsOldPermissions => Confirmed.KeepsOldPermissions,
@@ -361,7 +368,7 @@ public sealed record Answers(IReadOnlyDictionary<int, ConflictChoice> Conflicts,
             byItem[warning.Number] = byItem.GetValueOrDefault(warning.Number) | permission;
             shown |= permission;
         }
-        var answers = new Answers(conflicts.ToFrozenDictionary(), shown)
+        var answers = new Answers(choices, shown)
         {
             Accepted = byItem.ToFrozenDictionary(), Names = names.ToFrozenDictionary(),
         };

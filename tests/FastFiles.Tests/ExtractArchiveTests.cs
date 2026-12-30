@@ -19,6 +19,27 @@ public sealed class ExtractArchiveTests
         return zip;
     }
 
+    [Theory]
+    [InlineData(false, false, Reason.SourceChanged)]
+    [InlineData(false, true, Reason.NoValidTime)]
+    [InlineData(true, false, Reason.None)]
+    public void CheckListedCreationTimeWhenOpeningTheArchive(bool missing, bool invalid, Reason expected)
+    {
+        var rig = new ExtractRig(Zip("one.txt"));
+        if (missing) rig.Zip.Created = 0;
+        var choice = rig.Disk.Choose(ExtractRig.In, rig.Zip.Name);
+        rig.Zip.Created = invalid ? 0 : rig.Disk.Now();
+        rig.Remember();
+        var opened = rig.Engine().OpenArchive(choice, default);
+        using (opened.Archive)
+        {
+            Assert.Equal(expected, opened.Reason);
+            Assert.Equal(missing, opened.Archive is not null);
+        }
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
     private static string[] Tree(FakeFiles.Node folder)
     {
         var all = new List<string>();

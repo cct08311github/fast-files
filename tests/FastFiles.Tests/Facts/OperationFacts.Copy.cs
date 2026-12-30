@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using FastFiles.Core.Operations;
+using FastFiles.Tests.Fakes;
 using Xunit;
 
 namespace FastFiles.Tests.Facts;
@@ -12,6 +13,51 @@ public sealed partial class OperationFacts
     private static void Mark(string path) => File.WriteAllText(path + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
 
     private static bool Same(string a, string b) => File.ReadAllBytes(a).AsSpan().SequenceEqual(File.ReadAllBytes(b));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Open TempAttributes")]
+    [InlineData("Open ChangeFile")]
+    public void F161_ACancelledCopyPreservesANewStreamAtEitherCleanupOpen(string? before)
+    {
+        var from = Box.Folder("from");
+        var to = Box.Folder("to");
+        var source = Box.File(from, "seed.bin", "seed");
+        File.WriteAllText(source + ":bud", "green");
+        var calls = new Faulty(Files, _journal);
+        var engine = new FileOperations(calls, calls);
+        var plan = engine.PrepareInteractive(Copying(from, to, "seed.bin"), default);
+        var answers = engine.DecideConflicts(plan).Confirm();
+        using var stop = new CancellationTokenSource();
+        var added = false;
+        calls.Meanwhile = n =>
+        {
+            var step = calls.Names[n - 1];
+            if (step == "Journal TempComplete") stop.Cancel();
+            if (added || !stop.IsCancellationRequested || step != before) return;
+            var path = Path.Combine(to, _journal.Records[0].TempName!);
+            using (var stream = new FileStream(path + ":late", FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                stream.Write([2, 5, 8]);
+            added = true;
+        };
+        var result = engine.Execute(plan, answers, null, stop.Token);
+        var item = ExpectItem("cancel after preparation", Outcome.Cancelled, Reason.Cancelled, result);
+        var temp = _journal.Records[0].TempName!;
+        Expect("new stream", before ?? "none", added ? "written" : "none", added == (before is not null));
+        Expect("source", "intact", "read back", File.ReadAllText(source) == "seed" && File.ReadAllText(source + ":bud") == "green");
+        Expect("reported name", "matches what remains", item.TempLeft ?? "none", item.TempLeft == (before is null ? null : temp));
+        var last = _journal.Records[^1].Step;
+        var expected = before is null ? JournalStep.Failed : JournalStep.TempComplete;
+        Expect("last record", expected.ToString(), last.ToString(), last == expected);
+        if (before is null) ExpectNames("cleaned up", to);
+        else
+        {
+            ExpectNames("only the temporary file", to, temp);
+            var path = Path.Combine(to, temp);
+            Expect("preserved data", "all three streams", "read back", Same(source, path)
+                && Same(source + ":bud", path + ":bud") && File.ReadAllBytes(path + ":late").AsSpan().SequenceEqual(new byte[] { 2, 5, 8 }));
+        }
+    }
 
     [Theory]
     [InlineData(false)]

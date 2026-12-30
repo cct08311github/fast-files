@@ -1,4 +1,3 @@
-using System.Text;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
@@ -200,14 +199,16 @@ internal abstract class OperationWindow : Window
 /// <summary>ShowDialog&lt;Confirmed?&gt; returns null on cancellation, including closing the window.</summary>
 internal sealed class OperationConfirmWindow : OperationWindow
 {
-    public OperationConfirmWindow(OperationPlan plan) : base("確認" + OperationText.Verb(plan.Request.Kind))
+    public OperationConfirmWindow(OperationPlan plan, FileOperations.ConflictDecisions? decisions = null)
+        : base("確認" + OperationText.Verb(plan.Request.Kind))
     {
         var kind = plan.Request.Kind;
         var valid = Enum.IsDefined(kind);
         var notes = new Dictionary<int, string>();
         var permanent = new HashSet<int>();
         var needed = Confirmed.None;
-        foreach (var warning in plan.Warnings)
+        var shown = decisions?.WarningsForConfirmation() ?? plan.Warnings;
+        foreach (var warning in shown)
         {
             if ((uint)warning.Number >= (uint)plan.Items.Count) valid = false;
             var (label, consent) = warning.Kind switch
@@ -231,13 +232,24 @@ internal sealed class OperationConfirmWindow : OperationWindow
             needed |= consent;
             notes[warning.Number] = notes.TryGetValue(warning.Number, out var previous) ? previous + "、" + label : label;
         }
-        int refused = 0, conflicts = 0, disguised = 0;
+        int refused = 0, conflicts = 0, disguised = 0, skipped = 0, overwritten = 0, renamed = 0;
         for (var i = 0; i < plan.Items.Count; i++)
         {
             var item = plan.Items[i];
             if (item.Number != i) valid = false;
             if (item.Refused != Reason.None) refused++;
-            else if (item.Conflict is not null) conflicts++;
+            else if (item.Conflict is not null)
+            {
+                conflicts++;
+                switch (decisions?.ChoiceFor(i))
+                {
+                    case ConflictChoice.Skip: skipped++; break;
+                    case ConflictChoice.Overwrite: overwritten++; break;
+                    case ConflictChoice.KeepBoth: renamed++; break;
+                    case null: break;
+                    default: valid = false; break;
+                }
+            }
             if (!item.Source.IsFolder && (SafeNames.IsDisguised(item.RelativePath) ||
                 kind == OperationKind.Rename && OperationText.Target(plan, item) is { } name && SafeNames.IsDisguised(name)))
             {
@@ -245,15 +257,21 @@ internal sealed class OperationConfirmWindow : OperationWindow
                 notes.TryAdd(i, "請核對程式檔的副檔名");
             }
         }
-        var available = plan.Items.Count - refused;
+        var available = plan.Items.Count - refused - skipped;
         var action = permanent.Count > 0 && permanent.Count == available ? "永久刪除" : OperationText.Verb(kind);
         var heading = !valid ? "無法核對這次操作，請取消。" : OperationText.Question(kind, available, permanent.Count);
         Body.Children.Add(Label("OperationQuestion", heading, Palette.Ink, true));
         if (plan.Request.Items?.SaysLeftOut is { } leftOut) Body.Children.Add(Label("OperationLeftOut", leftOut, Palette.Warning));
         if (refused > 0) Body.Children.Add(Label("OperationRefused", $"有 {refused:N0} 項無法處理，請查看個別原因。", Palette.Warning));
-        if (conflicts > 0) Body.Children.Add(Label("OperationConflicts", $"{conflicts:N0} 項同名，稍後請另選處理方式。", Palette.Quiet));
+        if (conflicts > 0)
+        {
+            var summary = decisions is null ? $"{conflicts:N0} 項同名，稍後請另選處理方式。"
+                : $"同名項目已選擇覆寫 {overwritten:N0} 項、更名保留 {renamed:N0} 項、略過 {skipped:N0} 項。"
+                    + (overwritten > 0 ? "覆寫無法復原。" : "");
+            Body.Children.Add(Label("OperationConflicts", summary, overwritten > 0 ? Palette.Warning : Palette.Quiet));
+        }
         if (disguised > 0) Body.Children.Add(Label("OperationPrograms", $"{disguised:N0} 項看似文件，最後的副檔名卻屬於程式檔。", Palette.Warning, true));
-        var warnings = OperationText.Warnings(plan);
+        var warnings = OperationText.Warnings(shown);
         if (warnings.Length != 0) Body.Children.Add(Label("OperationWarnings", warnings, Palette.Warning, true));
 
         var changesProgram = plan.Items.Any(i => OperationText.ChangesProgramEnding(plan, i));
@@ -301,7 +319,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
         Ask(Confirmed.KeepsOldPermissions, "OperationPermissions", "同意保留原有權限，可能讓更多人存取");
         Ask(Confirmed.LosesStreams, "OperationStreams", "同意複本可能遺失來源標記或其他附加資料");
         Ask(Confirmed.LosesPermissions, "OperationOwnPermissions", "同意改用目的資料夾的權限");
-        Browse(plan.Items.Count, i => Planned(plan, plan.Items[i], notes.GetValueOrDefault(i)),
+        Browse(plan.Items.Count, i => OperationText.Planned(plan, plan.Items[i], notes.GetValueOrDefault(i), decisions),
             i => notes.ContainsKey(i) || plan.Items[i].Refused != Reason.None || plan.Items[i].Conflict is not null);
         var cancel = Press("OperationCancel", allow ? "取消" : "關閉", () => Close(null));
         cancel.IsCancel = true;
@@ -312,38 +330,6 @@ internal sealed class OperationConfirmWindow : OperationWindow
             else if (e.Key == Key.Enter && proceed.IsKeyboardFocusWithin && (kind == OperationKind.Delete || needed != Confirmed.None || changesProgram || kind == OperationKind.Rename && plan.Items.Count > 1))
                 e.Handled = true;
         }, RoutingStrategies.Tunnel);
-    }
-
-    private static string Planned(OperationPlan plan, PlannedItem item, string? note)
-    {
-        var request = plan.Request;
-        var from = request.Items?.Folder ?? plan.SourceFolder?.FinalPath;
-        var to = request.Kind == OperationKind.Rename ? from : request.TargetFolder ?? plan.TargetFolder?.FinalPath;
-        var name = OperationText.Target(plan, item);
-        var text = new StringBuilder();
-        if (item.Refused != Reason.None) text.Append("無法處理。").AppendLine(OperationText.ReasonText(item.Refused));
-        else if (item.Conflict is not null) text.AppendLine("目的地有同名項目，尚未決定如何處理。");
-        if (note is not null) text.AppendLine(note);
-        var changed = false;
-        void Place(string label, string? folder, string? file)
-        {
-            var path = (string.IsNullOrEmpty(folder) ? "（資料夾未確認）" : folder.TrimEnd('\\', '/') + "\\")
-                + (string.IsNullOrEmpty(file) ? "（名稱未確認）" : file);
-            var shown = SafeNames.Shown(path);
-            if (!SafeNames.IsWellFormedUtf16(shown)) shown = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(shown));
-            changed |= shown != path;
-            text.Append(label).Append("　「").Append(shown).Append('」');
-            if (!item.Source.IsFolder && file is not null && SafeNames.IsDisguised(file))
-                text.Append(SafeNames.DisguisedNote);
-        }
-        if (request.Kind != OperationKind.CreateFolder) Place("來源", from, item.RelativePath);
-        if (request.Kind != OperationKind.Delete)
-        {
-            if (request.Kind != OperationKind.CreateFolder) text.Append('\n');
-            Place("預定位置", to, name);
-        }
-        if (changed) text.Append("\n部分字元已替換顯示，請核對原始名稱。");
-        return text.ToString();
     }
 }
 

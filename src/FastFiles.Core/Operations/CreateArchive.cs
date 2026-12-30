@@ -550,7 +550,7 @@ public sealed partial class FileOperations
 
         private void Add(ZipArchive zip, OutputStream output, IHeld made, Folder folder, SelectedItem listed, string name)
         {
-            var (item, stamp) = engine.Chosen(folder, listed, Use.Read);
+            var (item, stamp) = engine.Chosen(folder, listed, Use.Read, checkCreation: true);
             using (item)
             {
                 RequirePackFile(stamp);
@@ -649,7 +649,7 @@ public sealed partial class FileOperations
                     Cancelled();
                     var listed = folder.Files[i];
                     _item = folder.Prefix.Replace('/', '\\') + listed.Name;
-                    var (item, stamp) = engine.Chosen(held, listed, Use.Read);
+                    var (item, stamp) = engine.Chosen(held, listed, Use.Read, checkCreation: true);
                     using (item)
                     {
                         RequirePackFile(stamp);

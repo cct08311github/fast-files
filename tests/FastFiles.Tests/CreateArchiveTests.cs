@@ -1280,6 +1280,53 @@ public sealed class CreateArchiveTests
         Assert.Equal("second content, longer", rig.Disk.Text(source));
     }
 
+    [Theory]
+    [InlineData("a.txt", false, false)]
+    [InlineData(@"dir\b.txt", false, false)]
+    [InlineData(@"dir\b.txt", true, false)]
+    [InlineData(@"dir\b.txt", false, true)]
+    public void SameLengthAndLastWriteDoNotAdmitAReplacement(string name, bool lookAhead, bool invalid)
+    {
+        var rig = PackRig.Tree();
+        if (lookAhead) rig.Disk.Find(In + @"\a.txt")!.Streams[Stream] = Mark(3);
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var engine = rig.Engine(calls, calls);
+        var plan = rig.Plan(engine);
+        var original = rig.Disk.Find(In + @"\" + name)!;
+        var folder = name == "a.txt" ? In : In + @"\dir";
+        FakeFiles.Remove(original);
+        var other = rig.Disk.AddFile(folder, original.Name, new string('x', original.Data.Length));
+        other.Modified = original.Modified;
+        if (invalid) other.Created = 0;
+        Assert.NotEqual(original.Created, other.Created);
+        rig.Remember();
+
+        var result = engine.RunPack(plan, null, default);
+        Assert.Equal((PackOutcome.Refused, invalid ? Reason.NoValidTime : Reason.SourceChanged, name),
+            (result.Outcome, result.Reason, result.Item));
+        if (lookAhead) Assert.DoesNotContain("WriteStream", calls.Names);
+        Assert.Null(result.Location);
+        Assert.Null(result.Left);
+        Assert.Empty(rig.Made);
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void AnUnknownCreationTimeInThePackingListDoesNotForbidTheFile()
+    {
+        var rig = new PackRig();
+        var file = rig.Disk.AddFile(In, "a.txt", "first");
+        file.Created = 0;
+        var items = rig.Choose("a.txt");
+        file.Created = rig.Disk.Now();
+        rig.Remember();
+        var result = rig.Pack(rig.Engine(), items: items).Result;
+        Assert.Equal(PackOutcome.Complete, result!.Outcome);
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
     [Fact]
     public void ASourceThatIsNotAsListedOrIsBeingWrittenStopsTheRun()
     {

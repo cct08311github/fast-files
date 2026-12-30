@@ -23,6 +23,16 @@ public sealed partial class FileOperations
         }
 
         public PlannedItem? Current => _at == _conflicts.Length ? null : _conflicts[_at];
+        public ConflictChoice ChoiceFor(int number) => _choices.GetValueOrDefault(number);
+        public string? NewNameFor(int number) => _names.GetValueOrDefault(number);
+
+        /// <summary>For the final dialog only. No choice or permission has been bound to the plan yet.</summary>
+        public IReadOnlyList<Warning> WarningsForConfirmation()
+        {
+            if (Current is not null) throw new InvalidOperationException("The file conflicts have not all been answered.");
+            return [.. _plan.Warnings.Where(w => w.AppliesTo(ChoiceFor(w.Number)))];
+        }
+
         /// <summary>For immediate feedback while typing. Choose performs the binding check.</summary>
         public bool Reserved(string name) => _reserved.Contains(name);
         public int Remaining => Math.Max(0, _conflicts.Length - _choices.Count - 1);

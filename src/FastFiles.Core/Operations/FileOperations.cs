@@ -343,7 +343,7 @@ public sealed partial class FileOperations
         return new(number, at.Changing ? Outcome.Unknown : Outcome.Failed, Reason.SystemError, e.HResult, null);
     }
 
-    // Every way out after "intended" has an end on the journal, except the one where nothing is known.
+    // A retained temporary file or an unknown result leaves the last record pending for inspection.
     private ItemResult End(Step at, ItemResult result, DiagnosticStage stage)
     {
         if (at.Unfinished is { } record && result.Outcome != Outcome.Unknown) TryLog(at, record, JournalStep.Failed);
@@ -466,7 +466,8 @@ public sealed partial class FileOperations
     /// Opens a chosen item and refuses it when it is not what the user saw: not as listed, or not as it was when the
     /// run was planned.
     /// </summary>
-    private (IHeld Item, ItemStamp Stamp) Chosen(Folder folder, SelectedItem listed, Use use, ItemStamp? planned = null)
+    private (IHeld Item, ItemStamp Stamp) Chosen(Folder folder, SelectedItem listed, Use use, ItemStamp? planned = null,
+        bool checkCreation = false)
     {
         if (listed.HasCaseTwin) throw Refuse(Reason.CaseTwin);
         var error = _files.Open(folder.Held, listed.Name, use, out var item);
@@ -474,7 +475,9 @@ public sealed partial class FileOperations
         try
         {
             var stamp = Read(item!, listed.Name, folder.OnServer);
-            if (planned is not null && CreationMismatch(stamp, listed) is var changed and not Reason.None) throw Refuse(changed);
+            // ZIP reads use the selection directly, without a separate planned stamp.
+            if ((planned is not null || checkCreation) && CreationMismatch(stamp, listed) is var changed and not Reason.None)
+                throw Refuse(changed);
             if (!AsListed(stamp, listed) || planned is not null && !Unchanged(stamp, planned)) throw Refuse(Reason.SourceChanged);
             if (!stamp.IsOrdinary && !stamp.IsLink) throw Refuse(Reason.UnsupportedLink);
             return (item!, stamp);

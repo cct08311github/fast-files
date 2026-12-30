@@ -241,20 +241,33 @@ internal sealed partial class MainWindow
         }
     }
 
-    // The one way from a checked plan to the disk: consent, an answer for each taken name, then the run.
+    // The one way from a checked plan to the disk. If a choice determines which permissions change,
+    // resolve the conflicts first. Bind the answers only after the last dialog.
     private async Task ConfirmAndRun(PaneView pane, FileOperations checking, OperationPlan plan, CancellationTokenSource stop,
         Action submitted, Func<bool> checkRequest)
     {
-        var confirmed = await new OperationConfirmWindow(plan).ShowDialog<Confirmed?>(this);
-        if (confirmed is null) { pane.Note = BeforeFiles; return; }
-        var (answers, refused) = await AskConflicts(checking, plan, confirmed.Value, stop);
-        if (answers is null)
-        {
-            pane.Note = OperationText.ReasonText(refused) + BeforeFiles;
-            return;
-        }
+        var chooseFirst = OperationText.ChooseBeforeConfirming(plan);
+        FileOperations.ConflictDecisions? decisions = null;
+        if (chooseFirst && !await Choose()) return;
         stop.Token.ThrowIfCancellationRequested();
+        if (_closed || _hidden) return;
+        var confirmed = await new OperationConfirmWindow(plan, decisions).ShowDialog<Confirmed?>(this);
+        if (confirmed is null) { pane.Note = BeforeFiles; return; }
+        if (!chooseFirst && (plan.Request.Kind is OperationKind.Copy or OperationKind.Move) && !await Choose()) return;
+        stop.Token.ThrowIfCancellationRequested();
+        if (_closed || _hidden) return;
+        var answers = decisions?.Confirm(confirmed.Value)
+            ?? Answers.ForPlan(plan, new Dictionary<int, ConflictChoice>(), confirmed.Value);
         await RunFiles(stop, plan, answers, null, submitted, checkRequest);
+
+        async Task<bool> Choose()
+        {
+            var (choices, refused) = await AskConflicts(checking, plan, stop);
+            decisions = choices;
+            if (choices is not null) return true;
+            pane.Note = OperationText.ReasonText(refused) + BeforeFiles;
+            return false;
+        }
     }
 
     private Task<T> InspectFiles<T>(OperationKind kind, CancellationTokenSource stop, Func<T> read) =>
@@ -290,11 +303,9 @@ internal sealed partial class MainWindow
         finally { finish(); await shown; }
     }
 
-    private async Task<(Answers? Answers, Reason Refusal)> AskConflicts(FileOperations checking, OperationPlan plan, Confirmed consent,
+    private async Task<(FileOperations.ConflictDecisions? Choices, Reason Refusal)> AskConflicts(FileOperations checking, OperationPlan plan,
         CancellationTokenSource stop)
     {
-        if (plan.Request.Kind is not (OperationKind.Copy or OperationKind.Move))
-            return (Answers.ForPlan(plan, new Dictionary<int, ConflictChoice>(), consent), Reason.None);
         var decisions = checking.DecideConflicts(plan);
         while (decisions.Current is { } item)
         {
@@ -307,7 +318,7 @@ internal sealed partial class MainWindow
             var reason = decisions.Choose(response.Choice, response.ApplyToRemaining, response.NewName);
             if (reason != Reason.None) return (null, reason);
         }
-        return (decisions.Confirm(consent), Reason.None);
+        return (decisions, Reason.None);
     }
 
     private async Task RefreshAfterOperation(PaneView pane)

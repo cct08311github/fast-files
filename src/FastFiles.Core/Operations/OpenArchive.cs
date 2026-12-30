@@ -95,7 +95,7 @@ public sealed partial class FileOperations
             using (var folder = HoldSource(one.Folder))
             {
                 (about, onServer) = (folder.Ref, folder.OnServer);
-                (item, stamp) = Chosen(folder, listed, Use.Read);
+                (item, stamp) = Chosen(folder, listed, Use.Read, checkCreation: true);
                 if (stamp.IsLink || !stamp.IsOrdinary) throw Refuse(Reason.UnsupportedLink);
                 if (stamp.IsFolder) throw Refuse(Reason.NotSupported);
                 StillLocal(stamp);

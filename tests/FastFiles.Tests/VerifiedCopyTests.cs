@@ -40,6 +40,56 @@ public sealed class VerifiedCopyTests
     }
 
     [Theory]
+    [InlineData("added")]
+    [InlineData("longer")]
+    [InlineData("unreadable")]
+    [InlineData("after attributes")]
+    [InlineData("unchanged")]
+    public void OnlyCleanUpExpectedStreamsOnAnInterruptedTemporaryCopy(string change)
+    {
+        var calls = new Faulty(_disk, _journal);
+        var engine = new FileOperations(calls, calls);
+        var plan = Plan(engine);
+        using var stop = new CancellationTokenSource();
+        var acted = false;
+        const string other = ":added:$DATA";
+        calls.Meanwhile = _ =>
+        {
+            if (calls.Names[^1] == "Journal TempComplete") stop.Cancel();
+            if (acted || !stop.IsCancellationRequested) return;
+            if (change == "after attributes" && calls.Names[^1] != "Open ChangeFile") return;
+            var copy = _disk.Find(To + @"\" + _journal.Records[0].TempName)!;
+            switch (change)
+            {
+                case "added" or "after attributes": copy.Streams[other] = [8]; break;
+                case "longer": copy.Streams[Extra] = [1, 2, 3, 4]; break;
+                case "unreadable": calls.Busy = name => name == "Streams"; break;
+            }
+            acted = true;
+        };
+        var result = Assert.Single(engine.Execute(plan, Answer(plan), null, stop.Token).Items);
+        Assert.True(acted);
+        Assert.Equal(Outcome.Cancelled, result.Outcome);
+        Assert.Null(_disk.Find(Final));
+        Assert.Equal(new byte[] { 1, 2, 3 }, _disk.Find(Start)!.Streams[Extra]);
+        Assert.Equal(0, _disk.OpenHandles);
+        var name = _journal.Records[0].TempName;
+        var left = _disk.Find(To + @"\" + name);
+        if (change == "unchanged")
+        {
+            Assert.Null(result.TempLeft);
+            Assert.Null(left);
+            return;
+        }
+        Assert.Equal(name, result.TempLeft);
+        Assert.NotNull(left);
+        Assert.Equal(JournalStep.TempComplete, _journal.Records[^1].Step);
+        Assert.DoesNotContain("Delete", calls.Names);
+        if (change is "added" or "after attributes") Assert.Equal(new byte[] { 8 }, left.Streams[other]);
+        else Assert.Equal(change == "longer" ? new byte[] { 1, 2, 3, 4 } : [1, 2, 3], left.Streams[Extra]);
+    }
+
+    [Theory]
     [InlineData(0, 0)]
     [InlineData(0, 9)]
     [InlineData(1, 0)]

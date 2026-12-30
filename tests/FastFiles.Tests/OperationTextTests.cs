@@ -24,6 +24,141 @@ public sealed class OperationTextTests
 
     private static Answers Confirm(OperationPlan plan) => Answers.ForPlan(plan, new Dictionary<int, ConflictChoice>());
 
+    private const string Across = @"D:\溪谷";
+
+    private (FileOperations Engine, OperationPlan Plan) AcrossWithOwnPermissions(params string[] names)
+    {
+        _disk.AddVolume(@"D:\", 2);
+        _disk.AddFolder(@"D:\", "溪谷");
+        foreach (var name in names)
+        {
+            var source = _disk.Find(From + @"\" + name) ?? _disk.AddFile(From, name, "fir");
+            source.Access = FakeFiles.Everyone(0);
+            if (name != "new.txt") _disk.AddFile(Across, name, "oak");
+        }
+        var engine = new FileOperations(_disk, _journal);
+        var plan = engine.PrepareInteractive(new(OperationKind.Move, _disk.Choose(From, names), Across, null), default);
+        Assert.All(plan.Items, i => Assert.Equal(Reason.None, i.Refused));
+        Assert.Equal(names.Length, plan.Warnings.Count(w => w.Kind == WarningKind.LosesPermissions));
+        return (engine, plan);
+    }
+
+    [Theory]
+    [InlineData(ConflictChoice.Skip)]
+    [InlineData(ConflictChoice.Overwrite)]
+    public void AConflictCannotGrantPermissionLossToAnItemThatWillNotUseANewName(ConflictChoice choice)
+    {
+        var (engine, plan) = AcrossWithOwnPermissions(Name);
+        Assert.True(OperationText.ChooseBeforeConfirming(plan));
+        var decisions = engine.DecideConflicts(plan);
+        Assert.Throws<InvalidOperationException>(() => decisions.WarningsForConfirmation());
+        Assert.Equal(Reason.None, decisions.Choose(choice, false));
+        Assert.Empty(decisions.WarningsForConfirmation());
+        Assert.Empty(OperationText.Warnings(decisions.WarningsForConfirmation()));
+        var detail = OperationText.Planned(plan, plan.Items[0], null, decisions);
+        Assert.Contains(choice == ConflictChoice.Skip ? "略過" : "保留目的檔原有的權限", detail);
+        Assert.Equal(choice == ConflictChoice.Overwrite, detail.Contains(Across, StringComparison.Ordinal));
+        var answers = decisions.Confirm(Confirmed.LosesPermissions);
+        Assert.False(answers.Confirms(Confirmed.LosesPermissions));
+        Assert.False(answers.ConfirmsFor(0, Confirmed.LosesPermissions));
+        Assert.Empty(_journal.Records);
+        var item = Assert.Single(engine.Execute(plan, answers, null, default).Items);
+        Assert.Equal(choice == ConflictChoice.Skip ? Outcome.Skipped : Outcome.Done, item.Outcome);
+        Assert.Equal(choice == ConflictChoice.Skip ? "oak" : "fir", _disk.Text(_disk.Find(Across + @"\" + Name)!));
+        Assert.Equal(0, _disk.OpenHandles);
+    }
+
+    [Fact]
+    public void MixedChoicesLimitPermissionLossToNewNamesOnly()
+    {
+        var (engine, plan) = AcrossWithOwnPermissions("a.txt", "b.txt", "c.txt", "new.txt");
+        var decisions = engine.DecideConflicts(plan);
+        Assert.Equal(Reason.None, decisions.Choose(ConflictChoice.Overwrite, false));
+        Assert.Equal(Reason.None, decisions.Choose(ConflictChoice.Skip, false));
+        Assert.Equal(Reason.None, decisions.Choose(ConflictChoice.KeepBoth, false, "another.txt"));
+        Assert.Null(decisions.Current);
+        var shown = decisions.WarningsForConfirmation();
+        Assert.Equal([2, 3], shown.Select(w => w.Number));
+        Assert.StartsWith("2 個檔案有自己設定的權限", OperationText.Warnings(shown));
+        Assert.Contains(Across + @"\another.txt", OperationText.Planned(plan, plan.Items[2], null, decisions));
+        Assert.Contains(Across + @"\new.txt", OperationText.Planned(plan, plan.Items[3], null, decisions));
+        var answers = decisions.Confirm(Confirmed.LosesPermissions);
+        Assert.Equal([false, false, true, true],
+            plan.Items.Select(i => answers.ConfirmsFor(i.Number, Confirmed.LosesPermissions)));
+        Assert.Empty(_journal.Records);
+        var result = engine.Execute(plan, answers, null, default);
+        Assert.Equal([Outcome.Done, Outcome.Skipped, Outcome.Done, Outcome.Done], result.Items.Select(i => i.Outcome));
+        Assert.Equal("oak", _disk.Text(_disk.Find(Across + @"\b.txt")!));
+        Assert.Equal("fir", _disk.Text(_disk.Find(From + @"\b.txt")!));
+        Assert.Equal("oak", _disk.Text(_disk.Find(Across + @"\c.txt")!));
+        Assert.Equal("fir", _disk.Text(_disk.Find(Across + @"\another.txt")!));
+        Assert.Equal("fir", _disk.Text(_disk.Find(Across + @"\new.txt")!));
+        Assert.Equal(0, _disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(ConflictChoice.Overwrite)]
+    [InlineData(ConflictChoice.Skip)]
+    [InlineData(ConflictChoice.KeepBoth)]
+    public void ApplyToRemainingShowsOnlyAffectedFilesAndCannotConsentForThem(ConflictChoice choice)
+    {
+        var (engine, plan) = AcrossWithOwnPermissions("a.txt", "b.txt");
+        var decisions = engine.DecideConflicts(plan);
+        Assert.Equal(Reason.None, decisions.Choose(choice, true, choice == ConflictChoice.KeepBoth ? "other.txt" : null));
+        Assert.Null(decisions.Current);
+        var shown = decisions.WarningsForConfirmation();
+        Assert.Equal(choice == ConflictChoice.KeepBoth ? 2 : 0, shown.Count);
+        if (choice == ConflictChoice.KeepBoth)
+        {
+            var detail = OperationText.Planned(plan, plan.Items[1], null, decisions);
+            Assert.Contains("另取未使用的名稱", detail);
+            Assert.Contains(Across, detail);
+            Assert.DoesNotContain(Across + @"\b.txt", detail);
+            Assert.DoesNotContain("other.txt", detail);
+        }
+        Assert.Empty(_journal.Records);
+        var result = engine.Execute(plan, decisions.Confirm(), null, default);
+        foreach (var item in result.Items)
+        {
+            var name = plan.Items[item.Number].RelativePath;
+            if (choice == ConflictChoice.KeepBoth)
+                Assert.Equal((Outcome.Refused, Reason.NotConfirmed), (item.Outcome, item.Reason));
+            else
+                Assert.Equal(choice == ConflictChoice.Skip ? Outcome.Skipped : Outcome.Done, item.Outcome);
+            Assert.Equal(choice == ConflictChoice.Overwrite, _disk.Find(From + @"\" + name) is null);
+            Assert.Equal(choice == ConflictChoice.Overwrite ? "fir" : "oak", _disk.Text(_disk.Find(Across + @"\" + name)!));
+        }
+        Assert.Null(_disk.Find(Across + @"\other.txt"));
+        Assert.Equal(0, _disk.OpenHandles);
+    }
+
+    [Fact]
+    public void AnUncontestedMoveKeepsTheUsualConfirmationAndDoesNotInferConsent()
+    {
+        var (engine, plan) = AcrossWithOwnPermissions("new.txt");
+        Assert.False(OperationText.ChooseBeforeConfirming(plan));
+        Assert.StartsWith("1 個檔案", OperationText.Warnings(plan.Warnings));
+        var result = engine.Execute(plan, Confirm(plan), null, default);
+        Assert.Equal(Reason.NotConfirmed, Assert.Single(result.Items).Reason);
+        Assert.NotNull(_disk.Find(From + @"\new.txt"));
+        Assert.Null(_disk.Find(Across + @"\new.txt"));
+        Assert.Equal(0, _disk.OpenHandles);
+    }
+
+    [Fact]
+    public void ACancelledDialogLeavesThePlanAndAllFilesUntouched()
+    {
+        var (engine, plan) = AcrossWithOwnPermissions(Name);
+        var decisions = engine.DecideConflicts(plan);
+        Assert.Equal(Reason.None, decisions.Choose(ConflictChoice.Overwrite, false));
+        Assert.Empty(decisions.WarningsForConfirmation());
+        Assert.Empty(_journal.Records);
+        Assert.Equal("fir", _disk.Text(_disk.Find(From + @"\" + Name)!));
+        Assert.Equal("oak", _disk.Text(_disk.Find(Across + @"\" + Name)!));
+        Assert.Equal(0, _disk.OpenHandles);
+        Assert.NotNull(engine.DecideConflicts(plan).Current);
+    }
+
     [Fact]
     public void AnOverwriteWithALaterSourceChangeDoesNotPromiseTheSourceIsStillThere()
     {
@@ -266,9 +401,9 @@ public sealed class OperationTextTests
     public void WarningsAreGroupedWithoutConvertingThemToAnswers()
     {
         var plan = new FileOperations(_disk, _journal).Prepare(Request(), default);
-        Assert.Empty(OperationText.Warnings(plan));
+        Assert.Empty(OperationText.Warnings(plan.Warnings));
         var all = Enum.GetValues<WarningKind>().Select(k => new Warning(k, 0)).ToArray();
-        var text = OperationText.Warnings(plan with { Warnings = [.. all, new(WarningKind.KeepsOldPermissions, 1)] });
+        var text = OperationText.Warnings([.. all, new(WarningKind.KeepsOldPermissions, 1)]);
         Assert.Equal(all.Length, text.Split('\n').Length);
         Assert.Contains("2 項移動後會保留原有權限，可能", text);
         Assert.Contains("網際網路來源標記", text);

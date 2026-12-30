@@ -38,6 +38,42 @@ public sealed class CopyOperationTests
         [.. disk.Find(folder)!.Children.Select(c => c.Name).Order(StringComparer.Ordinal)];
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CancelWithAnExtraStreamLeavesTheCopyAndItsAttributesAlone(bool numbered)
+    {
+        var disk = Disk();
+        disk.Find(To)!.Volume.GivesIds = numbered;
+        var journal = new MemoryJournal();
+        var calls = new Faulty(disk, journal);
+        var engine = new FileOperations(calls, calls);
+        var plan = engine.Prepare(Copying(disk, "b.txt"), default);
+        using var stop = new CancellationTokenSource();
+        calls.Meanwhile = _ =>
+        {
+            if (calls.Names[^1] != "Journal TempComplete") return;
+            var temp = disk.Find(To + @"\" + journal.Records[0].TempName)!;
+            temp.Streams[Mark] = [7, 8];
+            temp.Attributes |= FileAttributes.ReadOnly;
+            stop.Cancel();
+        };
+        var result = Assert.Single(engine.Execute(plan, Nothing, null, stop.Token).Items);
+        Assert.True(stop.IsCancellationRequested);
+        Assert.Equal(Outcome.Cancelled, result.Outcome);
+        Assert.NotNull(result.TempLeft);
+        Assert.Equal(journal.Records[0].TempName, result.TempLeft);
+        Assert.Equal(JournalStep.TempComplete, journal.Records[^1].Step);
+        var left = disk.Find(To + @"\" + result.TempLeft);
+        Assert.NotNull(left);
+        Assert.True(left.Attributes.HasFlag(FileAttributes.ReadOnly));
+        Assert.Equal(new byte[] { 7, 8 }, left.Streams[Mark]);
+        Assert.Null(disk.Find(To + @"\b.txt"));
+        Assert.Equal("second", disk.Text(disk.Find(From + @"\b.txt")!));
+        Assert.DoesNotContain("Delete", calls.Names);
+        Assert.Equal(0, disk.OpenHandles);
+    }
+
+    [Theory]
     [InlineData(false, false, "another")]
     [InlineData(false, true, "another")]
     [InlineData(false, false, "second")]
@@ -225,7 +261,20 @@ public sealed class CopyOperationTests
         };
         var item = Assert.Single(Do(new FileOperations(files, files), Copying(disk, "a.txt")).Items);
         Assert.Equal((Outcome.Failed, why), (item.Outcome, item.Reason));
-        Assert.Equal(["other.txt"], In(disk, To));
+        if (source)
+        {
+            Assert.Null(item.TempLeft);
+            Assert.Equal(["other.txt"], In(disk, To));
+            Assert.Equal(new byte[] { 5, 6 }, disk.Find(From + @"\a.txt")!.Streams[Mark]);
+        }
+        else
+        {
+            Assert.NotNull(item.TempLeft);
+            Assert.Equal(["other.txt", item.TempLeft], In(disk, To));
+            Assert.Equal(new byte[] { 5, 6 }, disk.Find(To + @"\" + item.TempLeft)!.Streams[Mark]);
+            Assert.Equal(new byte[] { 1, 2, 3 }, disk.Find(From + @"\a.txt")!.Streams[Mark]);
+            Assert.DoesNotContain("Delete", files.Names);
+        }
         Assert.Equal(0, disk.OpenHandles);
     }
 

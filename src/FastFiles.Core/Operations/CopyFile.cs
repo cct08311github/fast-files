@@ -167,9 +167,12 @@ public sealed partial class FileOperations
     }
 
     /// <summary>The temporary file of one copy, as far as it came.</summary>
-    private sealed class Temp(string name)
+    private sealed class Temp(string name, IReadOnlyList<NamedStream> expectedStreams)
     {
         public string Name { get; } = name;
+        // Before the copy finishes a file may have no streams yet. Afterwards use the list actually verified.
+        public IReadOnlyList<NamedStream> ExpectedStreams { get; } = expectedStreams;
+        public IReadOnlyList<NamedStream>? CheckedStreams;
         /// <summary>True from the moment the copy may have made the file.</summary>
         public bool MayExist;
         /// <summary>Which file it is, as soon as that was seen. Only that file is ever removed.</summary>
@@ -300,7 +303,7 @@ public sealed partial class FileOperations
             if (restoreName is not null)
                 CheckUndoContents(item, planned, request.Items.RestoreDigest, run.Stop);
             var published = false;
-            var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
+            var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp", keeps == false ? [] : streams);
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, destination, stamp) with { TempName = temp.Name };
             // A path is made from the target folder only while something in it keeps it from becoming a junction.
             Anchored(run, target);
@@ -337,12 +340,12 @@ public sealed partial class FileOperations
                     ? new ItemResult(planned.Number, halt.Outcome, halt.Reason, halt.Code, null)
                     : Faulted(run.Now, planned.Number, e);
                 // After a rename whose answer was lost the file may already have its name, so nothing is touched.
-                // Otherwise the temporary file is ours and is removed, by its identity.
+                // Otherwise check the temporary file and its streams before removing it.
                 var keepsRecord = moving || _drop is not null;
                 var left = result.Outcome != Outcome.Unknown ? TryRemove(target, temp)
                     : keepsRecord ? TransferRemainder(target, temp) : temp.Name;
                 // Keep the last durable record pending for inspection after a restart.
-                if (keepsRecord && left is not null) run.Now.Unfinished = null;
+                if (left is not null) run.Now.Unfinished = null;
                 return result with { TempLeft = left };
             }
             finally
@@ -524,6 +527,7 @@ public sealed partial class FileOperations
         var expectNone = keeps == false || keeps is null && copied.Count == 0;
         if (!SameStreams(copied, expectNone ? [] : streams))
             throw new Halt(Outcome.Failed, Reason.CannotKeepStreams);
+        temp.CheckedStreams = copied;
         if (_drop is not null && (!written.Id.IsKnown || written.Id.OnServer || written.Id.MayBeSameAs(stamp.Id)
             || !written.Id.IsSameAs(temp.Made!.Id) || written.Links != 1 || written.IsFolder || written.ReparseTag != 0
             || !PreviewFile.Ordinary(written.Attributes) || written.Modified != stamp.Modified))
@@ -584,6 +588,11 @@ public sealed partial class FileOperations
             using (item)
             {
                 if (!_files.Stamp(item!, out var found).Ok || !Ours(temp, item!, found!)) return temp.Name;
+                // An extra stream belongs to somebody else, even on the file we made. Check again on the
+                // delete handle because clearing the read-only attribute used a different handle.
+                if (!_files.Streams(item!, out var streams).Ok) return temp.Name;
+                if ((temp.CheckedStreams is not null || streams.Count != 0)
+                    && !SameStreams(streams, temp.CheckedStreams ?? temp.ExpectedStreams)) return temp.Name;
                 // A read-only file cannot be deleted.
                 if (use == Use.TempAttributes && (found!.Attributes & FileAttributes.ReadOnly) != 0
                     && !_files.SetBasic(item!, FileAttributes.Normal, 0).Ok) return temp.Name;
