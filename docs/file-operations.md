@@ -1,6 +1,6 @@
 # Stage A design: file operations in FastFiles.Core
 
-Status: rename, new folder, move on one volume, copy of files and undo are built, and so are replacing a file (NTFS, exFAT and FAT32 here or on a server, ReFS only on this computer) and moving files to another volume (NTFS, ReFS, exFAT and FAT32, here or on a server); the rest is design. Section 11 holds what the tests on Windows showed. Where the code differs from the first design, this text follows the code.
+Status: rename, new folder, move on one volume, copy of files and undo are built, and so are replacing a file (NTFS here or on a server; exFAT, FAT32 and ReFS only on this computer) and moving files to another volume (NTFS, ReFS, exFAT and FAT32, here or on a server); the rest is design. Section 11 holds what the tests on Windows showed. Where the code differs from the first design, this text follows the code.
 
 - **[D]** = documented by Microsoft.
 - **[A]** = assumed from general knowledge.
@@ -163,9 +163,12 @@ Verify both cleanup handles in `CopyOperationTests` and `VerifiedCopyTests`. Can
 
 | Target folder | Rename |
 |---|---|
-| NTFS, exFAT, FAT32, here or on a server | the plain replacing rename |
+| NTFS here or on a server; exFAT and FAT32 on this computer | the plain replacing rename |
 | ReFS on this computer | the POSIX replacing rename; the plain one can leave the target empty when the disk goes away |
 | ReFS on a server, any other or unknown file system | no overwrite (`NotSupported`); skip or keep both |
+| A server that gives no file id, as a share of exFAT does | no overwrite (`UnknownIdentity`); skip or keep both |
+
+Overwriting on shares of exFAT and FAT32 was open at first and closed later: on a server both files now need a file id, so that they are known to be two files.
 
 A move to another volume needs each side to be NTFS, ReFS, exFAT or FAT32. Two folders are on different volumes when both are on this computer and their volume numbers differ, else when the roots of their final paths differ.
 
@@ -186,7 +189,7 @@ A move never loses a named stream: where the target keeps none it is refused (`C
 
 F66 exercises the operation layer. Open the original through the held folder with read and delete access and only read sharing. Refuse recalls and reparses. A generic reopen does not grant this role. The temporary file must be the separate, single-link object from the first copy callback, held for finishing. Both are ordinary files with known identities on the same volume. Read and, only if necessary, change the temporary DACL by handle. Check it again, including ACE order and protection, and verify that the original did not change. A failed attempt may still have changed the temporary permissions. Never publish such a copy as a fallback.
 
-F69 and F70 overwrite by a copy and by a move on each kind of storage where that is offered, and F86 within one volume. F71 shows that nothing is overwritten on a ReFS share. F73 keeps the target open or mapped elsewhere, F74 makes it read-only, F76 checks that the access list of the old file and the streams of the new one are there afterwards, F77 cancels, F82 changes the target after the question, and F87 reaches one file by two paths.
+F69 and F70 overwrite by a copy and by a move on each kind of storage where that is offered, and on a share of exFAT check that it is not offered and that both files stay as they were; F86 overwrites within one volume. F71 shows that nothing is overwritten on a ReFS share. F73 keeps the target open or mapped elsewhere, F74 makes it read-only, F76 checks that the access list of the old file and the streams of the new one are there afterwards, F77 cancels, F82 changes the target after the question, and F87 reaches one file by two paths.
 
 F88 uses the operation layer with disposable files in 21 cases, on one volume and in both directions between two volumes. It checks the destination spelling, all streams, DACL and protection, journal, progress and file identities. It covers confirmed copies and moves, cancellation with a prepared copy, cancellation during the second comparison or immediately before removal, and a one-bit difference in the main stream before the rename or in the named stream after it. These tests cannot establish recovery after power loss.
 
