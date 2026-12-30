@@ -123,7 +123,7 @@ public sealed partial class PlainTransferMeasurement : IDisposable
             return (local, Seen(local));
         }
 
-        /// <summary>A new disk, for one that a removal left unusable.</summary>
+        /// <summary>A fresh virtual disk after a removal or a disk-full measurement.</summary>
         public void Recreate()
         {
             Remove();

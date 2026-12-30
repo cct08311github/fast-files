@@ -14,22 +14,27 @@ public sealed partial class PlainTransferMeasurement
             Line("-", "R5 disk full", "not run: needs a virtual disk", "-", "-", "-", "");
             Assert.Skip("Needs a virtual disk.");
         }
-        foreach (var mode in Modes())
+        // A full ReFS volume can still reject a new folder after the filler has been deleted.
+        // Give each measurement its own volume, including the next mode's first measurement.
+        var modes = Modes();
+        for (var i = 0; i < modes.Length; i++)
         {
-            var filler = Path.Combine(Place.Local, "filler.bin");
+            if (i != 0) Place.Recreate();
+            var mode = modes[i];
             var pair = Replacement($"r5a-{mode}");
             Content.Write(pair.From.Path, pair.New, 32 << 20);
-            var left = Fill(filler, 8 << 20);
+            var left = Fill(Path.Combine(Place.Local, "filler.bin"), 8 << 20);
             Assert.True(left < 32 << 20, $"The volume was not filled: {left} bytes are free.");
             var done = Attempt(pair, mode, new());
             Report(pair, mode, "R5a the copy does not fit", done, $"free before: {left}");
-            File.Delete(filler);
 
+            Place.Recreate();
             pair = Replacement($"r5b-{mode}");
             var free = -1L;
+            var filler = Path.Combine(Place.Local, "filler.bin");
             done = Attempt(pair, mode, new() { BeforeReplace = _ => free = Fill(filler, 0) });
             Report(pair, mode, "R5b full before the rename", done, free < 0 ? "not reached" : $"free at the rename: {free}");
-            File.Delete(filler);
+            Assert.True(free >= 0, $"The copy did not reach the rename: {done.Call}");
         }
     }
 
