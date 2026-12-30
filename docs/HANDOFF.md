@@ -1,6 +1,8 @@
 # FastFiles 交接
 
-**接力棒**　可接手。Codex 交棒，2026-12-30 19:00 UTC+8，見 [#6 交棒](https://github.com/cct08311github/fast-files/issues/6#issuecomment-8218702960)。已核對 [#13](https://github.com/cct08311github/fast-files/issues/13) 的交棒。`claude/project-thread-weyth2` 已包含 `codex/zip-integration` 至 `cb5790e`。本批目標 `claude/project-thread-sxvr5v`，合併後由該分支的本檔接續。`cc72830` 本輪已結束，解除凍結。`codex/zip` 的回收實驗保持獨立。驗收未完成，禁止合併與發佈。
+**接力棒**　可接手，2026-12-31。`claude/project-thread-weyth2` 的內容（到 `473b125`）已用 squash 併入 `main`，從最新的 `main` 開新分支接續，不要再從舊分支提交。`codex/zip` 的回收實驗未完成，沒有併入。見 [#6](https://github.com/cct08311github/fast-files/issues/6)、[#13](https://github.com/cct08311github/fast-files/issues/13)。
+
+**主線只作整合，未完成全版審查，不可從這一版發佈（2026-12-31）：** 使用者要求先把完成的分支併入主線。`cc72830` 那一輪 21 段報告的意見還沒處理，仍要整批修正、重新驗收與審查。以下「目標為 sxvr5v」與「禁止合併」的舊敘述以這段為準。
 
 **本批審查**　依[工作方式](workflow.md#審查與交付)，原則上最多三輪，僅剩低風險時一次列出決議。#6 已超過三輪。`cc72830` 本輪 21 段報告已核對，原版不重送。已獲同意整批處理本輪意見並完整驗收後，僅就必要變更補審一輪。接續前向使用者核對待辦。其他階段和正式版全版審查仍依原規則。
 
