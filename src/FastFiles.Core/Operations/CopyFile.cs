@@ -119,7 +119,8 @@ public sealed partial class FileOperations
                         total += 2 * bytes;
                         planned = planned with { TransferStreams = [.. streams], TransferBytes = bytes };
                         // Also for a name that is taken: keeping both makes a new file too.
-                        if (HasOwnRights(source, item)) warnings.Add(new(WarningKind.LosesPermissions, number));
+                        if (HasOwnRights(source, item))
+                            warnings.Add(new(WarningKind.LosesPermissions, number) { TargetKeepsNone = KeepsNoPermissions(target) });
                     }
                     items.Add(planned);
                 }

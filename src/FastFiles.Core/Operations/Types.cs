@@ -247,9 +247,13 @@ public enum WarningKind
 
 public sealed record Warning(WarningKind Kind, int Number)
 {
-    // Only a move under a new name can inherit the permissions of the destination folder.
-    internal bool AppliesTo(ConflictChoice choice) =>
-        Kind != WarningKind.LosesPermissions || choice is not (ConflictChoice.Overwrite or ConflictChoice.Skip);
+    /// <summary>With <see cref="WarningKind.LosesPermissions"/>: the target keeps no permissions at all.</summary>
+    internal bool TargetKeepsNone { get; init; }
+
+    // A move under a new name gets the permissions of the destination folder. An overwrite keeps those of the file that
+    // is there, so it loses nothing to agree to unless the target keeps none.
+    internal bool AppliesTo(ConflictChoice choice) => Kind != WarningKind.LosesPermissions
+        || choice != ConflictChoice.Skip && (choice != ConflictChoice.Overwrite || TargetKeepsNone);
 }
 
 public sealed record OperationPlan(Guid Id, OperationRequest Request, IReadOnlyList<PlannedItem> Items,
@@ -328,6 +332,8 @@ public sealed record Conflict(ItemStamp Target, bool MayOverwrite, Reason WhyNot
     /// <summary>The actual spelling of the existing name when the handle supplied it.</summary>
     public string? ExistingName { get; init; }
     public bool DetailsUnavailable { get; init; }
+    /// <summary>Where it may be overwritten: the target keeps no permissions, so none of the old file stay.</summary>
+    internal bool TargetKeepsNoPermissions { get; init; }
 }
 
 public enum ConflictChoice { Unanswered = 0, Skip, Overwrite, KeepBoth }

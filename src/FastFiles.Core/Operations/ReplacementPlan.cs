@@ -32,7 +32,7 @@ public sealed partial class FileOperations
                 return plan;
             }
 
-            // Neither is about replacing: an overwrite keeps the list of the file that is there.
+            // Neither stands in the way of replacing. What is lost with the permissions is asked about with the choice.
             var blocked = plan.Warnings
                 .Where(w => w.Kind is not (WarningKind.KeepsOldPermissions or WarningKind.LosesPermissions))
                 .Select(w => w.Number).ToHashSet();
@@ -127,7 +127,10 @@ public sealed partial class FileOperations
         var existing = conflict.ExistingName!;
         var old = conflict.Target;
         if (!SafeNames.IsReachable(listed.Name) || !OnlyCase(listed.Name, existing)) throw Refuse(Reason.InvalidName);
-        // Without ids the two handles held below show that they are two files.
+        // On a server only known ids say that the two are two files. On this computer, where a volume gives none, the
+        // handles held below show it.
+        if ((source.OnServer || target.OnServer) && (!item.Source.Id.IsKnown || !old.Id.IsKnown))
+            throw Refuse(Reason.UnknownIdentity);
         if (item.Source.Id.IsKnown && old.Id.IsKnown && item.Source.Id.MayBeSameAs(old.Id)) throw Refuse(Reason.SameFile);
         if ((old.Attributes & FileAttributes.ReadOnly) != 0) throw Refuse(Reason.ReadOnlyTarget);
         if (!PermissionPair.PlainFile(item.Source) || !TransferFile(source, item.Source)
@@ -169,7 +172,7 @@ public sealed partial class FileOperations
         Verify(destination, target, existing, old, Reason.TargetChanged);
         return item with
         {
-            Conflict = conflict with { MayOverwrite = true, WhyNot = Reason.None },
+            Conflict = conflict with { MayOverwrite = true, WhyNot = Reason.None, TargetKeepsNoPermissions = !targetRights },
             TransferStreams = [.. streams], TransferBytes = bytes, ReplacedStreams = [.. previous],
             SourceAccess = own, ReplacedAccess = wanted,
         };
