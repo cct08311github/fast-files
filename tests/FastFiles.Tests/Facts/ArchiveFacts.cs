@@ -141,6 +141,7 @@ public sealed class ArchiveFacts : WindowsFacts
         read = _files.Stamp(Opened(folder, "made.bin", Use.Look), out var after);
         Assert.True(read.Ok, $"No stamp: {read}");
         Expect("modification time after closing", $"{modified}", $"{after!.Modified}", after.Modified == modified);
+        Expect("archive attribute after closing", "set", $"{after.Attributes}", after.Attributes.HasFlag(FileAttributes.Archive));
         Note("change time before and after closing", before!.Changed == after.Changed ? "the same" : "not the same");
         var same = File.ReadAllBytes(path).AsSpan().SequenceEqual(content);
         Expect("content of the two writes", "as written", same ? "as written" : "different", same);

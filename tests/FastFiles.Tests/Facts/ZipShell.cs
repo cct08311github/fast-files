@@ -8,7 +8,8 @@ internal static class ExplorerReply
 {
     public static string Normalize(string output) => output.Trim().ReplaceLineEndings(" ");
 
-    public static bool NeedsControl(string response) => response.StartsWith("nothing: ", StringComparison.Ordinal);
+    public static bool NeedsControl(string response) =>
+        response is "nothing: no shell folder" or "nothing: no file appeared";
 
     public static string Status(string response) => response switch
     {
@@ -18,7 +19,6 @@ internal static class ExplorerReply
         _ when response.StartsWith("done ", StringComparison.Ordinal) => "done",
         _ when response.StartsWith("partial: ", StringComparison.Ordinal) => "partial extraction",
         _ when response.StartsWith("nothing: after the wait ", StringComparison.Ordinal) => "incomplete archive",
-        _ when NeedsControl(response) => "Explorer command failed",
         _ => "unexpected Explorer response",
     };
 }
@@ -30,6 +30,10 @@ public sealed class ZipShellTests
     [InlineData("partial: enumeration unavailable", "partial extraction (enumeration unavailable)", false)]
     [InlineData("partial: 1 20 2", "partial extraction", false)]
     [InlineData("nothing: no file appeared", "no files extracted", true)]
+    [InlineData("nothing: no shell folder", "shell folder unavailable", true)]
+    [InlineData("nothing: other", "unexpected Explorer response", false)]
+    [InlineData("nothing: no file appeared\r\nextra", "unexpected Explorer response", false)]
+    [InlineData("nothing: after the wait the file has 22 bytes", "incomplete archive", false)]
     public void PartialExtractionCannotBeExcusedByTheControl(string output, string status, bool needsControl)
     {
         var response = ExplorerReply.Normalize(output);
@@ -126,13 +130,10 @@ internal static class ZipShell
 
     private static string Explorer(string script, int wait, params (string Name, string Value)[] environment)
     {
-        try
-        {
-            var output = Run.PowerShellWithin(TestContext.Current.CancellationToken, wait + ZipRunBudget.ExplorerOverheadSeconds * 1000, script,
-                [.. environment, ("FF_WAIT", $"{wait}"), Modules]);
-            return ExplorerReply.Normalize(output);
-        }
-        // Also a script that hangs in a dialog that nobody sees.
-        catch (InvalidOperationException e) { return "nothing: " + e.Message.ReplaceLineEndings(" "); }
+        // A failed command or a timeout is not an observation from the Explorer. The callers
+        // report the failure without forwarding the command's diagnostics.
+        var output = Run.PowerShellWithin(TestContext.Current.CancellationToken, wait + ZipRunBudget.ExplorerOverheadSeconds * 1000, script,
+            [.. environment, ("FF_WAIT", $"{wait}"), Modules]);
+        return ExplorerReply.Normalize(output);
     }
 }

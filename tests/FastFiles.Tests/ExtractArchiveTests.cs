@@ -353,6 +353,7 @@ public sealed class ExtractArchiveTests
     [Theory]
     [InlineData("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.invalid/a\r\n", 3)]
     [InlineData("[ZoneTransfer]\r\nZoneId=1\r\n", 1)]
+    [InlineData("[ZoneTransfer]\r\nZoneId=0\r\n", 0)]
     [InlineData("nothing that can be read", 4)]
     public void TheMarkGoesToEveryFileWithTheZoneAlone(string mark, int zone)
     {
@@ -401,7 +402,8 @@ public sealed class ExtractArchiveTests
         rig.Disk.MakeServer(ExtractRig.In);
         rig.Remember();
         Assert.Equal(ExtractOutcome.Complete, rig.Extract().Outcome);
-        Assert.True(ExtractRig.Below(rig.Made!).Values.Single().Streams.ContainsKey(Stream));
+        var file = Assert.Single(ExtractRig.Below(rig.Made!).Values);
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(file.Streams[Stream]));
     }
 
     [Theory]
@@ -859,8 +861,10 @@ public sealed class ExtractArchiveTests
         Assert.Throws<InvalidOperationException>(() => engine.RunExtract(plan with { Name = "b" }, null, default));
         // The refused entry did not use the other plan up.
         Assert.Equal(ExtractOutcome.Complete, engine.RunExtract(other, null, default).Outcome);
+        var contents = ExtractRig.Contents(archive);
         archive.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => Plan(rig, engine, archive));
+        Assert.Throws<ObjectDisposedException>(() => engine.PrepareExtract(archive, contents, null, Out, default));
+        Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
     [Fact]
@@ -1038,6 +1042,81 @@ public sealed class ExtractArchiveTests
             Assert.Null(rig.Made);
         }
         else Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(rig.Made!.Children.Single().Streams[Stream]));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
+    [InlineData("short reads")]
+    [InlineData("cancel")]
+    [InlineData("cancelled by disk")]
+    [InlineData("busy once")]
+    [InlineData("short file")]
+    [InlineData("long file")]
+    [InlineData("wrong size")]
+    public void ReadBackExtractedBytesThroughTheHeldFile(string scenario)
+    {
+        var zip = new ZipBytes();
+        var text = new string('x', 150_000);
+        zip.Add("one.txt", text, 8);
+        var rig = new ExtractRig(zip);
+        using var stop = new CancellationTokenSource();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var opens = 0;
+        var reads = 0;
+        calls.OpeningContent = (held, stream) =>
+        {
+            if (held is not FakeFiles.Handle { Use: Use.Read, Node.Name: "one.txt" } file || stream.Length != 0) return;
+            Assert.True(file.KeepsWritersOut);
+            Assert.False(FakeFiles.Allows(file.Node, FakeFiles.Right.Write));
+            opens++;
+            rig.Disk.ReadsAtMost = 4096;
+            if (scenario == "short file") file.Node.Data = file.Node.Data[..^1];
+            if (scenario == "long file") file.Node.Data = [.. file.Node.Data, (byte)'y'];
+            if (scenario == "wrong size") calls.HandleSizeDifference = 1;
+            calls.Busy = name => scenario == "busy once" && opens == 1 && name == "Read" && file.Alive;
+            calls.CancelCall = name => scenario == "cancelled by disk" && name == "Read" && file.Alive;
+            calls.Meanwhile = _ =>
+            {
+                if (!file.Alive || calls.Names[^1] != "Read") return;
+                if (++reads == 2 && scenario == "cancel") stop.Cancel();
+            };
+        };
+
+        var result = rig.Extract(rig.Engine(calls, calls), stop.Token)!;
+        Assert.Equal(scenario == "busy once" ? 2 : 1, opens);
+        Assert.Equal(scenario == "busy once" ? 1 : 0, rig.Waits.Count);
+        if (scenario is "short reads" or "busy once")
+        {
+            Assert.True(reads > 30);
+            Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+            Assert.Equal(text, rig.Disk.Text(Assert.Single(rig.Made!.Children)));
+            Assert.Equal(rig.Made.Path, result.Location);
+            Assert.Null(result.Left);
+        }
+        else
+        {
+            Assert.DoesNotContain("Rename", calls.Names);
+            Assert.Null(result.Location);
+            Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+            if (scenario is "cancel" or "cancelled by disk")
+            {
+                Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+                if (scenario == "cancel") Assert.Equal(2, reads);
+                else Assert.Equal(1235, result.WindowsError);
+                Assert.Empty(result.Failures);
+                Assert.Null(rig.Made);
+                Assert.Null(result.Left);
+            }
+            else
+            {
+                Assert.Equal((ExtractOutcome.Failed, Reason.TargetChanged), (result.Outcome, result.Reason));
+                Assert.True(Assert.Single(result.Failures).Verification);
+                Assert.Equal(rig.Made!.Path, result.Left);
+                var kept = scenario switch { "short file" => text[..^1], "long file" => text + "y", _ => text };
+                Assert.Equal(kept, rig.Disk.Text(Assert.Single(rig.Made.Children)));
+            }
+        }
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
     }
@@ -1364,6 +1443,7 @@ public sealed class ExtractArchiveTests
     [InlineData("source", 1, Reason.SourceChanged)]
     [InlineData("stream", 2, Reason.CannotKeepStreams)]
     [InlineData("identity", 3, Reason.TargetChanged)]
+    [InlineData("contents", 2, Reason.TargetChanged)]
     [InlineData("unreadable", 4, Reason.InUse)]
     [InlineData("cancel", 5, Reason.Cancelled)]
     public void CheckAgainAfterWaitingAndLeaveEveryFileIfStopped(string change, int at, Reason reason)
@@ -1391,6 +1471,7 @@ public sealed class ExtractArchiveTests
                         break;
                     case "stream": file.Streams.Add(":note:$DATA", [7]); break;
                     case "identity": file.Id++; break;
+                    case "contents": file.Data[^1] = (byte)'!'; break;
                     case "unreadable": faulty.Busy = call => call == "Streams" && file.Open.Count != 0; break;
                     case "cancel": stop.Cancel(); break;
                 }
@@ -1408,7 +1489,8 @@ public sealed class ExtractArchiveTests
         Assert.Equal(["dir\\", @"dir\y.txt", "x.txt"], Tree(made));
         var kept = ExtractRig.Below(made);
         Assert.Equal("content of x.txt", rig.Disk.Text(kept["x.txt"]));
-        Assert.Equal("content of dir/y.txt", rig.Disk.Text(kept[@"dir\y.txt"]));
+        Assert.Equal(change == "contents" ? "content of dir/y.tx!" : "content of dir/y.txt",
+            rig.Disk.Text(kept[@"dir\y.txt"]));
         if (change == "stream") Assert.Equal((byte)7, Assert.Single(kept[@"dir\y.txt"].Streams[":note:$DATA"]));
         if (change is "source" or "cancel") Assert.Empty(result.Failures);
         else
@@ -1529,6 +1611,7 @@ public sealed class ExtractArchiveTests
             Assert.Equal(0, rig.Disk.OpenHandles);
             if (result is null)
             {
+                Assert.Equal((Reason.NothingSelected, ZipProblem.None), rig.Refusal);
                 Assert.Empty(added);
                 return false;
             }
@@ -1558,7 +1641,7 @@ public sealed class ExtractArchiveTests
                 Assert.All(result.Failures, f => Assert.Equal(Reason.NameTaken, f.Reason));
                 Assert.Equal([@"LONGNAME HERE\", @"LONGNAME HERE\first.txt"], Tree(top));
             }
-            if (result.Outcome is not (ExtractOutcome.Complete or ExtractOutcome.Partial)) return false;
+            Assert.Equal(alias ? ExtractOutcome.Partial : ExtractOutcome.Complete, result.Outcome);
             Assert.True(top.IsFolder);
             Assert.Same(top, rig.Made);
             Assert.Equal(top.Path, result.Location);

@@ -6,6 +6,7 @@ using FastFiles.Core;
 using FastFiles.Core.Archives;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Archives;
+using FastFiles.Tests.Fakes;
 using Xunit;
 
 namespace FastFiles.Tests.Facts;
@@ -757,6 +758,66 @@ public sealed class ZipFacts : WindowsFacts
         ExpectText("main data", reported, "two");
         ExpectZone("retained zone", reported, scenario == "mark" ? ChangedMark : Mark);
         if (scenario == "stream") ExpectNote(reported + ":note", "kept");
+    }
+
+    [Theory]
+    [InlineData("missing", false)]
+    [InlineData("missing", true)]
+    [InlineData("refused", false)]
+    [InlineData("refused", true)]
+    [InlineData("set", false)]
+    [InlineData("set", true)]
+    public void F160_CheckExtractedBytesAfterClose(string time, bool change)
+    {
+        var zip = new ZipBytes();
+        const string name = "field.txt";
+        var entry = zip.Add(name, "one");
+        if (time != "missing") entry.DosDate = 0x5821;
+        var from = Box.Folder("in");
+        var to = Box.Folder("out");
+        var source = Zip(from, "sample.zip", zip);
+        File.WriteAllText(source + ":Zone.Identifier", HostMark);
+        var before = File.ReadAllBytes(source);
+        var journal = new MemoryJournal();
+        var calls = new Faulty(new WindowsFileSystem(), journal)
+        {
+            Busy = call => time == "refused" && call == "SetBasic",
+        };
+        var observed = false;
+        calls.Meanwhile = _ =>
+        {
+            if (calls.Names[^1] != "Open Look" || !calls.Names.Contains("Flush")) return;
+            calls.Meanwhile = null;
+            var path = Path.Combine(Directory.GetDirectories(to, "~ff-*").Single(), name);
+            if (!ClosedWithText(path, "one")) return;
+            if (change)
+            {
+                using var writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.None);
+                writer.Write("two"u8);
+            }
+            observed = true;
+        };
+        var result = Unpack(new FileOperations(calls, calls), from, "sample.zip", to).Result;
+        var attempts = calls.Names.Count(n => n == "SetBasic");
+        Expect("before the first stamp after close", "file read, time attempted if available",
+            $"read={observed}, attempts={attempts}", observed && attempts == (time == "missing" ? 0 : 1));
+        Assert.True(observed);
+        ExpectSource("archive and mark", source, before);
+        var folder = Assert.Single(Directory.GetDirectories(to));
+        Assert.Equal(0, WindowsFiles.FinalPath(Hold(folder), Native.VolumeNameGuid, out var physical));
+        if (change)
+        {
+            Expect("changed bytes", "failed verification", Describe(result), result is
+                { Outcome: ExtractOutcome.Failed, Reason: Reason.TargetChanged, Location: null,
+                    Failures: [{ Path: name, Verification: true, IsFolder: false }] });
+            Assert.DoesNotContain("Rename", calls.Names);
+            ExpectFolder("retained output", result.Left, physical, folder);
+        }
+        else ExpectFolder("unchanged output", Whole("unchanged file", result), physical);
+        ExpectText("main data", Path.Combine(physical, name), change ? "two" : "one");
+        ExpectZone("output mark", Path.Combine(physical, name));
+        Assert.Equal([JournalStep.Intended, change ? JournalStep.Failed : JournalStep.Finished],
+            journal.Records.Select(r => r.Step));
     }
 
     [Theory]

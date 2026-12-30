@@ -435,6 +435,67 @@ public sealed class ExtractFaultTests
     }
 
     [Theory]
+    [InlineData("missing", false, false)]
+    [InlineData("missing", true, false)]
+    [InlineData("refused", false, false)]
+    [InlineData("refused", true, false)]
+    [InlineData("set", false, false)]
+    [InlineData("set", true, false)]
+    [InlineData("missing", true, true)]
+    [InlineData("refused", true, true)]
+    [InlineData("set", true, true)]
+    public void CheckContentChangedBetweenClosingAndTheFirstStamp(string time, bool change, bool keepTimes)
+    {
+        var zip = new ZipBytes();
+        var entry = zip.Add("field.txt", "one");
+        if (time != "missing") entry.DosDate = 0x5821;
+        var rig = new ExtractRig(zip);
+        var calls = new Faulty(rig.Disk, rig.Journal) { Busy = call => time == "refused" && call == "SetBasic" };
+        FakeFiles.Node? file = null;
+        calls.Meanwhile = _ =>
+        {
+            if (calls.Names[^1] != "Open Look" || rig.Made?.Children.SingleOrDefault() is not { } leaf) return;
+            calls.Meanwhile = null;
+            file = leaf;
+            Assert.Empty(leaf.Open);
+            Assert.Equal("one", rig.Disk.Text(leaf));
+            if (!change) return;
+            leaf.Data = "two"u8.ToArray();
+            if (!keepTimes) leaf.Modified = leaf.Changed = rig.Disk.Now();
+        };
+
+        var result = rig.Extract(rig.Engine(calls, calls));
+        Assert.NotNull(result);
+        Assert.NotNull(file);
+        Assert.Equal(time == "missing" ? 0 : 1, calls.Names.Count(n => n == "SetBasic"));
+        Assert.Same(file, Assert.Single(rig.Made!.Children));
+        Assert.Equal(change ? "two" : "one", rig.Disk.Text(file));
+        Assert.Empty(rig.Waits);
+        if (change)
+        {
+            Assert.Equal((ExtractOutcome.Failed, Reason.TargetChanged), (result.Outcome, result.Reason));
+            Assert.Equal(new ExtractFailure("field.txt", false, ZipFault.None, Reason.TargetChanged, 0)
+                { Verification = true }, Assert.Single(result.Failures));
+            Assert.Null(result.Location);
+            Assert.Equal(rig.Made.Path, result.Left);
+            Assert.StartsWith("~ff-", rig.Made.Name);
+            Assert.DoesNotContain("Rename", calls.Names);
+            Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+        }
+        else
+        {
+            Assert.Equal((ExtractOutcome.Complete, Reason.None, 1L, 3L),
+                (result.Outcome, result.Reason, result.Files, result.Bytes));
+            Assert.Empty(result.Failures);
+            Assert.Equal(ExtractRig.Out + @"\a", result.Location);
+            Assert.Null(result.Left);
+            Assert.Equal([JournalStep.Intended, JournalStep.Finished], rig.Journal.Records.Select(r => r.Step));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
+    }
+
+    [Theory]
     [InlineData("same-size")]
     [InlineData("same-size-with-time")]
     [InlineData("extra-stream")]
@@ -762,13 +823,22 @@ public sealed class ExtractFaultTests
                 Assert.Equal(0, rig.Disk.OpenHandles);
                 Assert.Null(Unmarked(rig));
                 Check(rig, result, faulty);
+                // Once Rename is in flight the result has to follow the completed operation.
+                // Cancellation before the final name lookup must still prevent placement.
+                var rename = faulty.Names.IndexOf("Rename");
+                if (rename >= 0)
+                {
+                    Assert.Equal("Open Look", faulty.Names[rename - 1]);
+                    Assert.True(at >= rename);
+                    Assert.Equal(ExtractOutcome.Complete, result!.Outcome);
+                }
+                else if (result is not null) Assert.Equal(ExtractOutcome.Cancelled, result.Outcome);
                 if (result is { Outcome: ExtractOutcome.Cancelled })
                 {
                     cancelled++;
                     Assert.Null(result.Left);
                     Assert.Null(rig.Made);
                 }
-                else if (result is not null) Assert.Equal(ExtractOutcome.Complete, result.Outcome);
             }
             catch (Exception e)
             {

@@ -1175,10 +1175,15 @@ public sealed class CreateArchiveTests
                 // The first open after the flush is the one that reads the archive back.
                 if (n < 2 || meddled.Names[n - 1] != "OpenContent" || meddled.Names[n - 2] != "Stamp"
                     || !meddled.Names.Contains("Flush") || other.Made is not [var temp]) return;
+                meddled.Meanwhile = null;
                 temp.Data = [.. temp.Data];
                 temp.Data[at] ^= 1;
             };
-            try { Differs(other, meddled); }
+            try
+            {
+                Differs(other, meddled);
+                Assert.Null(meddled.Meanwhile);
+            }
             catch (Exception e) { throw new Xunit.Sdk.XunitException($"byte {at}: {e.Message}", e); }
         }
 
@@ -1268,7 +1273,11 @@ public sealed class CreateArchiveTests
         var result = rig.Pack(rig.Engine(faulty, faulty)).Result!;
         Assert.True(changed);
         Assert.Equal((PackOutcome.Failed, Reason.SourceChanged, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
+        Assert.Null(result.Left);
+        Assert.Null(result.Location);
         Assert.Empty(rig.Made);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.Equal("second content, longer", rig.Disk.Text(source));
     }
 
     [Fact]
@@ -1332,6 +1341,8 @@ public sealed class CreateArchiveTests
         Same(PackRig.TreeEntries, PackRig.Entries(temp));
         Assert.Equal(5, rig.Waits.Count);
         Assert.Equal(JournalStep.Failed, rig.Journal.Records[^1].Step);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        rig.Kept();
     }
 
     [Theory]

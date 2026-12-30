@@ -152,6 +152,9 @@ public sealed class ZipTextTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ZipText.Title(Result((ExtractOutcome)999)));
         Assert.Equal("解壓縮完成", ZipText.Title(Result(ExtractOutcome.Complete)));
         Assert.False(ZipText.Warns(Result(ExtractOutcome.Complete)));
+        Assert.True(ZipText.Warns(Result(ExtractOutcome.Complete, failed: true)));
+        Assert.True(ZipText.Warns(Result(ExtractOutcome.Complete) with { NotRecorded = true }));
+        Assert.True(ZipText.Warns(Result(ExtractOutcome.Complete) with { Left = "temp" }));
         Assert.Equal("解壓縮完成，有項目未處理", ZipText.Title(Result(ExtractOutcome.Complete, leftOut: true)));
         Assert.True(ZipText.Warns(Result(ExtractOutcome.Complete, leftOut: true)));
         Assert.Equal("解壓縮未完成", ZipText.Title(Result(ExtractOutcome.Complete, failed: true)));
@@ -315,6 +318,8 @@ public sealed class ZipTextTests
         Assert.Equal("已建立 ZIP，有項目未放入", ZipText.Title(Pack(new PackLeftOut("x", Reason.UnsupportedLink)), complete));
         Assert.True(ZipText.Warns(Pack(new PackLeftOut("x", Reason.UnsupportedLink)), complete));
         Assert.False(ZipText.Warns(Pack(), complete));
+        Assert.True(ZipText.Warns(Pack(), complete with { NotRecorded = true }));
+        Assert.True(ZipText.Warns(Pack(), complete with { Left = "temp" }));
         Assert.Equal("已建立，但無法改名", ZipText.Title(Pack(), new(PackOutcome.NotRenamed, Reason.InUse, 0)));
         Assert.Equal("已取消，沒有建立 ZIP", ZipText.Title(Pack(), new(PackOutcome.Cancelled, Reason.Cancelled, 0)));
         Assert.Equal("未建立 ZIP", ZipText.Title(Pack(), new(PackOutcome.Refused, Reason.NameTaken, 0)));

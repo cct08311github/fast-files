@@ -364,6 +364,7 @@ public sealed partial class FileOperations
         // Verification stops at the first problem. A transient conflict is not a skipped item.
         private ExtractFailure? _verification;
         private readonly byte[]? _mark = plan.Archive.Zone == ZoneState.Marked ? ZipMark(plan.Archive.ZoneId) : null;
+        private byte[]? _checkBuffer;
         private long _written, _reported, _bytes, _count;
         private string _finalName = plan.Name;
         private ItemStamp? _finalStamp;
@@ -706,12 +707,12 @@ public sealed partial class FileOperations
         {
             var nameHere = prefix.Length == 0 ? plan.Name : prefix[..^1];
             Check(folder, made.Stamp, nameHere);
-            foreach (var (name, stamp, _) in made.Files)
+            foreach (var (name, stamp, digest) in made.Files)
             {
                 Cancelled();
                 var path = prefix + name;
                 using var held = Reopen(folder, name, Use.Read, path);
-                Check(held, stamp, path);
+                Check(held, stamp, path, digest);
             }
             foreach (var child in made.Folders)
             {
@@ -724,7 +725,7 @@ public sealed partial class FileOperations
             Cancelled();
             if (!names.Ok) throw CheckFailed(nameHere, true, names);
 
-            void Check(IHeld held, ItemStamp was, string path)
+            void Check(IHeld held, ItemStamp was, string path, byte[]? digest = null)
             {
                 var error = _files.Stamp(held, out var now);
                 if (!error.Ok || now is null || now.Id.OnServer || (was.IsFolder ? !SameDirectory(now, was) : now != was))
@@ -733,12 +734,47 @@ public sealed partial class FileOperations
                 try
                 {
                     using var reader = engine.HoldZipMark(held, mark);
+                    if (digest is not null) CheckContent(held, was.Size, digest);
                     engine.CheckZipStreams(held, mark);
                 }
                 catch (Halt halt) when (halt.Outcome != Outcome.Cancelled)
                 {
                     throw CheckFailed(path, was.IsFolder, halt.Reason, halt.Code);
                 }
+            }
+        }
+
+        // The first stamp after close can already describe somebody else's bytes. Check the bytes
+        // we wrote on each placement attempt, while the same file is held against writers.
+        private void CheckContent(IHeld file, long size, byte[] digest)
+        {
+            Cancelled();
+            if (!file.KeepsWritersOut) throw new Halt(Outcome.Failed, Reason.TargetChanged);
+            var opened = _files.OpenContent(file, "", false, true, out var content);
+            using (content)
+            {
+                if (!opened.Ok) throw Ends(opened);
+                if (content is null) throw new Halt(Outcome.Failed, Reason.TargetChanged);
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                var buffer = _checkBuffer ??= new byte[64 * 1024];
+                for (long at = 0; at < size;)
+                {
+                    Cancelled();
+                    var want = (int)Math.Min(buffer.Length, size - at);
+                    var error = content.Read(at, buffer.AsSpan(0, want), out var read);
+                    if (!error.Ok) throw Ends(error);
+                    if (read <= 0 || read > want) throw new Halt(Outcome.Failed, Reason.TargetChanged);
+                    hash.AppendData(buffer, 0, read);
+                    at += read;
+                }
+                Cancelled();
+                var check = content.CheckHandle(out var actual);
+                if (!check.Ok) throw Ends(check);
+                if (actual != size || !hash.GetHashAndReset().AsSpan().SequenceEqual(digest))
+                    throw new Halt(Outcome.Failed, Reason.TargetChanged);
+                var end = content.Read(size, buffer.AsSpan(0, 1), out var tail);
+                if (!end.Ok) throw Ends(end);
+                if (tail != 0) throw new Halt(Outcome.Failed, Reason.TargetChanged);
             }
         }
 
