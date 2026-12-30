@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒**　進行中。Codex，2026-12-30 18:48 UTC+8，見 [#6 進度](https://github.com/cct08311github/fast-files/issues/6#issuecomment-8218400291)。已核對 [#13](https://github.com/cct08311github/fast-files/issues/13) 的交棒。`claude/project-thread-weyth2` 已包含 `codex/zip-integration` 至 `cb5790e`。本批目標 `claude/project-thread-sxvr5v`，合併後由該分支的本檔接續。`cc72830` 本輪已結束，解除凍結。`codex/zip` 的回收實驗保持獨立。驗收未完成，禁止合併與發佈。
+**接力棒**　可接手。Codex 交棒，2026-12-30 19:00 UTC+8，見 [#6 交棒](https://github.com/cct08311github/fast-files/issues/6#issuecomment-8218702960)。已核對 [#13](https://github.com/cct08311github/fast-files/issues/13) 的交棒。`claude/project-thread-weyth2` 已包含 `codex/zip-integration` 至 `cb5790e`。本批目標 `claude/project-thread-sxvr5v`，合併後由該分支的本檔接續。`cc72830` 本輪已結束，解除凍結。`codex/zip` 的回收實驗保持獨立。驗收未完成，禁止合併與發佈。
 
 **本批審查**　依[工作方式](workflow.md#審查與交付)，原則上最多三輪，僅剩低風險時一次列出決議。#6 已超過三輪。`cc72830` 本輪 21 段報告已核對，原版不重送。已獲同意整批處理本輪意見並完整驗收後，僅就必要變更補審一輪。接續前向使用者核對待辦。其他階段和正式版全版審查仍依原規則。
 
@@ -29,6 +29,7 @@
 - #6 本次整合 [ZIP 與同階段已完成的修正](zip.md#本次整合的驗收範圍)。`c43bd1e` 首輪十段已核對，`a618ebb` 完成修正。macOS 與 Linux ARM64 各通過 4,562 項，另 457 項略過。[Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52426857408)主測試通過 5,018 項，另跑的 Release 量測通過，157 組、455 案相符。`a2de04a` 與 `1d02f9a` 第二、三輪各十一段已核對。第三輪的 [Windows 主測試](https://github.com/cct08311github/fast-files/actions/runs/52440399707)通過 5,067 項，另跑的 Release 量測通過。處理結果與驗收範圍見 [ZIP 複查](zip.md#整合後的複查)。`49c574c` 第四輪十二段已核對，修正與複驗範圍見上述文件。`683897c` 第五輪十二段中有十一段取得報告，該版未通過交付關卡。修正後須重新審查完整差異。`4371678` 第六輪十三段均已核對，修正與測試見上述文件。`660c366` 第七輪十四段均已核對，修正及複驗範圍見上述文件。`10fd778` 第八輪十四段均已核對，修正及複驗範圍見上述文件。`a857c85` 驗收時發現鍵盤選單問題，未送審，修正與複驗範圍見上述文件。[4f8dc75 驗收](https://github.com/cct08311github/fast-files/actions/runs/52522915295) 的 Windows 主測試 5,274 項及另跑的 Release 量測通過，157 組、455 案、5,038 筆觀察相符。兩份封裝的選單和 ZIP 操作與六次 NTFS 量測通過。macOS、Linux ARM64 各 4,818 項通過，457 項限 Windows 略過。該版共規劃 14 段，已核對 13 筆待確認紀錄，未能由摘要核實完整報告，第 14 段未見送出證據。原版不重送、不補認收據。主線進度見 [PR #1](https://github.com/cct08311github/fast-files/pull/1)。
 - `293d372..c55308e` 獨立 Code Review 看過 218 檔。3 項必修及 1 項文件意見已處理，`c55308e..4b360b8` 補審 21 檔通過，累計涵蓋 221 個變更檔。核對 ZIP 來源、解壓後內容、取消清理、跨磁碟權限確認及伺服器讀回。安全檢查涵蓋輸出範圍、身分與內容查核、保留來源、權限、封裝與公開內容。混合搬移實測了決定、逐項文字及執行，仍要實機操作視窗。詳見 [ZIP](zip.md#整合後的複查)及[檔案操作量測](transfer-measurements.md#滿碟量測的驗收條件)。
 - `4b360b8` 在 macOS 的 Debug、Release 及 Linux ARM64 各 4,795 項通過、504 項限 Windows、0 失敗。Linux 使用在 macOS 上由 .NET SDK 10.0.116 建置的 Debug 版，在 ARM64 的 .NET 10.0.16 執行。[Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52686707823) 11 個工作通過。主測試 5,284 項通過、15 項另跑、0 失敗。另跑的 ZIP 與 14 項搬移量測均在適用環境通過。161 組、488 案、4,330 筆觀察無差異。已核對 12 份產物的雜湊，六次 NTFS 百萬項掃描均相符。
+- `cc72830` 的 macOS Debug、Release 及 Linux ARM64 各 4,795 項通過，504 項限 Windows。[Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52692505147) 首次 NTFS 量測未觸發有效中斷，同版重跑該工作後 11 項工作均通過。主測試 5,284 項通過、15 項另跑。已核對 161 組、488 案、4,330 筆觀察，以及另跑的 ZIP 和搬移量測。`1155118` 只更新交接文件，通過[公開內容檢查](https://github.com/cct08311github/fast-files/actions/runs/52734212909)。
 - 同一階段的功能、修正與文件先累積，Linux 與 Windows 檢查都過、提交凍結後才整批送審；一輪的意見一次修完才送下一輪。
 - 確認後不改的事項：空檔案另外計數，不算漏看；代表檔中途變更時整組重複丟棄；UTF-8 命中後不再驗證檔案後段的編碼（理由見 [find.md](find.md)）。覆寫提交後來源再也打不開時回報「結果無法確認」，不改報完成。
 - 本輪首個正式版所需的合併與發佈已獲同意。各階段先完成驗收與審查，核對遠端及自動發佈、刪除來源分支等副作用。授權範圍以當次確認為準。未完成的功能與實驗分支不得合併。
@@ -37,7 +38,7 @@
 
 依序做到發佈正式版。每一階段照[審查與交付](workflow.md#審查與交付)完成本機測試、Windows 檢查、Code Review、安全檢查與 `ai-review`。功能互不相依時可以調整順序，發佈條件不可省略。
 
-1. **ZIP 整合收尾（#6）。** 已向使用者核對舊版待辦及審查紀錄。對凍結提交重跑 macOS、Linux ARM64、Windows 完整驗收，再以 `origin/claude/project-thread-sxvr5v` 為目標整批送審。取得有效收據及確認所有條件後，開整合 PR 並在 PR 記錄最終結果。#6 還追蹤正式版其餘工作，維持開放。
+1. **ZIP 整合收尾（#6）。** 接手前先核對待辦。整批處理後重跑 macOS、Linux ARM64、Windows 完整驗收及獨立 Code Review，再依[工作方式](workflow.md#審查與交付)檢查、凍結及同版補審，目標為 `origin/claude/project-thread-sxvr5v`。取得有效收據及確認所有條件後，開整合 PR 並在 PR 記錄最終結果。#6 還追蹤正式版其餘工作，維持開放。
 2. **換成 fast-common 定案版** `f60e38a`（已在它的 `main`，見 [PR #1](https://github.com/cct08311github/fast-common/pull/1) 的說明）。之後接上和其他工具的互相呼叫：前往 FastPdf 的比較、合併、轉 Word，以及回答啟動中心的搜尋。格式見 fast-common 的 `protocol/SPEC.md`。
 3. **刪除。** 先做資源回收，再做永久刪除，設計見 [file-operations.md](file-operations.md) 第 4 節。[回收實驗](https://github.com/cct08311github/fast-files/blob/01502be192b96b88c8c53d8a8bf6975096ee9c48/docs/recycle.md)單獨留在 `codex/zip` 的 `01502be`，驗收前不合併、不清理。原分支的 [Windows 驗收](https://github.com/cct08311github/fast-files/actions/runs/52365544111/job/161968177063) 通過 F148，F149、F150 尚未驗證實際回收、容量警告和獨立讀回。接續時先核對與主線的差異及[測試編號](zip.md#本次整合的驗收範圍)。驗收與審查前不開放回收或永久刪除。
 4. **資料夾的複製，以及資料夾搬到別的磁碟。** 目前只處理檔案。設計見 [file-operations.md](file-operations.md)（資料夾樹、合併、連結一律不進入）。每個檔案沿用現有的複製、覆寫與核對，不另做一條路。
