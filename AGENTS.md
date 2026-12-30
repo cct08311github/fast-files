@@ -24,6 +24,7 @@ Windows 用的雙窗格檔案管理程式。.NET 10、Avalonia、Native AOT；�
 
 ## 這個儲存庫要注意的事
 
+- **合併到 `main` 時，若 `tools/release-notes.md` 的第一行寫了還沒發佈的版本號，會自動發佈。** 平常保持 `## 尚未發佈`。改成版本號前要先完成全版審查並取得使用者同意，步驟見 [docs/release.md](docs/release.md)。
 - 在 Linux 用 `-r` 發佈會改壞 `packages.lock.json`，之後要還原。
 - `docs/file-operations.md` 標 [T] 的假設要先在 Windows 用測試證實，程式才能依賴。
 - 覆寫只有一條路：先寫好暫存檔，再改名。不要另外加捷徑。
