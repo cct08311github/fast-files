@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒：** 可接手（2026-12-30 03:21 UTC+8，Claude 交給 Codex）。目標是發佈正式版，範圍是「下一步」的全部項目，不限單一任務。從分支 `claude/project-thread-weyth2` 接續，它已包含 `codex/zip-integration`（到 `cb5790e`）的全部內容。先核對 [#13](https://github.com/cct08311github/fast-files/issues/13) 與 [#6](https://github.com/cct08311github/fast-files/issues/6) 的交棒紀錄。驗收未完成，禁止合併與發佈。原分支 `codex/zip` 保留回收實驗。
+**接力棒：** 進行中（Codex，2026-12-30 11:28 UTC+8，[#6 登記 8208654637](https://github.com/cct08311github/fast-files/issues/6#issuecomment-8208654637)）。目標是發佈正式版，範圍是「下一步」的全部項目，不限單一任務。從分支 `claude/project-thread-weyth2` 接續，它已包含 `codex/zip-integration`（到 `cb5790e`）的全部內容。先核對 [#13](https://github.com/cct08311github/fast-files/issues/13) 與 [#6](https://github.com/cct08311github/fast-files/issues/6) 的交棒紀錄。驗收未完成，禁止合併與發佈。原分支 `codex/zip` 保留回收實驗。
 
 **審查規則已更新（使用者 2026-12-29）：** 最多三輪，只剩低風險時列清單一次決定，合併和發佈前先問。見 [工作方式](workflow.md#審查與交付)。#6 已超過三輪，再送審前先向使用者回報現況與選項。
 
