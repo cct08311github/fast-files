@@ -36,6 +36,20 @@ public sealed partial class OperationFacts
         File.WriteAllBytes(Path.Combine(local, Alder), [3, 5, 7]);
         var (planned, item) = Transfer(move ? Moving(from, seen, Alder) : Copying(from, seen, Alder),
             ConflictChoice.Overwrite);
+        // A share of exFAT gives files no id, and on a server nothing is overwritten without one. The answer to
+        // overwrite was given all the same and must change nothing.
+        if (kind == "smb-exfat")
+        {
+            Expect("overwrite", "not offered", $"{planned.Conflict?.MayOverwrite}, {planned.Conflict?.WhyNot}",
+                planned.Conflict is { MayOverwrite: false, WhyNot: Reason.UnknownIdentity });
+            ExpectResult(item, Outcome.Refused, Reason.UnknownIdentity);
+            ExpectContent("old file", Path.Combine(local, Alder), [3, 5, 7]);
+            ExpectContent("source", Path.Combine(from, Alder), data);
+            ExpectNames("no temporary file", local, Alder);
+            ExpectNames("source kept", from, Alder);
+            Expect("journal", "nothing written", $"{_journal.Records.Count} records", _journal.Records.Count == 0);
+            return;
+        }
         Expect("overwrite offered", "yes", $"{planned.Conflict?.WhyNot}", planned.Conflict is { MayOverwrite: true });
         ExpectResult(item, Outcome.Done, Reason.None);
         ExpectContent("new file", Path.Combine(local, Alder), data);

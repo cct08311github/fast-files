@@ -49,7 +49,10 @@ internal static class OperationText
             switch (choice)
             {
                 case ConflictChoice.Overwrite:
-                    text.AppendLine("覆寫目的檔，保留目的檔原有的權限。");
+                    text.AppendLine(!conflict.TargetKeepsNoPermissions ? "覆寫目的檔，保留目的檔原有的權限。"
+                        : plan.Warnings.Any(w => w.Kind == WarningKind.LosesPermissions && w.Number == item.Number)
+                            ? "覆寫目的檔。目的地無法保留權限，來源檔案自己設定的權限會遺失。"
+                            : "覆寫目的檔。目的地無法保留權限。");
                     name = conflict.ExistingName ?? name;
                     break;
                 case ConflictChoice.Skip:
@@ -95,6 +98,7 @@ internal static class OperationText
     {
         if (warnings.Count == 0) return "";
         int delete = 0, access = 0, streams = 0, hard = 0, links = 0, open = 0, own = 0, unknown = 0;
+        var none = false;
         foreach (var warning in warnings)
         {
             switch (warning.Kind)
@@ -102,7 +106,7 @@ internal static class OperationText
                 case WarningKind.PermanentDelete: delete++; break;
                 case WarningKind.KeepsOldPermissions: access++; break;
                 case WarningKind.LosesStreams: streams++; break;
-                case WarningKind.LosesPermissions: own++; break;
+                case WarningKind.LosesPermissions: own++; none |= warning.TargetKeepsNone; break;
                 case WarningKind.HardLinked: hard++; break;
                 case WarningKind.LinkSkipped: links++; break;
                 case WarningKind.OpenElsewhere: open++; break;
@@ -123,7 +127,8 @@ internal static class OperationText
         if (own > 0)
         {
             if (text.Length > 0) text.Append('\n');
-            text.Append($"{own:N0} 個檔案有自己設定的權限，移到別的磁碟後會改用目的資料夾的權限。");
+            text.Append($"{own:N0} 個檔案有自己設定的權限，");
+            text.Append(none ? "目的地無法保留權限，移過去後這些權限會遺失。" : "移到別的磁碟後會改用目的資料夾的權限。");
         }
         Warn(open, "正在使用，複本內容可能不一致。");
         Warn(hard, "有硬連結，複本會成為獨立檔案。");

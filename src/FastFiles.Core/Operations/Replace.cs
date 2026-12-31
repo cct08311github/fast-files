@@ -56,8 +56,11 @@ public sealed partial class FileOperations
             var writers = Writers.From(default);
             RequireTransferSource(source, item, stamp, listed);
             CheckInput(item, false);
-            // Opened while the source is held. Where files have no ids, that both opens succeed shows that they are
-            // two files, because neither shares what the other asks for.
+            // A replacing move onto a volume that keeps no permissions loses those of the source, as any move there does.
+            if (moving && !targetRights && HasOwnRights(source, item)
+                && !run.Answers.ConfirmsFor(number, Confirmed.LosesPermissions)) throw Refuse(Reason.NotConfirmed);
+            // Opened while the source is held. Where a local volume gives no ids, that both opens succeed shows that
+            // they are two files, because neither shares what the other asks for.
             using var guard = OpenOld();
             CheckInput(guard, true);
             if (planned.Source.Id.IsKnown && conflict.Target.Id.IsKnown && planned.Source.Id.MayBeSameAs(conflict.Target.Id))
@@ -217,8 +220,11 @@ public sealed partial class FileOperations
             var leaf = old ? destination : name;
             var expected = old ? conflict.Target : planned.Source;
             var changed = old ? Reason.TargetChanged : Reason.SourceChanged;
+            var seen = Read(file, leaf, parent.OnServer, changed);
+            // Looked at again here, because a server can stop giving ids after the question was asked.
+            if ((source.OnServer || target.OnServer) && !seen.Id.IsKnown) throw Refuse(Reason.UnknownIdentity);
             if (!file.KeepsWritersOut || !TransferFile(parent, expected) || !PermissionPair.PlainFile(expected)
-                || !SameTransferStamp(expected, Read(file, leaf, parent.OnServer, changed))
+                || !SameTransferStamp(expected, seen)
                 || ReplacementPath(file, leaf, changed) != ChildPath(parent, leaf)
                 || !SameStreams(old ? planned.ReplacedStreams : planned.TransferStreams, StreamsOf(file, leaf, parent.OnServer)))
                 throw Refuse(changed);

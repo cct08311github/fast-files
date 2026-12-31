@@ -1,6 +1,6 @@
 # Stage A design: file operations in FastFiles.Core
 
-Status: rename, new folder, move on one volume, copy of files and undo are built, and so are replacing a file (NTFS, exFAT and FAT32 here or on a server, ReFS only on this computer) and moving files to another volume (NTFS, ReFS, exFAT and FAT32, here or on a server); the rest is design. Section 11 holds what the tests on Windows showed. Where the code differs from the first design, this text follows the code.
+Status: rename, new folder, move on one volume, copy of files and undo are built, and so are replacing a file (NTFS here or on a server; exFAT, FAT32 and ReFS only on this computer) and moving files to another volume (NTFS, ReFS, exFAT and FAT32, here or on a server); the rest is design. Section 11 holds what the tests on Windows showed. Where the code differs from the first design, this text follows the code.
 
 - **[D]** = documented by Microsoft.
 - **[A]** = assumed from general knowledge.
@@ -163,15 +163,18 @@ Verify both cleanup handles in `CopyOperationTests` and `VerifiedCopyTests`. Can
 
 | Target folder | Rename |
 |---|---|
-| NTFS, exFAT, FAT32, here or on a server | the plain replacing rename |
+| NTFS here or on a server; exFAT and FAT32 on this computer | the plain replacing rename |
 | ReFS on this computer | the POSIX replacing rename; the plain one can leave the target empty when the disk goes away |
 | ReFS on a server, any other or unknown file system | no overwrite (`NotSupported`); skip or keep both |
+| A server that gives no file id, as a share of exFAT does | no overwrite (`UnknownIdentity`); skip or keep both |
+
+Overwriting on shares of exFAT and FAT32 was open at first and closed later: on a server both files now need a file id, so that they are known to be two files.
 
 A move to another volume needs each side to be NTFS, ReFS, exFAT or FAT32. Two folders are on different volumes when both are on this computer and their volume numbers differ, else when the roots of their final paths differ.
 
 **The one path of an overwrite**, for a copy and a move:
 
-1. Show the existing spelling, details and permission warning from an issued plan. Hold both folders, the source (with the right to delete for a move, sharing only reads) and then the old file. Check identities, stamps, exact spelling, named streams, access lists and one link. Read-only, encrypted and online-only files, links and folders get no overwrite choice. Where files have no identity (exFAT, FAT32), that both can be open at once, one of them with the right to change it and neither sharing that right, shows that they are two files.
+1. Show the existing spelling, details and permission warning from an issued plan. Hold both folders, the source (with the right to delete for a move, sharing only reads) and then the old file. Check identities, stamps, exact spelling, named streams, access lists and one link. Read-only, encrypted and online-only files, links and folders get no overwrite choice. 本機磁碟沒有檔案身分時（exFAT、FAT32），兩個檔案能同時開啟、其中一個有修改權限且彼此都不分享該權限，即視為兩個檔案。來源或目的地在伺服器上時，兩邊的身分都要取得，否則不覆寫（`UnknownIdentity`，仍可略過或保留兩者）；排定與執行時都檢查。
 2. Write `Intended`, copy to a temporary name in the target folder, check the copy, give it the access list of the old file, flush, check again and write `TempComplete`. Where the target keeps access lists, the temporary file is first made private, before its first byte: a protected list with one line, full control for OWNER RIGHTS (S-1-3-4), read back, and the file is opened once more to prove that it can still be renamed and removed (if not, the old list is put back). If any of that fails the copy is cancelled and nothing is replaced, except that a denial (a share with only the right to change) is passed over when the temporary file already has exactly the old file's list. The exact list of the old file, bytes and protection, is kept from here on. A volume that keeps lists now and did not at the question, or the other way round, is refused.
 3. Compare source and temporary file byte by byte, every stream, for a copy too.
 4. Look again at both folders, the old file, the source, the temporary file and the proof, and at whether a cancel was asked for. Release the readers of the copy but keep its handle. Close the guard of the old file, which does not share delete and would stop either rename, and rename at once, replacing. The order is the same on every file system; only the kind of rename differs.
@@ -186,7 +189,7 @@ A move never loses a named stream: where the target keeps none it is refused (`C
 
 F66 exercises the operation layer. Open the original through the held folder with read and delete access and only read sharing. Refuse recalls and reparses. A generic reopen does not grant this role. The temporary file must be the separate, single-link object from the first copy callback, held for finishing. Both are ordinary files with known identities on the same volume. Read and, only if necessary, change the temporary DACL by handle. Check it again, including ACE order and protection, and verify that the original did not change. A failed attempt may still have changed the temporary permissions. Never publish such a copy as a fallback.
 
-F69 and F70 overwrite by a copy and by a move on each kind of storage where that is offered, and F86 within one volume. F71 shows that nothing is overwritten on a ReFS share. F73 keeps the target open or mapped elsewhere, F74 makes it read-only, F76 checks that the access list of the old file and the streams of the new one are there afterwards, F77 cancels, F82 changes the target after the question, and F87 reaches one file by two paths.
+F69 and F70 overwrite by a copy and by a move on each kind of storage where that is offered, and on a share of exFAT check that it is not offered and that both files stay as they were; F86 overwrites within one volume. F71 shows that nothing is overwritten on a ReFS share. F73 keeps the target open or mapped elsewhere, F74 makes it read-only, F76 checks that the access list of the old file and the streams of the new one are there afterwards, F77 cancels, F82 changes the target after the question, and F87 reaches one file by two paths.
 
 F88 uses the operation layer with disposable files in 21 cases, on one volume and in both directions between two volumes. It checks the destination spelling, all streams, DACL and protection, journal, progress and file identities. It covers confirmed copies and moves, cancellation with a prepared copy, cancellation during the second comparison or immediately before removal, and a one-bit difference in the main stream before the rename or in the named stream after it. These tests cannot establish recovery after power loss.
 
@@ -391,8 +394,8 @@ A same-volume move keeps the old permissions. [D: [KB 310316](https://learn.micr
 - The list of the target is read again before **every** item, because it can change during a long run. When a warning became due that was not asked about, that item stays where it is. At the end the result says when the list changed.
 - On a NAS where files belong to other accounts this warns on every move. The window therefore asks once for the whole batch, never file by file.
 - Not covered: nested groups, share permissions, deeper items with their own DACL. The text must say "may".
-- A move to another volume under a new name gives the file the list of its new folder. When the source keeps lists and the file has a line that is not inherited, no line, or a list that cannot be read, the user confirms this once for the batch (`LosesPermissions`); a new name that brings back the creation time of a file just deleted there is corrected as in 2.5 step 6. An overwrite keeps the list of the old file and does not ask.
-- When the decision on a name determines whether this warning applies, resolve the conflicts before confirming the batch. Show the choices in the confirmation window. Count only files going to new names, including Keep Both. Overwrite and Skip require no permission-loss consent and receive none. Cancelling either dialog leaves all files untouched. Keep the original plan and bind the choices once, after confirmation.
+- A move to another volume under a new name gives the file the list of its new folder. When the source keeps lists and the file has a line that is not inherited, no line, or a list that cannot be read, the user confirms this once for the batch (`LosesPermissions`); a new name that brings back the creation time of a file just deleted there is corrected as in 2.5 step 6. 覆寫會保留舊檔的清單，不另詢問。例外：移動覆寫的目的磁碟不保存清單時，來源檔案自己的權限會遺失，同樣要確認（`LosesPermissions`，Core 執行時也檢查），畫面寫明目的地無法保留權限。
+- When the decision on a name determines whether this warning applies, resolve the conflicts before confirming the batch. Show the choices in the confirmation window. Count only files going to new names, including Keep Both. 略過不需要也不會取得權限遺失的同意；覆寫只有在目的磁碟無法保留權限時需要。 Cancelling either dialog leaves all files untouched. Keep the original plan and bind the choices once, after confirmation.
 - Exercise `ConflictDecisions`, the text and warning list used by `OperationConfirmWindow`, and execution with mixed new, skipped, renamed and overwritten files. Verify the checkbox is needed only for affected files. Run `dotnet test --project tests/FastFiles.Tests` and the Windows desktop checks.
 
 ## 7. What is on disk after a failure

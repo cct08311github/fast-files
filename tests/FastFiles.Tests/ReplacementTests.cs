@@ -763,7 +763,8 @@ public sealed partial class ReplacementTests
             var volume = e._old.Volume;
             (volume.FileSystem, volume.OnServer) = (system, server);
             var small = !system.Equals("NTFS", StringComparison.OrdinalIgnoreCase);
-            (volume.GivesIds, volume.KeepsStreams, volume.KeepsPermissions) = (!small, !small, !small);
+            // A server is overwritten only where it gives ids.
+            (volume.GivesIds, volume.KeepsStreams, volume.KeepsPermissions) = (!small || server, !small, !small);
             if (small) e._source.Streams.Clear();
             if (small) e._old.Streams.Clear();
             var result = e.Run(e.Plan(moving));

@@ -381,7 +381,7 @@ try {
                 }
                 catch [System.IO.IOException] { continue } # Still being written. The final timeout is a failure.
                 if ($text -notmatch ' kind=error stage=MenuExit\n') { continue }
-                if ($text -notmatch '\Autc=[0-9T:.\-]+Z version=\d+(\.\d+){1,3} kind=error stage=MenuExit\ncode=(none|0x[0-9A-F]{8}) exception=[A-Za-z0-9]+ hresult=(none|0x[0-9A-F]{8}) reportLine=[1-9][0-9]*\n(at=FastFiles\.[A-Za-z0-9_.+<>]+\n){0,4}\z') {
+                if ($text -notmatch '\Autc=[0-9T:.\-]+Z version=\d+(\.\d+){3} kind=error stage=MenuExit\ncode=(none|0x[0-9A-F]{8}) exception=[A-Za-z0-9]+ hresult=(none|0x[0-9A-F]{8}) reportLine=[1-9][0-9]*\n(at=FastFiles\.[A-Za-z0-9_.+<>]+\n){0,4}\z') {
                     throw 'Unexpected diagnostic fields.'
                 }
                 $confirmed = $true
