@@ -58,12 +58,6 @@ public sealed partial class PlainTransferMeasurement
         }
     }
 
-    /// <summary>What is under a name: the generation of a whole file, or else "PARTIAL", "missing" or "unreadable".</summary>
-    private readonly record struct Seen(int Generation, string What)
-    {
-        public bool Whole => Generation != 0;
-    }
-
     private static Seen Classify(string path)
     {
         try
@@ -92,9 +86,9 @@ public sealed partial class PlainTransferMeasurement
     /// For a note: nothing unless the file is a part of one; else how long it is and what it holds of the generation
     /// that was being given the name and of the one that was confirmed to have it.
     /// </summary>
-    private static string Damage(string path, int attempted, int confirmed)
+    private static string Damage(string path, string target, int attempted, int confirmed)
     {
-        if (Classify(path).What != "PARTIAL") return "";
+        if (target != "PARTIAL") return "";
         byte[] bytes;
         try
         {
@@ -133,14 +127,11 @@ public sealed partial class PlainTransferMeasurement
             whole is not null && at + sector.Length <= whole.Length && whole.AsSpan(at, sector.Length).SequenceEqual(sector);
     }
 
-    private static string TargetColumn(Seen seen, int wanted) =>
-        !seen.Whole ? seen.What : seen.Generation == wanted ? "new" : "old";
-
-    private static string TempColumn(string folder, string? name)
+    private static string TempColumn(string folder, string? name, int? expected = null)
     {
         if (name is null) return "none";
         var seen = Classify(Path.Combine(folder, name));
-        return seen.What == "missing" ? "none" : seen.What;
+        return seen.Temp(expected);
     }
 
     private static string SourceColumn(string path)
@@ -148,12 +139,4 @@ public sealed partial class PlainTransferMeasurement
         var seen = Classify(path);
         return seen.What == "missing" ? "none" : seen.What;
     }
-
-    /// <summary>
-    /// A target that is not a whole file is unsafe, one that is missing only when there was one. A move is also unsafe
-    /// when the source is not whole and the target does not hold it.
-    /// </summary>
-    private static bool Unsafe(string target, string source, bool hadTarget, bool move) =>
-        target == "PARTIAL" || target.StartsWith("unreadable", StringComparison.Ordinal) || (target == "missing" && hadTarget)
-        || (move && source != "whole" && target != "new");
 }

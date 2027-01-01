@@ -509,7 +509,7 @@ internal static unsafe partial class WindowsFiles
 
     /// <summary>
     /// CopyFile2 that never replaces a file. It copies all streams, attributes and the time of the last write, not the
-    /// permissions. Gives the HRESULT; a copy that the watch stops is removed by Windows.
+    /// permissions. Gives the HRESULT; a copy stopped by the watch is left for inspection.
     /// </summary>
     public static int Copy(string from, string to, ICopyWatch watch, SafeFileHandle targetFolder,
         bool openReparsePoint = false)
@@ -539,7 +539,8 @@ internal static unsafe partial class WindowsFiles
     [UnmanagedCallersOnly]
     private static int Report(byte* message, void* context)
     {
-        const int goOn = 0, cancel = 1, chunkFinished = 2, streamStarted = 3, streamFinished = 4;
+        // COPYFILE2_PROGRESS_STOP leaves the partial file intact. CANCEL would delete it.
+        const int goOn = 0, stop = 2, chunkFinished = 2, streamStarted = 3, streamFinished = 4;
         var state = (Copying)GCHandle.FromIntPtr((nint)context).Target!;
         try
         {
@@ -560,7 +561,7 @@ internal static unsafe partial class WindowsFiles
                         {
                             // Only to learn what such a handle allows; nothing is decided by it.
                             if (CopyTrace is not null) Told(stream, "copy", "stamp", ReadStamp(copy, out _, out var tried) is var no && no != 0 ? no : 0);
-                            return state.Watch.StreamStarted(read ? was : null) ? goOn : cancel;
+                            return state.Watch.StreamStarted(read ? was : null) ? goOn : stop;
                         }
                         state.Started = true;
                         CopyHandle?.Invoke(copy);
@@ -580,23 +581,23 @@ internal static unsafe partial class WindowsFiles
                         if (!read)
                         {
                             state.Unread = error;
-                            return cancel;
+                            return stop;
                         }
-                        return state.Watch.Started(was!, made!, path, folder, new WindowsFileSystem.Held(copy)) ? goOn : cancel;
+                        return state.Watch.Started(was!, made!, path, folder, new WindowsFileSystem.Held(copy)) ? goOn : stop;
                     }
                 case chunkFinished:
-                    return state.Watch.Progress(*(long*)(message + 72)) ? goOn : cancel;
+                    return state.Watch.Progress(*(long*)(message + 72)) ? goOn : stop;
                 case streamFinished:
-                    return state.Watch.Progress(*(long*)(message + 56)) ? goOn : cancel;
+                    return state.Watch.Progress(*(long*)(message + 56)) ? goOn : stop;
                 default:
-                    return state.Watch.Cancelling ? cancel : goOn;
+                    return state.Watch.Cancelling ? stop : goOn;
             }
         }
         catch (Exception e)
         {
             // Nothing may leave a callback; the copy is cancelled and the error goes on from the caller.
             state.Failed = e;
-            return cancel;
+            return stop;
         }
     }
 

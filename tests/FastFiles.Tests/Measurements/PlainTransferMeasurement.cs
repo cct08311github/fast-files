@@ -26,6 +26,7 @@ public sealed partial class PlainTransferMeasurement : IDisposable
     private readonly WindowsFileSystem _files = new();
     private readonly Dictionary<string, int> _counts = new(StringComparer.Ordinal);
     private readonly string _env;
+    private readonly Verification _verification = new();
     private int _lines, _unsafe;
     private Storage? _storage;
 
@@ -55,7 +56,7 @@ public sealed partial class PlainTransferMeasurement : IDisposable
             {
                 try { Dispose(); }
                 // The first failure says more.
-                catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException) { }
+                catch (Exception) { }
                 throw;
             }
         }
@@ -66,6 +67,9 @@ public sealed partial class PlainTransferMeasurement : IDisposable
         public VirtualDisk? Disk { get; private set; }
         public bool IsSmb => Name.StartsWith("smb", StringComparison.Ordinal);
         public bool IsVhd => Name is "ntfs" or "refs" or "exfat" or "fat32";
+        public bool OwnsDisk => (IsVhd || Name is "smb-exfat" or "smb-refs") && _disk is not null
+            && Disk is not null && _disk.Root == Local && Path.GetDirectoryName(Local) == Box.Root
+            && Path.GetDirectoryName(_disk.Image) == Box.Root;
         public bool HasPermissions => Name is "local" or "ntfs" or "refs" or "smb-ntfs" or "smb-refs";
 
         private void Make()
@@ -111,9 +115,7 @@ public sealed partial class PlainTransferMeasurement : IDisposable
 
         private void Unshare()
         {
-            // Windows may have dropped the share with its disk.
-            try { _share?.Dispose(); }
-            catch (InvalidOperationException) { }
+            _share?.Dispose();
             _share = null;
         }
 
@@ -126,30 +128,32 @@ public sealed partial class PlainTransferMeasurement : IDisposable
         /// <summary>A fresh virtual disk after a removal or a disk-full measurement.</summary>
         public void Recreate()
         {
+            if (!OwnsDisk) throw new InvalidOperationException("Cannot recreate a disk outside this fixture.");
             Remove();
             Make();
         }
 
         private void Remove()
         {
-            Unshare();
-            if (Disk is { Detached: true }) Disk.Attach();
-            Disk = null;
-            _disk?.Dispose();
-            _disk = null;
+            TransferEvidence.Finish(Unshare,
+                () => { if (Disk is { Detached: true }) Disk.Attach(); },
+                () =>
+                {
+                    _disk?.Dispose();
+                    _disk = null;
+                    Disk = null;
+                });
         }
 
-        public void Dispose()
-        {
-            Remove();
-            Box.Dispose();
-        }
+        // Sandbox never follows mount points. Do not remove the image while detach is uncertain.
+        public void Dispose() => TransferEvidence.Finish(Remove, () => { if (_disk is null) Box.Dispose(); });
     }
 
     private void Line(string mode, string scenario, string call, string target, string temp, string source, string note,
-        bool isUnsafe = false)
+        bool isUnsafe = false, bool unknown = false)
     {
         _lines++;
+        if (!_verification.Record(target, temp, source, unknown)) isUnsafe = true;
         if (isUnsafe) _unsafe++;
         var key = "target " + target.Split('(')[0];
         _counts[key] = _counts.GetValueOrDefault(key) + 1;
@@ -209,7 +213,13 @@ public sealed partial class PlainTransferMeasurement : IDisposable
             using (temp)
             {
                 Assert.True(NtStatus.Ok(opened), $"Could not open the file: {Hex(opened)}");
-                _posix = WindowsFiles.Rename(temp, null, "target.bin", RenameMode.ReplaceOpen);
+                var status = WindowsFiles.Rename(temp, null, "target.bin", RenameMode.ReplaceOpen);
+                if (!TransferEvidence.DefiniteSupport(status))
+                {
+                    Line("posix", "support", "unknown " + Hex(status), "-", "-", "-", "probe failed");
+                    throw new InvalidOperationException($"POSIX rename support is unknown: {Hex(status)}");
+                }
+                _posix = status;
             }
         }
         return _posix.Value;
@@ -232,11 +242,13 @@ public sealed partial class PlainTransferMeasurement : IDisposable
 
     private static string Hex(uint status) => $"0x{status:X8}";
 
-    public void Dispose()
+    private void Summary()
     {
         if (_lines > 0)
             Write($"{_env} | summary | {TestContext.Current.Test?.TestDisplayName.Split('.')[^1]} | lines {_lines} | unsafe {_unsafe} | "
+                + $"unverified {_verification.Unverified} | "
                 + string.Join(", ", _counts.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key}: {c.Value}")));
-        _storage?.Dispose();
     }
+
+    public void Dispose() => TransferEvidence.Finish(_verification.RequireComplete, Summary, () => _storage?.Dispose());
 }

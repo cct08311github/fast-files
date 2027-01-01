@@ -30,6 +30,10 @@ internal sealed class PaneReading
     internal static Listing InOrder(Listing listing, SortOrder wanted) =>
         listing.Order == wanted || wanted.Column == SortColumn.Unsorted ? listing : listing.SortBy(wanted);
 
+    // Capture this before the sort starts. It may finish ahead of the failed read's own fallback sort.
+    internal Listing ForSort(Listing shown) =>
+        shown.Complete && (Busy || Stale is not null) ? shown.AsEarlier() : shown;
+
     internal bool Failed(Listing listing) => Stale is not null || listing.Problem is not null;
 
     internal string? Warning(Listing listing)

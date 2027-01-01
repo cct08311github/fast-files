@@ -71,6 +71,11 @@ internal sealed class SyncRig
     // to be made has been read.
     private static void Consistent(SyncScan scan)
     {
+        foreach (var row in scan.Rows)
+        {
+            if (row.Kind == SyncKind.Replace) Assert.Equal(32, row.TargetDigest.Length);
+            else Assert.True(row.TargetDigest.IsDefault);
+        }
         foreach (var row in Runnable(scan))
             if (scan.FolderRowOf(row) is { } made) Assert.True(scan.Rows[made].CanRun);
         foreach (var folder in scan.Folders)
@@ -173,13 +178,90 @@ public sealed class SyncScanTests
         Assert.Equal(0, scan.SameTime);
     }
 
-    [Fact]
-    public void FilesOfDifferentSizesAreNotRead()
+    [Theory]
+    [InlineData(SyncDirection.LeftToRight)]
+    [InlineData(SyncDirection.RightToLeft)]
+    [InlineData(SyncDirection.Both)]
+    public void DifferentSizesNeedNoByteComparisonAndOnlyAnOldTargetIsReadForReplacement(SyncDirection direction)
     {
-        Disk.AddFile(A, "one", "short");
-        Disk.AddFile(B, "one", "much longer");
-        Assert.Equal(["one=Replace"], SyncRig.Described(_rig.Scan()));
+        var left = Disk.AddFile(A, "one", "short");
+        var right = Disk.AddFile(B, "one", "much longer");
+        var opened = new List<FakeFiles.Node>();
+        var calls = new Faulty(Disk, _rig.Log) { OpeningContent = (file, _) => opened.Add(((FakeFiles.Handle)file).Node) };
+        var scan = _rig.Scan(direction, engine: new(calls, calls));
+        if (direction == SyncDirection.Both)
+        {
+            Assert.Equal(["one=Different"], SyncRig.Described(scan));
+            Assert.Empty(opened);
+        }
+        else
+        {
+            Assert.Equal(["one=Replace"], SyncRig.Described(scan));
+            Assert.Same(direction == SyncDirection.LeftToRight ? right : left, Assert.Single(opened));
+            Assert.Contains("Read", calls.Names);
+        }
         Assert.Equal(0, _rig.Reads);
+        Assert.Equal(0, Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnreadableOrCancelledOldStreamCannotLeaveAnOverwriteChoice(bool cancel)
+    {
+        using var stop = new CancellationTokenSource();
+        Disk.AddFile(A, "add", "new file");
+        Disk.AddFile(A, "change", "new content");
+        var target = Disk.AddFile(B, "change", "old");
+        target.Streams[":more:$DATA"] = [1, 2, 3];
+        var before = Disk.Snapshot();
+        var calls = new Faulty(Disk, _rig.Log);
+        var hit = false;
+        calls.Meanwhile = _ =>
+        {
+            if (hit || calls.Names[^1] != "Read" || !target.Open.Any(h => h.Stream == ":more:$DATA")) return;
+            hit = true;
+            if (cancel) stop.Cancel();
+            else calls.Busy = call => call == "Read";
+        };
+        var scan = _rig.Scan(engine: new(calls, calls), stop: stop.Token);
+        Assert.True(hit);
+        if (cancel)
+        {
+            Assert.Equal(SyncState.Cancelled, scan.State);
+            Assert.Empty(scan.Rows);
+            Assert.Empty(scan.Folders);
+        }
+        else
+        {
+            Assert.Equal(SyncState.Complete, scan.State);
+            var row = scan.Rows.Single(r => r.Name == "change");
+            Assert.Equal((SyncKind.NotReplaceable, false, Reason.InUse), (row.Kind, row.CanRun, row.WhyNot));
+            Assert.Equal("add", scan.PathOf(Assert.Single(SyncRig.Runnable(scan))));
+        }
+        Untouched(before);
+    }
+
+    [Fact]
+    public void AFullListOrANonReplacementDoesNotReadOldStreams()
+    {
+        var same = Disk.AddFile(A, "a", "abc");
+        Disk.AddFile(B, "a", "xyz").Modified = same.Modified;
+        Disk.AddFile(A, "b", "newer");
+        Disk.AddFile(B, "b", "old").Attributes |= FileAttributes.ReadOnly;
+        Disk.AddFile(A, "c", "add");
+        Disk.AddFile(A, "d", "newer");
+        Disk.AddFile(B, "d", "old");
+        var before = Disk.Snapshot();
+        var calls = new Faulty(Disk, _rig.Log);
+        var scan = _rig.Scan(limits: new(Runnable: 1), engine: new(calls, calls));
+        Assert.Equal(SyncState.Limited, scan.State);
+        Assert.Equal(1, scan.SameTime);
+        Assert.Equal(["b=NotReplaceable", "c=Add"], SyncRig.Described(scan));
+        Assert.Equal(0, _rig.Reads);
+        Assert.DoesNotContain("OpenContent", calls.Names);
+        Assert.DoesNotContain("Read", calls.Names);
+        Untouched(before);
     }
 
     [Theory]

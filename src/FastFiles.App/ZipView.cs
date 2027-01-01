@@ -15,6 +15,7 @@ internal enum ZipChecking { Done, AncestorChecked, NotAllowed }
 internal sealed class ZipView
 {
     private readonly HashSet<ZipNode> _checked = [];
+    private (long Files, long Bytes)? _selectedTotals;
     // How many checked nodes lie below a folder.
     private readonly Dictionary<ZipNode, int> _below = [];
     private readonly Dictionary<ZipNode, (ZipNode[] Rows, int Folders)> _byName = [];
@@ -258,12 +259,14 @@ internal sealed class ZipView
     private void Add(ZipNode node)
     {
         if (!_checked.Add(node)) return;
+        _selectedTotals = null;
         for (var at = node.Parent; at is not null; at = at.Parent) _below[at] = _below.GetValueOrDefault(at) + 1;
     }
 
     private void Remove(ZipNode node)
     {
         if (!_checked.Remove(node)) return;
+        _selectedTotals = null;
         for (var at = node.Parent; at is not null; at = at.Parent)
             if (_below[at] == 1) _below.Remove(at);
             else _below[at]--;
@@ -292,6 +295,7 @@ internal sealed class ZipView
     {
         _checked.Clear();
         _below.Clear();
+        _selectedTotals = (0, 0);
     }
 
     /// <summary>The checked nodes; none of them lies below another.</summary>
@@ -302,8 +306,10 @@ internal sealed class ZipView
     {
         get
         {
+            if (_selectedTotals is { } totals) return totals;
             long files = 0, bytes = 0;
             foreach (var node in _checked) Sum(node);
+            _selectedTotals = (files, bytes);
             return (files, bytes);
 
             void Sum(ZipNode node)

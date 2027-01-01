@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
+using FastFiles.Tests.Fakes;
 using Microsoft.Win32.SafeHandles;
 using Xunit;
 
@@ -71,6 +72,95 @@ public sealed partial class OperationFacts
         var error = files.Stamp(item, out var stamp);
         Assert.True(error.Ok, $"No stamp: error {error.Code}");
         return stamp!;
+    }
+
+    [Theory]
+    [InlineData("fat32")]
+    [InlineData("exfat")]
+    public void F163_TwoHandlesWithoutIdsNeedExclusiveAccessToWriteTheCopy(string kind)
+    {
+        const string other = "birch.bin";
+        var (local, seen) = Storage(kind);
+        var source = Path.Combine(local, Alder);
+        var copy = Path.Combine(local, other);
+        var data = Payload(163, 65537);
+        File.WriteAllBytes(source, data);
+        File.WriteAllBytes(copy, data);
+        using var folder = HeldFolder(seen);
+        using (var original = Item(folder, Alder, Use.Read))
+        {
+            var stamp = Stamp(original, Files);
+            Expect("source identity", "local, both numbers missing", $"{stamp.Id}", !stamp.Id.OnServer && stamp.Id == default);
+            foreach (var name in new[] { Alder, other })
+            {
+                using var second = Item(folder, name, Use.Read);
+                Assert.NotSame(original, second);
+                var id = Stamp(second, Files).Id;
+                Expect($"identity of {name}", "local, both numbers missing", $"{id}", !id.OnServer && id == default);
+                var (refused, why) = ReplaceProof.RemovalProof.Compare(Files, original, stamp, second, true, default, null, default);
+                refused?.Dispose();
+                Expect($"second reader of {name}", "no proof, UnknownIdentity", $"{why}",
+                    refused is null && why == Reason.UnknownIdentity);
+                ExpectError($"write to {name} while held", 32, Other.TryOpen(Path.Combine(local, name), Native.FileWriteData));
+            }
+            var open = Files.Open(folder, Alder, Use.Finish, out var writer);
+            writer?.Dispose();
+            Expect("second open for writing on the same file", "InUse", $"{open.Kind}", writer is null && open.Kind == FsKind.InUse);
+            using var finish = Item(folder, other, Use.Finish);
+            var (proof, reason) = ReplaceProof.RemovalProof.Compare(Files, original, stamp, finish, true, default, null, default);
+            using (proof)
+                Expect("separate writable copy", "valid proof", $"{reason}", reason == Reason.None && proof?.IsFor(original, finish) == true);
+        }
+        ExpectError("source released", 0, Other.TryOpen(source, Native.FileWriteData, 0));
+        ExpectError("copy released", 0, Other.TryOpen(copy, Native.FileWriteData, 0));
+        ExpectNames("both files", local, Alder, other);
+        ExpectContent("source unchanged", source, data);
+        ExpectContent("copy unchanged", copy, data);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void F164_AWritableViewOfANamedStreamAfterPlacementKeepsBothFiles(bool source)
+    {
+        var from = Box.Folder("from");
+        var (local, seen) = Storage("ntfs");
+        var original = Path.Combine(from, Alder);
+        var placed = Path.Combine(local, Alder);
+        var main = Payload(164, 65537);
+        byte[] extra = [3, 5, 7];
+        File.WriteAllBytes(original, main);
+        File.WriteAllBytes(original + ":bud", extra);
+        var calls = new Faulty(Files, _journal);
+        _operations = new FileOperations(calls, _journal);
+        Mapping? view = null;
+        calls.Meanwhile = _ =>
+        {
+            if (view is null && _journal.Records.LastOrDefault()?.Step == JournalStep.Committed)
+                view = new Mapping((source ? original : placed) + ":bud");
+        };
+        try
+        {
+            var (_, item) = Transfer(Moving(from, seen, Alder));
+            Assert.NotNull(view);
+            ExpectResult(item, Outcome.Unknown, Reason.InUse);
+            Assert.Null(item.Undo);
+            Assert.Null(item.TempLeft);
+            Assert.False(item.NotRecorded);
+            Assert.DoesNotContain("Delete", calls.Names);
+            Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed], _journal.Records.Select(r => r.Step));
+            // Show that the view really was writable without changing any byte during the comparison.
+            view.Write(0, [11]);
+        }
+        finally { view?.Dispose(); }
+        ExpectNames("source kept", from, Alder);
+        ExpectNames("no temporary name", local, Alder);
+        ExpectContent("source", original, main);
+        ExpectContent("copy", placed, main);
+        ExpectContent("source stream", original + ":bud", source ? [11, 5, 7] : extra);
+        ExpectContent("copy stream", placed + ":bud", source ? extra : [11, 5, 7]);
+        foreach (var path in new[] { original, placed })
+            ExpectError("named stream released", 0, Other.TryOpen(path + ":bud", Native.FileWriteData, 0));
     }
 
     [Theory]

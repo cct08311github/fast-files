@@ -161,6 +161,23 @@ function Test-ZipProceedEnter($Dialog, [string]$CancelId, [string]$ProceedId) {
     Assert-Front $Dialog.Handle
 }
 
+# Only the ordinary extraction and creation cases proceed. The expansion warning must still be declined.
+function Send-ZipProceedSpace($Dialog, [string]$CancelId, [string]$ProceedId, [string]$Caption) {
+    $cancelButton = Find-Control $Dialog $CancelId
+    $proceedButton = Find-Control $Dialog $ProceedId
+    if (!$cancelButton -or !$cancelButton.Current.HasKeyboardFocus -or !$proceedButton) {
+        throw "Expected focus on $CancelId before confirming."
+    }
+    Assert-Front $Dialog.Handle
+    [System.Windows.Forms.SendKeys]::SendWait('+{TAB}')
+    Wait-Until {
+        $proceedButton.Current.HasKeyboardFocus -and $proceedButton.Current.IsEnabled -and
+            !$proceedButton.Current.IsOffscreen -and $proceedButton.Current.Name -ceq $Caption
+    } "Could not focus $ProceedId for Space."
+    Assert-Front $Dialog.Handle
+    [System.Windows.Forms.SendKeys]::SendWait(' ')
+}
+
 function Select-ZipOption($Dialog, [string]$Id, [string[]]$Options) {
     $box = Find-Control $Dialog $Id
     $opening = $box.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
@@ -645,7 +662,7 @@ if (!(Read-Label $confirm ZipConfirmPaths).EndsWith('\solo (2)', [StringComparis
 }
 Test-ZipProceedEnter $confirm ZipConfirmCancel ZipConfirmProceed
 Assert-ZipTree $destination @{ 'solo' = 'keep' } -Marked
-Invoke-Choice $confirm ZipConfirmProceed '解壓縮'
+Send-ZipProceedSpace $confirm ZipConfirmCancel ZipConfirmProceed '解壓縮'
 $result = Wait-Dialog '解壓縮結果' ZipResultTitle
 Wait-Label $result ZipResultTitle '解壓縮完成' 'Unexpected result beside an occupied name.'
 $tree = @{ 'solo' = 'keep'; 'solo (2)' = $null; 'solo (2)\only.txt' = 'leaf' }
@@ -819,7 +836,7 @@ Wait-Label $confirm PackScope '列完清單後新增的項目不會放進 ZIP。
 Test-ZipProceedEnter $confirm PackConfirmCancel PackProceed
 Assert-ZipTree $destination @{}
 Save-Screen 'zip-pack'
-Invoke-Choice $confirm PackProceed '建立 ZIP'
+Send-ZipProceedSpace $confirm PackConfirmCancel PackProceed '建立 ZIP'
 $result = Wait-Dialog '建立 ZIP 結果' PackResultTitle
 Wait-Label $result PackResultTitle '已建立 ZIP' 'Unexpected packing outcome.'
 $created = Join-Path $destination 'Left.zip'

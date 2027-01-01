@@ -168,15 +168,12 @@ public sealed partial class FileOperations
     }
 
     /// <summary>The temporary file of one copy, as far as it came.</summary>
-    private sealed class Temp(string name, IReadOnlyList<NamedStream> expectedStreams)
+    private sealed class Temp(string name)
     {
         public string Name { get; } = name;
-        // Before the copy finishes a file may have no streams yet. Afterwards use the list actually verified.
-        public IReadOnlyList<NamedStream> ExpectedStreams { get; } = expectedStreams;
-        public IReadOnlyList<NamedStream>? CheckedStreams;
         /// <summary>True from the moment the copy may have made the file.</summary>
         public bool MayExist;
-        /// <summary>Which file it is, as soon as that was seen. Only that file is ever removed.</summary>
+        /// <summary>Which file it is, as soon as that was seen. Only that file can be published.</summary>
         public ItemStamp? Made;
         /// <summary>For an incomplete ID, keep a handle continuously from the first stream. No later lookup can replace it.</summary>
         public IHeld? Original;
@@ -268,7 +265,7 @@ public sealed partial class FileOperations
         var moving = run.Plan.AcrossVolumes;
         if (moving) RequireTransferVolumes(source, target);
         try { (item, stamp) = Chosen(source, listed, moving ? Use.ReadForMove : Use.Read, planned.Source); }
-        // Another program has it open: it may be copied, and the copy is thrown away if it changes meanwhile. A write
+        // Another program has it open. If a change is detected, stop before publishing the copy. A write
         // in place need not change the time until that program closes the file, so the copy is never a plain "done".
         catch (Halt halt) when (!moving && halt.Reason == Reason.InUse)
         {
@@ -304,7 +301,7 @@ public sealed partial class FileOperations
             if (restoreName is not null)
                 CheckUndoContents(item, planned, request.Items.RestoreDigest, run.Stop);
             var published = false;
-            var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp", keeps == false ? [] : streams);
+            var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
             var record = Record(run.Plan.Id, planned.Number, source, target, listed.Name, destination, stamp) with { TempName = temp.Name };
             // A path is made from the target folder only while something in it keeps it from becoming a junction.
             Anchored(run, target);
@@ -340,11 +337,10 @@ public sealed partial class FileOperations
                 var result = e is Halt halt
                     ? new ItemResult(planned.Number, halt.Outcome, halt.Reason, halt.Code, null)
                     : Faulted(run.Now, planned.Number, e);
-                // After a rename whose answer was lost the file may already have its name, so nothing is touched.
-                // Otherwise check the temporary file and its streams before removing it.
-                var keepsRecord = moving || _drop is not null;
-                var left = result.Outcome != Outcome.Unknown ? TryRemove(target, temp)
-                    : keepsRecord ? TransferRemainder(target, temp) : temp.Name;
+                // Even a matching stamp and stream list cannot exclude a late write. Never reopen
+                // a failed copy for modification or deletion. A lost reply may mean it was already placed.
+                var left = result.Outcome == Outcome.Unknown && !moving && _drop is null
+                    ? temp.Elsewhere ?? temp.Name : TransferRemainder(target, temp);
                 // Keep the last durable record pending for inspection after a restart.
                 if (left is not null) run.Now.Unfinished = null;
                 return result with { TempLeft = left };
@@ -424,7 +420,7 @@ public sealed partial class FileOperations
         temp.MayExist = true;
         var error = _files.Copy(source.Held, name, target.Held, temp.Name, watch);
         // A name that was taken is not ours, whatever it is. A server can find its own file there when it sends the
-        // request again, so there it is looked at; only the file that was seen being made is removed.
+        // request again, so there we report a possible remainder without touching it.
         if (error.Kind == FsKind.NameTaken && !target.OnServer) temp.MayExist = false;
         if (temp.Elsewhere is not null) throw Refuse(Reason.TargetChanged);
         if (!watch.NotPrivate.Ok)
@@ -528,7 +524,6 @@ public sealed partial class FileOperations
         var expectNone = keeps == false || keeps is null && copied.Count == 0;
         if (!SameStreams(copied, expectNone ? [] : streams))
             throw new Halt(Outcome.Failed, Reason.CannotKeepStreams);
-        temp.CheckedStreams = copied;
         if (_drop is not null && (!written.Id.IsKnown || written.Id.OnServer || written.Id.MayBeSameAs(stamp.Id)
             || !written.Id.IsSameAs(temp.Made!.Id) || written.Links != 1 || written.IsFolder || written.ReparseTag != 0
             || !PreviewFile.Ordinary(written.Attributes) || written.Modified != stamp.Modified))
@@ -543,8 +538,14 @@ public sealed partial class FileOperations
     {
         if (temp.Elsewhere is not null) return temp.Elsewhere;
         if (!temp.MayExist) return null;
-        // CopyFile2 itself can remove a failed copy. Inspect the name only, never delete by it.
-        try { return LeftByName(target, temp); }
+        // Native failures may leave no file. Close our writer before looking, so it cannot hide
+        // a deletion or replacement. The current name is only a hint for inspection.
+        try
+        {
+            temp.Held?.Dispose();
+            temp.Held = null;
+            return LeftByName(target, temp);
+        }
         catch (Exception) { return temp.Name; }
     }
 
@@ -553,53 +554,5 @@ public sealed partial class FileOperations
         var lookup = _files.Open(target.Held, temp.Name, Use.Look, out var seen);
         seen?.Dispose();
         return lookup.Kind == FsKind.NotFound ? null : temp.Name;
-    }
-
-    // Cleaning up after a fault can fail the same way; then the file is told as left.
-    private string? TryRemove(Folder target, Temp temp)
-    {
-        try { return Remove(target, temp); }
-        catch (Exception) { return temp.Elsewhere ?? temp.Name; }
-    }
-
-    /// <summary>
-    /// Removes the temporary file of a copy that did not finish, only when it is the file that was seen being made.
-    /// Gives its name when something may be left.
-    /// </summary>
-    private string? Remove(Folder target, Temp temp)
-    {
-        temp.Held?.Dispose();
-        temp.Held = null;
-        // Outside the held folder nothing is touched; where it went is told, whether or not anything stayed there.
-        if (temp.Elsewhere is not null) return temp.Elsewhere;
-        if (!temp.MayExist) return null;
-        // A lost object tells us nothing about the current occupant of its name. Only report it.
-        if (temp.Made is null || !temp.Made.Id.IsKnown && temp.Original is null) return LeftByName(target, temp);
-        foreach (var use in (ReadOnlySpan<Use>)[Use.TempAttributes, Use.ChangeFile])
-        {
-            var error = OpenTemp(target, temp, use, out var item);
-            // As when it was finished, a scanner can hold it. A cancel is not looked at: it is why this is removed.
-            for (var tries = 1; error.Kind == FsKind.InUse && tries < 5; tries++)
-            {
-                Thread.Sleep(100);
-                error = OpenTemp(target, temp, use, out item);
-            }
-            if (error.Kind == FsKind.NotFound) return temp.Made.Id.IsKnown ? null : LeftByName(target, temp);
-            if (!error.Ok) return temp.Name;
-            using (item)
-            {
-                if (!_files.Stamp(item!, out var found).Ok || !Ours(temp, item!, found!)) return temp.Name;
-                // An extra stream belongs to somebody else, even on the file we made. Check again on the
-                // delete handle because clearing the read-only attribute used a different handle.
-                if (!_files.Streams(item!, out var streams).Ok) return temp.Name;
-                if ((temp.CheckedStreams is not null || streams.Count != 0)
-                    && !SameStreams(streams, temp.CheckedStreams ?? temp.ExpectedStreams)) return temp.Name;
-                // A read-only file cannot be deleted.
-                if (use == Use.TempAttributes && (found!.Attributes & FileAttributes.ReadOnly) != 0
-                    && !_files.SetBasic(item!, FileAttributes.Normal, 0).Ok) return temp.Name;
-                if (use == Use.ChangeFile && !_files.Delete(item!).Ok) return temp.Name;
-            }
-        }
-        return null;
     }
 }

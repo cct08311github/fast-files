@@ -83,7 +83,8 @@ internal static class SyncText
     internal static string OverwriteQuestion(int files) => $"要覆寫 {files:N0} 個檔案嗎？";
 
     internal static string OverwriteNotice(int newer) =>
-        (newer > 0 ? $"其中 {newer:N0} 個目的地較新。\n" : "") + "原內容不能復原。";
+        (newer > 0 ? $"其中 {newer:N0} 個目的地較新。\n" : "") +
+        "原內容不能復原。核對後若有人換入同名檔案、改寫內容或變更附加資料，這些變更也可能被覆寫。";
 
     internal static string Outcome(SyncOutcome outcome) => outcome switch
     {

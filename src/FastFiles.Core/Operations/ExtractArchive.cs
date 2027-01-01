@@ -18,6 +18,8 @@ internal sealed record ExtractPlan
     public required HeldArchive Archive { get; init; }
     public required ZipContents Contents { get; init; }
     public required string TargetPath { get; init; }
+    /// <summary>The drive spelling used to hold the folder, for the confirmation and path warning only.</summary>
+    public string? DisplayFolder { get; init; }
     public FolderRef? Target { get; init; }
     /// <summary>The name of the new folder that was free when the plan was made.</summary>
     public string Name { get; init; } = "";
@@ -57,11 +59,11 @@ internal sealed record ExtractResult(ExtractOutcome Outcome, Reason Reason, int 
 {
     /// <summary>The path of the finished folder, only when it is known to be there.</summary>
     public string? Location { get; init; }
-    /// <summary>Where to check for the temporary folder. Creation, cleanup or rename may be unconfirmed.</summary>
+    /// <summary>Where to check for the temporary folder. Creation or rename may be unconfirmed.</summary>
     public string? Left { get; init; }
     public IReadOnlyList<ExtractFailure> Failures { get; init; } = [];
     public IReadOnlyList<ZipLeftOut> LeftOut { get; init; } = [];
-    /// <summary>Files processed before cleanup. This count does not say what remains.</summary>
+    /// <summary>Completed files. An interrupted file may also remain in the temporary folder.</summary>
     public long Files { get; init; }
     /// <summary>Uncompressed sizes of the processed files.</summary>
     public long Bytes { get; init; }
@@ -156,11 +158,14 @@ public sealed partial class FileOperations
             var error = _files.FreeSpace(target.Held, out var room);
             stop.ThrowIfCancellationRequested();
             if (!error.Ok) throw Fail(error, "", target.OnServer, Reason.TargetChanged);
-            var path = target.Ref.FinalPath.TrimEnd('\\') + '\\' + free;
+            var display = DriveFolder(targetFolder) ?? DriveFolder(target.Ref.FinalPath) ?? target.Ref.FinalPath;
+            var path = display.TrimEnd('\\') + '\\' + free;
             plan = plan with
             {
                 TargetPath = target.Ref.FinalPath, Target = target.Ref, Name = free, Number = number, Free = room,
-                LongPaths = LongPaths(layout, path.Length, stop),
+                DisplayFolder = display,
+                // A single explicit top directory is itself an output even when it has no children.
+                LongPaths = LongPaths(layout, path.Length, stop) + (layout.Own is not null && path.Length > 259 ? 1 : 0),
                 Refused = taken.Count == 0 && stripped is null ? Reason.NothingSelected
                     : tooMuch || room < bytes ? Reason.DiskFull : Reason.None,
             };
@@ -298,6 +303,13 @@ public sealed partial class FileOperations
         return common is null ? root : common[^1];
     }
 
+    private static string? DriveFolder(string path)
+    {
+        var ordinary = (path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path[4..] : path).Replace('/', '\\');
+        return ordinary is [var drive, ':', '\\', ..] && char.IsAsciiLetter(drive) && SafeNames.IsExactFolder(ordinary)
+            ? ordinary : null;
+    }
+
     private static int LongPaths(ExtractFolder folder, int length, CancellationToken stop)
     {
         var found = 0;
@@ -337,20 +349,13 @@ public sealed partial class FileOperations
         finally { plan.Archive.Leave(); }
     }
 
-    /// <summary>What we made. Every completed file needs a record for verification and possible cleanup.</summary>
+    /// <summary>What we made. Every completed file needs a record for verification before placement.</summary>
     private sealed class Made(string name, ItemStamp stamp)
     {
         public string Name => name;
         public ItemStamp Stamp => stamp;
         public List<(string Name, ItemStamp Stamp, byte[] Digest)> Files { get; } = [];
         public List<Made> Folders { get; } = [];
-        // Created but not yet verified. Its name belongs to the listing, never to cleanup or traversal.
-        public string? UnverifiedChild { get; set; }
-    }
-
-    private sealed class WriteFailed(FsError error) : Exception
-    {
-        public FsError Error => error;
     }
 
     private sealed class Extraction(FileOperations engine, ExtractPlan plan, IProgress<OperationProgress>? progress,
@@ -364,8 +369,10 @@ public sealed partial class FileOperations
         // Verification stops at the first problem. A transient conflict is not a skipped item.
         private ExtractFailure? _verification;
         private readonly byte[]? _mark = plan.Archive.Zone == ZoneState.Marked ? ZipMark(plan.Archive.ZoneId) : null;
+        private const int BufferSize = 64 * 1024;
         private byte[]? _checkBuffer;
         private long _written, _reported, _bytes, _count;
+        private long _compared, _checkedFiles;
         private string _finalName = plan.Name;
         private ItemStamp? _finalStamp;
 
@@ -462,11 +469,10 @@ public sealed partial class FileOperations
             using (made)
             {
                 ExtractResult stopped;
-                Made? tree = null;
                 try
                 {
                     var stamp = NewFolder(made!, target.Ref.Id.Volume);
-                    tree = new Made(temp, stamp);
+                    var tree = new Made(temp, stamp);
                     Verify(plan.Root, plan.Root.Name);
                     Fill(made!, plan.Root, tree, "");
                     CheckReady();
@@ -479,6 +485,9 @@ public sealed partial class FileOperations
                             Cancelled();
                             try
                             {
+                                // After any wait even the first file must be checked again.
+                                _compared = _checkedFiles = _reported = 0;
+                                ReportCheck();
                                 CheckOutputs(target.Held, made!, tree, "");
                                 break;
                             }
@@ -519,7 +528,8 @@ public sealed partial class FileOperations
                     _step.Fault = e;
                     stopped = new(ExtractOutcome.Failed, Reason.SystemError, e.HResult);
                 }
-                return stopped with { Left = tree is not null && Clean(target.Held, made!, tree) ? null : path };
+                // A check of the directory and its streams cannot exclude additions before deletion.
+                return stopped with { Left = path };
             }
         }
 
@@ -561,11 +571,9 @@ public sealed partial class FileOperations
                 }
                 using (held)
                 {
-                    made.UnverifiedChild = child.Name;
                     var stamp = NewFolder(held!, made.Stamp.Id.Volume);
                     var below = new Made(child.Name, stamp);
                     made.Folders.Add(below);
-                    made.UnverifiedChild = null;
                     Verify(child, path + child.Name);
                     Fill(held!, child, below, path + child.Name + '\\');
                 }
@@ -583,6 +591,23 @@ public sealed partial class FileOperations
 
         private void File(IHeld folder, string name, ZipEntry entry, Made made, string path)
         {
+            // A bad entry can be skipped only before its output exists. Save small entries in
+            // the read-back buffer. Validate larger ones first, then stream them with the same checks.
+            var buffer = entry.Size <= BufferSize ? _checkBuffer ??= new byte[BufferSize] : null;
+            var length = 0;
+            var fault = plan.Archive.Reader.Extract(entry, bytes =>
+            {
+                if (buffer is null) return;
+                bytes.CopyTo(buffer.AsSpan(length));
+                length += bytes.Length;
+            }, stop);
+            if (fault != ZipFault.None)
+            {
+                _failures.Add(new(path, false, fault, Reason.None, 0));
+                return;
+            }
+
+            Cancelled();
             var error = _files.CreateFile(folder, name, out var held);
             if (!error.Ok)
             {
@@ -593,82 +618,65 @@ public sealed partial class FileOperations
             FileIdentity id;
             byte[] digest;
             long time = 0;
-            // Until verified or removed, only its name is known. A failed stream write can leave
-            // unexpected data here. Preserve that item without abandoning verified siblings.
-            made.UnverifiedChild = name;
             using (held)
             {
-                // Never claim a stream that was already there when we tried to mark this file.
-                var settled = false;
-                byte[]? writtenMark = null;
-                try
+                // Before any content, so even a program that ends here leaves no content without the mark.
+                if (_mark is not null)
                 {
-                    // Before any content, so that even a program that ends here leaves no content without the mark.
-                    if (_mark is not null)
+                    var marked = _files.WriteStream(held!, ZoneStream, _mark);
+                    if (!marked.Ok)
                     {
-                        var marked = _files.WriteStream(held!, ZoneStream, _mark);
-                        if (!marked.Ok)
-                        {
-                            var failure = ZipMarkFailure(marked);
-                            if (failure.Outcome != Outcome.Cancelled)
-                                _failures.Add(new(path, false, ZipFault.None, failure.Reason, failure.Code));
-                            settled = true;
-                            var lost = marked.Kind == FsKind.ConnectionLost;
-                            var removed = engine.RemoveZipOutput(held!, lost ? _mark : null, markUncertain: lost);
-                            if (removed.Ok) made.UnverifiedChild = null;
-                            if (!removed.Ok || failure.Reason != Reason.CannotKeepStreams) throw failure;
-                            return;
-                        }
-                        writtenMark = _mark;
+                        var failure = ZipMarkFailure(marked);
+                        if (failure.Outcome != Outcome.Cancelled)
+                            _failures.Add(new(path, false, ZipFault.None, failure.Reason, failure.Code));
+                        throw failure;
                     }
-                    long at = 0;
-                    ZipFault fault;
-                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                    try
-                    {
-                        fault = plan.Archive.Reader.Extract(entry, bytes =>
-                        {
-                            var written = _files.Write(held!, at, bytes);
-                            if (!written.Ok) throw new WriteFailed(written);
-                            hash.AppendData(bytes);
-                            at += bytes.Length;
-                            _written += bytes.Length;
-                            if (_written - _reported >= 65536) Report();
-                        }, stop);
-                    }
-                    catch (WriteFailed e) { throw Ends(e.Error); }
+                }
+
+                long at = 0;
+                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                Cancelled();
+                if (buffer is not null)
+                {
+                    if (length != 0) Write(buffer.AsSpan(0, length));
+                }
+                else
+                {
+                    fault = plan.Archive.Reader.Extract(entry, Write, stop);
                     if (fault != ZipFault.None)
                     {
                         _failures.Add(new(path, false, fault, Reason.None, 0));
-                        settled = true;
-                        var removed = engine.RemoveZipOutput(held!, writtenMark);
-                        if (!removed.Ok) throw removed.Kind == FsKind.ProofLost
-                            ? new Halt(Outcome.Failed, Reason.TargetChanged) : Ends(removed);
-                        made.UnverifiedChild = null;
-                        return;
+                        throw new Halt(Outcome.Failed, Reason.SourceChanged);
                     }
-                    // A timestamp is best effort. Cancellation and loss of storage still stop the operation.
-                    if (entry.ModifiedUtc != 0)
-                    {
-                        error = _files.SetBasic(held!, FileAttributes.Archive, entry.ModifiedUtc);
-                        if (error.Kind is FsKind.Cancelled or FsKind.ConnectionLost or FsKind.DiskFull) throw Ends(error);
-                        if (error.Ok) time = entry.ModifiedUtc;
-                    }
-                    // Surface delayed write failures before accepting even an empty file for placement.
-                    error = _files.Flush(held!);
-                    if (!error.Ok) throw Ends(error);
-                    error = _files.Stamp(held!, out var open);
-                    if (!error.Ok || open is not { Id.IsKnown: true, Id.OnServer: false }
-                        || open.Id.Volume != made.Stamp.Id.Volume)
-                        throw CheckFailed(path, false, error);
-                    id = open.Id;
-                    digest = hash.GetHashAndReset();
-                    settled = true;
                 }
-                finally
+                Cancelled();
+
+                void Write(ReadOnlySpan<byte> bytes)
                 {
-                    if (!settled && engine.RemoveZipOutput(held!, writtenMark).Ok) made.UnverifiedChild = null;
+                    var written = _files.Write(held!, at, bytes);
+                    if (!written.Ok) throw Ends(written);
+                    hash.AppendData(bytes);
+                    at += bytes.Length;
+                    _written += bytes.Length;
+                    if (_written - _reported >= BufferSize) Report();
                 }
+
+                // A timestamp is best effort. Cancellation and loss of storage still stop the operation.
+                if (entry.ModifiedUtc != 0)
+                {
+                    error = _files.SetBasic(held!, FileAttributes.Archive, entry.ModifiedUtc);
+                    if (error.Kind is FsKind.Cancelled or FsKind.ConnectionLost or FsKind.DiskFull) throw Ends(error);
+                    if (error.Ok) time = entry.ModifiedUtc;
+                }
+                // Surface delayed write failures before accepting even an empty file for placement.
+                error = _files.Flush(held!);
+                if (!error.Ok) throw Ends(error);
+                error = _files.Stamp(held!, out var open);
+                if (!error.Ok || open is not { Id.IsKnown: true, Id.OnServer: false }
+                    || open.Id.Volume != made.Stamp.Id.Volume)
+                    throw CheckFailed(path, false, error);
+                id = open.Id;
+                digest = hash.GetHashAndReset();
             }
             // The times are final only once it is closed. Another time than the one set means somebody else wrote.
             using var seen = Reopen(folder, name, Use.Look, path);
@@ -678,7 +686,6 @@ public sealed partial class FileOperations
                 || !PreviewFile.Ordinary(stamp.Attributes) || time != 0 && stamp.Modified != time)
                 throw CheckFailed(path, false, error);
             made.Files.Add((name, stamp, digest));
-            made.UnverifiedChild = null;
             _count++;
             _bytes += entry.Size;
         }
@@ -713,6 +720,8 @@ public sealed partial class FileOperations
                 var path = prefix + name;
                 using var held = Reopen(folder, name, Use.Read, path);
                 Check(held, stamp, path, digest);
+                _checkedFiles++;
+                ReportCheck();
             }
             foreach (var child in made.Folders)
             {
@@ -721,7 +730,7 @@ public sealed partial class FileOperations
                 using var held = Reopen(folder, child.Name, Use.ChangeFolder, path);
                 CheckOutputs(folder, held, child, path + '\\');
             }
-            var names = CheckNames(parent, made, stop);
+            var names = CheckNames(parent, made);
             Cancelled();
             if (!names.Ok) throw CheckFailed(nameHere, true, names);
 
@@ -756,7 +765,7 @@ public sealed partial class FileOperations
                 if (!opened.Ok) throw Ends(opened);
                 if (content is null) throw new Halt(Outcome.Failed, Reason.TargetChanged);
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                var buffer = _checkBuffer ??= new byte[64 * 1024];
+                var buffer = _checkBuffer ??= new byte[BufferSize];
                 for (long at = 0; at < size;)
                 {
                     Cancelled();
@@ -766,6 +775,8 @@ public sealed partial class FileOperations
                     if (read <= 0 || read > want) throw new Halt(Outcome.Failed, Reason.TargetChanged);
                     hash.AppendData(buffer, 0, read);
                     at += read;
+                    _compared += read;
+                    if (_compared - _reported >= buffer.Length) ReportCheck();
                 }
                 Cancelled();
                 var check = content.CheckHandle(out var actual);
@@ -780,7 +791,7 @@ public sealed partial class FileOperations
 
         // The change handle stays open. Check the long names in the directory, since a successful
         // open alone can also mean a short name or a match with different case.
-        private FsError CheckNames(IHeld parent, Made made, CancellationToken cancel)
+        private FsError CheckNames(IHeld parent, Made made)
         {
             var opened = _files.Open(parent, made.Name, Use.ListFolder, out var list);
             if (!opened.Ok) return opened;
@@ -795,8 +806,7 @@ public sealed partial class FileOperations
                     if (!remaining.Add(name)) return new(FsKind.ProofLost);
                 foreach (var child in made.Folders)
                     if (!remaining.Add(child.Name)) return new(FsKind.ProofLost);
-                if (made.UnverifiedChild is { } pending && !remaining.Add(pending)) return new(FsKind.ProofLost);
-                return _files.CheckNames(list, remaining, cancel);
+                return _files.CheckNames(list, remaining, stop);
             }
         }
 
@@ -806,44 +816,11 @@ public sealed partial class FileOperations
             _reports.Report(new OperationProgress(_written, _count, 0) { Phase = OperationPhase.Copying });
         }
 
-        // Inside out, and only what is exactly as it was left. Cancelling does not stop it, and no failure of it
-        // replaces what stopped the run.
-        private bool Clean(IHeld parent, IHeld folder, Made made)
+        private void ReportCheck()
         {
-            try
-            {
-                if (!Ours() || !CheckNames(parent, made, CancellationToken.None).Ok) return false;
-                CleanChildren(folder, made);
-                if (made.UnverifiedChild is not null) return false;
-                // An empty directory can still carry data. NTFS also refuses to remove one with children.
-                return Ours() && _files.Streams(folder, out var streams).Ok && streams.Count == 0
-                    && _files.Delete(folder).Ok;
-            }
-            catch (Exception) { return false; }
-
-            bool Ours() => _files.Stamp(folder, out var now).Ok && now is not null && SameDirectory(now, made.Stamp);
-        }
-
-        private void CleanChildren(IHeld folder, Made made)
-        {
-            foreach (var (name, was, digest) in made.Files)
-            {
-                try
-                {
-                    if (!_files.Open(folder, name, Use.ReadForMove, out var held).Ok) continue;
-                    using (held) engine.RemoveZipOutput(held!, _mark, (was, digest));
-                }
-                catch (Exception) { }
-            }
-            foreach (var child in made.Folders)
-            {
-                try
-                {
-                    if (!_files.Open(folder, child.Name, Use.ChangeFolder, out var held).Ok) continue;
-                    using (held) Clean(folder, held!, child);
-                }
-                catch (Exception) { }
-            }
+            _reported = _compared;
+            _reports.Report(new OperationProgress(_compared, _checkedFiles, 0) { Phase = OperationPhase.Comparing });
+            Cancelled();
         }
 
         private ExtractResult Place(Folder target, IHeld made, ItemStamp ours, string temp, Action checkAfterWait)

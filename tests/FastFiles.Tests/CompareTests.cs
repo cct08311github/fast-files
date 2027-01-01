@@ -20,6 +20,33 @@ public sealed class CompareTests : IDisposable
 
     private const string From = @"C:\from", To = @"C:\to", Mark = ":Zone.Identifier:$DATA";
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void ShareModesAloneCannotProveDistinctFilesWithAServer(bool remoteSource, bool missingSource)
+    {
+        using var pair = new Pair(32);
+        pair.From.Body.Volume = new FakeFiles.Volume(@"C:\", 1) { OnServer = remoteSource, GivesIds = !missingSource };
+        pair.To.Body.Volume = new FakeFiles.Volume(@"D:\", 2) { OnServer = !remoteSource, GivesIds = missingSource };
+        var before = pair.Disk.Snapshot();
+        Assert.True(pair.Disk.Stamp(pair.Source, out var source).Ok);
+        Assert.True(pair.Disk.Stamp(pair.Copy, out var copy).Ok);
+        Assert.Equal(remoteSource, source!.Id.OnServer);
+        Assert.Equal(!remoteSource, copy!.Id.OnServer);
+        Assert.Equal(!missingSource, source.Id.IsKnown);
+        Assert.Equal(missingSource, copy.Id.IsKnown);
+        var (proof, why) = RemovalProof.Compare(pair.Disk, pair.Source, source, pair.Copy, true, default, null, default);
+        using (proof)
+        {
+            Assert.Null(proof);
+            Assert.Equal(Reason.UnknownIdentity, why);
+            Assert.Equal(2, pair.Disk.OpenHandles);
+            Assert.Equal(before, pair.Disk.Snapshot());
+        }
+    }
+
     private sealed class Pair : IDisposable
     {
         public readonly FakeFiles Disk = new();
@@ -194,35 +221,92 @@ public sealed class CompareTests : IDisposable
         Assert.Equal(server ? Reason.ContentsDiffer : Reason.None, short_.Compare().Why);
     }
 
-    [Fact]
-    public void WithoutAWholeIdOnlyHandlesThatKeepWritersOutAndWriteTheCopyGiveAProof()
+    [Theory]
+    [InlineData(0UL, 1UL, true)]
+    [InlineData(1UL, 0UL, true)]
+    [InlineData(0UL, 0UL, true)]
+    [InlineData(1UL, 1UL, false)]
+    [InlineData(0UL, 0UL, false)]
+    public void WithoutAWholeIdOnlyHandlesThatKeepWritersOutAndWriteTheCopyGiveAProof(ulong from, ulong to, bool ids)
     {
-        foreach (var (from, to) in new[] { (0UL, 1UL), (1UL, 0UL), (0UL, 0UL) })
+        using var pair = new Pair(10);
+        pair.From.Body.Volume = new FakeFiles.Volume(@"C:\", from) { GivesIds = ids };
+        pair.To.Body.Volume = new FakeFiles.Volume(@"C:\", to) { GivesIds = ids };
+        var before = pair.Disk.Snapshot();
+        Assert.True(pair.Disk.Stamp(pair.Source, out var source).Ok);
+        Assert.True(pair.Disk.Stamp(pair.Copy, out var copy).Ok);
+        Assert.Equal(new FileIdentity(from, ids ? pair.From.Id : 0), source!.Id);
+        Assert.Equal(new FileIdentity(to, ids ? pair.To.Id : 0), copy!.Id);
+        var (proof, why) = RemovalProof.Compare(pair.Disk, pair.Source, source, pair.Copy, true, default, null, default);
+        using (proof)
         {
-            using var pair = new Pair(10);
-            pair.From.Body.Volume = new FakeFiles.Volume(@"C:\", from);
-            pair.To.Body.Volume = new FakeFiles.Volume(@"C:\", to);
-            Assert.True(pair.Disk.Stamp(pair.Source, out var source).Ok);
-            Assert.True(pair.Disk.Stamp(pair.Copy, out var copy).Ok);
-            var (proof, why) = RemovalProof.Compare(pair.Disk, pair.Source, source!, pair.Copy, true, default, null, default);
-            using (proof) Assert.Equal((true, Reason.None), (proof is not null, why));
-            // A second look at the source shares reading only, so it cannot be told apart from the source.
-            using var again = pair.Open(To, Use.Read);
-            Assert.Equal((null, Reason.UnknownIdentity),
-                RemovalProof.Compare(pair.Disk, pair.Source, source!, again, true, default, null, default));
+            Assert.Equal(Reason.None, why);
+            Assert.NotNull(proof);
+            Assert.True(proof.IsFor(pair.Source, pair.Copy));
+            Assert.Equal(5, pair.Disk.OpenHandles);
         }
+        Assert.Equal(1, pair.Disk.OpenHandles);
+        // A different file opened for reading alone cannot establish that the two are different.
+        using var readOnly = pair.Open(To, Use.Read);
+        Assert.Equal((null, Reason.UnknownIdentity),
+            RemovalProof.Compare(pair.Disk, pair.Source, source, readOnly, true, default, null, default));
+        Assert.Equal(2, pair.Disk.OpenHandles);
+        Assert.Equal(before, pair.Disk.Snapshot());
+    }
+
+    [Theory]
+    [InlineData(0UL)]
+    [InlineData(1UL)]
+    public void ASecondHandleToTheSameSourceWithoutAFileNumberGivesNoProof(ulong serial)
+    {
+        using var pair = new Pair(10);
+        pair.From.Body.Volume = new FakeFiles.Volume(@"C:\", serial) { GivesIds = false };
+        var before = pair.Disk.Snapshot();
+        using var again = pair.Open(From, Use.Read);
+        Assert.NotSame(pair.Source, again);
+        Assert.Same(pair.From, Assert.IsType<FakeFiles.Handle>(again).Node);
+        Assert.True(pair.Disk.Stamp(pair.Source, out var source).Ok);
+        Assert.Equal(new FileIdentity(serial, 0), source!.Id);
+        Assert.Equal((null, Reason.UnknownIdentity),
+            RemovalProof.Compare(pair.Disk, pair.Source, source, again, true, default, null, default));
+        Assert.Equal(3, pair.Disk.OpenHandles);
+        Assert.Equal(FsKind.InUse, pair.Disk.Reopen(pair.Source, Use.Finish, out var writer).Kind);
+        Assert.Null(writer);
+        Assert.Equal(before, pair.Disk.Snapshot());
     }
 
     [Fact]
-    public void AFileIsNotComparedWithItself()
+    public void ASourceThatAllowsWritersCannotGiveAProofWithTwoMissingIds()
+    {
+        using var pair = new Pair(10);
+        pair.From.Body.Volume = pair.To.Body.Volume = new FakeFiles.Volume(@"C:\", 0) { GivesIds = false };
+        pair.Source.Dispose();
+        using var shared = pair.Open(From, Use.ReadShared);
+        var before = pair.Disk.Snapshot();
+        Assert.True(pair.Disk.Stamp(shared, out var source).Ok);
+        Assert.True(pair.Disk.Stamp(pair.Copy, out var copy).Ok);
+        Assert.Equal(default(FileIdentity), source!.Id);
+        Assert.Equal(default(FileIdentity), copy!.Id);
+        Assert.True(pair.Disk.MayWrite(From + @"\a"));
+        Assert.Equal((null, Reason.UnknownIdentity),
+            RemovalProof.Compare(pair.Disk, shared, source, pair.Copy, true, default, null, default));
+        Assert.Equal(2, pair.Disk.OpenHandles);
+        Assert.Equal(before, pair.Disk.Snapshot());
+    }
+
+    [Theory]
+    [InlineData(1UL)]
+    [InlineData(0UL)]
+    public void AFileIsNotComparedWithItself(ulong serial)
     {
         using var pair = new Pair(10);
         var (proof, why) = RemovalProof.Compare(pair.Disk, pair.Source, pair.Before, pair.Source, true, default, null, default);
         Assert.Equal((null, Reason.SameFile), (proof, why));
-        foreach (var root in new[] { pair.From.Volume }) root.GivesIds = false;
-        pair.Disk.Stamp(pair.Source, out var unknown);
-        Assert.Equal(Reason.SameFile,
-            RemovalProof.Compare(pair.Disk, pair.Source, unknown!, pair.Source, true, default, null, default).Why);
+        pair.From.Body.Volume = new FakeFiles.Volume(@"C:\", serial) { GivesIds = false };
+        Assert.True(pair.Disk.Stamp(pair.Source, out var unknown).Ok);
+        Assert.Equal((null, Reason.SameFile),
+            RemovalProof.Compare(pair.Disk, pair.Source, unknown!, pair.Source, true, default, null, default));
+        Assert.Equal(2, pair.Disk.OpenHandles);
     }
 
     [Fact]
@@ -625,17 +709,28 @@ public sealed class CompareTests : IDisposable
     }
 
     [Fact]
-    public void NoProofIfTheCopyIsShortOrItsStreamIsOpenForWriting()
+    public void NoProofIfTheCopyIsShort()
     {
         using var shortCopy = new Pair(5);
         shortCopy.To.Data = [1];
-        Assert.Null(Prove(shortCopy));
+        Assert.Equal((null, Reason.ContentsDiffer), shortCopy.Compare());
         Assert.Equal(2, shortCopy.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NoProofIfEitherNamedStreamIsOpenForWriting(bool source)
+    {
         using var writing = new Pair(5);
-        using var writer = new FakeFiles.Handle(writing.To, FakeFiles.Right.Write, FakeFiles.Right.All) { Stream = Mark };
-        Assert.Null(Prove(writing));
+        var before = writing.Disk.Snapshot();
+        var file = source ? writing.From : writing.To;
+        using var writer = new FakeFiles.Handle(file, FakeFiles.Right.Write, FakeFiles.Right.All) { Stream = Mark };
+        Assert.Equal((null, Reason.InUse), writing.Compare());
         Assert.Equal(3, writing.Disk.OpenHandles);
         Assert.True(writing.Disk.MayWrite(From + @"\a", Mark));
+        Assert.True(writing.Disk.MayWrite(To + @"\a", Mark));
+        Assert.Equal(before, writing.Disk.Snapshot());
     }
 
     [Fact]

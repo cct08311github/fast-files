@@ -574,7 +574,7 @@ internal sealed partial class PaneView : Border
         if (wanted.Column == SortColumn.Unsorted) { _ = Refresh(); return; }
         var (listing, visit) = (_listing, _visit);
         // Large folders take longer than one picture on the screen.
-        var sorted = await Ordered(listing);
+        var sorted = await Ordered(_reading.ForSort(listing));
         if (visit == _visit && !_paused && ReferenceEquals(listing, _listing) && wanted == _order)
             Accept(sorted.Listing, null, false, index: sorted);
     }

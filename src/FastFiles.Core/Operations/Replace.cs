@@ -21,6 +21,7 @@ public sealed partial class FileOperations
         var number = planned.Number;
         if (!Replacing(run, planned) || request.Items!.RestoreName is not null || run.Answers.Names.ContainsKey(number)
             || planned.ReplacedStreams.IsDefault || planned.TransferStreams.IsDefault
+            || planned.ReplacedDigest.IsDefaultOrEmpty
             || !SafeNames.IsReachable(destination) || !OnlyCase(name, destination)
             || run.KeptPermissions.Contains(number) && !run.Answers.ConfirmsFor(number, Confirmed.KeepsOldPermissions))
             throw Refuse(Reason.NotConfirmed);
@@ -43,7 +44,7 @@ public sealed partial class FileOperations
         var keeps = run.Streams ??= KeepsStreams(target);
         if (planned.TransferStreams.Length > 0 && keeps != true) throw Refuse(Reason.CannotKeepStreams);
         Cancelled(run);
-        var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp", planned.TransferStreams);
+        var temp = new Temp($"~ff-{Guid.NewGuid():N}.tmp");
         var record = Record(plan.Id, number, source, target, name, destination, planned.Source)
             with { TempName = temp.Name, Replaced = conflict.Target };
         var published = false;
@@ -67,6 +68,10 @@ public sealed partial class FileOperations
                 throw Refuse(Reason.SameFile);
             if (sourceRights && _files.ReadAccess(source.Held) is null
                 || targetRights && _files.ReadAccess(target.Held) is null) throw Refuse(Reason.CannotKeepPermissions);
+            // A mapped edit while the question was on screen may have kept every timestamp and length.
+            using var readers = new OldContents(_files, guard, destination, conflict.Target, planned.ReplacedStreams, run.Stop);
+            if (!readers.Digest().AsSpan().SequenceEqual(planned.ReplacedDigest.AsSpan())) throw Refuse(Reason.TargetChanged);
+            CheckInput(guard, true);
             // The list of the old file as it is now, byte for byte. The new file must have it in the end.
             wanted = temp.Wanted = targetRights ? ExactAccess(guard) : null;
             Anchored(run, target);
@@ -107,6 +112,7 @@ public sealed partial class FileOperations
                     CheckAccess(guard, Reason.CannotKeepPermissions);
                 }
                 CheckFolders();
+                readers.CheckHeld();
                 CheckInput(guard, true);
                 CheckInput(item, false);
                 CheckName(target, temp.Name, prepared, Reason.TargetChanged);
@@ -117,12 +123,28 @@ public sealed partial class FileOperations
                 // The rename must not run into our own readers of the copy. Its own handle stays.
                 proof.ReleaseReaders();
             }
-            // Our guard does not share delete, so no rename over the old file passes while it is open.
-            guard.Dispose();
-            run.Now.Changing = true;
-            var renamed = _files.Replace(finish, destination, posix);
-            if (!renamed.Ok) LookAfter(renamed, prepared);
-            published = true;
+            readers.Dispose();
+            // Local ReFS can replace an open file. Before dropping the guard that denies delete,
+            // open its main stream by handle, still denying writes but allowing the POSIX rename.
+            IContent? reader = null;
+            var opened = posix ? _files.OpenContent(guard, "", pastCache: false, noWriters: true, out reader) : default;
+            using (reader)
+            {
+                if (posix && (!opened.Ok || reader is null || !guard.KeepsWritersOut))
+                    throw new Halt(Outcome.Refused, opened.Kind == FsKind.InUse ? Reason.InUse : Reason.VerificationLost, opened.Code);
+                guard.Dispose();
+                if (reader is not null)
+                {
+                    var checkedReader = reader.CheckHandle(out var size);
+                    if (!checkedReader.Ok || size != conflict.Target.Size)
+                        throw new Halt(Outcome.Refused, Reason.VerificationLost, checkedReader.Code);
+                    Cancelled(run);
+                }
+                run.Now.Changing = true;
+                var renamed = _files.Replace(finish, destination, posix);
+                if (!renamed.Ok) LookAfter(renamed, prepared);
+                published = true;
+            }
 
             KeepCreated(finish, destination, prepared, target.OnServer);
             var placed = CheckCopy(finish, destination);
@@ -169,7 +191,7 @@ public sealed partial class FileOperations
                     ? new(number, Outcome.Cancelled, Reason.Cancelled, 0, null)
                     : new(number, halt.Outcome, halt.Reason, halt.Code, null)
                 : Faulted(run.Now, number, error);
-            var left = failure.Outcome == Outcome.Unknown ? TransferRemainder(target, temp) : TryRemove(target, temp);
+            var left = TransferRemainder(target, temp);
             if (left is not null) run.Now.Unfinished = null;
             return failure with { TempLeft = left };
         }
@@ -225,7 +247,7 @@ public sealed partial class FileOperations
             if ((source.OnServer || target.OnServer) && !seen.Id.IsKnown) throw Refuse(Reason.UnknownIdentity);
             if (!file.KeepsWritersOut || !TransferFile(parent, expected) || !PermissionPair.PlainFile(expected)
                 || !SameTransferStamp(expected, seen)
-                || ReplacementPath(file, leaf, changed) != ChildPath(parent, leaf)
+                || ReplacementPath(file, leaf, parent.OnServer, changed) != ChildPath(parent, leaf)
                 || !SameStreams(old ? planned.ReplacedStreams : planned.TransferStreams, StreamsOf(file, leaf, parent.OnServer)))
                 throw Refuse(changed);
             var access = old ? planned.ReplacedAccess : planned.SourceAccess;
@@ -236,7 +258,7 @@ public sealed partial class FileOperations
 
         ItemStamp CheckCopy(IHeld file, string leaf)
         {
-            if (ReplacementPath(file, leaf, Reason.TargetChanged) != ChildPath(target, leaf)
+            if (ReplacementPath(file, leaf, target.OnServer, Reason.TargetChanged) != ChildPath(target, leaf)
                 || !SameStreams(planned.TransferStreams, StreamsOf(file, leaf, target.OnServer)))
                 throw Refuse(Reason.TargetChanged);
             var stamp = RequireTransferCopy(target, file, temp.Made!.Id, planned.Source, leaf, keeps, moving);

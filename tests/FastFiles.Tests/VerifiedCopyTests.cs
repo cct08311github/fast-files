@@ -45,7 +45,11 @@ public sealed class VerifiedCopyTests
     [InlineData("unreadable")]
     [InlineData("after attributes")]
     [InlineData("unchanged")]
-    public void OnlyCleanUpExpectedStreamsOnAnInterruptedTemporaryCopy(string change)
+    [InlineData("same length")]
+    [InlineData("same length stream")]
+    [InlineData("attribute")]
+    [InlineData("zone")]
+    public void AnInterruptedCopyNeverDeletesAFileOnTheStrengthOfItsNameOrStreamSizes(string change)
     {
         var calls = new Faulty(_disk, _journal);
         var engine = new FileOperations(calls, calls);
@@ -57,36 +61,63 @@ public sealed class VerifiedCopyTests
         {
             if (calls.Names[^1] == "Journal TempComplete") stop.Cancel();
             if (acted || !stop.IsCancellationRequested) return;
-            if (change == "after attributes" && calls.Names[^1] != "Open ChangeFile") return;
+            // A change as late as the last lookup, after the copy's attributes were set.
+            if (change == "after attributes" && calls.Names[^1] != "Open Look") return;
             var copy = _disk.Find(To + @"\" + _journal.Records[0].TempName)!;
             switch (change)
             {
                 case "added" or "after attributes": copy.Streams[other] = [8]; break;
                 case "longer": copy.Streams[Extra] = [1, 2, 3, 4]; break;
-                case "unreadable": calls.Busy = name => name == "Streams"; break;
+                case "unreadable": calls.Busy = name => name is "Streams" or "Open Look"; break;
+                case "same length": copy.Data[0] = 0; break;
+                case "same length stream": copy.Streams[Extra][1] = 99; break;
+                case "attribute": copy.Attributes |= FileAttributes.Hidden; break;
+                case "zone": copy.Streams[":Zone.Identifier:$DATA"] = [9]; break;
             }
             acted = true;
         };
         var result = Assert.Single(engine.Execute(plan, Answer(plan), null, stop.Token).Items);
         Assert.True(acted);
-        Assert.Equal(Outcome.Cancelled, result.Outcome);
+        Assert.Equal((Outcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+        Assert.Null(result.Undo);
+        Assert.False(result.NotRecorded);
         Assert.Null(_disk.Find(Final));
+        Assert.Equal("winter", _disk.Text(_disk.Find(Start)!));
         Assert.Equal(new byte[] { 1, 2, 3 }, _disk.Find(Start)!.Streams[Extra]);
         Assert.Equal(0, _disk.OpenHandles);
         var name = _journal.Records[0].TempName;
         var left = _disk.Find(To + @"\" + name);
-        if (change == "unchanged")
-        {
-            Assert.Null(result.TempLeft);
-            Assert.Null(left);
-            return;
-        }
         Assert.Equal(name, result.TempLeft);
         Assert.NotNull(left);
-        Assert.Equal(JournalStep.TempComplete, _journal.Records[^1].Step);
+        Assert.Same(left, Assert.Single(_disk.Find(To)!.Children));
+        Assert.Equal([JournalStep.Intended, JournalStep.TempComplete], _journal.Records.Select(r => r.Step));
         Assert.DoesNotContain("Delete", calls.Names);
+        Assert.DoesNotContain("Open ChangeFile", calls.Names);
+        Assert.Equal(["Open Look"], calls.Names.Skip(calls.Names.IndexOf("Journal TempComplete") + 1));
+        Assert.Equal(change == "same length" ? "\0inter" : "winter", _disk.Text(left));
+        Assert.Equal(change == "attribute", left.Attributes.HasFlag(FileAttributes.Hidden));
+        Assert.Equal(change is "added" or "after attributes" or "zone" ? 2 : 1, left.Streams.Count);
         if (change is "added" or "after attributes") Assert.Equal(new byte[] { 8 }, left.Streams[other]);
-        else Assert.Equal(change == "longer" ? new byte[] { 1, 2, 3, 4 } : [1, 2, 3], left.Streams[Extra]);
+        if (change == "zone") Assert.Equal(new byte[] { 9 }, left.Streams[":Zone.Identifier:$DATA"]);
+        Assert.Equal<byte>(change switch
+        {
+            "longer" => [1, 2, 3, 4],
+            "same length stream" => [1, 99, 3],
+            _ => [1, 2, 3],
+        }, left.Streams[Extra]);
+    }
+
+    private FakeFiles.Node CheckTemporaryCopy(string? recorded, string? reported)
+    {
+        Assert.NotNull(reported);
+        Assert.Equal(recorded, reported);
+        var left = Assert.Single(_disk.Find(To)!.Children, c => c.Name != Name);
+        Assert.Equal(reported, left.Name);
+        Assert.Equal("winter", _disk.Text(left));
+        Assert.Single(left.Streams);
+        Assert.Equal(new byte[] { 1, 2, 3 }, left.Streams[Extra]);
+        Assert.Equal(0, _disk.OpenHandles);
+        return left;
     }
 
     [Theory]
@@ -286,8 +317,18 @@ public sealed class VerifiedCopyTests
         else
         {
             Assert.Equal((Outcome.Failed, Reason.JournalFailed), (first.Outcome, first.Reason));
-            Assert.Null(first.TempLeft);
-            Assert.Empty(_disk.Find(To)!.Children);
+            if (location == "Journal TempComplete")
+            {
+                var record = Assert.Single(_journal.Records);
+                Assert.Equal(JournalStep.Intended, record.Step);
+                CheckTemporaryCopy(record.TempName, first.TempLeft);
+            }
+            else
+            {
+                Assert.Null(first.TempLeft);
+                Assert.Empty(_journal.Records);
+                Assert.Empty(_disk.Find(To)!.Children);
+            }
         }
         Assert.Equal(0, _disk.OpenHandles);
         if (log)
@@ -329,6 +370,7 @@ public sealed class VerifiedCopyTests
     public void FailureAtEveryCallNeverRemovesTheSourceOrAnnouncesAMove()
     {
         var calls = ReferenceCalls();
+        var checks = new TransferFaultChecks(calls);
         foreach (var fault in new[] { Fault.Refused, Fault.CrashBefore, Fault.CrashAfter })
         for (var at = 1; at <= calls.Count; at++)
         {
@@ -337,24 +379,22 @@ public sealed class VerifiedCopyTests
             var plan = trial.Plan(new FileOperations(trial._disk, trial._journal));
             var faults = new Faulty(trial._disk, trial._journal, at, fault);
             var ops = new FileOperations(faults, faults);
+            ItemResult? result = null;
             try
             {
-                var result = Assert.Single(ops.Execute(plan, Answer(plan), null, default).Items);
+                result = Assert.Single(ops.Execute(plan, Answer(plan), null, default).Items);
                 Assert.NotEqual(Outcome.Done, result.Outcome);
                 Assert.Null(result.Undo);
                 if (fault == Fault.Refused)
                 {
                     var name = calls[at - 1];
                     Assert.Equal(name.StartsWith("Journal ", StringComparison.Ordinal), result.NotRecorded);
-                    // What is told as left is exactly what is there beside the copy.
-                    var temporary = Assert.Single(trial._disk.Find(To)!.Children.Select(c => c.Name)
-                        .Where(n => n != Name).DefaultIfEmpty());
-                    Assert.Equal((at, name, temporary), (at, name, result.TempLeft));
                 }
             }
             catch (Crash) when (faults.Crashed) { }
-            Assert.Equal(calls[at - 1], faults.Names[at - 1]);
-            if (fault == Fault.Refused) Assert.Equal(0, trial._disk.OpenHandles);
+            checks.Check(at, fault, faults, trial._journal, result, source, trial._disk.Find(To)!, Name,
+                trial._disk.Find(Final) is not null, trial._disk.Find(Start) is null);
+            Assert.Equal(0, trial._disk.OpenHandles);
             Assert.Same(source, trial._disk.Find(Start));
             Assert.Equal("winter"u8.ToArray(), source.Data);
             Assert.Equal(new byte[] { 1, 2, 3 }, source.Streams[Extra]);
@@ -466,12 +506,13 @@ public sealed class VerifiedCopyTests
     [Theory]
     [InlineData("Flush")]
     [InlineData("Journal TempComplete")]
-    public void ACancelledCopyTakesItsTemporaryFileAwayAndLeavesNothingPending(string phase)
+    public void ACancelledCopyReportsTheTemporaryFileAndLeavesTheLastRecordPending(string phase)
     {
         using var box = Sandbox.Create();
         FileJournalTests.CreateSettings(box.Root);
         using var stop = new CancellationTokenSource();
         Guid id;
+        string? reported;
         using (var journal = new FileJournal(box.Root))
         {
             id = journal.Id;
@@ -483,14 +524,20 @@ public sealed class VerifiedCopyTests
                 if (disk.Names[^1] == phase) stop.Cancel();
             };
             var result = Assert.Single(ops.Execute(plan, Answer(plan), null, stop.Token).Items);
-            Assert.Equal(Outcome.Cancelled, result.Outcome);
-            Assert.Null(result.TempLeft);
+            Assert.Equal((Outcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
+            Assert.False(result.NotRecorded);
+            Assert.Null(result.Undo);
+            Assert.DoesNotContain("Delete", disk.Names);
+            reported = result.TempLeft;
         }
         var history = FileJournal.Read(box.Root, id);
         Assert.Equal(JournalProblem.None, history.Problem);
-        Assert.Empty(history.Unfinished);
-        Assert.Empty(_disk.Find(To)!.Children);
-        Assert.NotNull(_disk.Find(Start));
+        var pending = Assert.Single(history.Unfinished);
+        Assert.Equal(phase == "Flush" ? JournalStep.Intended : JournalStep.TempComplete, pending.Step);
+        Assert.False(pending.ContentsVerified);
+        CheckTemporaryCopy(pending.TempName, reported);
+        Assert.Equal("winter", _disk.Text(_disk.Find(Start)!));
+        Assert.Equal(new byte[] { 1, 2, 3 }, _disk.Find(Start)!.Streams[Extra]);
         Assert.Null(_disk.Find(Final));
     }
 
@@ -572,6 +619,7 @@ public sealed class VerifiedCopyTests
         };
         Guid id;
         var source = _disk.Find(Start)!;
+        string? reported;
         using (var journal = new FileJournal(box.Root))
         {
             id = journal.Id;
@@ -598,33 +646,43 @@ public sealed class VerifiedCopyTests
                 "committed crash" => Reason.JournalFailed,
                 _ => Reason.SystemError,
             }, item.Reason);
-            Assert.Null(item.TempLeft);
+            reported = item.TempLeft;
+            Assert.Null(item.Undo);
+            Assert.DoesNotContain("Delete", disk.Names);
             Assert.Equal(when == "committed crash", item.NotRecorded);
-            Assert.NotEqual(Outcome.Done, item.Outcome);
+            Assert.Equal(when switch
+            {
+                "collision" or "temp flush" => Outcome.Failed,
+                "cancel" => Outcome.CopiedSourceKept,
+                _ => Outcome.Unknown,
+            }, item.Outcome);
         }
         Assert.Equal(0, _disk.OpenHandles);
         Assert.Same(source, _disk.Find(Start));
         Assert.Equal("winter", _disk.Text(source));
+        Assert.Equal(new byte[] { 1, 2, 3 }, source.Streams[Extra]);
         var history = FileJournal.Read(box.Root, id);
         Assert.Equal(JournalProblem.None, history.Problem);
-        // A copy that did not get its name is taken away again, and nothing of it waits to be looked at.
-        if (when is "temp flush" or "collision")
-        {
-            Assert.Empty(history.Unfinished);
-            Assert.DoesNotContain(_disk.Find(To)!.Children, n => n.Name != Name);
-            if (when == "collision") Assert.Equal("later", _disk.Text(_disk.Find(Final)!));
-            else Assert.Null(_disk.Find(Final));
-            return;
-        }
         var pending = Assert.Single(history.Unfinished);
         Assert.Equal(expected, pending.Step);
         Assert.False(pending.ContentsVerified);
         Assert.Equal(Name, pending.TargetName);
-        Assert.NotNull(_disk.Find(Final));
+        if (when is "temp flush" or "collision")
+        {
+            CheckTemporaryCopy(pending.TempName, reported);
+            if (when == "collision") Assert.Equal("later", _disk.Text(_disk.Find(Final)!));
+            else Assert.Null(_disk.Find(Final));
+            return;
+        }
+        Assert.Null(reported);
+        var placed = Assert.Single(_disk.Find(To)!.Children);
+        Assert.Same(placed, _disk.Find(Final));
+        Assert.Equal(source.Data, placed.Data);
+        Assert.Equal(when == "different" ? new byte[] { 77, 2, 3 } : source.Streams[Extra], placed.Streams[Extra]);
     }
 
     [Fact]
-    public void OurTemporaryFileIsTakenAwayAlsoWhenItBecameReadOnly()
+    public void ATemporaryFileThatBecameReadOnlyIsLeftWithItsAttributes()
     {
         var disk = new Faulty(_disk, _journal);
         var ops = new FileOperations(disk, disk);
@@ -640,8 +698,12 @@ public sealed class VerifiedCopyTests
         var result = Assert.Single(ops.Execute(plan, Answer(plan), null, default).Items);
         Assert.Equal((Outcome.Failed, Reason.SystemError), (result.Outcome, result.Reason));
         Assert.NotNull(temp);
-        Assert.Null(result.TempLeft);
-        Assert.Empty(_disk.Find(To)!.Children);
+        var record = Assert.Single(_journal.Records);
+        Assert.Equal(JournalStep.Intended, record.Step);
+        Assert.Same(temp, CheckTemporaryCopy(record.TempName, result.TempLeft));
+        Assert.True(temp.Attributes.HasFlag(FileAttributes.ReadOnly));
+        Assert.DoesNotContain("Delete", disk.Names);
+        Assert.DoesNotContain("Open ChangeFile", disk.Names);
         Assert.Null(_disk.Find(Final));
         Assert.Same(source, _disk.Find(Start));
         Assert.Equal("winter", _disk.Text(source));

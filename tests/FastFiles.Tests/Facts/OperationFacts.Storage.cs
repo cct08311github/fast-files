@@ -53,7 +53,10 @@ public sealed partial class OperationFacts
     private void ExpectContent(string what, string path, byte[] expected)
     {
         var found = File.Exists(path) ? File.ReadAllBytes(path) : null;
-        Expect(what, $"{expected.Length} bytes as written", found is null ? "missing" : $"{found.Length} bytes",
-            found is not null && found.AsSpan().SequenceEqual(expected));
+        var sameLength = found?.Length == expected.Length;
+        var offset = sameLength ? found.AsSpan().CommonPrefixLength(expected) : 0;
+        var actual = found is null ? "missing" : $"{found.Length} bytes";
+        if (sameLength && offset < expected.Length) actual += $", first difference at byte offset {offset}";
+        Expect(what, $"{expected.Length} bytes as written", actual, sameLength && offset == expected.Length);
     }
 }

@@ -21,8 +21,9 @@ internal static class ZipRunBudget
     // The previous cost already includes launching the process and cleaning up.
     public static int Limit(TimeSpan left, double previousSeconds, int reserveSeconds)
     {
-        if (left.TotalSeconds < Math.Max(15 + reserveSeconds, previousSeconds * 1.2 + 3)) return 0;
-        return (int)Math.Min(left.TotalMilliseconds, 120_000) - reserveSeconds * 1000;
+        var available = Math.Min(left.TotalMilliseconds, 120_000) - reserveSeconds * 1000;
+        if (available < Math.Max(15, previousSeconds * 1.2 + 3) * 1000) return 0;
+        return (int)available;
     }
 }
 
@@ -33,6 +34,11 @@ public sealed class ZipRunBudgetTests
     [InlineData(16, 0, ZipRunBudget.ExplorerOverheadSeconds, 0)]
     [InlineData(30, 0, ZipRunBudget.ExplorerOverheadSeconds, 15_000)]
     [InlineData(31, 25, ZipRunBudget.ExplorerOverheadSeconds, 0)]
+    [InlineData(34, 25, ZipRunBudget.ExplorerOverheadSeconds, 0)]
+    [InlineData(47, 25, ZipRunBudget.ExplorerOverheadSeconds, 0)]
+    [InlineData(48, 25, ZipRunBudget.ExplorerOverheadSeconds, 33_000)]
+    [InlineData(33, 25, 0, 33_000)]
+    [InlineData(270, 90, ZipRunBudget.ExplorerOverheadSeconds, 0)]
     [InlineData(270, 0, ZipRunBudget.ExplorerOverheadSeconds, 105_000)]
     [InlineData(270, 0, 0, 120_000)]
     public void OnlyStartWhenThereIsTimeForTheOperation(int left, int previous, int reserve, int expected) =>

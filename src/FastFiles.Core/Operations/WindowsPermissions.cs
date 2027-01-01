@@ -11,6 +11,9 @@ internal static class PermissionPair
         && (item.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Device | FileAttributes.Encrypted
             | FileOperations.OnlineOnly)) == 0;
 
+    public static bool EmptyCopy(ItemStamp? item, IReadOnlyList<NamedStream>? streams) =>
+        PlainFile(item) && item!.Size == 0 && streams is { Count: 0 };
+
     public static bool CanMatch(ItemStamp? original, ItemStamp? copy) =>
         PlainFile(original) && PlainFile(copy) && (original!.Attributes & FileAttributes.ReadOnly) == 0
         && original.Id.Volume == copy!.Id.Volume && original.Id.OnServer == copy.Id.OnServer
@@ -33,6 +36,42 @@ internal sealed class FileDacl
 
     public bool Matches(FileDacl? other) =>
         other is not null && Protected == other.Protected && Bytes.SequenceEqual(other.Bytes);
+
+    internal delegate FsError ReadList(out FileDacl? list);
+
+    internal static FsError ProtectCopy(ReadList read, Func<FileDacl, FsError> write, Func<FsError> probe, Func<bool> empty)
+    {
+        var error = read(out var before);
+        if (!error.Ok) return Stop(error);
+        if (before is null) return new(FsKind.Other);
+        error = write(OwnerOnly);
+        if (!error.Ok) return Recover(error);
+        error = read(out var now);
+        if (!error.Ok) return Recover(Stop(error));
+        if (!OwnerOnly.Matches(now)) return new(FsKind.Other); // Never overwrite an unexpected list.
+
+        error = probe();
+        // CopyFile2 holds the writer during this probe. Only ERROR_SHARING_VIOLATION (32) is expected here.
+        if (error.Ok || error is { Kind: FsKind.InUse, Code: 32 }) return default;
+        return Recover(error);
+
+        // Guard may excuse a denial on a change-only share. Never excuse a failed read or uncertain recovery.
+        static FsError Stop(FsError first) => first.Kind == FsKind.AccessDenied ? new(FsKind.Other, first.Code) : first;
+
+        FsError Recover(FsError first)
+        {
+            try
+            {
+                if (!empty() || !read(out var current).Ok) return Stop(first);
+                if (before.Matches(current)) return first;
+                if (!OwnerOnly.Matches(current)) return Stop(first);
+                var restored = write(before);
+                var readBack = read(out var final);
+                return restored.Ok && readBack.Ok && before.Matches(final) ? first : Stop(first);
+            }
+            catch (ObjectDisposedException) { return Stop(first); }
+        }
+    }
 
     // The OS has checked the ACL. Exclude only unused capacity after the last ACE, not any part of an ACE.
     public static FileDacl? Read(ReadOnlySpan<byte> acl, ushort control)
@@ -100,25 +139,22 @@ internal sealed partial class WindowsFileSystem
             // The copy still writes through this handle, so it is opened once more for the list only.
             const uint all = Native.ShareRead | Native.ShareWrite | Native.ShareDelete;
             const uint rights = Native.ReadControl | Native.WriteDac;
-            var opened = Reopen(Of(copy), rights, all, Native.OpenReparsePoint, out var again);
+            var held = Of(copy);
+            var opened = Reopen(held, rights, all, Native.OpenReparsePoint, out var again);
             if (!opened.Ok) return opened;
             using (again)
+                return FileDacl.ProtectCopy((out FileDacl? list) => ReadDacl(again!, out list),
+                    wanted => SetDacl(again!, wanted), Probe, Empty);
+
+            bool Empty() => WindowsFiles.ReadStamp(held, out var stamp) == 0
+                && WindowsFiles.Streams(held, out var streams) == 0 && PermissionPair.EmptyCopy(stamp, streams);
+
+            FsError Probe()
             {
-                var error = ReadDacl(again!, out var before);
-                if (!error.Ok) return error;
-                error = SetDacl(again!, FileDacl.OwnerOnly);
-                if (!error.Ok) return error;
-                error = ReadDacl(again!, out var now);
-                if (!error.Ok) return error;
-                if (!FileDacl.OwnerOnly.Matches(now)) return new(FsKind.Other);
                 // A server may keep the line and not honour it. Then the file could not be finished or removed later.
                 const uint later = Native.Delete | Native.FileReadAttributes | Native.FileWriteAttributes;
-                error = Reopen(Of(copy), later, all, Native.OpenReparsePoint, out var probe);
+                var error = Reopen(held, later, all, Native.OpenReparsePoint, out var probe);
                 probe?.Dispose();
-                // Any other refusal, such as for sharing, comes after the check of the rights.
-                if (error.Kind != FsKind.AccessDenied) return default;
-                // Through the handle that may still write the list. The answer stays the refusal.
-                SetDacl(again!, before!);
                 return error;
             }
         }

@@ -46,6 +46,9 @@ Add-Type -Namespace FastFilesCheck -Name Window -MemberDefinition @'
 [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(System.IntPtr token, int kind, out int value, int size, out int needed);
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint process);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern System.IntPtr FindWindowEx(
+    System.IntPtr parent, System.IntPtr after, string className, string title);
+[DllImport("dwmapi.dll")] public static extern int DwmFlush();
 [StructLayout(LayoutKind.Sequential)]
 private struct GuiThreadInfo {
     public uint Size, Flags;
@@ -58,7 +61,15 @@ public static uint ForegroundPopupOwner() {
     var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
     if (!GetGUIThreadInfo(0, ref info) || (info.Flags & popupMenuMode) == 0 || info.MenuOwner == System.IntPtr.Zero) return 0;
     uint process;
-    return GetWindowThreadProcessId(info.MenuOwner, out process) == 0 ? 0 : process;
+    var thread = GetWindowThreadProcessId(info.MenuOwner, out process);
+    if (thread == 0) return 0;
+    // The owner is hidden. Look for the visible popup on its thread.
+    var popup = System.IntPtr.Zero;
+    while ((popup = FindWindowEx(System.IntPtr.Zero, popup, "#32768", null)) != System.IntPtr.Zero) {
+        uint owner;
+        if (IsWindowVisible(popup) && GetWindowThreadProcessId(popup, out owner) == thread && owner == process) return process;
+    }
+    return 0;
 }
 '@
 function Wait-Until([scriptblock]$Done, [string]$Failure, [int]$Tries = 100) {
@@ -340,6 +351,9 @@ try {
     Send-AppKeys '{DOWN}{DOWN}{DOWN}'
     Save-Screen 'window'
     $child = Open-AppMenu
+    Assert-AppMenu $child
+    if ([FastFilesCheck.Window]::DwmFlush() -ne 0) { throw 'Could not wait for the Windows menu to be drawn.' }
+    Assert-AppMenu $child
     Save-Screen 'menu'
     # Inspect only newly written reports on the isolated CI account, never send reports to the results folder.
     if ($env:CI -eq 'true') {

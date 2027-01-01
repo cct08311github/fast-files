@@ -127,6 +127,35 @@ public sealed partial class ReplacementTests
             row.Step is JournalStep.Committed or JournalStep.SourceRemoved or JournalStep.Finished);
     }
 
+    private FakeFiles.Node CheckTemporaryCopy(ItemResult result, JournalStep step = JournalStep.TempComplete,
+        bool empty = false)
+    {
+        Assert.NotNull(result.TempLeft);
+        Assert.Null(result.Undo);
+        Assert.Equal(step, _journal.Records[^1].Step);
+        Assert.Equal(_journal.Records[^1].TempName, result.TempLeft);
+        var copy = Assert.Single(_disk.Find(_to)!.Children, n => n.Name == result.TempLeft);
+        Assert.NotSame(_old.Body, copy.Body);
+        Assert.NotSame(_source.Body, copy.Body);
+        if (empty)
+        {
+            Assert.Empty(copy.Data);
+            Assert.Empty(copy.Streams);
+        }
+        else
+        {
+            Assert.Equal(_source.Data, copy.Data);
+            Assert.Equal(_source.Streams[Bud], copy.Streams[Bud]);
+            Assert.Single(copy.Streams);
+            if (step == JournalStep.TempComplete)
+            {
+                Assert.Equal(_old.Protected, copy.Protected);
+                Assert.Equal(_old.Access!.Aces, copy.Access!.Aces);
+            }
+        }
+        return copy;
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
@@ -140,7 +169,7 @@ public sealed partial class ReplacementTests
         {
             WrongFirstBit = (file, stream) =>
             {
-                if (file is not FakeFiles.Handle handle || handle.Node == _source || stream != (namedStream ? Bud : "")
+                if (file is not FakeFiles.Handle handle || handle.Node == _source || handle.Node == _old || stream != (namedStream ? Bud : "")
                     || _disk.Changes.Contains(ChangePoint.Replaced) != afterRename) return false;
                 injected++;
                 return true;
@@ -152,16 +181,22 @@ public sealed partial class ReplacementTests
             (result.Outcome, result.Reason));
         Assert.Equal(afterRename, _disk.Changes.Contains(ChangePoint.Replace));
         Assert.DoesNotContain(ChangePoint.Delete, _disk.Changes);
-        Assert.Null(result.TempLeft);
         if (afterRename)
         {
+            Assert.Null(result.TempLeft);
+            Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
             Assert.Same(_source, _disk.Find(Start));
-            Assert.Equal(_source.Data, _disk.Find(_final)!.Data);
+            var copy = Assert.Single(_disk.Find(_to)!.Children);
+            Assert.Same(copy, _disk.Find(_final));
+            Assert.Equal(_source.Data, copy.Data);
+            Assert.Single(copy.Streams);
+            Assert.Equal(_source.Streams[Bud], copy.Streams[Bud]);
         }
         else
         {
             Originals();
-            Assert.Single(_disk.Find(_to)!.Children);
+            CheckTemporaryCopy(result);
+            Assert.Equal(2, _disk.Find(_to)!.Children.Count);
         }
     }
 
@@ -180,8 +215,17 @@ public sealed partial class ReplacementTests
         var result = Run(Plan(moving), cancel.Token, engine: new(_disk, journal));
         Assert.Equal((Outcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
         Assert.Empty(_disk.Changes);
-        Assert.Null(result.TempLeft);
-        Assert.Single(_disk.Find(_to)!.Children);
+        if (step == JournalStep.Intended)
+        {
+            Assert.Null(result.TempLeft);
+            Assert.Single(_disk.Find(_to)!.Children);
+            Assert.Equal([JournalStep.Intended, JournalStep.Failed], _journal.Records.Select(r => r.Step));
+        }
+        else
+        {
+            CheckTemporaryCopy(result);
+            Assert.Equal(2, _disk.Find(_to)!.Children.Count);
+        }
         Originals();
     }
 
@@ -205,9 +249,20 @@ public sealed partial class ReplacementTests
         Assert.Equal(moment == "before comparison" ? Outcome.Cancelled : Outcome.CopiedSourceKept, result.Outcome);
         Assert.DoesNotContain(ChangePoint.Delete, _disk.Changes);
         Assert.Single(reports, p => p.Phase == OperationPhase.Cancelling);
-        if (moment == "before comparison") Originals();
+        Assert.Equal(OperationPhase.Cancelling, reports[^1].Phase);
+        Assert.True(reports.Select(p => p.Bytes).SequenceEqual(reports.Select(p => p.Bytes).Order()));
+        if (moment == "before comparison")
+        {
+            Assert.Equal(Reason.Cancelled, result.Reason);
+            Originals();
+            CheckTemporaryCopy(result);
+        }
         else
         {
+            Assert.Null(result.TempLeft);
+            Assert.Equal(Reason.ComparisonCancelled, result.Reason);
+            Assert.Equal(JournalStep.SourceKept, _journal.Records[^1].Step);
+            Assert.False(_journal.Records[^1].ContentsVerified);
             Assert.Same(_source, _disk.Find(Start));
             Assert.Equal(_source.Data, _disk.Find(_final)!.Data);
         }
@@ -228,8 +283,8 @@ public sealed partial class ReplacementTests
             var result = e.Run(e.Plan(moving));
             Assert.Equal((outcome, reason, 33), (result.Outcome, result.Reason, result.WindowsError));
             Assert.Equal(new[] { ChangePoint.Replace }, e._disk.Changes);
-            Assert.Null(result.TempLeft);
-            Assert.Single(e._disk.Find(e._to)!.Children);
+            e.CheckTemporaryCopy(result);
+            Assert.Equal(2, e._disk.Find(e._to)!.Children.Count);
             e.Originals();
         }
     }
@@ -252,6 +307,42 @@ public sealed partial class ReplacementTests
     }
 
     [Theory]
+    [InlineData(false, "id")]
+    [InlineData(false, "link")]
+    [InlineData(true, "id")]
+    [InlineData(true, "link")]
+    public void AChangedIdentityOrNewLinkCannotSettleALostRenameReply(bool moving, string change)
+    {
+        FakeFiles.Node? placed = null;
+        _disk.AtChange = point =>
+        {
+            if (point != ChangePoint.Replaced) return default;
+            placed = _disk.Find(_final)!;
+            if (change == "id") placed.Id++;
+            else _disk.HardLink(_to, "alias.bin", placed);
+            return new(FsKind.ConnectionLost, 59);
+        };
+        var result = Run(Plan(moving));
+        Assert.NotNull(placed);
+        Assert.Equal((Outcome.Unknown, Reason.ConnectionLost, 59), (result.Outcome, result.Reason, result.WindowsError));
+        Assert.Equal([ChangePoint.Replace, ChangePoint.Replaced], _disk.Changes);
+        Assert.Equal([JournalStep.Intended, JournalStep.TempComplete], _journal.Records.Select(r => r.Step));
+        Assert.False(result.NotRecorded);
+        Assert.Null(result.TempLeft);
+        Assert.Null(_disk.Find(_to + @"\" + _journal.Records[^1].TempName));
+        Assert.Same(_source, _disk.Find(Start));
+        Assert.Equal("spring", _disk.Text(_source));
+        Assert.Equal(new byte[] { 2, 3, 5 }, _source.Streams[Bud]);
+        Assert.Same(placed, _disk.Find(_final));
+        Assert.Equal(_source.Data, placed.Data);
+        Assert.Single(placed.Streams);
+        Assert.Equal(_source.Streams[Bud], placed.Streams[Bud]);
+        Assert.Equal(_old.Access!.Aces, placed.Access!.Aces);
+        Assert.Equal(_old.Protected, placed.Protected);
+        if (change == "link") Assert.Same(placed.Body, _disk.Find(_to + @"\alias.bin")!.Body);
+    }
+
+    [Theory]
     [InlineData("another file under the name", true)]
     [InlineData("nothing under the name", true)]
     [InlineData("no temporary file", true)]
@@ -270,6 +361,16 @@ public sealed partial class ReplacementTests
         var result = Run(Plan(moving));
         Assert.Equal((Outcome.Unknown, 33), (result.Outcome, result.WindowsError));
         Assert.Equal(new[] { ChangePoint.Replace }, _disk.Changes);
+        Assert.Equal(JournalStep.TempComplete, _journal.Records[^1].Step);
+        if (found == "no temporary file")
+        {
+            Assert.Null(result.TempLeft);
+            Assert.Null(_disk.Find(_to + @"\" + _journal.Records[^1].TempName));
+            var moved = _disk.Find(_to + @"\elsewhere")!;
+            Assert.Equal(_source.Data, moved.Data);
+            Assert.Equal(_source.Streams[Bud], moved.Streams[Bud]);
+        }
+        else CheckTemporaryCopy(result);
         Assert.Same(_source, _disk.Find(Start));
         Assert.Equal("spring", _disk.Text(_source));
         Assert.Equal("winter", _disk.Text(_old));
@@ -279,28 +380,117 @@ public sealed partial class ReplacementTests
     [InlineData("NTFS", false)]
     [InlineData("exFAT", false)]
     [InlineData("ReFS", true)]
-    public void TheOldFileIsClosedBeforeEveryRenameAndOnlyReFsTakesThePosixOne(string system, bool posix)
+    public void OnlyTheReFsRenameKeepsAReaderThatSharesDeleteButNotWrites(string system, bool posix)
     {
         _old.Volume.FileSystem = system;
         _old.Volume.KeepsStreams = system != "exFAT";
         _source.Streams.Clear();
         _old.Streams.Clear();
-        bool? open = null;
+        bool? canWrite = null;
+        FakeFiles.Handle? reader = null;
+        var keptUntilRenamed = false;
         _disk.AtChange = at =>
         {
-            if (at == ChangePoint.Replace) open = _old.Open.Any(h => !h.Dead);
+            if (at == ChangePoint.Replace)
+            {
+                reader = _old.Open.SingleOrDefault(h => h.Alive);
+                canWrite = _disk.MayWrite(_final);
+                if (canWrite == true)
+                {
+                    // A writer that closes again in the accepted gap of the classic rename.
+                    using var writer = new FakeFiles.Handle(_old, FakeFiles.Right.Write, FakeFiles.Right.All);
+                    _disk.WriteInPlace(writer, "intervening"u8.ToArray());
+                }
+            }
+            if (at == ChangePoint.Replaced) keptUntilRenamed = reader?.Alive == true;
             return default;
         };
         var result = Run(Plan(moving: false));
         Assert.Equal(Outcome.Done, result.Outcome);
-        Assert.False(open);
+        Assert.Equal(!posix, canWrite);
+        Assert.Equal(posix, keptUntilRenamed);
         Assert.Equal(posix, _disk.PosixRename);
+        Assert.Equal(posix ? "winter" : "intervening", _disk.Text(_old));
+        Assert.Equal("spring", _disk.Text(_disk.Find(_final)!));
+        if (!posix) Assert.Null(reader);
+        else
+        {
+            Assert.NotNull(reader);
+            Assert.Equal(FakeFiles.Right.Read, reader.Access);
+            Assert.Equal(FakeFiles.Right.Read | FakeFiles.Right.Delete, reader.Share);
+            Assert.Same(_old, reader.Node);
+            Assert.False(reader.Alive);
+        }
+    }
+
+    [Theory]
+    [InlineData("held", Outcome.Done, Reason.None)]
+    [InlineData("busy", Outcome.Refused, Reason.InUse)]
+    [InlineData("lost", Outcome.Refused, Reason.VerificationLost)]
+    [InlineData("cancel", Outcome.Cancelled, Reason.Cancelled)]
+    public void TheReFsReaderTakesOverBeforeTheOldGuardCloses(string condition, Outcome outcome, Reason why)
+    {
+        _old.Volume.FileSystem = "ReFS";
+        var plan = Plan();
+        var before = _disk.Snapshot();
+        var files = new Faulty(_disk, _journal);
+        using var stop = new CancellationTokenSource();
+        var opening = 0;
+        var overlap = false;
+        var tookOver = false;
+        files.OpeningContent = (file, stream) =>
+        {
+            var guard = (FakeFiles.Handle)file;
+            if (guard.Node != _old || stream.Length != 0 || _journal.Records.LastOrDefault()?.Step != JournalStep.TempComplete) return;
+            opening++;
+            overlap = guard.KeepsWritersOut && guard.Use == Use.ReadForMove;
+            if (condition == "busy") files.Busy = call => call == "OpenContent";
+            guard.OnClose += () =>
+            {
+                var reader = _old.Open.SingleOrDefault(h => h.Alive && h.ReaderOf == guard);
+                if (reader is null) return;
+                tookOver = !_disk.MayWrite(_final);
+                if (condition == "lost") reader.Dead = true;
+                if (condition == "cancel") stop.Cancel();
+            };
+        };
+        var result = Run(plan, stop.Token, engine: new FileOperations(files, _journal));
+        Assert.Equal(1, opening);
+        Assert.True(overlap);
+        Assert.Equal(condition != "busy", tookOver);
+        Assert.Equal((outcome, why), (result.Outcome, result.Reason));
+        if (outcome == Outcome.Done)
+        {
+            Assert.Null(result.TempLeft);
+            Assert.True(_disk.PosixRename);
+            Assert.Equal([ChangePoint.Replace, ChangePoint.Replaced, ChangePoint.Delete, ChangePoint.Deleted], _disk.Changes);
+            Assert.Null(_disk.Find(Start));
+            Assert.Equal("spring", _disk.Text(_disk.Find(_final)!));
+            Assert.Equal(JournalStep.Finished, _journal.Records[^1].Step);
+        }
+        else
+        {
+            Assert.Null(_disk.PosixRename);
+            Assert.Empty(_disk.Changes);
+            Assert.Equal([JournalStep.Intended, JournalStep.TempComplete], _journal.Records.Select(r => r.Step));
+            Assert.NotNull(result.TempLeft);
+            Assert.Equal(_journal.Records[^1].TempName, result.TempLeft);
+            var copy = _disk.Find(_to + @"\" + result.TempLeft);
+            Assert.NotNull(copy);
+            Assert.Equal(_source.Data, copy.Data);
+            Assert.Equal(_source.Streams[Bud], copy.Streams[Bud]);
+            Assert.Single(copy.Streams);
+            var after = _disk.Snapshot();
+            Assert.True(after.Remove(copy.Path));
+            Assert.Equal(before, after);
+        }
     }
 
     [Theory]
     [InlineData("ID")]
     [InlineData("new stream")]
     [InlineData("writer")]
+    [InlineData("writable view")]
     [InlineData("renamed")]
     [InlineData("new rights")]
     [InlineData("cannot set rights")]
@@ -324,7 +514,8 @@ public sealed partial class ReplacementTests
                     using (folder)
                         Assert.True(e._disk.Open(folder!, file.Name, Use.Finish, out writer).Ok);
                     break;
-                                case "renamed": file.Name = "FIR.bin"; break;
+                case "writable view": e._disk.WritableViews.Add(file.Body); break;
+                case "renamed": file.Name = "FIR.bin"; break;
                 case "new rights": file.Access = FakeFiles.Everyone(0, 3); break;
                 case "cannot set rights": e._disk.RefusePermissionChange = true; break;
                 case "more links": e._disk.HardLink(file.Parent!.Path, "alias.bin", file); break;
@@ -333,21 +524,48 @@ public sealed partial class ReplacementTests
             }
             using (writer)
             {
+                var before = e._disk.Snapshot();
                 var result = Assert.Single(e._engine.Execute(plan, Answer(plan), null, default).Items);
                 var why = change switch
                 {
-                    "writer" => Reason.InUse,
+                    "writer" or "writable view" => Reason.InUse,
                     "new rights" or "cannot set rights" => Reason.CannotKeepPermissions,
                     "more links" when source => Reason.NotSupported,
                     _ => source ? Reason.SourceChanged : Reason.TargetChanged,
                 };
                 Assert.Equal((Outcome.Refused, why), (result.Outcome, result.Reason));
                 Assert.Empty(e._disk.Changes);
+                var after = e._disk.Snapshot();
+                if (change == "cannot set rights")
+                {
+                    var copy = e.CheckTemporaryCopy(result, JournalStep.Intended, empty: true);
+                    Assert.True(after.Remove(copy.Path));
+                }
+                else Assert.Null(result.TempLeft);
+                Assert.Equal(before, after);
                 Assert.Same(e._old, e._disk.Find(e._final));
                 Assert.Same(e._source, e._disk.Find(Start));
             }
             Assert.Equal(0, e._disk.OpenHandles);
         }
+    }
+
+    [Theory]
+    [InlineData("NTFS")]
+    [InlineData("ReFS")]
+    public void AWritableViewOfTheTargetStopsACopyBeforeEitherKindOfRename(string system)
+    {
+        _old.Volume.FileSystem = system;
+        var plan = Plan(moving: false);
+        var before = _disk.Snapshot();
+        _disk.WritableViews.Add(_old.Body);
+        var result = Run(plan);
+        Assert.Equal((Outcome.Refused, Reason.InUse), (result.Outcome, result.Reason));
+        Assert.Null(result.TempLeft);
+        Assert.Null(_disk.PosixRename);
+        Assert.Empty(_disk.Changes);
+        Assert.Empty(_journal.Records);
+        Assert.Equal(before, _disk.Snapshot());
     }
 
     private List<string> Trace(bool moving)
@@ -372,6 +590,7 @@ public sealed partial class ReplacementTests
     public void FailuresAtEveryCallNeverLoseTheSourceOrTheOnlyVerifiedCopy(bool moving)
     {
         var calls = Trace(moving);
+        var checks = new TransferFaultChecks(calls);
         foreach (var fault in new[]
         {
             Fault.Refused, Fault.InUse, Fault.Lost, Fault.LostAfter, Fault.OtherAfter, Fault.LostFrom,
@@ -400,10 +619,22 @@ public sealed partial class ReplacementTests
             {
                 Assert.True(trial._source.Data.SequenceEqual(final!.Data), where);
                 Assert.True(trial._source.Streams[Bud].SequenceEqual(final.Streams[Bud]), where);
+                Assert.Single(final.Streams);
+                Assert.False(final.Streams.ContainsKey(Previous));
+                Assert.Equal(trial._old.Protected, final.Protected);
                 Assert.Equal(trial._old.Access!.Aces, final.Access!.Aces);
             }
-            else Assert.Equal("winter", trial._disk.Text(trial._old));
+            else
+            {
+                Assert.Equal("winter", trial._disk.Text(trial._old));
+                Assert.Equal(new byte[] { 7, 11 }, trial._old.Streams[Previous]);
+                Assert.True(trial._old.Protected);
+                Assert.Equal(FakeFiles.Everyone(0, 7).Aces, trial._old.Access!.Aces);
+            }
             var source = trial._disk.Find(Start);
+            checks.Check(n, fault, files, trial._journal, result, trial._source, trial._disk.Find(trial._to)!,
+                Existing, replaced, source is null);
+            Assert.Equal(new byte[] { 2, 3, 5 }, trial._source.Streams[Bud]);
             if (source is null) Assert.True(moving && replaced, where);
             else Assert.True(source == trial._source && trial._disk.Text(source) == "spring", where);
             if (result is null) continue;
@@ -435,6 +666,7 @@ public sealed partial class ReplacementTests
         Assert.Equal(ConflictChoice.Overwrite, answers.For(1));
         var files = new Faulty(_disk, _journal, index, Fault.Refused);
         var result = new FileOperations(files, files).Execute(plan, answers, null, default);
+        Assert.Equal("Journal " + fail, files.DescribeCall(index));
         Assert.Equal(2, result.Items.Count);
         Assert.True(result.Items[0].NotRecorded);
         Assert.Equal(Reason.JournalFailed, result.Items[1].Reason);
@@ -442,6 +674,9 @@ public sealed partial class ReplacementTests
         Assert.Same(other, _disk.Find(other.Path));
         Assert.Same(old, _disk.Find(old.Path));
         Assert.DoesNotContain(_journal.Records, r => r.Number == 1 || r.Step == fail || r.Step == JournalStep.Finished);
+        if (fail == JournalStep.TempComplete) CheckTemporaryCopy(result.Items[0], JournalStep.Intended);
+        else Assert.Null(result.Items[0].TempLeft);
+        Assert.Equal(fail is JournalStep.SourceRemoved or JournalStep.Finished, files.Names.Contains("Delete"));
         if (fail is JournalStep.Intended or JournalStep.TempComplete)
         {
             Assert.Equal(Reason.JournalFailed, result.Items[0].Reason);
@@ -487,6 +722,12 @@ public sealed partial class ReplacementTests
         Assert.Equal(second, _old != _disk.Find(_final));
         Assert.Equal(second, _disk.Changes.Contains(ChangePoint.Replaced));
         Assert.DoesNotContain(ChangePoint.Delete, _disk.Changes);
+        if (second)
+        {
+            Assert.Null(result.TempLeft);
+            Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
+        }
+        else CheckTemporaryCopy(result);
     }
 
     [Theory]
@@ -522,7 +763,7 @@ public sealed partial class ReplacementTests
         });
         var result = Run(Plan(), engine: new(_disk, journal));
         Assert.True(acted);
-        Assert.NotEqual(Outcome.Done, result.Outcome);
+        Assert.Equal(Outcome.Refused, result.Outcome);
         Assert.Same(_source, _disk.Find(Start));
         Assert.Same(_old, _disk.Find(_final));
         Assert.Equal("spring", _disk.Text(_source));
@@ -530,15 +771,15 @@ public sealed partial class ReplacementTests
         Assert.Equal(3, _source.Streams[Bud].Length);
         Assert.Equal(2, _old.Streams[Previous].Length);
         Assert.Empty(_disk.Changes);
-        if (change == "prepared stream")
-        {
-            Assert.Equal(JournalStep.TempComplete, _journal.Records[^1].Step);
-            Assert.NotNull(result.TempLeft);
-            Assert.Equal(_journal.Records[^1].TempName, result.TempLeft);
-            var copy = _disk.Find(_to + @"\" + result.TempLeft);
-            Assert.NotNull(copy);
-            Assert.Equal(new byte[] { 4 }, copy.Streams[":new:$DATA"]);
-        }
+        Assert.Equal(JournalStep.TempComplete, _journal.Records[^1].Step);
+        Assert.NotNull(result.TempLeft);
+        Assert.Equal(_journal.Records[^1].TempName, result.TempLeft);
+        var copy = Assert.Single(_disk.Find(_to)!.Children, n => n != _old);
+        Assert.Equal(result.TempLeft, copy.Name);
+        Assert.Equal(_source.Data, copy.Data);
+        Assert.Equal(new byte[] { 2, 3, 5 }, copy.Streams[Bud]);
+        Assert.Equal(change == "prepared stream" ? 2 : 1, copy.Streams.Count);
+        if (change == "prepared stream") Assert.Equal(new byte[] { 4 }, copy.Streams[":new:$DATA"]);
         Assert.Equal(change switch
         {
             // A new stream of the source shows as a difference from the copy.
@@ -575,11 +816,13 @@ public sealed partial class ReplacementTests
     }
 
     [Theory]
-    [InlineData(false, "Replace")]
-    [InlineData(true, "Replace")]
-    [InlineData(true, "Delete")]
-    [InlineData(true, "Presence")]
-    public void DoNotActOnAnyMoreConflictsAfterAnUnknownResult(bool moving, string lost)
+    [InlineData(false, "Replace", false)]
+    [InlineData(true, "Replace", false)]
+    [InlineData(true, "Delete", false)]
+    [InlineData(true, "Presence", false)]
+    [InlineData(true, "Delete", true)]
+    [InlineData(true, "Presence", true)]
+    public void DoNotActOnAnyMoreConflictsAfterAnUnknownResult(bool moving, string lost, bool onlyOnce)
     {
         const string next = "willow.bin";
         var index = Trace(moving).IndexOf(lost) + 1;
@@ -591,13 +834,31 @@ public sealed partial class ReplacementTests
         var dialog = _engine.DecideConflicts(plan);
         Assert.Equal(Reason.None, dialog.Choose(ConflictChoice.Overwrite, true));
         var answers = dialog.Confirm(Confirmed.KeepsOldPermissions);
-        var files = new Faulty(_disk, _journal, index, Fault.LostFrom);
+        var files = new Faulty(_disk, _journal, index, onlyOnce ? Fault.Lost : Fault.LostFrom);
         var result = new FileOperations(files, files).Execute(plan, answers, null, default);
+        Assert.Equal(lost, files.DescribeCall(index));
         Assert.Equal(2, result.Items.Count);
-        Assert.Equal(Outcome.Unknown, result.Items[0].Outcome);
-        Assert.Equal(Outcome.Failed, result.Items[1].Outcome);
-        Assert.True(files.Names.Count(c => c == "Replace") <= 1);
-        Assert.True(files.Names.Count(c => c == "Delete") <= 1);
+        var first = result.Items[0];
+        Assert.Equal((Outcome.Unknown, Reason.ConnectionLost, 59), (first.Outcome, first.Reason, first.WindowsError));
+        Assert.Equal((Outcome.Failed, Reason.ConnectionLost), (result.Items[1].Outcome, result.Items[1].Reason));
+        Assert.Null(result.Items[1].TempLeft);
+        Assert.Single(files.Names, "Replace");
+        Assert.Equal(lost == "Replace" ? 0 : 1, files.Names.Count(c => c == "Delete"));
+        if (lost == "Replace")
+        {
+            Originals();
+            CheckTemporaryCopy(first);
+        }
+        else
+        {
+            Assert.Null(first.TempLeft);
+            Assert.Equal(JournalStep.Committed, _journal.Records[^1].Step);
+            Assert.Equal(2, _disk.Find(_to)!.Children.Count);
+            Assert.Equal(_source.Data, _disk.Find(_final)!.Data);
+            Assert.Equal(_source.Streams[Bud], _disk.Find(_final)!.Streams[Bud]);
+            if (lost == "Presence") Assert.Null(_disk.Find(Start));
+            else Assert.Same(_source, _disk.Find(Start));
+        }
         Assert.All(_journal.Records, r => Assert.Equal(0, r.Number));
         Assert.Same(second, _disk.Find(From + @"\" + next));
         Assert.Same(target, _disk.Find(_to + @"\" + next));
@@ -791,6 +1052,7 @@ public sealed partial class ReplacementTests
     public void LosingAnAnswerDuringAnyPostCommitCheckPreservesItsCodeAndStopsTheBatch(bool moving, string query)
     {
         var calls = Trace(moving);
+        var checks = new TransferFaultChecks(calls);
         var renamed = calls.IndexOf("Replace") + 1;
         var last = calls.IndexOf("Journal Finished");
         var offsets = Enumerable.Range(renamed, last - renamed).Where(i => calls[i] == query).ToArray();
@@ -810,14 +1072,24 @@ public sealed partial class ReplacementTests
             var result = new FileOperations(files, files).Execute(plan, answers, null, default);
             Assert.Equal(query, files.Names[offset]);
             Assert.Equal(2, result.Items.Count);
-            Assert.Equal(Outcome.Unknown, result.Items[0].Outcome);
-            // A proof that cannot be asked again says only that it is lost.
-            Assert.True(result.Items[0].Reason is Reason.ConnectionLost or Reason.VerificationLost);
-            // The comparison says why it failed without a code.
-            Assert.True(result.Items[0].WindowsError is 59 or 0);
-            Assert.Equal(Outcome.Failed, result.Items[1].Outcome);
+            checks.CheckUncertain(offset, Fault.Lost, e._journal, result.Items[0]);
+            var removed = moving && offset > calls.IndexOf("Delete");
+            Assert.Equal(removed ? 1 : 0, files.Names.Count(c => c == "Delete"));
+            if (removed) Assert.Null(e._disk.Find(Start));
+            else Assert.Same(e._source, e._disk.Find(Start));
+            Assert.Equal("spring", e._disk.Text(e._source));
+            Assert.Equal(new byte[] { 2, 3, 5 }, e._source.Streams[Bud]);
+            var stop = result.Items[0].Reason == Reason.ConnectionLost ? Reason.ConnectionLost : Reason.SystemError;
+            Assert.Equal((Outcome.Failed, stop), (result.Items[1].Outcome, result.Items[1].Reason));
+            Assert.All(e._journal.Records, row => Assert.Equal(0, row.Number));
             Assert.Single(e._disk.Changes, p => p == ChangePoint.Replace);
-            Assert.Equal("spring", e._disk.Text(e._disk.Find(e._final)!));
+            var copy = e._disk.Find(e._final)!;
+            Assert.Equal("spring", e._disk.Text(copy));
+            Assert.Equal(2, e._disk.Find(e._to)!.Children.Count);
+            Assert.Single(copy.Streams);
+            Assert.Equal(new byte[] { 2, 3, 5 }, copy.Streams[Bud]);
+            Assert.Equal(e._old.Protected, copy.Protected);
+            Assert.Equal(e._old.Access!.Aces, copy.Access!.Aces);
             Assert.Same(next, e._disk.Find(From + @"\fern.bin"));
             Assert.Same(target, e._disk.Find(e._to + @"\fern.bin"));
             Assert.Equal("target", e._disk.Text(target));

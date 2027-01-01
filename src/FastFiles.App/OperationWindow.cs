@@ -279,11 +279,13 @@ internal sealed class OperationConfirmWindow : OperationWindow
 
         var changesProgram = plan.Items.Any(i => OperationText.ChangesProgramEnding(plan, i));
         var tooMany = OperationText.TooManyRenames(plan);
+        var checkServer = OperationText.WarnAboutServer(plan, decisions);
+        var serverAccepted = !checkServer;
         var endingAccepted = !changesProgram;
         var limitAccepted = !tooMany;
         var accepted = Confirmed.None;
         var allow = valid && available > 0;
-        bool Ready() => allow && accepted == needed && endingAccepted && limitAccepted;
+        bool Ready() => allow && accepted == needed && endingAccepted && limitAccepted && serverAccepted;
         var proceed = Press("OperationProceed", action, () =>
         {
             if (Ready()) Close(accepted);
@@ -308,6 +310,16 @@ internal sealed class OperationConfirmWindow : OperationWindow
         Ask(Confirmed.None, "OperationProgramEnding", plan.Items.Count == 1
             ? "我了解副檔名改變後，開啟這個檔案時可能執行程式或改變開啟方式。"
             : "我了解部分檔案的程式副檔名將改變，可能執行程式或改變開啟方式。", ending: true);
+        if (allow && checkServer)
+        {
+            const string message = "我了解共用磁碟可能無法阻止他人同時寫入。請先確認沒有其他人修改檔案。無法確認檔案身分時不會覆寫或移除來源。";
+            var server = new CheckBox { Content = Label("OperationServerText", message, Palette.Warning, true),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetAutomationId(server, "OperationServer");
+            AutomationProperties.SetName(server, message);
+            server.IsCheckedChanged += (_, _) => { serverAccepted = server.IsChecked == true; proceed.IsEnabled = Ready(); };
+            Body.Children.Add(server);
+        }
         if (allow && tooMany)
         {
             var message = $"我了解完成超過 {UndoHistory.BatchLimit:N0} 項時，整批無法用 Ctrl+Z 復原。";
@@ -331,7 +343,7 @@ internal sealed class OperationConfirmWindow : OperationWindow
         AddHandler(KeyDownEvent, (_, e) =>
         {
             if (e.Key == Key.Escape) { e.Handled = true; Close(null); }
-            else if (e.Key == Key.Enter && proceed.IsKeyboardFocusWithin && (kind == OperationKind.Delete || needed != Confirmed.None || changesProgram || kind == OperationKind.Rename && plan.Items.Count > 1))
+            else if (e.Key == Key.Enter && proceed.IsKeyboardFocusWithin && (kind == OperationKind.Delete || needed != Confirmed.None || checkServer || changesProgram || kind == OperationKind.Rename && plan.Items.Count > 1))
                 e.Handled = true;
         }, RoutingStrategies.Tunnel);
     }

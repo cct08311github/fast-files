@@ -60,6 +60,146 @@ public sealed class PermissionMatchTests
         Assert.Null(FileDacl.Read(data, 4));
     }
 
+    // Exercise the same sequence as the Windows handles, including a write that took effect despite its error.
+    private sealed class TemporaryAcl
+    {
+        public static readonly FileDacl Before = FileDacl.Read(List(), 4)!;
+        public static readonly FileDacl Changed = FileDacl.Read(List(), 0x1004)!;
+        public FileDacl Current = Before;
+        public int Reads, Writes, Probes;
+        public int DeniedRead, ChangedRead, SetError, ProbeError, RestoreError;
+        public bool Empty = true;
+
+        public FsError Protect() => FileDacl.ProtectCopy(Read, Write, Probe, () => Empty);
+
+        private FsError Read(out FileDacl? list)
+        {
+            Reads++;
+            if (Reads == ChangedRead) Current = Changed;
+            list = Reads == DeniedRead ? null : Current;
+            return FsError.OfWin32(list is null ? 5 : 0);
+        }
+
+        private FsError Write(FileDacl wanted)
+        {
+            Current = wanted;
+            return FsError.OfWin32(++Writes == 1 ? SetError : RestoreError);
+        }
+
+        private FsError Probe()
+        {
+            Probes++;
+            return FsError.OfWin32(ProbeError);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(32)]
+    public void OnlySuccessOrTheWritersSharingViolationPassesTheProbe(int code)
+    {
+        var copy = new TemporaryAcl { ProbeError = code };
+        Assert.True(copy.Protect().Ok);
+        Assert.Equal((2, 1, 1), (copy.Reads, copy.Writes, copy.Probes));
+        Assert.True(FileDacl.OwnerOnly.Matches(copy.Current));
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(33)]
+    [InlineData(64)]
+    [InlineData(87)]
+    public void AFailedProbeRestoresAndChecksTheListAndKeepsTheFirstError(int code)
+    {
+        var copy = new TemporaryAcl { ProbeError = code };
+        Assert.Equal(FsError.OfWin32(code), copy.Protect());
+        Assert.Equal((4, 2, 1), (copy.Reads, copy.Writes, copy.Probes));
+        Assert.True(TemporaryAcl.Before.Matches(copy.Current));
+    }
+
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(2, 2)]
+    public void ARefusedReadNeverQualifiesForTheChangeOnlyShareException(int deniedRead, int writes)
+    {
+        var copy = new TemporaryAcl { DeniedRead = deniedRead };
+        Assert.Equal(new FsError(FsKind.Other, 5), copy.Protect());
+        Assert.Equal((writes, 0), (copy.Writes, copy.Probes));
+        Assert.True(TemporaryAcl.Before.Matches(copy.Current));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void AChangedListIsNeverOverwrittenDuringRecovery(int changedRead)
+    {
+        var copy = new TemporaryAcl { ChangedRead = changedRead, ProbeError = 5 };
+        Assert.Equal(new FsError(FsKind.Other, changedRead == 2 ? 0 : 5), copy.Protect());
+        Assert.Equal((1, changedRead == 2 ? 0 : 1), (copy.Writes, copy.Probes));
+        Assert.True(TemporaryAcl.Changed.Matches(copy.Current));
+    }
+
+    [Theory]
+    [InlineData(3, 0, 0)]
+    [InlineData(4, 0, 0)]
+    [InlineData(0, 4, 0)]
+    [InlineData(0, 0, 64)]
+    public void UncertainRecoveryCannotTurnADenialIntoPermissionToCopy(int deniedRead, int changedRead, int restoreError)
+    {
+        var copy = new TemporaryAcl
+        {
+            ProbeError = 5, DeniedRead = deniedRead, ChangedRead = changedRead, RestoreError = restoreError,
+        };
+        Assert.Equal(new FsError(FsKind.Other, 5), copy.Protect());
+        Assert.Equal(deniedRead == 3 ? 1 : 2, copy.Writes);
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(32)]
+    public void AFailedSetMayHaveChangedTheListAndMustBeChecked(int code)
+    {
+        var copy = new TemporaryAcl { SetError = code };
+        Assert.Equal(FsError.OfWin32(code), copy.Protect());
+        Assert.Equal((3, 2, 0), (copy.Reads, copy.Writes, copy.Probes));
+        Assert.True(TemporaryAcl.Before.Matches(copy.Current));
+    }
+
+    [Theory]
+    [InlineData(64, 0)]
+    [InlineData(0, 64)]
+    public void AFailedRestoreNeverReplacesTheFirstError(int set, int probe)
+    {
+        var copy = new TemporaryAcl { SetError = set, ProbeError = probe, RestoreError = 5 };
+        Assert.Equal(FsError.OfWin32(64), copy.Protect());
+        Assert.Equal(set == 0 ? 4 : 3, copy.Reads);
+        Assert.Equal(2, copy.Writes);
+    }
+
+    [Fact]
+    public void NoSecondWriteWhenTheVerifiedListAlreadyMatchesTheInitialOne()
+    {
+        var copy = new TemporaryAcl { Current = FileDacl.OwnerOnly, ProbeError = 5 };
+        Assert.Equal(FsError.OfWin32(5), copy.Protect());
+        Assert.Equal((3, 1, 1), (copy.Reads, copy.Writes, copy.Probes));
+    }
+
+    [Fact]
+    public void NeverRestoreIfTheHeldCopyCouldAlreadyHaveContents()
+    {
+        var made = new ItemStamp(new(1, 2), 0, 2, 3, FileAttributes.Archive, 0, 1);
+        Assert.True(PermissionPair.EmptyCopy(made, []));
+        Assert.False(PermissionPair.EmptyCopy(null, []));
+        Assert.False(PermissionPair.EmptyCopy(made, null));
+        Assert.False(PermissionPair.EmptyCopy(made with { Links = 2 }, []));
+        Assert.False(PermissionPair.EmptyCopy(made with { Size = 1 }, []));
+        Assert.False(PermissionPair.EmptyCopy(made, [new(":named:$DATA", 1)]));
+        var copy = new TemporaryAcl { Empty = false, ProbeError = 5 };
+        Assert.Equal(new FsError(FsKind.Other, 5), copy.Protect());
+        Assert.Equal(1, copy.Writes);
+        Assert.True(FileDacl.OwnerOnly.Matches(copy.Current));
+    }
+
     [Fact]
     public void OnlyTwoDifferentKnownPlainFilesOnTheSameVolumeAndRouteQualify()
     {

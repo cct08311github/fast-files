@@ -1,6 +1,7 @@
 using System.Security.AccessControl;
 using System.Security.Principal;
 using FastFiles.Core.Operations;
+using FastFiles.Tests.Fakes;
 using Xunit;
 
 namespace FastFiles.Tests.Facts;
@@ -73,8 +74,11 @@ public sealed partial class OperationFacts
         var (planned, item) = Transfer(move ? Moving(from, seen, Alder) : Copying(from, seen, Alder),
             ConflictChoice.Overwrite);
         Expect("overwrite", "not offered", $"{planned.Conflict?.MayOverwrite}, {planned.Conflict?.WhyNot}",
-            planned.Conflict is not { MayOverwrite: true });
-        Expect("nothing done", "not done", $"{item.Outcome}", item.Outcome != Outcome.Done);
+            planned.Conflict is { MayOverwrite: false, WhyNot: Reason.NotSupported });
+        ExpectResult(item, Outcome.Refused, Reason.NotSupported);
+        Assert.Null(item.TempLeft);
+        Assert.Null(item.Undo);
+        Assert.Empty(_journal.Records);
         ExpectContent("old file", Path.Combine(local, Alder), [3, 5, 7]);
         ExpectContent("source", Path.Combine(from, Alder), data);
         ExpectNames("names", local, Alder);
@@ -113,6 +117,9 @@ public sealed partial class OperationFacts
             if (kind == "refs" && !mapped)
             {
                 ExpectResult(item, Outcome.Done, Reason.None);
+                Assert.Null(item.TempLeft);
+                Assert.Equal(JournalStep.Finished, _journal.Records[^1].Step);
+                ExpectNames("only the replacement", local, Alder);
                 ExpectContent("new file", target, data);
                 var still = new byte[8];
                 var read = reader!.ReadAtLeast(still, still.Length, false);
@@ -125,7 +132,23 @@ public sealed partial class OperationFacts
                 view?.Dispose();
                 view = null;
                 ExpectContent("old file", target, old);
+                if (mapped)
+                {
+                    Assert.Null(item.TempLeft);
+                    Assert.Empty(_journal.Records);
+                    ExpectNames("stopped before copying", local, Alder);
+                }
+                else
+                {
+                    Assert.Equal([JournalStep.Intended, JournalStep.TempComplete], _journal.Records.Select(r => r.Step));
+                    Assert.NotNull(item.TempLeft);
+                    Assert.Equal(_journal.Records[^1].TempName, item.TempLeft);
+                    ExpectNames("old file and prepared copy", local, Alder, item.TempLeft);
+                    ExpectContent("prepared copy", Path.Combine(local, item.TempLeft), data);
+                }
             }
+            Assert.Null(item.Undo);
+            Assert.False(item.NotRecorded);
             ExpectContent("source", Path.Combine(from, Alder), data);
         }
         finally
@@ -133,7 +156,133 @@ public sealed partial class OperationFacts
             reader?.Dispose();
             view?.Dispose();
         }
-        ExpectNames("no temporary file", local, Alder);
+    }
+
+    [Theory]
+    [InlineData("ntfs", false)]
+    [InlineData("ntfs", true)]
+    [InlineData("refs", false)]
+    [InlineData("refs", true)]
+    public void F162_AWriterAtTheReplacingRename(string kind, bool mapped)
+    {
+        var from = Box.Folder("from");
+        var (local, seen) = Storage(kind);
+        var source = Path.Combine(from, Alder);
+        var target = Path.Combine(local, Alder);
+        var data = Payload(162, 65537);
+        byte[] edit = [11, 13, 17];
+        File.WriteAllBytes(source, data);
+        File.WriteAllBytes(target, [3, 5, 7]);
+        var calls = new Faulty(Files, _journal);
+        _operations = new FileOperations(calls, _journal);
+        var guardedWrite = -1;
+        var guardedDelete = -1;
+        calls.OpeningContent = (_, _) =>
+        {
+            if (guardedWrite != -1 || _journal.Records.LastOrDefault()?.Step != JournalStep.TempComplete) return;
+            guardedWrite = Other.TryOpen(target, Native.FileWriteData);
+            guardedDelete = Other.TryOpen(target, Native.Delete);
+        };
+        var attempts = 0;
+        var write = -1;
+        Mapping? view = null;
+        calls.Meanwhile = _ =>
+        {
+            if (calls.Names[^1] != "Replace" || ++attempts != 1) return;
+            try
+            {
+                if (mapped)
+                {
+                    view = new Mapping(target);
+                    view.Write(0, edit);
+                }
+                else
+                {
+                    using var writer = new FileStream(target, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                    writer.Write(edit);
+                    writer.Flush(true);
+                }
+                write = 0;
+            }
+            catch (IOException error) when (error.HResult == unchecked((int)0x80070020)) { write = 32; }
+        };
+        ItemResult item;
+        try { (_, item) = Transfer(Copying(from, seen, Alder), ConflictChoice.Overwrite); }
+        finally { view?.Dispose(); }
+        ExpectError("writing while comparing", 32, guardedWrite);
+        ExpectError("deleting while comparing", 32, guardedDelete);
+        Expect("replacing rename", "one attempt", $"{attempts}", attempts == 1);
+        ExpectError("writing immediately before the rename", kind == "refs" ? 32 : 0, write);
+        Assert.False(item.NotRecorded);
+        ExpectNames("only the source", from, Alder);
+        ExpectContent("source kept", source, data);
+        // The classic rename may meet a mapped file. Record what Windows did and check exactly
+        // which complete contents, names and journal entries correspond to its answer.
+        if (kind == "ntfs" && mapped && item.Outcome != Outcome.Done)
+        {
+            ExpectContent("the mapped file remained", target, edit);
+            Assert.Equal([JournalStep.Intended, JournalStep.TempComplete], _journal.Records.Select(r => r.Step));
+            Assert.NotNull(item.TempLeft);
+            Assert.Equal(_journal.Records[^1].TempName, item.TempLeft);
+            ExpectNames("reported temporary file kept", local, Alder, item.TempLeft);
+            ExpectContent("complete temporary copy", Path.Combine(local, item.TempLeft), data);
+        }
+        else
+        {
+            ExpectResult(item, Outcome.Done, Reason.None);
+            Assert.Null(item.TempLeft);
+            ExpectNames("no temporary file", local, Alder);
+            ExpectContent("the copy took the name", target, data);
+            Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed, JournalStep.Finished],
+                _journal.Records.Select(r => r.Step));
+        }
+        ExpectError("target released", 0, Other.TryOpen(target, Native.FileWriteData, 0));
+        if (!mapped) return;
+        var control = CheckMappedRenameWithoutGuard(local, kind == "refs", data, edit);
+        // Only NTFS ran the same unguarded rename in the engine.
+        if (kind != "ntfs") return;
+        Assert.Equal(control.Code, item.WindowsError);
+        if (control.Ok) ExpectResult(item, Outcome.Done, Reason.None);
+        else if (control.Kind is FsKind.AccessDenied or FsKind.InUse) ExpectResult(item, Outcome.Refused, Reason.InUse);
+        else
+        {
+            Assert.Equal(FsKind.Other, control.Kind);
+            ExpectResult(item, Outcome.Failed, Reason.SystemError);
+        }
+    }
+
+    // Control for F162: deliberately omit the extra reader on separate, disposable files.
+    // Do not extrapolate what ReFS does with a mapping from the blocked open above.
+    private FsError CheckMappedRenameWithoutGuard(string local, bool posix, byte[] data, byte[] edit)
+    {
+        const string old = "old.bin", incoming = "copy.bin";
+        var control = Directory.CreateDirectory(Path.Combine(local, "control")).FullName;
+        var target = Path.Combine(control, old);
+        var copy = Path.Combine(control, incoming);
+        File.WriteAllBytes(target, [3, 5, 7]);
+        File.WriteAllBytes(copy, data);
+        using var parent = HeldFolder(control);
+        FsError result;
+        using (var temp = Item(parent, incoming, Use.Finish))
+        {
+            Item(parent, old, Use.ReadForMove).Dispose();
+            using var mapping = new Mapping(target);
+            mapping.Write(0, edit);
+            result = Files.Replace(temp, old, posix);
+        }
+        Note("rename after mapping without the extra reader", $"{result.Kind}, status 0x{result.Code:X8}");
+        if (result.Ok)
+        {
+            ExpectNames("control published", control, old);
+            ExpectContent("complete new file", target, data);
+        }
+        else
+        {
+            ExpectNames("control refused", control, old, incoming);
+            ExpectContent("old file with the mapped edit", target, edit);
+            ExpectContent("complete temporary file", copy, data);
+        }
+        return result;
     }
 
     [Theory]
@@ -154,7 +303,11 @@ public sealed partial class OperationFacts
             var (planned, item) = Transfer(Moving(from, seen, Alder), ConflictChoice.Overwrite);
             Expect("overwrite", "not offered", $"{planned.Conflict?.WhyNot}",
                 planned.Conflict is { MayOverwrite: false, WhyNot: Reason.ReadOnlyTarget });
-            Expect("nothing done", "not done", $"{item.Outcome}", item.Outcome != Outcome.Done);
+            ExpectResult(item, Outcome.Refused, Reason.ReadOnlyTarget);
+            Assert.Null(item.Undo);
+            Assert.Null(item.TempLeft);
+            Assert.Empty(_journal.Records);
+            ExpectNames("only the original file", local, Alder);
             ExpectContent("old file", target, [3, 5, 7]);
             ExpectContent("source", Path.Combine(from, Alder), data);
             Expect("attribute", "read-only", $"{File.GetAttributes(target)}",
@@ -228,6 +381,7 @@ public sealed partial class OperationFacts
         NewStream(source, data);
         NewStream(target, [3, 5, 7]);
         if (ownList) RestrictFixture(target, true);
+        var original = new FileInfo(target).GetAccessControl(AccessControlSections.Access);
         var request = move ? Moving(from, seen, Alder) : Copying(from, seen, Alder);
         var (planned, item) = Transfer(request, ConflictChoice.Overwrite);
         Expect("overwrite offered", "yes", $"{planned.Conflict?.WhyNot}", planned.Conflict is { MayOverwrite: true });
@@ -236,6 +390,16 @@ public sealed partial class OperationFacts
             ExpectResult(item, Outcome.Refused, Reason.CannotKeepPermissions);
             ExpectContent("old file", target, [3, 5, 7]);
             ExpectContent("source", source, data);
+            var pending = Assert.Single(_journal.Records);
+            Assert.Equal(JournalStep.Intended, pending.Step);
+            Assert.NotNull(item.TempLeft);
+            Assert.Equal(pending.TempName, item.TempLeft);
+            ExpectNames("old and unwritten file", local, Alder, item.TempLeft);
+            // The system may have allocated space, but no source data may have been exposed.
+            var unwritten = File.ReadAllBytes(Path.Combine(local, item.TempLeft));
+            Assert.InRange(unwritten.Length, 0, data.Length);
+            Assert.False(unwritten.AsSpan().ContainsAnyExcept((byte)0));
+            Assert.Empty(NamedStreams(local, item.TempLeft));
         }
         else
         {
@@ -243,8 +407,17 @@ public sealed partial class OperationFacts
             ExpectContent("new file", target, data);
             if (move) ExpectNames("source removed", from);
             else ExpectContent("source", source, data);
+            Assert.Null(item.TempLeft);
+            Assert.Equal(JournalStep.Finished, _journal.Records[^1].Step);
+            ExpectNames("no temporary file", local, Alder);
         }
-        ExpectNames("no temporary file", local, Alder);
+        var current = new FileInfo(target).GetAccessControl(AccessControlSections.Access);
+        Assert.Equal(ownList, original.AreAccessRulesProtected);
+        Assert.Equal(original.AreAccessRulesProtected, current.AreAccessRulesProtected);
+        Assert.Equal(original.GetSecurityDescriptorSddlForm(AccessControlSections.Access),
+            current.GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+        Assert.Null(item.Undo);
+        Assert.False(item.NotRecorded);
     }
 
     [Theory]
@@ -288,8 +461,25 @@ public sealed partial class OperationFacts
         File.WriteAllBytes(Path.Combine(local, Alder), data);
         var (planned, item) = Transfer(move ? Moving(seen, local, Alder) : Copying(seen, local, Alder),
             ConflictChoice.Overwrite);
-        Expect("overwrite", "not offered", $"{planned.Conflict?.WhyNot}", planned.Conflict is not { MayOverwrite: true });
-        Expect("nothing done", "not done", $"{item.Outcome}, {item.Reason}", item.Outcome != Outcome.Done);
+        if (kind == "ntfs")
+        {
+            Assert.Equal(Reason.SameFile, planned.Refused);
+            Assert.Null(planned.Conflict);
+            ExpectResult(item, Outcome.Refused, Reason.SameFile);
+        }
+        else
+        {
+            // A share of exFAT has no file id. Refuse before opening the same file for replacement.
+            Assert.Equal(Reason.None, planned.Refused);
+            Expect("source id on the share", "unknown", $"{planned.Source.Id.IsKnown}", !planned.Source.Id.IsKnown);
+            Expect("overwrite", "not offered, UnknownIdentity",
+                $"{planned.Conflict?.MayOverwrite}, {planned.Conflict?.WhyNot}",
+                planned.Conflict is { MayOverwrite: false, WhyNot: Reason.UnknownIdentity });
+            ExpectResult(item, Outcome.Refused, Reason.UnknownIdentity);
+        }
+        Assert.Null(item.Undo);
+        Assert.Null(item.TempLeft);
+        Assert.Empty(_journal.Records);
         ExpectContent("the file", Path.Combine(local, Alder), data);
         ExpectNames("names", local, Alder);
     }

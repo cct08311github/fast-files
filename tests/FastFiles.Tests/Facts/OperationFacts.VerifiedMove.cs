@@ -6,7 +6,11 @@ namespace FastFiles.Tests.Facts;
 
 public sealed partial class OperationFacts
 {
-    public enum AtMove { Complete, DuringComparison, BeforeRemoval, KeepBoth, MappedStream, WrongMain, WrongNamed }
+    public enum AtMove
+    {
+        Complete, DuringComparison, BeforeRemoval, KeepBoth, MappedStream, WrongMain, WrongNamed,
+        EditSourceStream, EditCopyStream, AddSourceStream, AddCopyStream,
+    }
 
     // Exercise the engine, not a test reimplementation of the sequence of Windows calls.
     [Theory]
@@ -24,6 +28,14 @@ public sealed partial class OperationFacts
     [InlineData(true, AtMove.WrongMain)]
     [InlineData(false, AtMove.WrongNamed)]
     [InlineData(true, AtMove.WrongNamed)]
+    [InlineData(false, AtMove.EditSourceStream)]
+    [InlineData(true, AtMove.EditSourceStream)]
+    [InlineData(false, AtMove.EditCopyStream)]
+    [InlineData(true, AtMove.EditCopyStream)]
+    [InlineData(false, AtMove.AddSourceStream)]
+    [InlineData(true, AtMove.AddSourceStream)]
+    [InlineData(false, AtMove.AddCopyStream)]
+    [InlineData(true, AtMove.AddCopyStream)]
     public void F79_OnlyACompleteAndVerifiedTransferRemovesTheSource(bool fromDisk, AtMove when)
     {
         const string name = "pear.bin", alternate = "pear (2).bin";
@@ -52,8 +64,13 @@ public sealed partial class OperationFacts
         if (keepBoth) NewStream(same, [5, 9, 17]);
         var original = Verify(start, name, a);
         var wrong = when is AtMove.WrongMain or AtMove.WrongNamed;
+        var edit = when is AtMove.EditSourceStream or AtMove.EditCopyStream;
+        var add = when is AtMove.AddSourceStream or AtMove.AddCopyStream;
+        var onSource = when is AtMove.EditSourceStream or AtMove.AddSourceStream;
         var injected = 0;
         var engine = Operations;
+        var trace = new Faulty(Files, _journal);
+        if (edit || add || when == AtMove.MappedStream) engine = new FileOperations(trace, _journal);
         if (wrong)
         {
             var faults = new Faulty(Files, _journal)
@@ -82,10 +99,16 @@ public sealed partial class OperationFacts
         var comparing = new List<long>();
         var removing = new List<long>();
         var attempts = new List<int>();
+        var reports = new List<OperationProgress>();
+        var edited = extra.ToArray();
+        edited[0] ^= 1;
+        byte[] later = [19, 23, 29];
+        ItemStamp? changed = null;
         var cancel = when is AtMove.DuringComparison or AtMove.BeforeRemoval;
         using var stop = new CancellationTokenSource();
         var progress = new Heard(p =>
         {
+            reports.Add(p);
             if (p.Phase == OperationPhase.Comparing)
             {
                 if (comparing.Count == 0)
@@ -94,12 +117,31 @@ public sealed partial class OperationFacts
                     attempts.Add(Other.TryOpen(placed, Native.Delete));
                 }
                 comparing.Add(p.Bytes);
+                // Main stream data has been compared, but :bud has not yet been opened for comparison.
+                if (edit && comparing.Count == 2)
+                {
+                    using var writer = new FileStream((onSource ? source : placed) + ":bud", FileMode.Open,
+                        FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                    writer.WriteByte(edited[0]);
+                    writer.Flush(true);
+                    injected++;
+                }
                 if (when == AtMove.DuringComparison && p.Bytes > bytes && p.Bytes < 2 * bytes) stop.Cancel();
             }
             if (p.Phase != OperationPhase.RemovingSource) return;
             removing.Add(p.Bytes);
             attempts.Add(Other.TryOpen(source, Native.Delete));
+            attempts.Add(Other.TryOpen(source + ":bud", Native.FileWriteData));
             attempts.Add(Other.TryOpen(placed + ":bud", Native.FileWriteData));
+            if (add)
+            {
+                using (var writer = new FileStream((onSource ? source : placed) + ":later", FileMode.CreateNew,
+                    FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    writer.Write(later);
+                using var look = Item(onSource ? start : target, name, Use.Look);
+                changed = Stamp(look, Files);
+                injected++;
+            }
             if (when == AtMove.BeforeRemoval) stop.Cancel();
         });
 
@@ -112,6 +154,15 @@ public sealed partial class OperationFacts
             $"last step {_journal.Records.LastOrDefault()?.Step}, compared {comparing.Count}, removing {removing.Count}");
         Assert.False(item.NotRecorded);
         Assert.Null(item.TempLeft);
+        Assert.Equal(reports.Select(p => p.Bytes).Order(), reports.Select(p => p.Bytes));
+        Assert.Equal(cancel, stop.IsCancellationRequested);
+        if (cancel)
+        {
+            Assert.Single(reports, p => p.Phase == OperationPhase.Cancelling);
+            Assert.Equal(OperationPhase.Cancelling, reports[^1].Phase);
+        }
+        Assert.Equal(bytes, comparing[0]);
+        Assert.All(attempts, error => Assert.True(error == 32, $"Unexpected writer error {error}"));
         if (when is AtMove.Complete or AtMove.KeepBoth)
         {
             Assert.NotNull(item.Undo);
@@ -122,22 +173,55 @@ public sealed partial class OperationFacts
         }
         else Assert.Null(item.Undo);
         var records = _journal.Records;
-        if (when == AtMove.MappedStream)
+        if (edit || add || when == AtMove.MappedStream)
         {
-            // What Windows says to a view of a named stream only is not relied on. Nothing written may be lost.
-            Note("writable view of a named stream", $"{item.Outcome}, {item.Reason}");
-            if (item.Outcome == Outcome.Done) Verify(target, name, b);
-            else Assert.True(original == Verify(start, name, a));
+            Assert.Equal([JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed], records.Select(r => r.Step));
+            Assert.False(records[^1].ContentsVerified);
+            Assert.DoesNotContain("Delete", trace.Names);
+            Assert.Equal(Outcome.Unknown, item.Outcome);
+            Assert.Equal(0, item.WindowsError);
+            Assert.Equal(add || edit ? 1 : 0, injected);
+            var made = records[^1].Result;
+            Assert.NotNull(made);
+            if (add)
+            {
+                Assert.Equal(2 * bytes, Assert.Single(removing));
+                Assert.Equal(5, attempts.Count);
+                Assert.NotNull(changed);
+                // Closing the new stream may already have changed the file stamp. Even if the
+                // stamp still agrees, the final list of streams must invalidate the proof.
+                var expected = onSource ? original : made;
+                Assert.Equal(changed == expected ? Reason.VerificationLost :
+                    onSource ? Reason.SourceChanged : Reason.TargetChanged, item.Reason);
+            }
+            else
+            {
+                Assert.Empty(removing);
+                Assert.Equal(2, attempts.Count);
+                Assert.Equal(3, comparing.Count);
+                Assert.Equal(bytes + data.LongLength, comparing[^1]);
+                Assert.Equal(edit ? Reason.ContentsDiffer : Reason.InUse, item.Reason);
+            }
+            ExpectNames("source kept", from, name);
+            ExpectNames("copy without a temporary name", to, name);
+            foreach (var isSource in new[] { true, false })
+            {
+                var path = isSource ? source : placed;
+                var modified = isSource == onSource;
+                var stamp = Verify(isSource ? start : target, name, isSource ? a : b,
+                    edit && modified ? edited : extra, add && modified ? later : null);
+                var expected = isSource ? original : made;
+                Assert.True(expected.Id.IsSameAs(stamp.Id));
+                if (!modified || !edit && !add) Assert.True(expected == stamp);
+                ExpectError("stream released", 0, Other.TryOpen(path + ":bud", Native.FileWriteData, 0));
+            }
             return;
         }
 
-        Assert.Equal(cancel, stop.IsCancellationRequested);
         var after = Verify(target, placedName, b);
         Assert.False(original.Id.MayBeSameAs(after.Id));
         Assert.Equal(original.Created, after.Created);
         Assert.Equal(original.Modified, after.Modified);
-        Assert.Equal(bytes, comparing[0]);
-        Assert.All(attempts, error => Assert.True(error == 32, $"Unexpected writer error {error}"));
         if (wrong)
         {
             Assert.Equal(1, injected);
@@ -161,7 +245,7 @@ public sealed partial class OperationFacts
         {
             Assert.Equal(2 * bytes, comparing[^1]);
             Assert.Equal(2 * bytes, Assert.Single(removing));
-            Assert.Equal(4, attempts.Count);
+            Assert.Equal(5, attempts.Count);
         }
 
         ExpectNames("destination names", to, keepBoth ? [name, alternate] : [name]);
@@ -198,20 +282,28 @@ public sealed partial class OperationFacts
                 JournalStep.SourceRemoved, JournalStep.Finished], records.Select(r => r.Step).ToArray());
         }
 
-        ItemStamp Verify(IHeld parent, string leaf, FileIdentity folder)
+        ItemStamp Verify(IHeld parent, string leaf, FileIdentity folder, byte[]? expectedBud = null, byte[]? added = null)
         {
             using var file = Item(parent, leaf, Use.Read);
             var stamp = Stamp(file, Files);
             Assert.True(stamp.Id.IsKnown && !stamp.Id.OnServer && stamp.Id.Volume == folder.Volume);
             Assert.Equal(1u, stamp.Links);
             Assert.True(Files.Streams(file, out var streams).Ok);
-            Assert.Equal(new NamedStream(":bud:$DATA", extra.LongLength), Assert.Single(streams));
+            Assert.Equal(added is null ? 1 : 2, streams.Count);
+            Assert.Contains(new NamedStream(":bud:$DATA", extra.LongLength), streams);
+            if (added is not null)
+            {
+                Assert.Contains(new NamedStream(":later:$DATA", added.LongLength), streams);
+                var (written, error) = PastCache(file, ":later:$DATA");
+                Assert.Equal(0, error);
+                Assert.Equal(added, written);
+            }
             var (main, first) = PastCache(file);
             var (bud, second) = PastCache(file, ":bud:$DATA");
             Assert.Equal(0, first);
             Assert.Equal(0, second);
             Assert.Equal(data, main);
-            Assert.Equal(extra, bud);
+            Assert.Equal(expectedBud ?? extra, bud);
             return stamp;
         }
     }

@@ -121,8 +121,15 @@ public sealed class UnknownIdentityTests
                 changed.Remove(path);
         });
         Assert.Equal((Outcome.Failed, Reason.SourceChanged), (item.Outcome, item.Reason));
-        Assert.Empty(disk.Find(@"U:\to")!.Children);
-        Assert.Equal(changed!, disk.Snapshot());
+        var kept = Assert.Single(disk.Find(@"U:\to")!.Children);
+        Assert.StartsWith("~ff-", item.TempLeft);
+        Assert.Equal(item.TempLeft, kept.Name);
+        Assert.Equal("mine", disk.Text(kept));
+        Assert.Empty(kept.Streams);
+        var after = disk.Snapshot();
+        Assert.True(after.Remove(kept.Path));
+        Assert.Equal(changed!, after);
+        Assert.Equal(1, disk.OpenHandles); // The other writer.
     }
 
     [Fact]
@@ -133,5 +140,20 @@ public sealed class UnknownIdentityTests
         var request = Request(disk, OperationKind.Move, "a.txt") with { TargetFolder = @"C:\other" };
         var plan = new FileOperations(disk, new MemoryJournal()).Prepare(request, default);
         Assert.Equal(Reason.OtherVolume, Assert.Single(plan.Items).Refused);
+    }
+
+    [Fact]
+    public void TwoUnnumberedVolumesUnderOneDriveAreToldApartAtTheRename()
+    {
+        var disk = Disk(volumeZero: true);
+        // The same drive letter hides a second volume mounted on the destination folder.
+        disk.Find(@"U:\to")!.Body.Volume = new FakeFiles.Volume(@"U:\", 0);
+        disk.AddFile(@"U:\to", "other", "leave alone");
+        var before = disk.Snapshot();
+        var result = Run(disk, Request(disk, OperationKind.Move, "a.txt"), _ => { });
+        Assert.Equal((Outcome.Failed, Reason.OtherVolume), (result.Outcome, result.Reason));
+        Assert.Null(result.Undo);
+        Assert.Equal(before, disk.Snapshot());
+        Assert.Equal(0, disk.OpenHandles);
     }
 }

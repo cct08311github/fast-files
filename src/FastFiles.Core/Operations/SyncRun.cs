@@ -430,8 +430,10 @@ public sealed partial class FileOperations
                 return Reason.TargetChanged;
             if (row.Source is null || !SameTransferStamp(row.Source, item.Source)) return Reason.SourceChanged;
             if (row.Target is null || !SameTransferStamp(row.Target, conflict.Target)) return Reason.TargetChanged;
-            if (conflict.MayOverwrite) return Reason.None;
-            return conflict.WhyNot != Reason.None ? conflict.WhyNot : Reason.NotSupported;
+            if (!conflict.MayOverwrite) return conflict.WhyNot != Reason.None ? conflict.WhyNot : Reason.NotSupported;
+            // The newly prepared plan must not turn a same-stamp edit since the scan into consent.
+            return !row.TargetDigest.IsDefaultOrEmpty && row.TargetDigest.AsSpan().SequenceEqual(item.ReplacedDigest.AsSpan())
+                ? Reason.None : Reason.TargetChanged;
         }
     }
 }

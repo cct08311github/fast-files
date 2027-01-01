@@ -59,6 +59,7 @@ public sealed partial class FileOperations
                 }
                 catch (Halt halt)
                 {
+                    stop.ThrowIfCancellationRequested();
                     if (halt.Code != 0 && halt.Outcome is Outcome.Failed or Outcome.Unknown)
                         _reports?.Report(DiagnosticStage.Planning, code: halt.Code);
                     // A refusal to replace must not take away Skip or Keep Both.
@@ -105,17 +106,17 @@ public sealed partial class FileOperations
 
     private bool SameReplacementParent(Folder folder, FolderRef expected, Reason gone)
     {
-        var stamp = Read(folder.Held, "", false, gone);
-        var path = ReplacementPath(folder.Held, "", gone);
+        var stamp = Read(folder.Held, "", folder.OnServer, gone);
+        var path = ReplacementPath(folder.Held, "", folder.OnServer, gone);
         if (string.IsNullOrEmpty(path)) throw Refuse(gone);
         return folder.Ref == expected && SameForm(stamp.Id, expected.Id) && stamp.IsFolder && stamp.ReparseTag == 0
             && (stamp.Attributes & (FileAttributes.ReparsePoint | OnlineOnly)) == 0 && path == expected.FinalPath;
     }
 
-    private string ReplacementPath(IHeld file, string name, Reason gone)
+    private string ReplacementPath(IHeld file, string name, bool onServer, Reason gone)
     {
         var found = _files.FinalPath(file, out var path);
-        if (!found.Ok) throw Fail(found, name, false, gone);
+        if (!found.Ok) throw Fail(found, name, onServer, gone);
         return path;
     }
 
@@ -147,7 +148,7 @@ public sealed partial class FileOperations
         if (!SameTransferStamp(item.Source, stamp)) throw Refuse(Reason.SourceChanged);
         var opened = _files.Open(target.Held, listed.Name, Use.ReadForMove, out var guard);
         using var destination = guard;
-        if (!opened.Ok) throw Fail(opened, existing, false, Reason.TargetChanged);
+        if (!opened.Ok) throw Fail(opened, existing, target.OnServer, Reason.TargetChanged);
         if (destination is null || !destination.KeepsWritersOut) throw Refuse(Reason.InUse);
         Verify(destination, target, existing, old, Reason.TargetChanged);
         var sourceRights = !KeepsNoPermissions(source);
@@ -157,14 +158,16 @@ public sealed partial class FileOperations
             || targetRights && (_files.ReadAccess(target.Held) is null || (wanted = _files.ReadAccess(destination)) is null))
             throw Refuse(Reason.CannotKeepPermissions);
 
-        var streams = CheckStreams(original, listed.Name, stamp.Size, out var bytes);
+        var streams = CheckStreams(original, listed.Name, source.OnServer, stamp.Size, out var bytes);
         // A copy would lose them without a word, and an overwrite is not offered for that.
         if (streams.Count > 0 && KeepsStreams(target) != true) throw Refuse(Reason.CannotKeepStreams);
-        var previous = CheckStreams(destination, existing, old.Size, out _);
+        var previous = CheckStreams(destination, existing, target.OnServer, old.Size, out _);
         if (plan.AcrossVolumes && (item.TransferBytes != bytes || !SameStreams(item.TransferStreams, streams)))
             throw Refuse(Reason.SourceChanged);
-        if (!SameStreams(previous, StreamsOf(destination, existing, false))
-            || !SameStreams(streams, StreamsOf(original, listed.Name, false))) throw Refuse(Reason.CannotKeepStreams);
+        using var readers = new OldContents(_files, destination, existing, old, previous, stop);
+        var digest = readers.Digest();
+        if (!SameStreams(previous, StreamsOf(destination, existing, target.OnServer))
+            || !SameStreams(streams, StreamsOf(original, listed.Name, source.OnServer))) throw Refuse(Reason.CannotKeepStreams);
         if (targetRights && !wanted!.SameAs(_files.ReadAccess(destination))
             || sourceRights && !own!.SameAs(_files.ReadAccess(original)))
             throw Refuse(Reason.CannotKeepPermissions);
@@ -174,20 +177,20 @@ public sealed partial class FileOperations
         {
             Conflict = conflict with { MayOverwrite = true, WhyNot = Reason.None, TargetKeepsNoPermissions = !targetRights },
             TransferStreams = [.. streams], TransferBytes = bytes, ReplacedStreams = [.. previous],
-            SourceAccess = own, ReplacedAccess = wanted,
+            ReplacedDigest = digest, SourceAccess = own, ReplacedAccess = wanted,
         };
 
         void Verify(IHeld file, Folder parent, string name, ItemStamp expected, Reason gone)
         {
-            if (!file.KeepsWritersOut || ReplacementPath(file, name, gone) != ChildPath(parent, name)
-                || !SameTransferStamp(expected, Read(file, name, false, gone))
+            if (!file.KeepsWritersOut || ReplacementPath(file, name, parent.OnServer, gone) != ChildPath(parent, name)
+                || !SameTransferStamp(expected, Read(file, name, parent.OnServer, gone))
                 || !SameTransferStamp(expected, Taken(parent, listed.Name, true, out var actual, gone)) || actual != name)
                 throw Refuse(gone);
         }
 
-        IReadOnlyList<NamedStream> CheckStreams(IHeld file, string name, long size, out long bytes)
+        IReadOnlyList<NamedStream> CheckStreams(IHeld file, string name, bool onServer, long size, out long bytes)
         {
-            var streams = StreamsOf(file, name, false);
+            var streams = StreamsOf(file, name, onServer);
             bytes = TransferSize(size, streams);
             if (streams.Count == 0) return streams;
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -195,13 +198,12 @@ public sealed partial class FileOperations
             {
                 stop.ThrowIfCancellationRequested();
                 var key = stream.Name;
-                if (key.Length <= 7 || key[0] != ':' || !key.EndsWith(":$DATA", StringComparison.Ordinal)
-                    || !SafeNames.IsOneName(key[1..^6]) || !SafeNames.IsWellFormedUtf16(key) || !names.Add(key)) throw Refuse(Reason.CannotKeepStreams);
+                CheckReplacementStreamName(key, names);
                 // A writer of a named stream can coexist with the guard on the main stream.
                 var error = _files.OpenContent(file, key, false, true, out var content);
                 using (content)
                 {
-                    if (!error.Ok) throw Fail(error, name, false);
+                    if (!error.Ok) throw Fail(error, name, onServer);
                     if (content is null || !content.CheckHandle(out var length).Ok || length != stream.Size)
                         throw Refuse(Reason.CannotKeepStreams);
                 }

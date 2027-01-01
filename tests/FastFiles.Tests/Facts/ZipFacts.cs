@@ -75,10 +75,13 @@ public sealed class ZipFacts : WindowsFacts
     {
         var all = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = true };
         var from = Other.Exact(root);
-        return string.Join("; ", Directory.GetFileSystemEntries(from, "*", all)
-            .Select(path => Path.GetRelativePath(from, path).Replace('\\', '/') + (Directory.Exists(path)
-                ? "/" : "=" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))[..16]))
-            .Order(StringComparer.Ordinal));
+        return string.Join("; ", Directory.GetFileSystemEntries(from, "*", all).Select(path =>
+        {
+            var name = Path.GetRelativePath(from, path).Replace('\\', '/');
+            if (Directory.Exists(path)) return name + "/";
+            using var file = File.OpenRead(path);
+            return $"{name}={file.Length}:{Convert.ToHexString(SHA256.HashData(file))}";
+        }).Order(StringComparer.Ordinal));
     }
 
     private void ExpectTree(string what, string expected, string folder)
@@ -208,9 +211,11 @@ public sealed class ZipFacts : WindowsFacts
         Box.File(ascii, "notes.txt", "notes");
         Box.File(Box.Folder("parent2", "source", "sub"), "report (1).txt", "report");
         File.WriteAllBytes(Path.Combine(ascii, "data.bin"), Random(1400, 65_536));
-        var asciiContent = Tree(ascii);
+        var asciiBytes = Directory.GetFiles(ascii, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length);
+        var asciiControl = Tree(ascii);
         var zips = Box.Folder("zips");
         var compress = Path.Combine(zips, "compress.zip");
+        var compressAscii = Path.Combine(zips, "compress-ascii.zip");
 
         // Theirs, unpacked here. A single folder at the top becomes the new folder itself.
         Try("Compress-Archive", () =>
@@ -218,18 +223,13 @@ public sealed class ZipFacts : WindowsFacts
             ZipShell.Compress(source, compress, 60_000);
             Back("compress.zip", controlContent);
         });
-        var shell = External("Explorer packing", () => ZipShell.ExplorerCreate(source, Path.Combine(zips, "shell.zip"), files, wait));
-        if (shell.StartsWith("done", StringComparison.Ordinal))
-            Try("ZIP made by the Explorer", () => Back("shell.zip", controlContent));
-        else
+        Try("Compress-Archive English", () =>
         {
-            Note("ZIP made by the Explorer", ExplorerReply.Status(shell));
-            shell = External("Explorer packing English names",
-                () => ZipShell.ExplorerCreate(ascii, Path.Combine(zips, "shell-ascii.zip"), files, wait));
-            if (!shell.StartsWith("done", StringComparison.Ordinal))
-                Note("ZIP made by the Explorer of English names", ExplorerReply.Status(shell));
-            else Try("ZIP made by the Explorer of English names", () => Back("shell-ascii.zip", asciiContent));
-        }
+            ZipShell.Compress(ascii, compressAscii, 60_000);
+            Back("compress-ascii.zip", asciiControl);
+        });
+        ExplorerPack("Chinese", source, "shell.zip", controlContent);
+        ExplorerPack("English", ascii, "shell-ascii.zip", asciiControl);
 
         // Ours, unpacked by them. An empty folder is kept too.
         Box.Folder("parent", "來源", "空資料夾");
@@ -244,13 +244,20 @@ public sealed class ZipFacts : WindowsFacts
             ExpectTree("ours unpacked by Expand-Archive", content, Path.Combine(expanded, "來源"));
         });
         Box.Folder("parent2", "source", "empty");
-        asciiContent = Tree(ascii);
+        var asciiContent = Tree(ascii);
         Pack(Choose(Path.GetDirectoryName(ascii)!, "source"), zips, "ours-ascii.zip");
+        var oursAscii = Path.Combine(zips, "ours-ascii.zip");
+        Try("Expand-Archive English", () =>
+        {
+            var folder = Box.Folder("expanded-ascii");
+            ZipShell.Expand(oursAscii, folder, 60_000);
+            ExpectTree("ours unpacked by Expand-Archive English", asciiContent, Path.Combine(folder, "source"));
+        });
         var tarredAscii = Box.Folder("tar-ascii");
         Try("tar.exe of English names", () =>
         {
             const string what = "ours of English names unpacked by tar.exe";
-            var failure = Tar(Path.Combine(zips, "ours-ascii.zip"), tarredAscii);
+            var failure = Tar(oursAscii, tarredAscii);
             if (failure is null) ExpectTree(what, asciiContent, Path.Combine(tarredAscii, "source"));
             else Expect(what, "done", failure, false);
         });
@@ -273,28 +280,49 @@ public sealed class ZipFacts : WindowsFacts
             var control = Tar(compress, Box.Folder("tar-control"));
             if (control is null) Expect(what, "done", $"{failure}; it unpacks compress.zip", false);
             else if (failure == TarUnreadableName && control == failure)
-                Note(what, "tar.exe cannot read the Chinese names in either archive: " + failure);
+                Note("ZIP coverage gap: tar.exe extraction Chinese", "both archives fail with " + failure);
             else Expect(what, "done", $"ours: {failure}; of Compress-Archive: {control}", false);
         });
-        var copied = Box.Folder("copied");
-        shell = External("Explorer extraction", () => ZipShell.ExplorerExtract(ours, copied, files, bytes, wait, folders: 3));
-        const string explorer = "ours unpacked by the Explorer";
-        if (shell.StartsWith("done ", StringComparison.Ordinal)) ExpectTree(explorer, content, Path.Combine(copied, "來源"));
-        else if (!ExplorerReply.NeedsControl(shell)) Expect(explorer, "done", ExplorerReply.Status(shell), false);
-        else if (!File.Exists(compress)) Expect(explorer, "done", $"{ExplorerReply.Status(shell)}; missing comparison archive", false);
-        else
+        ExplorerUnpack("Chinese", "來源", ours, content, bytes, compress, controlContent);
+        ExplorerUnpack("English", "source", oursAscii, asciiContent, asciiBytes, compressAscii, asciiControl);
+
+        void ExplorerPack(string names, string folder, string name, string expected)
         {
-            var other = Box.Folder("copied-control");
-            var control = External("Explorer comparison",
-                () => ZipShell.ExplorerExtract(compress, other, files, bytes, wait, folders: 2));
-            if (control.StartsWith("done ", StringComparison.Ordinal))
-                ExpectTree("compress.zip unpacked by the Explorer", controlContent, Path.Combine(other, "來源"));
-            // Compare the original responses, but never log external command output.
-            var observed = $"ours: {ExplorerReply.Status(shell)}; control: {ExplorerReply.Status(control)}";
-            if (control == shell && !Directory.EnumerateFileSystemEntries(copied).Any()
-                && !Directory.EnumerateFileSystemEntries(other).Any())
-                Note(explorer, "neither usable here: " + observed);
-            else Expect(explorer, "done", observed, false);
+            var what = "Explorer packing " + names;
+            Try(what, () =>
+            {
+                var reply = ZipShell.ExplorerCreate(folder, Path.Combine(zips, name), files, wait);
+                if (reply.StartsWith("done ", StringComparison.Ordinal)) Back(name, expected);
+                else if (reply == "nothing: no shell folder" || reply.StartsWith("nothing: after the wait ", StringComparison.Ordinal))
+                    Note("ZIP coverage gap: " + what, ExplorerReply.Status(reply));
+                else Expect(what, "done", ExplorerReply.Status(reply), false);
+            });
+        }
+
+        void ExplorerUnpack(string names, string root, string archive, string expected, long size, string reference, string original)
+        {
+            var what = "Explorer extraction " + names;
+            Try(what, () =>
+            {
+                var copied = Box.Folder("copied-" + names);
+                var shell = ZipShell.ExplorerExtract(archive, copied, files, size, wait, folders: 3);
+                if (shell.StartsWith("done ", StringComparison.Ordinal)) ExpectTree(what, expected, Path.Combine(copied, root));
+                else if (!ExplorerReply.NeedsControl(shell)) Expect(what, "done", ExplorerReply.Status(shell), false);
+                else if (!File.Exists(reference)) Expect(what, "done", $"{ExplorerReply.Status(shell)}; missing comparison archive", false);
+                else
+                {
+                    var other = Box.Folder("control-" + names);
+                    var control = ZipShell.ExplorerExtract(reference, other, files, size, wait, folders: 2);
+                    if (control.StartsWith("done ", StringComparison.Ordinal))
+                        ExpectTree(what + " control", original, Path.Combine(other, root));
+                    // Compare the original responses, but never log external command output.
+                    var observed = $"ours: {ExplorerReply.Status(shell)}; control: {ExplorerReply.Status(control)}";
+                    if (control == shell && !Directory.EnumerateFileSystemEntries(copied).Any()
+                        && !Directory.EnumerateFileSystemEntries(other).Any())
+                        Note("ZIP coverage gap: " + what, "neither usable here: " + observed);
+                    else Expect(what, "done", observed, false);
+                }
+            });
         }
 
         void Back(string name, string expected)
@@ -316,6 +344,7 @@ public sealed class ZipFacts : WindowsFacts
         }
         catch (InvalidOperationException e)
         {
+            if (e is ProcessOutputTimeoutException) return ZipShell.Failure(e);
             const string diagnostic = "tar.exe failed (1): tar.exe: Archive entry has empty or unreadable filename";
             return e.Message.StartsWith(diagnostic, StringComparison.Ordinal) ? TarUnreadableName : "other tar.exe failure";
         }
@@ -414,7 +443,7 @@ public sealed class ZipFacts : WindowsFacts
         var independent = shortName.Equals(longName, StringComparison.OrdinalIgnoreCase);
         if (independent)
         {
-            Note("8.3 name of a long name", "no alias for this file; alias collision not tested");
+            Note("ZIP coverage gap: 8.3 alias extraction", "no short alias; testing an independent name only");
             shortName = "SAMPLE~1.TXT";
         }
         var zip = new ZipBytes();
@@ -433,7 +462,7 @@ public sealed class ZipFacts : WindowsFacts
         else
         {
             var listed = result.Failures is [{ } failure] && failure.Path == shortName && failure.Reason == Reason.NameTaken;
-            Expect($"entry {shortName} listed as failed", "Partial, NameTaken", Describe(result),
+            Expect($"8.3 alias {shortName} listed as failed", "Partial, NameTaken", Describe(result),
                 result.Outcome == ExtractOutcome.Partial && listed);
         }
         Assert.NotNull(result.Location);
@@ -467,10 +496,24 @@ public sealed class ZipFacts : WindowsFacts
         return Keep(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
     }
 
-    private void ExpectClean(string what, string? reported, string folder)
+    private string ExpectRetained(string folder, string? reported, bool pack = false)
     {
-        var empty = Names(folder) == "[]";
-        Expect(what, "cleaned up", $"reported={reported is not null}, empty={empty}", reported is null && empty);
+        var actual = Assert.Single(Directory.GetFileSystemEntries(folder));
+        Assert.StartsWith("~ff-", Path.GetFileName(actual));
+        Assert.NotNull(reported);
+        if (pack)
+        {
+            using var archive = File.OpenHandle(actual);
+            Assert.Equal(0, WindowsFiles.FinalPath(archive, Native.VolumeNameGuid, out var physical));
+            Expect("retained ZIP", "exact temporary path", $"same path={reported == physical}", reported == physical);
+            Assert.Equal(physical, reported);
+        }
+        else
+        {
+            Assert.Equal(0, WindowsFiles.FinalPath(Hold(actual), Native.VolumeNameGuid, out var physical));
+            ExpectFolder("retained root", reported, physical, actual);
+        }
+        return actual;
     }
 
     private void ExpectSource(string what, string path, byte[] before, string expectedZone = HostMark)
@@ -539,25 +582,16 @@ public sealed class ZipFacts : WindowsFacts
         Expect("stop after one complete file", "cancelled", $"ready={ready}, {result.Outcome}, placed={result.Location is not null}",
             ready && result.Outcome == ExtractOutcome.Cancelled && result.Location is null);
         Assert.True(ready && result.Outcome == ExtractOutcome.Cancelled);
-        if (scenario is "unmarked" or "marked")
-        {
-            ExpectClean("unchanged output", result.Left, to);
-        }
-        else
-        {
-            var left = Assert.Single(Directory.GetDirectories(to));
-            Assert.Equal(0, WindowsFiles.FinalPath(Hold(left), Native.VolumeNameGuid, out var physical));
-            ExpectFolder("reported folder", result.Left, physical);
-            var names = Names(left);
-            Expect("changed output", "[first.txt]", names, names == "[first.txt]");
-            var first = Path.Combine(left, "first.txt");
-            using var onDisk = File.OpenHandle(first);
-            using var reported = File.OpenHandle(Path.Combine(result.Left!, "first.txt"));
-            ExpectIdentity("reported file", Stamp(onDisk).Id.IsSameAs(Stamp(reported).Id));
-            ExpectText("main data", first, scenario == "same-size" ? "modified" : "original");
-            ExpectZone("mark", first);
-            if (scenario == "added-stream") ExpectNote(first + ":notes", "notes");
-        }
+        var left = ExpectRetained(to, result.Left);
+        var names = Names(left);
+        Expect("retained output", "[first.txt]", names, names == "[first.txt]");
+        var first = Path.Combine(left, "first.txt");
+        using var onDisk = File.OpenHandle(first);
+        using var reported = File.OpenHandle(Path.Combine(result.Left!, "first.txt"));
+        ExpectIdentity("reported file", Stamp(onDisk).Id.IsSameAs(Stamp(reported).Id));
+        ExpectText("main data", first, scenario == "same-size" ? "modified" : "original");
+        ExpectZone("mark", first, scenario == "unmarked" ? "none" : Mark);
+        if (scenario == "added-stream") ExpectNote(first + ":notes", "notes");
     }
 
     [Theory]
@@ -594,19 +628,15 @@ public sealed class ZipFacts : WindowsFacts
         Expect("cancel after the inner file", "cancelled", $"ready={ready}, {result.Outcome}, placed={result.Location is not null}",
             ready && result.Outcome == ExtractOutcome.Cancelled && result.Location is null);
         Assert.True(ready && result.Outcome == ExtractOutcome.Cancelled);
-        if (scenario == "unchanged")
-        {
-            ExpectClean("unchanged tree", result.Left, to);
-            return;
-        }
-        var left = Assert.Single(Directory.GetDirectories(to));
-        Assert.Equal(0, WindowsFiles.FinalPath(Hold(left), Native.VolumeNameGuid, out var physical));
-        ExpectFolder("retained root", result.Left, physical);
-        var retained = scenario == "root" ? left : Assert.Single(Directory.GetDirectories(left));
+        var left = ExpectRetained(to, result.Left);
+        var inner = Assert.Single(Directory.GetFileSystemEntries(left));
+        Assert.Equal("inner", Path.GetFileName(inner));
+        Assert.Equal("[only.txt]", Names(inner));
+        ExpectText("retained child", Path.Combine(result.Left!, "inner", "only.txt"), "one");
+        var retained = scenario == "root" ? left : inner;
         var reported = scenario == "root" ? result.Left! : Path.Combine(result.Left!, "inner");
-        var same = Stamp(Hold(retained)).Id.IsSameAs(Stamp(Hold(reported)).Id);
-        var empty = Names(retained) == "[]";
-        Expect("retained directory", "same identity, no children", $"same identity={same}, empty={empty}", same && empty);
+        ExpectIdentity("retained directory", Stamp(Hold(retained)).Id.IsSameAs(Stamp(Hold(reported)).Id));
+        if (scenario == "unchanged") return;
         var readBack = File.ReadAllBytes(reported + ":note");
         var matches = readBack.SequenceEqual(bytes);
         Expect("folder data", $"{bytes.Length} bytes intact", $"{readBack.Length} bytes, matches={matches}", matches);
@@ -681,20 +711,22 @@ public sealed class ZipFacts : WindowsFacts
         Expect("cancel during the write", "primary writer excluded", $"ready={ready}, blocked={blocked}", ready && blocked);
         Assert.True(ready && blocked);
         ExpectSource("source", source, before);
-        if (!add)
-        {
-            ExpectClean("unmodified output", left, to);
-            return;
-        }
         Assert.NotNull(file);
         Assert.NotNull(left);
+        var retained = ExpectRetained(to, left, pack);
+        Assert.Equal(file, pack ? retained : Assert.Single(Directory.GetFileSystemEntries(retained)));
         var reported = pack ? left : Path.Combine(left, "leaf.bin");
         using var actual = File.OpenHandle(file);
         using var found = File.OpenHandle(reported);
         ExpectIdentity("retained output", Stamp(actual).Id.IsSameAs(Stamp(found).Id));
-        var noteMatches = File.ReadAllText(reported + ":note") == "kept";
-        var zone = Zone(reported);
-        Expect("data streams", "note and zone intact", $"note matches={noteMatches}, {ZoneLabel(zone)}", noteMatches && zone == Mark);
+        if (!pack)
+        {
+            var partial = File.ReadAllBytes(reported);
+            Assert.InRange(partial.Length, 1, data.Length - 1);
+            Assert.Equal(data[..partial.Length], partial);
+        }
+        if (add) ExpectNote(reported + ":note", "kept");
+        ExpectZone("retained zone", reported);
     }
 
     [Theory]
@@ -751,6 +783,9 @@ public sealed class ZipFacts : WindowsFacts
         var left = Assert.Single(Directory.GetDirectories(to));
         Assert.Equal(0, WindowsFiles.FinalPath(Hold(left), Native.VolumeNameGuid, out var physical));
         ExpectFolder("reported folder", result.Left, physical, left);
+        var first = Path.Combine(physical, "first.txt");
+        ExpectText("retained sibling", first, "one");
+        ExpectZone("sibling mark", first);
         var reported = Path.Combine(physical, last);
         using var actual = File.OpenHandle(Path.Combine(left, last));
         using var found = File.OpenHandle(reported);
@@ -797,7 +832,8 @@ public sealed class ZipFacts : WindowsFacts
             }
             observed = true;
         };
-        var result = Unpack(new FileOperations(calls, calls), from, "sample.zip", to).Result;
+        var reports = new List<OperationProgress>();
+        var result = Unpack(new FileOperations(calls, calls), from, "sample.zip", to, progress: new Progress(reports.Add)).Result;
         var attempts = calls.Names.Count(n => n == "SetBasic");
         Expect("before the first stamp after close", "file read, time attempted if available",
             $"read={observed}, attempts={attempts}", observed && attempts == (time == "missing" ? 0 : 1));
@@ -813,7 +849,14 @@ public sealed class ZipFacts : WindowsFacts
             Assert.DoesNotContain("Rename", calls.Names);
             ExpectFolder("retained output", result.Left, physical, folder);
         }
-        else ExpectFolder("unchanged output", Whole("unchanged file", result), physical);
+        else
+        {
+            ExpectFolder("unchanged output", Whole("unchanged file", result), physical);
+            var phases = reports.Select(p => (p.Phase, p.Bytes, p.Files)).ToArray();
+            Expect("separate writing and read back", "3 bytes written and checked", string.Join(", ", phases),
+                phases is [(OperationPhase.Copying, 3, 1), (OperationPhase.Comparing, 0, 0), (OperationPhase.Comparing, 3, 1)]
+                && result.Bytes == 3 && result.Files == 1);
+        }
         ExpectText("main data", Path.Combine(physical, name), change ? "two" : "one");
         ExpectZone("output mark", Path.Combine(physical, name));
         Assert.Equal([JournalStep.Intended, change ? JournalStep.Failed : JournalStep.Finished],
@@ -862,24 +905,27 @@ public sealed class ZipFacts : WindowsFacts
             var result = engine.RunPack(plan, progress, Stop);
             Expect("pack result", marked ? "complete" : "source changed", $"{result.Outcome}, {result.Reason}",
                 marked ? result.Outcome == PackOutcome.Complete : result.Outcome == PackOutcome.Failed
-                && result.Reason == Reason.SourceChanged && result.Location is null && result.Left is null);
-            output = result.Location;
+                && result.Reason == Reason.SourceChanged && result.Location is null && result.Left is not null);
+            output = result.Location ?? result.Left;
         }
         else
         {
             var result = Unpack(engine, from, "sample.zip", to, progress: progress).Result;
             Expect("unpack result", marked ? "complete" : "source changed", Describe(result),
                 marked ? result.Outcome == ExtractOutcome.Complete : result.Outcome == ExtractOutcome.Failed
-                && result.Reason == Reason.SourceChanged && result.Location is null && result.Left is null);
-            output = result.Location is null ? null : Path.Combine(result.Location, "one.bin");
+                && result.Reason == Reason.SourceChanged && result.Location is null && result.Left is not null);
+            output = result.Location ?? result.Left;
         }
         Expect("source mark", marked ? "write excluded" : "added", marked ? $"ready={ready}, write error={write}" : $"added={ready}",
             ready && (!marked || write == 32));
         Assert.True(ready);
         ExpectSource("source bytes and full mark", source, before);
         ExpectError("source mark released", 0, Other.TryOpen(stream, Native.FileWriteData));
-        if (marked) ExpectZone("output zone", output);
-        else ExpectClean("temporary output", output, to);
+        Assert.NotNull(output);
+        if (!marked) ExpectRetained(to, output, pack);
+        var file = pack ? output : Path.Combine(output, "one.bin");
+        ExpectZone("output zone", file, marked ? Mark : "none");
+        if (!pack) ExpectText("output data", file, "one");
     }
 
     [Theory]
@@ -1028,15 +1074,23 @@ public sealed class ZipFacts : WindowsFacts
                 if (++waits == 2 && released) held?.Dispose();
             },
         };
-        var result = Unpack(engine, from, "a.zip", to, progress: new Progress(() =>
+        var compared = new List<long>();
+        var result = Unpack(engine, from, "a.zip", to, progress: new Progress(p =>
         {
-            held ??= HoldFirstFile(to, "first");
+            if (p.Phase == OperationPhase.Comparing) compared.Add(p.Bytes);
+            if (p.Phase == OperationPhase.Copying) held ??= HoldFirstFile(to, "first");
         })).Result;
 
         Expect("a file was held in the temporary folder", "yes", held is null ? "no" : "yes", held is not null);
         var expected = released ? ExtractOutcome.Complete : ExtractOutcome.NotRenamed;
-        Expect("outcome", $"{expected}", Describe(result), result.Outcome == expected);
+        var reason = released ? Reason.None : Reason.SystemError;
+        var code = released ? 0 : unchecked((int)NtStatus.AccessDenied);
+        Expect("rename, with no failed child verification", $"{expected}, {reason}, 0x{code:X8}", Describe(result),
+            result.Outcome == expected && result.Reason == reason && result.WindowsError == code && result.Failures.Count == 0);
         Expect("tries that waited", released ? "2" : "5", $"{waits}", waits == (released ? 2 : 5));
+        var passes = Enumerable.Repeat(new long[] { 0, 5, 11 }, waits + 1).SelectMany(pass => pass);
+        Expect("read back after every wait", string.Join(", ", passes), string.Join(", ", compared),
+            compared.SequenceEqual(passes) && result.Bytes == 11 && result.Files == 2);
         var folder = released ? result.Location : result.Left;
         Expect("the folder is told", "yes", folder is null ? "no" : "yes", folder is not null);
         Assert.NotNull(folder);

@@ -9,7 +9,7 @@ public sealed partial class OperationFacts
 {
     public enum AtReplacement
     {
-        Copy, Move, CancelPreparedCopy, CancelAfterRename, CancelBeforeRemoval, WrongMain, WrongNamed
+        Copy, Move, CancelPreparedCopy, CancelAtSecondStart, CancelAfterRename, CancelBeforeRemoval, WrongMain, WrongNamed
     }
 
     // Interrupt the copy only after the complete temporary file has been recorded.
@@ -34,6 +34,9 @@ public sealed partial class OperationFacts
     [InlineData(null, AtReplacement.CancelPreparedCopy)]
     [InlineData(false, AtReplacement.CancelPreparedCopy)]
     [InlineData(true, AtReplacement.CancelPreparedCopy)]
+    [InlineData(null, AtReplacement.CancelAtSecondStart)]
+    [InlineData(false, AtReplacement.CancelAtSecondStart)]
+    [InlineData(true, AtReplacement.CancelAtSecondStart)]
     [InlineData(null, AtReplacement.CancelAfterRename)]
     [InlineData(false, AtReplacement.CancelAfterRename)]
     [InlineData(true, AtReplacement.CancelAfterRename)]
@@ -108,6 +111,7 @@ public sealed partial class OperationFacts
                 WrongFirstBit = (file, stream) =>
                 {
                     var renamed = Files.FinalPath(file, out var at).Ok
+                        && _journal.Records.LastOrDefault()?.Step == JournalStep.Committed
                         && at.EndsWith(@"\" + existing, StringComparison.Ordinal);
                     var now = when == AtReplacement.WrongMain
                         ? stream.Length == 0 && at.EndsWith(".tmp", StringComparison.Ordinal) : stream == bud && renamed;
@@ -119,9 +123,17 @@ public sealed partial class OperationFacts
             engine = new FileOperations(faults, _journal);
         }
         var reports = new List<OperationProgress>();
+        var beforeRename = new List<long>();
+        var afterRename = new List<long>();
         var progress = new Heard(p =>
         {
             reports.Add(p);
+            if (p.Phase == OperationPhase.Comparing)
+            {
+                var committed = _journal.Records[^1].Step == JournalStep.Committed;
+                (committed ? afterRename : beforeRename).Add(p.Bytes);
+                if (when == AtReplacement.CancelAtSecondStart && committed) stop.Cancel();
+            }
             if (when == AtReplacement.CancelAfterRename && p.Phase == OperationPhase.Comparing
                 && p.Bytes > 2 * bytes && p.Bytes < 3 * bytes) stop.Cancel();
             if (when == AtReplacement.CancelBeforeRemoval && p.Phase == OperationPhase.RemovingSource) stop.Cancel();
@@ -133,7 +145,8 @@ public sealed partial class OperationFacts
         var removing = reports.Where(p => p.Phase == OperationPhase.RemovingSource).ToArray();
         // After the rename the new file has the name, whatever happens to the source.
         var late = wrong && when == AtReplacement.WrongNamed;
-        var published = done || late || when is AtReplacement.CancelAfterRename or AtReplacement.CancelBeforeRemoval;
+        var published = done || late || when is AtReplacement.CancelAtSecondStart or AtReplacement.CancelAfterRename
+            or AtReplacement.CancelBeforeRemoval;
         var (outcome, reason) = done ? (Outcome.Done, Reason.None)
             : late ? (Outcome.Unknown, Reason.ContentsDiffer)
             : wrong ? (Outcome.Refused, Reason.ContentsDiffer)
@@ -148,6 +161,7 @@ public sealed partial class OperationFacts
         Assert.Null(item.AlternateName);
         Assert.Equal(wrong ? 1 : 0, injected);
         Assert.Equal(!done && !wrong, stop.IsCancellationRequested);
+        Assert.Equal(reports.Select(p => p.Bytes).Order(), reports.Select(p => p.Bytes));
         if (stop.IsCancellationRequested)
         {
             Assert.Single(reports, p => p.Phase == OperationPhase.Cancelling);
@@ -158,8 +172,12 @@ public sealed partial class OperationFacts
         {
             // One comparison before the rename and, for a move, another after it.
             Assert.Equal(bytes, compared[0]);
+            if (published) Assert.Equal(2 * bytes, beforeRename[^1]);
+            if (published && moving) Assert.Equal(2 * bytes, afterRename[0]);
+            else Assert.Empty(afterRename);
             if (wrong) Assert.Equal(late ? 2 * bytes + data.LongLength : bytes, compared[^1]);
-            else if (when == AtReplacement.CancelAfterRename) Assert.InRange(compared[^1], 2 * bytes, 3 * bytes - 1);
+            else if (when == AtReplacement.CancelAtSecondStart) Assert.Equal(2 * bytes, Assert.Single(afterRename));
+            else if (when == AtReplacement.CancelAfterRename) Assert.InRange(compared[^1], 2 * bytes + 1, 3 * bytes - 1);
             else Assert.Equal(plan.Bytes, compared[^1]);
         }
         if (when is AtReplacement.Move or AtReplacement.CancelBeforeRemoval)
@@ -167,8 +185,8 @@ public sealed partial class OperationFacts
         else Assert.Empty(removing);
         if (done) Assert.Equal(plan.Bytes, reports[^1].Bytes);
 
-        // Before publishing, the temporary file is removed and the journal says so.
-        JournalStep[] steps = !published ? [JournalStep.Intended, JournalStep.TempComplete, JournalStep.Failed]
+        // A prepared file that was not published stays recorded for inspection.
+        JournalStep[] steps = !published ? [JournalStep.Intended, JournalStep.TempComplete]
             : late ? [JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed]
             : !done ? [JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed, JournalStep.SourceKept]
             : moving ? [JournalStep.Intended, JournalStep.TempComplete, JournalStep.Committed,
@@ -197,7 +215,7 @@ public sealed partial class OperationFacts
             Assert.Equal(fromDisk is null, r.SameVolume);
             SameStamp(source.Stamp, r.Source);
             SameStamp(old.Stamp, r.Replaced);
-            Assert.Equal(r.Step is not (JournalStep.Intended or JournalStep.TempComplete or JournalStep.Failed),
+            Assert.Equal(r.Step is not (JournalStep.Intended or JournalStep.TempComplete),
                 r.DidReplace);
             if (r.DidReplace) SameStamp(records[^1].Result!, r.Result);
         });
@@ -212,18 +230,24 @@ public sealed partial class OperationFacts
             ExpectNames("source retained", from, name);
             Check(start, name, source);
         }
-        // Nothing stays under the temporary name, whether the new file took its place or not.
-        Assert.Null(item.TempLeft);
-        ExpectNames("names in the target", to, existing);
-        ExpectError("temporary name absent", 2, Other.TryOpen(LocalName(target, temp), Native.FileReadAttributes));
+        if (!done) Assert.False(records[^1].ContentsVerified);
         if (published)
         {
+            Assert.Null(item.TempLeft);
+            ExpectNames("names in the target", to, existing);
+            ExpectError("temporary name absent", 2, Other.TryOpen(LocalName(target, temp), Native.FileReadAttributes));
             var placed = records[^1].Result;
             Assert.NotNull(placed);
             SameStamp(prepared with { Changed = placed.Changed }, placed);
             Check(target, existing, new MoveFixture(placed, old.Permissions, data, extra));
         }
-        else Check(target, existing, old);
+        else
+        {
+            Assert.Equal(temp, item.TempLeft);
+            ExpectNames("original and prepared copy", to, existing, temp);
+            Check(target, existing, old);
+            Check(target, temp, new MoveFixture(prepared, old.Permissions, data, extra));
+        }
 
         MoveFixture Make(IHeld parent, string spelling, byte[] main, byte[] named, byte[]? previous = null)
         {

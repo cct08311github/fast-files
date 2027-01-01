@@ -196,6 +196,7 @@ public sealed class ReplacementPlanTests
     public void BothEndsMustQualifyBeforeOfferingAReplacementOrVerifiedMove(string gap)
     {
         _disk.AddFile(Across, Name);
+        var before = _disk.Snapshot();
         // The source's file system matters to a move only; a copy reads it and nothing more.
         foreach (var parent in gap == "streams" ? [Across] : new[] { From, Across })
         {
@@ -203,13 +204,21 @@ public sealed class ReplacementPlanTests
             if (gap == "streams") volume.KeepsStreams = false;
             else volume.FileSystem = gap;
             var copy = Engine().PrepareInteractive(Request(OperationKind.Copy, Across), default);
-            if (parent == Across) Assert.False(Assert.Single(copy.Items).Conflict!.MayOverwrite);
+            var item = Assert.Single(copy.Items);
+            Assert.Equal(Reason.None, item.Refused);
+            Assert.NotNull(item.Conflict);
+            Assert.Equal(parent == From, item.Conflict.MayOverwrite);
+            var reason = gap == "streams" ? Reason.CannotKeepStreams : Reason.NotSupported;
+            Assert.Equal(parent == From ? Reason.None : reason, item.Conflict.WhyNot);
             if (gap == "streams") Assert.Contains(new Warning(WarningKind.LosesStreams, 0), copy.Warnings);
             var move = Engine().PrepareInteractive(Request(OperationKind.Move, Across), default);
-            Assert.False(Assert.Single(move.Items).Conflict?.MayOverwrite == true);
+            var refused = Assert.Single(move.Items);
+            Assert.Equal(reason, refused.Refused);
+            Assert.Null(refused.Conflict);
             volume.KeepsStreams = true;
             volume.FileSystem = "NTFS";
         }
+        Assert.Equal(before, _disk.Snapshot());
         Assert.Empty(_journal.Records);
         Assert.Equal(0, _disk.OpenHandles);
     }
