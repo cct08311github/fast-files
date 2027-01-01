@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using FastFiles.App;
+using FastFiles.Core;
 using FastFiles.Core.Archives;
 using FastFiles.Core.Operations;
 using FastFiles.Tests.Archives;
@@ -19,6 +20,25 @@ public sealed partial class ZipWindowTests
 
     [GeneratedRegex("""\b(?:(?:Label|Press)\(\s*|SetAutomationId\(\w+,\s*)([^,)\r\n]+)""")]
     private static partial Regex Ids();
+
+    [Fact]
+    public void ContrastProbeKeepsItsPipeProtocolAndSeparatesRedactedDiagnostics()
+    {
+        Assert.Equal("FileNotFoundException", DiagnosticLog.Category(new FileNotFoundException("detail", @"C:\Grove\leaf.zip")));
+        Assert.Equal("other", DiagnosticLog.Category(new UnlistedError("detail")));
+        var source = Read("ZipContrastProbeWindow.cs");
+        var check = Source.Method(source, "private async Task Check()");
+        Assert.Contains("""output.Write(passed ? "CHECKED"u8 : "FAILED"u8);""", check);
+        Assert.Contains("DiagnosticLog.Category(", check);
+        Assert.Contains("""Console.Error.WriteLine($"ZIP {stage} {category}");""", check);
+        Assert.DoesNotContain(".Message", check);
+        Assert.DoesNotContain(".GetType(", check);
+        Assert.Contains("ZipProbeStage.Read", source);
+        Assert.Contains("ZipProbeStage.Contrast", source);
+        Assert.Contains("ZipProbeStage.Button", source);
+    }
+
+    private sealed class UnlistedError(string message) : Exception(message);
 
     [Fact]
     public void ArchiveWindowSourcesDeclareExpectedIdsAndAvoidDirectReportAndFileOperationReferences()
@@ -156,8 +176,8 @@ public sealed partial class ZipWindowTests
     public void TheProgressWindowSourceDescribesCleanupAndVerification()
     {
         var text = Read("OperationProgressWindow.cs");
-        Assert.Contains("取消時只清理確認未變動的檔案。若有保留，結果會列出位置。", text);
-        Assert.Contains("取消時會嘗試移除未完成的 ZIP。若有保留，結果會列出位置。", text);
+        Assert.Contains("取消時會保留已建立的暫存資料夾，結果會列出位置。", text);
+        Assert.Contains("取消時會保留已建立的暫存 ZIP，結果會列出位置。", text);
         Assert.DoesNotContain("取消後會移除已解出的項目。", text);
         Assert.DoesNotContain("取消後會移除未完成的 ZIP。", text);
         Assert.Contains("2 * bytes", text);

@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Text;
 using FastFiles.Core;
 using FastFiles.Core.Operations;
@@ -46,6 +48,7 @@ internal sealed partial class FakeFiles : IFileSystem
         public bool Protected;
         public long Created, Modified, Changed;
         public readonly List<Handle> Open = [];
+        public HashSet<Node>? PendingNames;
     }
 
     /// <summary>One name of an item in one folder.</summary>
@@ -57,7 +60,7 @@ internal sealed partial class FakeFiles : IFileSystem
         public Node? Parent;
         public required Body Body;
         /// <summary>Deleted while another program has it open: it goes when the last handle closes.</summary>
-        public bool Pending;
+        public bool Pending => Body.PendingNames?.Contains(this) == true;
         public readonly List<Node> Children = [];
         public Volume Volume => Body.Volume;
         public ulong Id { get => Body.Id; set => Body.Id = value; }
@@ -108,7 +111,13 @@ internal sealed partial class FakeFiles : IFileSystem
         {
             if (!Node.Open.Remove(this)) return;
             OnClose?.Invoke();
-            if (DeletesOnClose || Node.Pending && !Node.Open.Any(h => !h.Dead)) Remove(Node);
+            if (DeletesOnClose) Remove(Node);
+            // The last handle may have been opened through a different hard link.
+            if (Node.Body.PendingNames is { } names && !Node.Open.Any(h => !h.Dead))
+            {
+                Node.Body.PendingNames = null;
+                foreach (var name in names) Remove(name);
+            }
         }
     }
 
@@ -261,11 +270,14 @@ internal sealed partial class FakeFiles : IFileSystem
 
     private static FsError Error(FsKind kind) => new(kind, (int)kind);
 
-    private static FsError Take(Node node, Right access, Right share, out IHeld? held, Use? use = null, string stream = "")
+    private FsError Take(Node node, Right access, Right share, out IHeld? held, Use? use = null, string stream = "")
     {
         held = null;
         // Windows answers "delete pending", which reads as not found.
         if (node.Pending) return Error(FsKind.NotFound);
+        // F56 and F78: a writable view of the main stream can outlive the handle that created it.
+        if (stream.Length == 0 && access != Right.None && (share & Right.Write) == 0 && WritableViews.Contains(node.Body))
+            return Error(FsKind.InUse);
         // Opens that ask for neither data nor delete are not checked by Windows.
         if (access != Right.None && node.Open.Any(h => !h.Dead && h.Stream == stream && h.Access != Right.None
             && ((access & ~h.Share) != 0 || (h.Access & ~share) != 0)))
@@ -319,7 +331,7 @@ internal sealed partial class FakeFiles : IFileSystem
         return OpenNode(node, use, out item);
     }
 
-    private static FsError OpenNode(Node node, Use use, out IHeld? item)
+    private FsError OpenNode(Node node, Use use, out IHeld? item)
     {
         item = null;
         var (access, share) = Rights(use);
@@ -460,31 +472,31 @@ internal sealed partial class FakeFiles : IFileSystem
         using var reading = new Handle(source, Right.Read, Right.All);
         Stamp(reading, out var was);
         Stamp(writing, out var made);
-        // Windows removes what a cancelled or failed copy made. A program that ends leaves it, and a lost
-        // connection leaves nobody to remove it.
-        FsError Gone(FsKind kind)
+        // STOP from the watch keeps the partial copy. Windows may still clean up on a native
+        // failure, which is distinct from a requested stop or a lost connection.
+        FsError Stopped(FsKind kind)
         {
             var broken = (watch as IBrokenCopy)?.Broken;
-            if (broken?.Kind != FsKind.ConnectionLost) Remove(copy);
+            if ((broken?.Kind ?? kind) is not (FsKind.Cancelled or FsKind.ConnectionLost)) Remove(copy);
             return broken ?? Error(kind);
         }
-        if (!Silent && !watch.Started(was!, made!, copy.Path, Of(targetFolder).Path, writing)) return Gone(FsKind.Cancelled);
+        if (!Silent && !watch.Started(was!, made!, copy.Path, Of(targetFolder).Path, writing)) return Stopped(FsKind.Cancelled);
         // Windows reports each stream, with handles of the stream, whose size is its own.
         if (into.Volume.KeepsStreams)
             foreach (var bytes in source.Streams.Values)
                 if (!watch.StreamStarted(NamedStreamsUnreadable ? null : was! with { Size = bytes.Length }))
-                    return Gone(FsKind.Cancelled);
+                    return Stopped(FsKind.Cancelled);
         var data = source.Data;
-        if (data.Length > into.Volume.Free) return Gone(FsKind.DiskFull);
+        if (data.Length > into.Volume.Free) return Stopped(FsKind.DiskFull);
         copy.Data = data[..(data.Length / 2)];
-        if (!watch.Progress(copy.Data.Length)) return Gone(FsKind.Cancelled);
+        if (!watch.Progress(copy.Data.Length)) return Stopped(FsKind.Cancelled);
         WhileCopying?.Invoke();
         // What was already read stays as it was then; the rest is read as it is now.
         copy.Data = [.. data.Take(copy.Data.Length), .. source.Data.Skip(copy.Data.Length)];
         if (into.Volume.KeepsStreams)
             foreach (var (name, bytes) in source.Streams) copy.Streams[name] = [.. bytes];
         (copy.Attributes, copy.Modified) = (source.Attributes, source.Modified);
-        return watch.Progress(copy.Data.Length) ? default : Gone(FsKind.Cancelled);
+        return watch.Progress(copy.Data.Length) ? default : Stopped(FsKind.Cancelled);
     }
 
     /// <summary>The most that one read gives, to be read in parts.</summary>
@@ -639,6 +651,7 @@ internal sealed partial class FakeFiles : IFileSystem
         if (Lost(copy)) return Error(FsKind.Other);
         var node = Of(copy);
         if (PrivateFails is { } failed) return failed;
+        if (RefusePermissionChange) return new(FsKind.AccessDenied, 5);
         if (IgnoresOwnerRights) return Error(FsKind.AccessDenied);
         if (!node.Volume.KeepsPermissions || node.Access is not { } before) return Error(FsKind.Other);
         node.Access = new AccessList(before.Owner, [new Ace(false, 0, 0x001F_01FF, OwnerRights)]);
@@ -651,15 +664,29 @@ internal sealed partial class FakeFiles : IFileSystem
     {
         list = null;
         if (ReadAccess(item) is not { } access) return Error(FsKind.Other);
-        var bytes = new List<byte> { 2, 0, 0, 0, (byte)access.Aces.Count, 0, 0, 0 };
+        var length = 8;
         foreach (var ace in access.Aces)
         {
-            var sid = Convert.FromHexString(ace.Sid);
-            bytes.AddRange([(byte)(ace.Deny ? 1 : 0), ace.Flags, (byte)(8 + sid.Length), 0]);
-            bytes.AddRange([.. BitConverter.GetBytes(ace.Mask), .. sid]);
+            var size = 8 + ace.Sid.Length / 2;
+            if (size > ushort.MaxValue - length) return Error(FsKind.Other);
+            length += size;
         }
-        bytes[2] = (byte)bytes.Count;
-        list = FileDacl.Read(bytes.ToArray(), (ushort)(Of(item).Protected ? 0x1004 : 0x0004));
+        var bytes = new byte[length];
+        bytes[0] = 2;
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(2), (ushort)length);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4), (ushort)access.Aces.Count);
+        var at = 8;
+        foreach (var ace in access.Aces)
+        {
+            var entry = bytes.AsSpan(at, 8 + ace.Sid.Length / 2);
+            entry[0] = (byte)(ace.Deny ? 1 : 0);
+            entry[1] = ace.Flags;
+            BinaryPrimitives.WriteUInt16LittleEndian(entry[2..], (ushort)entry.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(entry[4..], ace.Mask);
+            if (Convert.FromHexString(ace.Sid, entry[8..], out _, out _) != OperationStatus.Done) return Error(FsKind.Other);
+            at += entry.Length;
+        }
+        list = FileDacl.Read(bytes, (ushort)(Of(item).Protected ? 0x1004 : 0x0004));
         return list is null ? Error(FsKind.Other) : default;
     }
 

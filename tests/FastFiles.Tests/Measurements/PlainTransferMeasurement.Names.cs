@@ -58,11 +58,12 @@ public sealed partial class PlainTransferMeasurement
                             ItemStamp? two = null;
                             using (item)
                                 if (NtStatus.Ok(looked) && WindowsFiles.ReadStamp(item, out var second) == 0) two = second;
-                            var target = TargetColumn(Classify(path), 0);
+                            var target = Classify(path).Target(0, generation);
                             var ids = one is null || two is null ? "ids not read"
                                 : $"id known {one.Id.IsKnown} and {two.Id.IsKnown}, same numbers {one.Id == two.Id}";
                             Line(Name(mode), "R8 same file: " + how, "open guard " + Hex(status), target, "none",
-                                SourceColumn(path), ids + Damage(path, 0, generation), Unsafe(target, "whole", true, false));
+                                SourceColumn(path), ids + Damage(path, target, 0, generation),
+                                target == "other" || TransferEvidence.Unsafe(target, "whole", true, false));
                         }
                     }
                 }
@@ -71,7 +72,8 @@ public sealed partial class PlainTransferMeasurement
 
     private sealed class Observed
     {
-        public int Opens, NoName, Pending, Partial, OtherErrors;
+        public readonly Observation Reads = new(TimeSpan.FromMinutes(3));
+        public int Opens, NoName, Pending, OtherErrors;
         public Exception? Failed;
     }
 
@@ -86,7 +88,7 @@ public sealed partial class PlainTransferMeasurement
                 var bytes = new byte[size * 2];
                 ready.Set();
                 var watch = Stopwatch.StartNew();
-                while (!stop.IsSet && watch.Elapsed < TimeSpan.FromMinutes(3))
+                while (seen.Reads.Continue(stop.IsSet, watch.Elapsed))
                 {
                     var status = WindowsFiles.Open(Of(held!), name, Native.FileReadData | Native.FileReadAttributes, Other.All,
                         out var file);
@@ -100,7 +102,7 @@ public sealed partial class PlainTransferMeasurement
                         {
                             var (read, error) = Fill(file, 0, bytes);
                             if (error != 0) seen.OtherErrors++;
-                            else if (Content.Generation(bytes.AsSpan(0, read)) == 0) seen.Partial++;
+                            else seen.Reads.Read(read, size, Content.Generation(bytes.AsSpan(0, read)));
                         }
                     }
                 }
@@ -144,15 +146,19 @@ public sealed partial class PlainTransferMeasurement
                 stop.Set();
                 Assert.True(observer.Join(30_000), "The observer did not end.");
             }
-            Assert.True(seen.Failed is null, $"The observer failed: {seen.Failed}");
-            var target = TargetColumn(Classify(pair.To.Path), last);
+            var reads = seen.Reads;
+            var target = Classify(pair.To.Path).Target(last == pair.Old ? 0 : last, pair.Old);
             var left = temps.Select(t => TempColumn(pair.To.Local, t)).Where(t => t != "none").ToList();
-            var worst = left.Count == 0 ? "none" : left.Find(t => t != "whole") ?? "whole";
+            var worst = left.Count == 0 ? "none" : left.Find(TransferEvidence.Unverified) ?? left.Find(t => t != "whole") ?? "whole";
             Line(Name(mode), "R9 observer", string.Join(", ", calls.Select(c => $"{c.Value} x {c.Key}")), target, worst, "-",
-                $"opens {seen.Opens}, found no name {seen.NoName}, delete pending {seen.Pending}, partial {seen.Partial}, "
+                $"opens {seen.Opens}, whole {reads.Whole}, found no name {seen.NoName}, delete pending {seen.Pending}, "
+                + $"partial {reads.Partial}, timed out {reads.TimedOut}, observed to end {reads.SawStop}, "
                 + $"other errors {seen.OtherErrors}, renames refused and retried {refusals}, temps left {left.Count}"
-                + Damage(pair.To.Path, 0, last),
-                Unsafe(target, "-", true, false) || seen.NoName > 0 || seen.Partial > 0);
+                + Damage(pair.To.Path, target, 0, last),
+                TransferEvidence.Unsafe(target, "-", true, false, success: last != pair.Old)
+                || target == "other" || seen.NoName > 0 || reads.Partial > 0, unknown: !reads.Complete);
+            Assert.True(seen.Failed is null, $"The observer failed: {seen.Failed?.GetType().Name}");
+            Assert.True(reads.Complete, "The observer must read a complete file and remain active until the end.");
         }
     }
 }

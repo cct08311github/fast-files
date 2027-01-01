@@ -162,7 +162,7 @@ public sealed partial class PlainTransferMeasurement
                 {
                     if (mode == Mode.Classic) plan.InGap = change;
                     else plan.BeforeReplace = _ => change();
-                });
+                }, inGap: true);
             foreach (var kind in new[] { "longer", "same size", "swapped" })
             {
                 Changed(mode, $"r7l-{mode}-{number++}", kind, $"R7 changed after it was listed: {kind}", null);
@@ -173,7 +173,7 @@ public sealed partial class PlainTransferMeasurement
     }
 
     /// <summary>With no place to hook, the change is made before step 1 and step 3 compares with the stamp of before.</summary>
-    private void Changed(Mode mode, string name, string kind, string scenario, Action<Plan, Action>? hook)
+    private void Changed(Mode mode, string name, string kind, string scenario, Action<Plan, Action>? hook, bool inGap = false)
     {
         var pair = Replacement(name);
         var edit = NextGeneration();
@@ -196,8 +196,8 @@ public sealed partial class PlainTransferMeasurement
         try { done = Attempt(pair, mode, plan); }
         finally { open.ForEach(o => o.Dispose()); }
         var seen = Classify(pair.To.Path);
-        var fate = changed != "done" || kind == "deleted" ? ""
-            : seen.Generation == edit ? "; the edit is kept" : seen.Generation == pair.New ? "; the edit is lost" : "";
-        Report(pair, mode, scenario, done, $"change: {changed}; noticed by the stamp: {(done.StampNoticed ? "yes" : "no")}{fate}");
+        var fate = changed != "done" || kind == "deleted" ? "" : seen.EditNote(edit, pair.New, inGap);
+        Report(pair, mode, scenario, done, $"change: {changed}; noticed by the stamp: {(done.StampNoticed ? "yes" : "no")}{fate}",
+            observed: seen);
     }
 }

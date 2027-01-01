@@ -120,6 +120,18 @@ public sealed class CreateArchiveTests
 {
     private const string In = PackRig.In, Out = PackRig.Out, Stream = PackRig.Stream;
 
+    private static FakeFiles.Node Retained(PackRig rig, PackResult result, Faulty? calls = null)
+    {
+        var temp = Assert.Single(rig.Made);
+        var intended = Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended);
+        Assert.Equal(intended.TempName, temp.Name);
+        Assert.StartsWith("~ff-", temp.Name);
+        Assert.Null(result.Location);
+        Assert.Equal(temp.Path, result.Left);
+        if (calls is not null) Assert.DoesNotContain("Delete", calls.Names);
+        return temp;
+    }
+
     private static void Same(Dictionary<string, string> expected, Dictionary<string, string> actual) =>
         Assert.Equal(expected.OrderBy(e => e.Key, StringComparer.Ordinal), actual.OrderBy(e => e.Key, StringComparer.Ordinal));
 
@@ -223,7 +235,7 @@ public sealed class CreateArchiveTests
     [InlineData("busy")]
     [InlineData("unmarked")]
     [InlineData("marked")]
-    public void CancellingDuringPackingChecksDataOnTheOpenOutput(string scenario)
+    public void CancellingDuringPackingPreservesTheOpenOutput(string scenario)
     {
         var rig = PackRig.Tree();
         if (scenario != "unmarked")
@@ -252,12 +264,9 @@ public sealed class CreateArchiveTests
         Assert.Null(result.Location);
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
-        if (scenario is "marked" or "unmarked")
-        {
-            Assert.Empty(rig.Made);
-            Assert.Null(result.Left);
-            return;
-        }
+        Assert.DoesNotContain("Delete", faulty.Names);
+        Assert.DoesNotContain("Rename", faulty.Names);
+        if (scenario is "marked" or "unmarked") CheckMark(temp, scenario == "marked");
         Assert.Same(temp, Assert.Single(rig.Made));
         Assert.Equal(temp.Path, result.Left);
         Assert.StartsWith("~ff-", temp.Name);
@@ -271,7 +280,12 @@ public sealed class CreateArchiveTests
     {
         var rig = PackRig.Tree();
         using var stop = new CancellationTokenSource();
-        var engine = rig.Engine();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        calls.Meanwhile = _ =>
+        {
+            if (calls.Names[^1] == "Delete") rig.Made.Single().Streams.Add(":note:$DATA", [9]);
+        };
+        var engine = rig.Engine(calls, calls);
         var plan = rig.Plan(engine);
         var result = engine.RunPack(plan, new Listener<OperationProgress>(value =>
         {
@@ -280,8 +294,12 @@ public sealed class CreateArchiveTests
         Assert.True(stop.IsCancellationRequested);
         Assert.Equal(PackOutcome.Cancelled, result.Outcome);
         Assert.Null(result.Location);
-        Assert.Null(result.Left);
-        Assert.Empty(rig.Made);
+        Assert.DoesNotContain("Delete", calls.Names);
+        Assert.DoesNotContain("Rename", calls.Names);
+        var temp = Assert.Single(rig.Made);
+        Assert.Equal(temp.Path, result.Left);
+        Assert.StartsWith("~ff-", temp.Name);
+        Same(PackRig.TreeEntries, PackRig.Entries(temp));
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
     }
@@ -597,7 +615,9 @@ public sealed class CreateArchiveTests
 
         static async Task<string?> Run(string command, string code, byte[]? input)
         {
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            var cancel = TestContext.Current.CancellationToken;
+            cancel.ThrowIfCancellationRequested();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             stop.CancelAfter(TimeSpan.FromSeconds(30));
             using var python = new Process
             {
@@ -619,17 +639,27 @@ public sealed class CreateArchiveTests
                 if (input is not null) await python.StandardInput.BaseStream.WriteAsync(input, stop.Token);
                 python.StandardInput.Close();
                 await python.WaitForExitAsync(stop.Token);
-                var text = await output;
-                var diagnostic = await error;
+                var text = await output.WaitAsync(stop.Token);
+                var diagnostic = await error.WaitAsync(stop.Token);
                 // A launcher or an older interpreter may not support the isolated invocation.
                 if (input is null && python.ExitCode != 0) return null;
                 Assert.True(python.ExitCode == 0,
                     $"Python exited with {python.ExitCode} during {(input is null ? "probe" : "ZIP validation")} ({diagnostic.Length} characters on stderr).");
                 return text;
             }
+            catch (OperationCanceledException) when (input is null && stop.IsCancellationRequested && !cancel.IsCancellationRequested)
+            {
+                // A stalled launcher is not an interpreter. Never skip the actual archive check.
+                return null;
+            }
             finally
             {
-                if (!python.HasExited) python.Kill();
+                if (!python.HasExited)
+                {
+                    try { python.Kill(entireProcessTree: true); }
+                    catch (InvalidOperationException) when (python.HasExited) { }
+                    await python.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+                }
             }
         }
     }
@@ -947,8 +977,7 @@ public sealed class CreateArchiveTests
         if (!cancel) Assert.Equal(@"dir\b.txt", result.Item);
         Assert.DoesNotContain("WriteStream", calls.Names);
         Assert.DoesNotContain("Write", calls.Names);
-        Assert.Null(result.Location);
-        Assert.Empty(rig.Made);
+        Assert.Empty(Retained(rig, result, calls).Data);
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
     }
@@ -971,7 +1000,7 @@ public sealed class CreateArchiveTests
         Assert.Null(result.Location);
         Assert.DoesNotContain("WriteStream", calls.Names);
         Assert.DoesNotContain("Write", calls.Names);
-        Assert.Empty(rig.Made);
+        Assert.Empty(Retained(rig, result, calls).Data);
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
     }
@@ -1020,8 +1049,7 @@ public sealed class CreateArchiveTests
         {
             Assert.Empty(markAtRead);
             Assert.Equal((PackOutcome.Failed, Reason.SourceChanged, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
-            Assert.Null(result.Location);
-            Assert.Empty(rig.Made);
+            CheckMark(Retained(rig, result, calls), true);
         }
         else
         {
@@ -1031,8 +1059,8 @@ public sealed class CreateArchiveTests
             Assert.Equal(Mark(zone), zip.Streams[Stream]);
             Same(PackRig.TreeEntries, PackRig.Entries(zip));
             Assert.Equal(Mark(zone), Assert.Single(markAtRead));
+            Assert.Null(result.Left);
         }
-        Assert.Null(result.Left);
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
@@ -1081,7 +1109,7 @@ public sealed class CreateArchiveTests
     }
 
     [Fact]
-    public void AFailedMarkWritePreventsPackingAndOnlyAnUnconfirmedStreamStays()
+    public void AFailedMarkWritePreventsPackingAndRetainsTheFileAndAnyStream()
     {
         var probe = PackRig.Tree(marked: true);
         var counting = new Faulty(probe.Disk, probe.Journal);
@@ -1105,19 +1133,9 @@ public sealed class CreateArchiveTests
             Assert.Null(result.Location);
             Assert.DoesNotContain("Write", faulty.Names);
             Assert.DoesNotContain("Rename", faulty.Names);
-            if (fault == Fault.LostAfter)
-            {
-                var left = Assert.Single(rig.Made);
-                Assert.Equal(left.Path, result.Left);
-                Assert.StartsWith("~ff-", left.Name);
-                Assert.Empty(left.Data);
-                Assert.Equal(Mark(3), left.Streams[Stream]);
-            }
-            else
-            {
-                Assert.Empty(rig.Made);
-                Assert.Null(result.Left);
-            }
+            var left = Retained(rig, result, faulty);
+            Assert.Empty(left.Data);
+            CheckMark(left, fault == Fault.LostAfter);
             Assert.Equal(0, rig.Disk.OpenHandles);
             rig.Kept();
         }
@@ -1151,7 +1169,7 @@ public sealed class CreateArchiveTests
     }
 
     [Fact]
-    public void AnArchiveThatIsNotReadBackAsWrittenIsRemoved()
+    public void AnArchiveThatIsNotReadBackAsWrittenIsRetainedButNotPlaced()
     {
         // As read, and as it is on the disk: a byte of content, of a name, of the directory and of its end.
         var rig = PackRig.Tree();
@@ -1191,8 +1209,8 @@ public sealed class CreateArchiveTests
         {
             var result = rig.Pack(rig.Engine(faulty, faulty)).Result!;
             Assert.Equal((PackOutcome.Failed, Reason.ContentsDiffer), (result.Outcome, result.Reason));
-            Assert.Null(result.Left);
-            Assert.Empty(rig.Made);
+            Assert.NotEmpty(Retained(rig, result, faulty).Data);
+            Assert.DoesNotContain("Rename", faulty.Names);
             rig.Kept();
             Assert.Equal(0, rig.Disk.OpenHandles);
             Assert.Equal(JournalStep.Failed, rig.Journal.Records[^1].Step);
@@ -1250,9 +1268,7 @@ public sealed class CreateArchiveTests
             _ => (PackOutcome.Failed, Reason.SourceChanged),
         };
         Assert.Equal(expected, (result.Outcome, result.Reason));
-        Assert.Null(result.Left);
-        Assert.Null(result.Location);
-        Assert.Empty(rig.Made);
+        Retained(rig, result, faulty);
         Assert.DoesNotContain("Rename", faulty.Names);
     }
 
@@ -1273,9 +1289,7 @@ public sealed class CreateArchiveTests
         var result = rig.Pack(rig.Engine(faulty, faulty)).Result!;
         Assert.True(changed);
         Assert.Equal((PackOutcome.Failed, Reason.SourceChanged, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
-        Assert.Null(result.Left);
-        Assert.Null(result.Location);
-        Assert.Empty(rig.Made);
+        Retained(rig, result, faulty);
         Assert.Equal(0, rig.Disk.OpenHandles);
         Assert.Equal("second content, longer", rig.Disk.Text(source));
     }
@@ -1305,9 +1319,7 @@ public sealed class CreateArchiveTests
         Assert.Equal((PackOutcome.Refused, invalid ? Reason.NoValidTime : Reason.SourceChanged, name),
             (result.Outcome, result.Reason, result.Item));
         if (lookAhead) Assert.DoesNotContain("WriteStream", calls.Names);
-        Assert.Null(result.Location);
-        Assert.Null(result.Left);
-        Assert.Empty(rig.Made);
+        Retained(rig, result, calls);
         rig.Kept();
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
@@ -1348,7 +1360,7 @@ public sealed class CreateArchiveTests
             rig.Remember();
             var result = engine.RunPack(plan, null, default);
             Assert.Equal((outcome, why, @"dir\b.txt"), (result.Outcome, result.Reason, result.Item));
-            Assert.Empty(rig.Made);
+            Retained(rig, result);
             rig.Kept();
             foreach (var handle in open) handle.Dispose();
             Assert.Equal(0, rig.Disk.OpenHandles);
@@ -1390,6 +1402,33 @@ public sealed class CreateArchiveTests
         Assert.Equal(JournalStep.Failed, rig.Journal.Records[^1].Step);
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
+    }
+
+    [Fact]
+    public void LostRenameOfAZipWithAnIncompleteIdentityIsStillPending()
+    {
+        var measure = PackRig.Tree();
+        var calls = new Faulty(measure.Disk, measure.Journal);
+        Assert.Equal(PackOutcome.Complete, measure.Pack(measure.Engine(calls)).Result!.Outcome);
+        var rename = calls.Names.IndexOf("Rename") + 1;
+        Assert.True(rename > 0);
+        var rig = PackRig.Tree();
+        var faulty = new Faulty(rig.Disk, rig.Journal, rename, Fault.LostAfter);
+        faulty.Meanwhile = n =>
+        {
+            if (n == rename + 1) rig.Disk.Find(Out)!.Volume.GivesIds = false;
+        };
+        var result = rig.Pack(rig.Engine(faulty)).Result;
+        Assert.NotNull(result);
+        Assert.Equal((PackOutcome.Unknown, Reason.ConnectionLost, 59), (result.Outcome, result.Reason, result.WindowsError));
+        Assert.Null(result.Location);
+        var intended = Assert.Single(rig.Journal.Records);
+        Assert.Equal(JournalStep.Intended, intended.Step);
+        Assert.Equal(Out + "\\" + intended.TempName, result.Left);
+        var made = Assert.Single(rig.Made);
+        Assert.Equal(Out + @"\a.zip", made.Path);
+        Same(PackRig.TreeEntries, PackRig.Entries(made));
+        Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
     [Theory]
@@ -1575,6 +1614,7 @@ public sealed class CreateArchiveTests
                 try
                 {
                     Assert.True(faulty.Calls >= at);
+                    Assert.DoesNotContain("Delete", faulty.Names);
                     if (!faulty.Crashed) Assert.Equal(0, rig.Disk.OpenHandles);
                     if (plan is null) rig.Kept();
                     else Check(rig, plan, result, marked);
@@ -1597,12 +1637,17 @@ public sealed class CreateArchiveTests
                         Assert.Equal(Out + '\\' + intent.TempName, result.Left);
                         Assert.Empty(rig.Made);
                     }
-                    // A single failed call with the connection still there permits a definite check.
-                    if ((result.Outcome is PackOutcome.Failed or PackOutcome.Refused) && call != "Delete"
+                    // A definite failure cannot undo an earlier successful CreateFile.
+                    if ((result.Outcome is PackOutcome.Failed or PackOutcome.Refused)
                         && (fault is Fault.Refused or Fault.InUse or Fault.DiskFull or Fault.Lost))
                     {
-                        Assert.Empty(rig.Made);
-                        Assert.Null(result.Left);
+                        var created = faulty.Names.IndexOf("CreateFile");
+                        if (created >= 0 && created < at - 1) Retained(rig, result, faulty);
+                        else
+                        {
+                            Assert.Empty(rig.Made);
+                            Assert.Null(result.Left);
+                        }
                     }
                     outcomes.Add(result.Outcome);
                 }
@@ -1638,7 +1683,7 @@ public sealed class CreateArchiveTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void CancellingAtEveryCallRemovesEverythingOrFinishes(bool marked)
+    public void CancellingAtEveryCallReportsAnyCreatedFileOrFinishes(bool marked)
     {
         var calls = Count(marked);
         var cancelled = 0;
@@ -1674,8 +1719,17 @@ public sealed class CreateArchiveTests
                 {
                     cancelled++;
                     if (result is not null) Assert.Equal(Reason.Cancelled, result.Reason);
-                    Assert.Null(result?.Left);
-                    Assert.Empty(rig.Made);
+                    Assert.DoesNotContain("Delete", faulty.Names);
+                    if (faulty.Names.Contains("CreateFile"))
+                    {
+                        Assert.NotNull(result);
+                        Retained(rig, result, faulty);
+                    }
+                    else
+                    {
+                        Assert.Null(result?.Left);
+                        Assert.Empty(rig.Made);
+                    }
                 }
                 else Assert.Equal(PackOutcome.Complete, result.Outcome);
             }
@@ -1701,6 +1755,7 @@ public sealed class CreateArchiveTests
         var met = 0;
         var finishedWithChange = 0;
         var additionsAfterListing = 0;
+        var changedDuringPacking = 0;
         const string source = In + @"\dir\b.txt";
         const string entry = "dir/b.txt";
         var replacement = what == Meddling.Change ? "changed" : new string('x', PackRig.TreeEntries[entry].Length);
@@ -1762,10 +1817,11 @@ public sealed class CreateArchiveTests
                     Assert.Equal(content, rig.Disk.Text(node));
                 }
                 var ours = rig.Made.Where(m => !theirs.Any(t => t.Node == m)).ToArray();
-                Assert.Null(result?.Left);
+                Assert.DoesNotContain("Delete", faulty.Names);
                 if (what == Meddling.AddFile) Assert.Equal(PackOutcome.Complete, result?.Outcome);
                 if (result?.Location is { } location)
                 {
+                    Assert.Null(result.Left);
                     if (did) finishedWithChange++;
                     Assert.Equal(PackOutcome.Complete, result.Outcome);
                     Assert.Equal(what == Meddling.TakeName && did ? Out + @"\a (2).zip" : Out + @"\a.zip", location);
@@ -1786,9 +1842,31 @@ public sealed class CreateArchiveTests
                 }
                 else
                 {
-                    Assert.Empty(ours);
                     Assert.NotEqual(PackOutcome.Complete, result?.Outcome);
-                    if (what == Meddling.TakeName) Assert.Equal(Reason.NameTaken, plan.Refused);
+                    if (what == Meddling.TakeName)
+                    {
+                        Assert.Equal(Reason.NameTaken, plan.Refused);
+                        Assert.Null(result?.Left);
+                        Assert.Empty(ours);
+                    }
+                    if (what is Meddling.Change or Meddling.ChangeSameSize or Meddling.Delete)
+                    {
+                        Assert.True(did);
+                        Assert.False(changedBeforeListing);
+                        Assert.Equal(Reason.None, plan.Refused);
+                        Assert.NotNull(result);
+                        var temp = Assert.Single(ours);
+                        Assert.Equal(temp.Path, result.Left);
+                        Assert.Equal(rig.Journal.Records[0].TempName, temp.Name);
+                        var deleted = what == Meddling.Delete;
+                        Assert.Equal(deleted ? PackOutcome.Failed : PackOutcome.Refused, result.Outcome);
+                        Assert.Equal(Reason.SourceChanged, result.Reason);
+                        Assert.Equal(@"dir\b.txt", result.Item);
+                        Assert.Equal(deleted ? (int)FsKind.NotFound : 0, result.WindowsError);
+                        Assert.DoesNotContain("Rename", faulty.Names);
+                        Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
+                        changedDuringPacking++;
+                    }
                 }
             }
             catch (Exception e)
@@ -1799,5 +1877,6 @@ public sealed class CreateArchiveTests
         Assert.True(met > 0);
         Assert.True(finishedWithChange > 0);
         if (what == Meddling.AddFile) Assert.InRange(additionsAfterListing, 1, met - 1);
+        if (what is Meddling.Change or Meddling.ChangeSameSize or Meddling.Delete) Assert.True(changedDuringPacking > 0);
     }
 }

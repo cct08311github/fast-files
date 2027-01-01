@@ -30,10 +30,21 @@ internal static class OperationText
     internal static bool TooManyRenames(OperationPlan plan) => plan.Request.Kind == OperationKind.Rename
         && plan.Items.Count > UndoHistory.BatchLimit && plan.Items.All(item => item.Refused == Reason.None);
 
-    // Only these conflicts can change whether the user has to agree to a move inheriting new permissions.
-    public static bool ChooseBeforeConfirming(OperationPlan plan) => plan.Request.Kind == OperationKind.Move
-        && plan.Warnings.Any(w => w.Kind == WarningKind.LosesPermissions && (uint)w.Number < (uint)plan.Items.Count
-            && plan.Items[w.Number] is { Refused: Reason.None, Conflict: not null });
+    private static bool UsesServer(OperationPlan plan) =>
+        plan.SourceFolder?.Id.OnServer == true || plan.TargetFolder?.Id.OnServer == true;
+
+    // Resolve conflicts first when the decision determines which warning applies.
+    public static bool ChooseBeforeConfirming(OperationPlan plan) =>
+        plan.Request.Kind == OperationKind.Move && plan.Warnings.Any(w =>
+            w.Kind == WarningKind.LosesPermissions && (uint)w.Number < (uint)plan.Items.Count
+            && plan.Items[w.Number] is { Refused: Reason.None, Conflict: not null })
+        || UsesServer(plan) && plan.Items.Any(item => item.Refused == Reason.None && item.Conflict is not null
+            && (plan.AcrossVolumes || item.Conflict.MayOverwrite));
+
+    internal static bool WarnAboutServer(OperationPlan plan, FileOperations.ConflictDecisions? decisions) =>
+        UsesServer(plan) && plan.Items.Any(item => item.Refused == Reason.None
+            && (plan.AcrossVolumes && decisions?.ChoiceFor(item.Number) != ConflictChoice.Skip
+                || decisions?.ChoiceFor(item.Number) == ConflictChoice.Overwrite));
 
     internal static string Planned(OperationPlan plan, PlannedItem item, string? note, FileOperations.ConflictDecisions? decisions)
     {

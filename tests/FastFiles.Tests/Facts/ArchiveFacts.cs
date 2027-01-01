@@ -61,8 +61,8 @@ public sealed class ArchiveFacts : WindowsFacts
 
     private void ExpectRefused(string what, FsError error)
     {
-        Note($"{what}: error of the rename", $"{error.Kind} 0x{error.Code:X8}");
-        Expect(what, "refused", $"{error.Kind}", !error.Ok);
+        Expect(what, "AccessDenied 0xC0000022", $"{error.Kind} 0x{error.Code:X8}",
+            error == new FsError(FsKind.AccessDenied, unchecked((int)NtStatus.AccessDenied)));
     }
 
     [Fact]
@@ -160,7 +160,7 @@ public sealed class ArchiveFacts : WindowsFacts
         var independent = shortName.Equals(longName, StringComparison.OrdinalIgnoreCase);
         if (independent)
         {
-            Note("8.3 name of a long name", "no alias for this file; alias collision not tested");
+            Note("ZIP coverage gap: 8.3 alias creation", "no short alias; testing an independent name only");
             shortName = "SAMPLE~1.TXT";
             Box.File(work, shortName, "short");
         }
@@ -185,7 +185,8 @@ public sealed class ArchiveFacts : WindowsFacts
         ExpectText("the file of the name", Path.Combine(work, "file.txt"), "kept");
         ExpectText("the file in the folder of the name", Path.Combine(work, "dir", "inside.txt"), "inside");
         ExpectText("the file of the long name", Path.Combine(work, longName), "long");
-        ExpectText("the file of the 8.3 name", Path.Combine(work, shortName), independent ? "short" : "long");
+        ExpectText(independent ? "independent short name" : "8.3 alias of the long name",
+            Path.Combine(work, shortName), independent ? "short" : "long");
     }
 
     [Fact]

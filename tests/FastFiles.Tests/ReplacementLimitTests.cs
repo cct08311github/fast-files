@@ -96,7 +96,16 @@ public sealed class ReplacementLimitTests
         var dialog = _engine.DecideConflicts(plan);
         Assert.Equal(Reason.None, dialog.Choose(ConflictChoice.KeepBoth, false));
         var result = Execute(plan, dialog.Confirm(Confirmed.KeepsOldPermissions | Confirmed.LosesPermissions));
-        Assert.Equal((Outcome.Done, Reason.None), (result.Outcome, result.Reason));
+        if (moving && to == Across)
+        {
+            Assert.Equal((Outcome.CopiedSourceKept, Reason.UnknownIdentity), (result.Outcome, result.Reason));
+            Assert.Equal("spring", _disk.Text(_disk.Find(From + @"\" + Name)!));
+            Assert.Equal("spring", _disk.Text(_disk.Find(to + @"\" + _journal.Records[^1].TargetName)!));
+            Assert.Equal((JournalStep.SourceKept, false), (_journal.Records[^1].Step, _journal.Records[^1].ContentsVerified));
+            Assert.DoesNotContain(_journal.Records, r => r.Step == JournalStep.SourceRemoved);
+            Assert.Null(result.Undo);
+        }
+        else Assert.Equal((Outcome.Done, Reason.None), (result.Outcome, result.Reason));
         Assert.Equal("winter", _disk.Text(old));
     }
 
@@ -148,6 +157,57 @@ public sealed class ReplacementLimitTests
         Assert.Equal((Outcome.Refused, Reason.UnknownIdentity), (result.Outcome, result.Reason));
         Assert.Equal(before, _disk.Snapshot());
         Assert.Empty(_journal.Records);
+    }
+
+    [Theory]
+    [InlineData(false, null, ConflictChoice.Overwrite, false)]
+    [InlineData(true, null, ConflictChoice.Overwrite, false)]
+    [InlineData(true, From, ConflictChoice.Overwrite, true)]
+    [InlineData(false, From, ConflictChoice.Overwrite, true)]
+    [InlineData(false, Across, ConflictChoice.Overwrite, true)]
+    [InlineData(false, Across, ConflictChoice.KeepBoth, false)]
+    [InlineData(true, Across, ConflictChoice.KeepBoth, true)]
+    [InlineData(true, Across, ConflictChoice.Skip, false)]
+    public void TheServerWarningDependsOnTheFinalChoice(bool moving, string? server, ConflictChoice choice, bool expected)
+    {
+        if (server is not null) _disk.MakeServer(server);
+        var plan = Plan(moving);
+        if (server is not null) Assert.True(OperationText.ChooseBeforeConfirming(plan));
+        var dialog = _engine.DecideConflicts(plan);
+        Assert.Equal(Reason.None, dialog.Choose(choice, false));
+        Assert.Equal(expected, OperationText.WarnAboutServer(plan, dialog));
+        Assert.Empty(_journal.Records);
+        Assert.Equal(0, _disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(ConflictChoice.KeepBoth, "ash.bin")]
+    [InlineData(ConflictChoice.Overwrite, null)]
+    public void ApplyingToTheRestOnlyAsksForTheItemsThatLosePermissions(ConflictChoice choice, string? name)
+    {
+        Stick();
+        const string second = "oak.bin", third = "fir.bin", last = "birch.bin";
+        foreach (var other in new[] { second, third, last })
+        {
+            _disk.AddFile(From, other, "mine").Access = FakeFiles.Everyone(other == third ? AccessList.Inherited : (byte)0);
+            _disk.AddFile(Across, other, "old");
+        }
+        var selection = _disk.Choose(From, Name, second, third, last);
+        var plan = _engine.PrepareInteractive(new(OperationKind.Move, selection, Across, null), default);
+        Assert.True(OperationText.ChooseBeforeConfirming(plan));
+        var dialog = _engine.DecideConflicts(plan);
+        Assert.Equal(Reason.None, dialog.Choose(ConflictChoice.Skip, false));
+        Assert.Equal(Reason.None, dialog.Choose(choice, true, name));
+        Assert.Null(dialog.Current);
+        Assert.Equal(name, dialog.NewNameFor(1));
+        var shown = dialog.WarningsForConfirmation();
+        Assert.Equal([1, 3], shown.Select(w => w.Number));
+        Assert.All(shown, w => Assert.True(w is { Kind: WarningKind.LosesPermissions, TargetKeepsNone: true }));
+        var answers = dialog.Confirm(Confirmed.LosesPermissions);
+        for (var i = 0; i < 4; i++)
+            Assert.Equal(i is 1 or 3, answers.ConfirmsFor(i, Confirmed.LosesPermissions));
+        Assert.Empty(_journal.Records);
+        Assert.Equal(0, _disk.OpenHandles);
     }
 
     /// <summary>D: becomes a stick: no permissions and no named streams.</summary>

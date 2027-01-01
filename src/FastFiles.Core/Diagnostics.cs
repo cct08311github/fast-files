@@ -90,7 +90,7 @@ public sealed class DiagnosticLog(string? localData, Version? version)
     private static string Hex(int? value) => value is int number ? FormattableString.Invariant($"0x{number:X8}") : "none";
 
     // The class name of an arbitrary exception can itself carry private information.
-    private static string Category(Exception? error) => error switch
+    internal static string Category(Exception? error) => error switch
     {
         null => "none",
         FileNotFoundException => nameof(FileNotFoundException),

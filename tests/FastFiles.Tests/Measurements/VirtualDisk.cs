@@ -19,6 +19,8 @@ internal sealed unsafe partial class VirtualDisk
 
     public VirtualDisk(string image, string mount)
     {
+        if (!Path.GetExtension(image).Equals(".vhd", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The test disk must be a VHD.");
         (_image, _mount) = (image, mount);
         var name = stackalloc char[60];
         if (!GetVolumeNameForVolumeMountPointW(mount + @"\", name, 60))
@@ -48,9 +50,8 @@ internal sealed unsafe partial class VirtualDisk
         using (var disk = Open()) Check("attach", AttachVirtualDisk(disk, 0, noDriveLetter | permanent, 0, null, 0));
         Detached = false;
         if (Arrives()) return;
-        // The folder did not come back by itself.
-        try { Run.Program("mountvol.exe", [_mount + @"\", "/D"]); }
-        catch (InvalidOperationException) { } // Nothing was mounted there.
+        // Only unmount the test volume. An unexpected volume must not be touched.
+        if (Mounted()) Run.Program("mountvol.exe", [_mount + @"\", "/D"]);
         Run.Program("mountvol.exe", [_mount + @"\", VolumeName]);
         if (!Arrives()) throw new InvalidOperationException("The volume did not come back to its folder.");
     }
@@ -73,6 +74,16 @@ internal sealed unsafe partial class VirtualDisk
             if (watch.Elapsed > TimeSpan.FromSeconds(20)) return false;
             Thread.Sleep(100);
         }
+        if (!Mounted()) throw new InvalidOperationException("The test volume could not be verified.");
+        return true;
+    }
+
+    private bool Mounted()
+    {
+        var name = stackalloc char[60];
+        if (!GetVolumeNameForVolumeMountPointW(_mount + @"\", name, 60)) return false;
+        if (!VolumeName.Equals(new string(name), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The test volume could not be verified.");
         return true;
     }
 

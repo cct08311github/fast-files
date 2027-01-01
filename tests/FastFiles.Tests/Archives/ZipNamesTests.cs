@@ -197,6 +197,7 @@ public sealed class ZipNamesTests
     [InlineData("a /b")]
     [InlineData("a?b")]
     [InlineData("a<b")]
+    [InlineData("a>b")]
     [InlineData("a|b")]
     [InlineData("a\"b")]
     [InlineData("a\u0001b")]

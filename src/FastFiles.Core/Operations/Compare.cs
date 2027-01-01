@@ -135,9 +135,10 @@ internal class ReplaceProof : IDisposable
                 if (stop.IsCancellationRequested) return (null, Reason.Cancelled);
                 var error = files.Stamp(copy, out var made);
                 if (!error.Ok) return (null, Of(error));
+                if (made is null) return (null, Reason.UnknownIdentity);
                 // A file compared with itself is always equal, and would be removed with its "copy".
                 if (ReferenceEquals(source, copy)) return (null, Reason.SameFile);
-                if (before.Id.IsKnown && made!.Id.IsKnown)
+                if (before.Id.IsKnown && made.Id.IsKnown)
                 {
                     if (before.Id.MayBeSameAs(made.Id)) return (null, Reason.SameFile);
                 }
@@ -170,7 +171,7 @@ internal class ReplaceProof : IDisposable
                     if (!opened.Ok) return Of(opened);
                     held.Add((first!, size));
                     // The caller's handle has the content of the copy open for writing, so only a named stream is held here.
-                    opened = files.OpenContent(copy, name, made!.Id.OnServer, name.Length > 0, out var second);
+                    opened = files.OpenContent(copy, name, made.Id.OnServer, name.Length > 0, out var second);
                     if (!opened.Ok) return Of(opened);
                     if (name.Length > 0) held.Add((second!, size));
                     try
@@ -188,12 +189,16 @@ internal class ReplaceProof : IDisposable
                     if (why == Reason.None) why = Stream(stream.Name, stream.Size);
                 if (why != Reason.None) return (null, why);
 
-                var candidate = new RemovalProof(files, source, before, copy, made!, names, held, stop)
+                var candidate = new RemovalProof(files, source, before, copy, made, names, held, stop)
                 {
                     ComparedDigest = digest is null ? default : ImmutableArray.Create(digest.GetHashAndReset()),
                 };
                 why = candidate.Recheck();
                 if (why != Reason.None) return (null, why);
+                // A server's share modes alone cannot distinguish aliases. Read the new copy
+                // back as usual, but do not issue a proof that could authorise removal.
+                if ((before.Id.OnServer || made.Id.OnServer) && (!before.Id.IsKnown || !made.Id.IsKnown))
+                    return (null, Reason.UnknownIdentity);
                 return (proof = candidate, Reason.None);
             }
             catch (Exception) { return (null, Reason.SystemError); }

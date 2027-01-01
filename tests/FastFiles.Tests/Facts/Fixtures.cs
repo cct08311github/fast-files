@@ -3,6 +3,9 @@ using System.Runtime.Versioning;
 
 namespace FastFiles.Tests.Facts;
 
+internal sealed class ProcessOutputTimeoutException(Exception? inner = null)
+    : InvalidOperationException("The process exited, but standard output or error did not close before the deadline.", inner);
+
 [SupportedOSPlatform("windows")]
 internal static class Run
 {
@@ -35,14 +38,13 @@ internal static class Run
                     TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
         var exited = false;
-        var openPipes = $"{file} ended and left its output open.";
         try
         {
             process.WaitForExitAsync(limit.Token).GetAwaiter().GetResult();
             exited = true;
             // Descendants may keep either pipe open. Give them only what remains of the same deadline.
             if (!Task.WaitAll([output, errors], 30_000, limit.Token))
-                throw new InvalidOperationException(openPipes);
+                throw new ProcessOutputTimeoutException();
         }
         catch (OperationCanceledException cancellation) when (limit.IsCancellationRequested)
         {
@@ -62,7 +64,8 @@ internal static class Run
                 catch (Exception error) { failure = new AggregateException(failure, error); }
             }
             if (cancelled) throw new OperationCanceledException($"{file} cancelled.", failure, stop);
-            throw new InvalidOperationException(exited ? openPipes : $"{file} did not finish.", failure);
+            if (exited) throw new ProcessOutputTimeoutException(failure);
+            throw new InvalidOperationException($"{file} did not finish.", failure);
         }
         catch
         {

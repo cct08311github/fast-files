@@ -1,4 +1,5 @@
 using System.Text;
+using FastFiles.App;
 using FastFiles.Core;
 using FastFiles.Core.Archives;
 using FastFiles.Core.Operations;
@@ -254,7 +255,7 @@ public sealed class ExtractArchiveTests
     }
 
     [Fact]
-    public void ContentThatIsNotRightIsRemovedAndToldWhileTheRestStays()
+    public void ContentThatIsNotRightIsReportedBeforeCreatingFilesWhileTheRestStays()
     {
         var zip = Zip("good.txt", "crc.txt", "short.txt", "long.txt", "surplus.txt", "headers.txt", "last.txt");
         zip.Items[1].Crc = 1;
@@ -267,7 +268,13 @@ public sealed class ExtractArchiveTests
         zip.Add("dir/in.txt", "in");
         var rig = new ExtractRig(zip);
         var before = rig.Zip.Data.ToArray();
-        var result = rig.Extract();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var result = rig.Extract(rig.Engine(calls, calls));
+        Assert.NotNull(result);
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        Assert.DoesNotContain("Delete", calls.Names);
+        Assert.Equal(3, calls.Names.Count(name => name == "CreateFile"));
         Assert.Equal(ExtractOutcome.Partial, result.Outcome);
         Assert.Equal(Out + @"\a（解壓縮未完成）", result.Location);
         Assert.Equal([@"dir\", @"dir\in.txt", "good.txt", "last.txt"], Tree(rig.Made!));
@@ -278,6 +285,61 @@ public sealed class ExtractArchiveTests
         Assert.Equal(before, rig.Zip.Data);
         Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
         Assert.Equal("a（解壓縮未完成）", rig.Journal.Records[1].TargetName);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(65536)]
+    [InlineData(65537)]
+    [InlineData(300000)]
+    public void ACorruptFileDoesNotRequireRemovalOrDisplaceAValidFile(int size)
+    {
+        var zip = new ZipBytes();
+        zip.Add("bad", new string('x', size), 8).Crc = 1;
+        zip.Add("good", new string('y', size), 8);
+        var rig = new ExtractRig(zip, mark: ExtractRig.Mark);
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var result = rig.Extract(rig.Engine(calls, calls));
+        Assert.NotNull(result);
+        Assert.Equal(ExtractOutcome.Partial, result.Outcome);
+        Assert.Equal(ZipFault.Crc, Assert.Single(result.Failures).Fault);
+        Assert.Equal(1, calls.Names.Count(name => name == "CreateFile"));
+        Assert.DoesNotContain("Delete", calls.Names);
+        var file = Assert.Single(rig.Made!.Children);
+        Assert.Equal("good", file.Name);
+        Assert.Equal(new string('y', size), Encoding.ASCII.GetString(file.Data));
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(file.Streams[Stream]));
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void CorruptionReadingALargeFileAgainStopsPlacementAndLeavesItsLocation()
+    {
+        var zip = new ZipBytes();
+        zip.Add("large", new string('x', 300000));
+        zip.Add("later", "content");
+        var rig = new ExtractRig(zip);
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var changed = false;
+        calls.WrongAtEnd = (held, stream, at, read) =>
+        {
+            if (changed || stream != "" || ((FakeFiles.Handle)held).Node != rig.Zip || read < 4096
+                || rig.Made?.Children.Count != 1) return false;
+            return changed = true;
+        };
+        var result = rig.Extract(rig.Engine(calls, calls));
+        Assert.True(changed);
+        Assert.NotNull(result);
+        Assert.Equal((ExtractOutcome.Failed, Reason.SourceChanged), (result.Outcome, result.Reason));
+        Assert.Equal(ZipFault.Crc, Assert.Single(result.Failures).Fault);
+        Assert.Null(result.Location);
+        Assert.Equal(rig.Made!.Path, result.Left);
+        Assert.Equal("large", Assert.Single(rig.Made.Children).Name);
+        Assert.DoesNotContain("Delete", calls.Names);
+        Assert.DoesNotContain("Rename", calls.Names);
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
     [Fact]
@@ -432,10 +494,18 @@ public sealed class ExtractArchiveTests
     public void AMarkThatMayBeThereAndCannotBeReadRefusesTheArchive(string call)
     {
         var rig = new ExtractRig(Zip("x.txt"), mark: ExtractRig.Mark);
-        var faulty = new Faulty(rig.Disk, rig.Journal) { Busy = name => name == call };
+        var opened = new List<string>();
+        var faulty = new Faulty(rig.Disk, rig.Journal)
+        {
+            OpeningContent = (_, stream) => opened.Add(stream),
+            Busy = name => name == call && (name is not ("OpenContent" or "Read") || opened.LastOrDefault() == Stream),
+        };
         var opening = rig.Open(rig.Engine(faulty));
         Assert.Null(opening.Archive);
         Assert.Equal(Reason.InUse, opening.Reason);
+        Assert.Equal(32, opening.WindowsError);
+        Assert.Equal(call is "OpenContent" or "Read" ? [Stream] : Array.Empty<string>(), opened);
+        Assert.Equal(call, faulty.Names[^1]);
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
@@ -454,7 +524,7 @@ public sealed class ExtractArchiveTests
 
     [Theory]
     [InlineData(false), InlineData(true)]
-    public void AFileWhoseMarkCannotBeWrittenIsNotKept(bool full)
+    public void AFileWhoseMarkCannotBeWrittenStopsPlacementBeforeAnyContent(bool full)
     {
         var at = FirstMarkWrite();
         var fresh = new ExtractRig(Zip("x.txt", "y.txt"), mark: ExtractRig.Mark);
@@ -465,17 +535,16 @@ public sealed class ExtractArchiveTests
         var failure = Assert.Single(result.Failures);
         Assert.Equal(("x.txt", full ? Reason.DiskFull : Reason.CannotKeepStreams, full ? 112 : 5),
             (failure.Path, failure.Reason, failure.WindowsError));
-        if (full)
-        {
-            Assert.Equal((ExtractOutcome.Failed, Reason.DiskFull, 112), (result.Outcome, result.Reason, result.WindowsError));
-            Assert.Null(fresh.Made);
-        }
-        else
-        {
-            Assert.Equal(ExtractOutcome.Partial, result.Outcome);
-            Assert.Equal(["y.txt"], Tree(fresh.Made!));
-            Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(Assert.Single(fresh.Made!.Children).Streams[Stream]));
-        }
+        Assert.Equal((ExtractOutcome.Failed, failure.Reason, failure.WindowsError),
+            (result.Outcome, result.Reason, result.WindowsError));
+        Assert.Null(result.Location);
+        Assert.Equal(fresh.Made!.Path, result.Left);
+        Assert.Equal(["x.txt"], Tree(fresh.Made));
+        var file = Assert.Single(fresh.Made.Children);
+        Assert.Empty(file.Data);
+        Assert.Empty(file.Streams);
+        Assert.DoesNotContain(faulty.Names, call => call is "Delete" or "Rename" or "Write");
+        Assert.Equal([JournalStep.Intended, JournalStep.Failed], fresh.Journal.Records.Select(r => r.Step));
     }
 
     [Fact]
@@ -497,8 +566,13 @@ public sealed class ExtractArchiveTests
             Assert.DoesNotContain("Write", calls.Names);
             Assert.DoesNotContain("Rename", calls.Names);
             Assert.Null(result.Location);
-            Assert.Null(result.Left);
-            Assert.Null(rig.Made);
+            Assert.DoesNotContain("Delete", calls.Names);
+            Assert.Equal(rig.Made!.Path, result.Left);
+            var file = Assert.Single(rig.Made.Children);
+            Assert.Equal("x.txt", file.Name);
+            Assert.Empty(file.Data);
+            if (fault == Fault.LostAfter) Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(file.Streams[Stream]));
+            else Assert.Empty(file.Streams);
             Assert.Equal(0, rig.Disk.OpenHandles);
             rig.Kept();
         }
@@ -508,7 +582,7 @@ public sealed class ExtractArchiveTests
     [InlineData("", true)]
     [InlineData("[ZoneTransfer]", true)]
     [InlineData(ExtractRig.Mark, false)]
-    public void AnUnconfirmedStreamIsPreservedWithItsFileOnly(string value, bool failWrite)
+    public void AnUnconfirmedStreamIsPreservedWithItsFileAndEarlierSiblings(string value, bool failWrite)
     {
         var rig = new ExtractRig(Zip("a.txt", "b.txt"), mark: ExtractRig.Mark);
         var calls = new Faulty(rig.Disk, rig.Journal);
@@ -526,7 +600,12 @@ public sealed class ExtractArchiveTests
         Assert.Equal("b.txt", Assert.Single(result.Failures).Path);
         Assert.Null(result.Location);
         Assert.Equal(rig.Made!.Path, result.Left);
-        Assert.Same(unfinished, Assert.Single(rig.Made.Children));
+        Assert.DoesNotContain("Delete", calls.Names);
+        Assert.Equal(["a.txt", "b.txt"], Tree(rig.Made));
+        var first = rig.Made.Children.Single(n => n.Name == "a.txt");
+        Assert.Equal("content of a.txt", rig.Disk.Text(first));
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(first.Streams[Stream]));
+        Assert.Same(unfinished, rig.Made.Children.Single(n => n.Name == "b.txt"));
         Assert.Empty(unfinished.Data);
         Assert.Equal(value, Encoding.UTF8.GetString(unfinished.Streams[Stream]));
         Assert.Equal(0, rig.Disk.OpenHandles);
@@ -626,16 +705,11 @@ public sealed class ExtractArchiveTests
         Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
         Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(rig.Zip.Streams[Stream]));
         rig.KeptDestination();
-        if (leaveModifiedOutput)
-        {
-            Assert.Equal(rig.Made!.Path, result.Left);
-            Assert.Equal((byte)9, Assert.Single(Assert.Single(rig.Made.Children).Streams[":extra:$DATA"]));
-        }
-        else
-        {
-            Assert.Null(result.Left);
-            Assert.Null(rig.Made);
-        }
+        Assert.Equal(rig.Made!.Path, result.Left);
+        var file = Assert.Single(rig.Made.Children);
+        Assert.Equal("content of one.txt", rig.Disk.Text(file));
+        if (leaveModifiedOutput) Assert.Equal((byte)9, Assert.Single(file.Streams[":extra:$DATA"]));
+        else Assert.Empty(file.Streams);
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
 
@@ -667,13 +741,15 @@ public sealed class ExtractArchiveTests
             Assert.Equal(cancel ? ExtractOutcome.Cancelled : ExtractOutcome.Complete, result.Outcome);
             Assert.True(rig.Disk.MayWrite(rig.Zip.Path, Stream));
             Assert.False(rig.Disk.MayWrite(rig.Zip.Path));
-            if (cancel) Assert.Null(rig.Made);
-            else
+            if (cancel)
             {
-                Assert.Equal(["one.txt", "three.txt", "two.txt"], Tree(rig.Made!));
-                Assert.All(rig.Made!.Children, file => Assert.Equal(oversized ? "[ZoneTransfer]\r\nZoneId=4\r\n" : ExtractRig.Mark,
-                    Encoding.ASCII.GetString(file.Streams[Stream])));
+                Assert.Equal(rig.Made!.Path, result.Left);
+                Assert.Null(result.Location);
+                Assert.Equal(["one.txt", "two.txt"], Tree(rig.Made));
             }
+            else Assert.Equal(["one.txt", "three.txt", "two.txt"], Tree(rig.Made!));
+            Assert.All(rig.Made!.Children, file => Assert.Equal(oversized ? "[ZoneTransfer]\r\nZoneId=4\r\n" : ExtractRig.Mark,
+                Encoding.ASCII.GetString(file.Streams[Stream])));
         }
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
@@ -970,7 +1046,7 @@ public sealed class ExtractArchiveTests
                 case "folder identity": folder.Created++; break;
                 case "folder stream": folder.Streams.Add(":notes:$DATA", [8]); break;
                 case "folder streams unknown":
-                    // Stream enumeration stays unavailable in this subtree, including during cleanup.
+                    // The directory cannot be verified. No child should be reopened for removal.
                     faulty.Busy = call =>
                     {
                         if (call != "Streams" || !folder.Open.Any(h => h.Use == Use.ChangeFolder)) return false;
@@ -1002,31 +1078,30 @@ public sealed class ExtractArchiveTests
         Assert.StartsWith("~ff-", rig.Made.Name);
         Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
         Assert.DoesNotContain("Rename", faulty.Names);
-        var left = Assert.Single(rig.Made.Children);
+        Assert.DoesNotContain("Delete", faulty.Names);
+        Assert.Equal(["dir\\", @"dir\two.txt", "one.txt"], Tree(rig.Made));
+        var sibling = rig.Made.Children.Single(n => n.Name == "one.txt");
+        Assert.Equal("content of one.txt", rig.Disk.Text(sibling));
+        if (scenario == "unmarked") Assert.Empty(sibling.Streams);
+        else Assert.Equal(Encoding.ASCII.GetBytes(ExtractRig.Mark), sibling.Streams[Stream]);
+        var left = rig.Made.Children.Single(n => n.IsFolder);
         Assert.Same(file.Parent, left);
-        if (scenario == "folder stream")
+        if (scenario == "folder stream") Assert.Equal((byte)8, Assert.Single(left.Streams[":notes:$DATA"]));
+        Assert.Same(file, Assert.Single(left.Children));
+        Assert.Equal("content of dir/two.txt", rig.Disk.Text(file));
+        if (scenario == "folder streams unknown")
         {
-            Assert.Empty(left.Children);
-            Assert.Equal((byte)8, Assert.Single(left.Streams[":notes:$DATA"]));
+            Assert.True(blockedFolder);
+            Assert.False(blockedChild);
+            Assert.Empty(left.Streams);
+            Assert.Equal(Encoding.ASCII.GetBytes(ExtractRig.Mark), file.Streams[Stream]);
         }
-        else
-        {
-            Assert.Same(file, Assert.Single(left.Children));
-            Assert.Equal("content of dir/two.txt", rig.Disk.Text(file));
-            if (scenario == "folder streams unknown")
-            {
-                Assert.True(blockedFolder);
-                Assert.True(blockedChild);
-                Assert.Empty(left.Streams);
-                Assert.Equal(Encoding.ASCII.GetBytes(ExtractRig.Mark), file.Streams[Stream]);
-            }
-            if (scenario == "changed") Assert.Equal((byte)'2', file.Streams[Stream][^3]);
-            if (scenario == "mark case") Assert.Equal(Stream.ToUpperInvariant(), Assert.Single(file.Streams).Key);
-            if (scenario == "empty mark read") Assert.Empty(file.Streams[Stream]);
-            if (scenario == "short mark read") Assert.Equal("[Zone"u8.ToArray(), file.Streams[Stream]);
-            if (scenario == "missing") Assert.Empty(file.Streams);
-            if (scenario is "extra" or "unmarked") Assert.Equal((byte)7, Assert.Single(file.Streams[":notes:$DATA"]));
-        }
+        if (scenario == "changed") Assert.Equal((byte)'2', file.Streams[Stream][^3]);
+        if (scenario == "mark case") Assert.Equal(Stream.ToUpperInvariant(), Assert.Single(file.Streams).Key);
+        if (scenario == "empty mark read") Assert.Empty(file.Streams[Stream]);
+        if (scenario == "short mark read") Assert.Equal("[Zone"u8.ToArray(), file.Streams[Stream]);
+        if (scenario == "missing") Assert.Empty(file.Streams);
+        if (scenario is "extra" or "unmarked") Assert.Equal((byte)7, Assert.Single(file.Streams[":notes:$DATA"]));
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
     }
@@ -1056,13 +1131,15 @@ public sealed class ExtractArchiveTests
         Assert.True(checkedMark);
         Assert.NotNull(result);
         Assert.Equal(cancel ? ExtractOutcome.Cancelled : ExtractOutcome.Complete, result.Outcome);
-        Assert.Null(result.Left);
+        Assert.DoesNotContain("Delete", faulty.Names);
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(rig.Made!.Children.Single().Streams[Stream]));
         if (cancel)
         {
             Assert.DoesNotContain("Rename", faulty.Names);
-            Assert.Null(rig.Made);
+            Assert.Null(result.Location);
+            Assert.Equal(rig.Made.Path, result.Left);
         }
-        else Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(rig.Made!.Children.Single().Streams[Stream]));
+        else Assert.Null(result.Left);
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
     }
@@ -1126,8 +1203,9 @@ public sealed class ExtractArchiveTests
                 if (scenario == "cancel") Assert.Equal(2, reads);
                 else Assert.Equal(1235, result.WindowsError);
                 Assert.Empty(result.Failures);
-                Assert.Null(rig.Made);
-                Assert.Null(result.Left);
+                Assert.DoesNotContain("Delete", calls.Names);
+                Assert.Equal(rig.Made!.Path, result.Left);
+                Assert.Equal(text, rig.Disk.Text(Assert.Single(rig.Made.Children)));
             }
             else
             {
@@ -1191,9 +1269,10 @@ public sealed class ExtractArchiveTests
         Assert.Equal("content of dir/y.txt", rig.Disk.Text(retained));
         Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(retained.Streams[Stream]));
         if (change == "extra file") Assert.Equal("other", rig.Disk.Text(changed));
-        if (change is "extra folder" or "unreadable")
-            Assert.Equal("content of x.txt", rig.Disk.Text(rig.Made.Children.Single(n => n.Name == "x.txt")));
-        else Assert.DoesNotContain(rig.Made.Children, n => n.Name == "x.txt");
+        Assert.DoesNotContain("Delete", calls.Names);
+        var sibling = rig.Made.Children.Single(n => n.Name == "x.txt");
+        Assert.Equal("content of x.txt", rig.Disk.Text(sibling));
+        Assert.Equal(ExtractRig.Mark, Encoding.ASCII.GetString(sibling.Streams[Stream]));
         if (cancel) Assert.Empty(result.Failures);
         else
         {
@@ -1210,8 +1289,13 @@ public sealed class ExtractArchiveTests
     public void CancellationAfterTheLastFileStillPrecedesPlacement()
     {
         var rig = new ExtractRig(Zip("last.txt"));
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        calls.Meanwhile = _ =>
+        {
+            if (calls.Names[^1] == "Delete") rig.Made!.Children.Single().Streams.Add(":note:$DATA", [9]);
+        };
         using var stop = new CancellationTokenSource();
-        var result = rig.Extract(rig.Engine(), stop.Token, progress: new Listener(value =>
+        var result = rig.Extract(rig.Engine(calls, calls), stop.Token, progress: new Listener(value =>
         {
             if (value is { Phase: OperationPhase.Copying, Files: 1 }) stop.Cancel();
         }));
@@ -1219,8 +1303,11 @@ public sealed class ExtractArchiveTests
         Assert.NotNull(result);
         Assert.Equal(ExtractOutcome.Cancelled, result.Outcome);
         Assert.Null(result.Location);
-        Assert.Null(result.Left);
-        Assert.Null(rig.Made);
+        Assert.DoesNotContain("Delete", calls.Names);
+        Assert.DoesNotContain("Rename", calls.Names);
+        Assert.Equal(rig.Made!.Path, result.Left);
+        Assert.StartsWith("~ff-", rig.Made.Name);
+        Assert.Equal("content of last.txt", Encoding.UTF8.GetString(Assert.Single(rig.Made.Children).Data));
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
     }
@@ -1233,11 +1320,140 @@ public sealed class ExtractArchiveTests
         zip.Add("small.txt", "1234");
         var rig = new ExtractRig(zip);
         var reports = new List<OperationProgress>();
-        rig.Extract(rig.Engine(), progress: new Listener(reports.Add));
-        Assert.All(reports, r => Assert.Equal(OperationPhase.Copying, r.Phase));
-        Assert.Equal((300_004L, 2L), (reports[^1].Bytes, reports[^1].Files));
-        Assert.InRange(reports.Count, 3, 300_004 / 65536 + 3);
-        Assert.Equal(reports.Select(r => r.Bytes).Order(), reports.Select(r => r.Bytes));
+        var result = rig.Extract(rig.Engine(), progress: new Listener(reports.Add));
+        Assert.Equal((ExtractOutcome.Complete, 300_004L, 2L), (result!.Outcome, result.Bytes, result.Files));
+        var copied = reports.TakeWhile(p => p.Phase == OperationPhase.Copying).ToArray();
+        var compared = reports.Skip(copied.Length).ToArray();
+        Assert.NotEmpty(copied);
+        Assert.NotEmpty(compared);
+        Assert.All(compared, p => Assert.Equal(OperationPhase.Comparing, p.Phase));
+        foreach (var phase in new[] { copied, compared })
+        {
+            Assert.Equal((300_004L, 2L), (phase[^1].Bytes, phase[^1].Files));
+            Assert.InRange(phase.Length, 3, 300_004 / 65536 + 3);
+            Assert.Equal(phase.Select(r => r.Bytes).Order(), phase.Select(r => r.Bytes));
+        }
+        Assert.Equal((0L, 0L), (compared[0].Bytes, compared[0].Files));
+        Assert.Contains(compared, p => p.Bytes == 65536 && p.Files == 0);
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void EveryReadBackStartsFromZeroEvenWithSmallOrEmptyFiles(bool empty, bool cancel)
+    {
+        const int count = 120;
+        var zip = new ZipBytes();
+        for (var index = 0; index < count; index++)
+            zip.Add($"dir/{index}.txt", empty ? "" : "abc");
+        var rig = new ExtractRig(zip);
+        using var stop = new CancellationTokenSource();
+        var renames = 0;
+        var calls = new Faulty(rig.Disk, rig.Journal) { Busy = call => call == "Rename" && ++renames == 1 };
+        var reports = new List<OperationProgress>();
+        var result = rig.Extract(rig.Engine(calls), stop.Token, progress: new Listener(p =>
+        {
+            reports.Add(p);
+            if (cancel && renames == 1 && p is { Phase: OperationPhase.Comparing, Files: count }) stop.Cancel();
+        }));
+        Assert.NotNull(result);
+        Assert.Equal(cancel ? ExtractOutcome.Cancelled : ExtractOutcome.Complete, result.Outcome);
+        Assert.Equal(cancel ? 1 : 2, renames);
+        Assert.Single(rig.Waits);
+        var bytes = empty ? 0L : 3L * count;
+        Assert.Equal((bytes, (long)count), (result.Bytes, result.Files));
+        var checks = reports.Where(p => p.Phase == OperationPhase.Comparing).ToArray();
+        var pass = Enumerable.Range(0, count + 1).Select(i => (bytes * i / count, (long)i)).ToArray();
+        Assert.Equal(pass.Concat(pass), checks.Select(p => (p.Bytes, p.Files)));
+        Assert.Equal(cancel ? 1 : 0, reports.Count(p => p.Phase == OperationPhase.Cancelling));
+        if (cancel)
+        {
+            Assert.Equal(OperationPhase.Cancelling, reports[^1].Phase);
+            Assert.Equal(rig.Made!.Path, result.Left);
+            Assert.Null(result.Location);
+        }
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(259, false)]
+    [InlineData(260, false)]
+    [InlineData(259, true)]
+    [InlineData(260, true)]
+    public void TheWarningMeasuresTheDrivePathButExecutionUsesTheHeldFolder(int length, bool folder)
+    {
+        const string physical = @"\\?\Volume{00000000-0000-0000-0000-000000000001}\";
+        const string shown = @"C:\to";
+        var leaf = new string('x', length - (shown + @"\a\").Length);
+        var rig = new ExtractRig(Zip(leaf + (folder ? "/" : ""), "b.txt"));
+        var first = rig.Disk.AddVolume(physical, 2);
+        var link = rig.Disk.AddFolder(@"C:\", "to");
+        rig.Disk.MakeJunction(link, first);
+        var engine = rig.Engine();
+        using (var archive = rig.Open(engine).Archive!)
+        {
+            var contents = ExtractRig.Contents(archive);
+            var plan = engine.PrepareExtract(archive, contents, null, shown, default);
+            Assert.Equal(Reason.None, plan.Refused);
+            Assert.Equal(physical, plan.TargetPath);
+            Assert.Equal(length > 259 ? 1 : 0, plan.LongPaths);
+            Assert.Equal(@"新資料夾　C:\to\a", ZipText.NewFolder(plan));
+            var direct = engine.PrepareExtract(archive, contents, null, physical, default);
+            Assert.Equal(1, direct.LongPaths);
+            Assert.Equal("新資料夾　" + physical + "a", ZipText.NewFolder(direct));
+            rig.Disk.MakeJunction(link, rig.Disk.Find(Out)!);
+            var result = engine.RunExtract(plan, null, default);
+            Assert.Equal(ExtractOutcome.Complete, result.Outcome);
+            Assert.Equal(physical + "a", result.Location);
+            Assert.Equal(folder, rig.Disk.Find(result.Location + "\\" + leaf)!.IsFolder);
+            Assert.Null(rig.Disk.Find(Out + @"\a"));
+        }
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void CancellingReadBackOfALargeFileDoesNotCountTheSameBytesTwice()
+    {
+        var zip = new ZipBytes();
+        zip.Add("large.bin"u8.ToArray(), new byte[300_000], method: 8);
+        var rig = new ExtractRig(zip);
+        using var stop = new CancellationTokenSource();
+        var calls = new Faulty(rig.Disk, rig.Journal);
+        var reports = new List<OperationProgress>();
+        var result = rig.Extract(rig.Engine(calls), stop.Token, progress: new Listener(p =>
+        {
+            reports.Add(p);
+            if (p is { Phase: OperationPhase.Comparing, Bytes: > 0 }) stop.Cancel();
+        }));
+        Assert.NotNull(result);
+        Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled, 300_000L, 1L),
+            (result.Outcome, result.Reason, result.Bytes, result.Files));
+        Assert.DoesNotContain("Rename", calls.Names);
+        Assert.Null(result.Location);
+        Assert.Equal([(OperationPhase.Comparing, 0L), (OperationPhase.Comparing, 65536L), (OperationPhase.Cancelling, 65536L)],
+            reports.SkipWhile(p => p.Phase == OperationPhase.Copying).Select(p => (p.Phase, p.Bytes)));
+        rig.Kept();
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(259)]
+    [InlineData(260)]
+    public void ASingleEmptyDirectoryIsItselfAnOutputPath(int length)
+    {
+        var name = new string('d', length - Out.Length - 1);
+        var rig = new ExtractRig(Zip(name + "/"));
+        var engine = rig.Engine();
+        using var archive = rig.Open(engine).Archive!;
+        var plan = Plan(rig, engine, archive);
+        Assert.Equal(Reason.None, plan.Refused);
+        Assert.Equal(name, plan.Name);
+        Assert.Equal(length > 259 ? 1 : 0, plan.LongPaths);
     }
 
     [Fact]
@@ -1331,6 +1547,32 @@ public sealed class ExtractArchiveTests
 
     // The last step.
 
+    [Fact]
+    public void LostRenameWithAnIncompleteIdentityIsStillPending()
+    {
+        var measure = new ExtractRig(Zip("file.txt"));
+        var calls = new Faulty(measure.Disk, measure.Journal);
+        Assert.Equal(ExtractOutcome.Complete, measure.Extract(measure.Engine(calls))!.Outcome);
+        var rename = calls.Names.IndexOf("Rename") + 1;
+        Assert.True(rename > 0);
+        var rig = new ExtractRig(Zip("file.txt"));
+        var faulty = new Faulty(rig.Disk, rig.Journal, rename, Fault.LostAfter);
+        faulty.Meanwhile = n =>
+        {
+            if (n == rename + 1) rig.Disk.Find(Out)!.Volume.GivesIds = false;
+        };
+        var result = rig.Extract(rig.Engine(faulty));
+        Assert.NotNull(result);
+        Assert.Equal((ExtractOutcome.Unknown, Reason.ConnectionLost, 59), (result.Outcome, result.Reason, result.WindowsError));
+        Assert.Null(result.Location);
+        var pending = Assert.Single(rig.Journal.Records);
+        Assert.Equal(JournalStep.Intended, pending.Step);
+        Assert.Equal(Out + "\\" + pending.TempName, result.Left);
+        Assert.Equal(Out + @"\a", rig.Made!.Path);
+        Assert.Equal("content of file.txt", rig.Disk.Text(rig.Disk.Find(Out + @"\a\file.txt")!));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
     private static (ExtractRig, ExtractResult) Renaming(Func<int, bool> busy, Action<ExtractRig>? meanwhile = null)
     {
         var rig = new ExtractRig(Zip("x.txt", "y.txt"));
@@ -1388,31 +1630,22 @@ public sealed class ExtractArchiveTests
             Assert.Equal((ExtractOutcome.Complete, Out + @"\a"), (result.Outcome, result.Location));
             Assert.Null(result.Left);
         }
-        if (staysBusy && !afterRename)
+        Assert.DoesNotContain("Delete", calls.Names);
+        Assert.DoesNotContain("Open ReadForMove", calls.Names);
+        var folder = rig.Made;
+        Assert.NotNull(folder);
+        if (staysBusy)
         {
-            // Only Use.Read was blocked. Cleanup uses a different kind of handle.
-            Assert.Equal(2, calls.Names.Count(name => name == "Open ReadForMove"));
-            Assert.Null(result.Left);
-            Assert.Null(rig.Made);
+            Assert.Equal(folder.Path, result.Left);
+            Assert.Equal(Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended).TempName, folder.Name);
         }
-        else
+        Assert.Equal(["a.txt", "b.txt"], Tree(folder));
+        foreach (var file in folder.Children)
         {
-            Assert.DoesNotContain("Open ReadForMove", calls.Names);
-            var folder = rig.Made;
-            Assert.NotNull(folder);
-            if (staysBusy)
-            {
-                Assert.Equal(folder.Path, result.Left);
-                Assert.Equal(Assert.Single(rig.Journal.Records, r => r.Step == JournalStep.Intended).TempName, folder.Name);
-            }
-            Assert.Equal(["a.txt", "b.txt"], Tree(folder));
-            foreach (var file in folder.Children)
-            {
-                Assert.Equal("content of " + file.Name, rig.Disk.Text(file));
-                var mark = Assert.Single(file.Streams);
-                Assert.Equal(Stream, mark.Key);
-                Assert.Equal(Encoding.ASCII.GetBytes(ExtractRig.Mark), mark.Value);
-            }
+            Assert.Equal("content of " + file.Name, rig.Disk.Text(file));
+            var mark = Assert.Single(file.Streams);
+            Assert.Equal(Stream, mark.Key);
+            Assert.Equal(Encoding.ASCII.GetBytes(ExtractRig.Mark), mark.Value);
         }
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
@@ -1442,19 +1675,19 @@ public sealed class ExtractArchiveTests
         Assert.Single(rig.Waits);
         Assert.DoesNotContain("Rename", calls.Names);
         Assert.Null(result.Location);
+        Assert.DoesNotContain("Delete", calls.Names);
+        Assert.Equal(rig.Made!.Path, result.Left);
+        Assert.Equal(["a.txt", "b.txt"], Tree(rig.Made));
+        Assert.All(rig.Made.Children, file => Assert.Equal("content of " + file.Name, rig.Disk.Text(file)));
         if (cancel)
         {
             Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled), (result.Outcome, result.Reason));
             Assert.Empty(result.Failures);
-            Assert.Null(result.Left);
-            Assert.Null(rig.Made);
         }
         else
         {
             Assert.Equal((ExtractOutcome.Failed, Reason.TargetChanged), (result.Outcome, result.Reason));
             Assert.Equal("a.txt", Assert.Single(result.Failures).Path);
-            Assert.Equal(rig.Made!.Path, result.Left);
-            Assert.Equal("content of a.txt", rig.Disk.Text(Assert.Single(rig.Made.Children)));
         }
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
@@ -1612,7 +1845,7 @@ public sealed class ExtractArchiveTests
                     Enumerable.Range(0, random.Next(1, 4)).Select(_ => parts[random.Next(parts.Length)]));
                 if (random.Next(5) == 0) name = (random.Next(2) == 0 ? "/" : "C:\\") + name;
                 if (random.Next(5) == 0) name += "/";
-                if (name.Length > 0) zip.Add(name, name.EndsWith('/') || name.EndsWith('\\') ? "" : "data");
+                if (name.Length > 0) zip.Add(name, name.EndsWith('/') || name.EndsWith('\\') ? "" : $"entry {zip.Items.Count}");
             }
             if (Check(zip)) made++;
         }
@@ -1627,17 +1860,54 @@ public sealed class ExtractArchiveTests
                 added.Add(node);
                 if (alias && node.Name == "LONGNAME HERE") node.ShortName = "LONGNA~1";
             };
-            var result = rig.Extract(rig.Engine());
+            var engine = rig.Engine();
+            ExtractPlan plan;
+            ExtractResult? result;
+            using (var archive = rig.Open(engine).Archive!)
+            {
+                plan = Plan(rig, engine, archive);
+                result = plan.Refused == Reason.None ? engine.RunExtract(plan, null, default) : null;
+            }
             rig.Kept();
             Assert.Equal(0, rig.Disk.OpenHandles);
+            var omitted = (result?.LeftOut ?? plan.LeftOut).ToDictionary(left => left.Entry.Index);
+            foreach (var (index, left) in omitted)
+            {
+                Assert.Equal(Encoding.UTF8.GetString(zip.Items[index].Name), left.Name);
+                Assert.NotEqual(ZipRefusal.None, left.Why);
+            }
             if (result is null)
             {
-                Assert.Equal((Reason.NothingSelected, ZipProblem.None), rig.Refusal);
+                Assert.Equal(Reason.NothingSelected, plan.Refused);
+                Assert.Equal(zip.Items.Count, omitted.Count);
                 Assert.Empty(added);
                 return false;
             }
             var top = added[0];
             Assert.Same(rig.Disk.Find(Out), top.Parent);
+            var files = ExtractRig.Below(top);
+            var directories = Tree(top).Where(name => name.EndsWith('\\')).ToHashSet(StringComparer.Ordinal);
+            var prefix = plan.Contents.Root.Children is [{ IsFolder: true, CanExtract: true } only] ? only.Name + "\\" : "";
+            for (var index = 0; index < zip.Items.Count; index++)
+            {
+                if (omitted.ContainsKey(index)) continue;
+                var source = zip.Items[index];
+                var name = Encoding.UTF8.GetString(source.Name).Replace('/', '\\');
+                Assert.StartsWith(prefix, name, StringComparison.Ordinal);
+                var relative = name[prefix.Length..];
+                // The sole top-level directory becomes the new folder. A rejected short alias
+                // has a separate failure below and cannot stand for its long-named sibling.
+                if (name.EndsWith('\\'))
+                {
+                    if (relative.Length > 0) Assert.Contains(relative, directories);
+                }
+                else if (!alias || relative != @"LONGNA~1\second.txt")
+                {
+                    Assert.True(files.Remove(relative, out var output), relative);
+                    Assert.Equal(source.Content, output.Data);
+                }
+            }
+            Assert.Empty(files);
             foreach (var node in added)
             {
                 var name = node.Name;
@@ -1657,6 +1927,7 @@ public sealed class ExtractArchiveTests
             }
             if (alias)
             {
+                Assert.Empty(omitted);
                 Assert.Equal(ExtractOutcome.Partial, result.Outcome);
                 Assert.Equal(["LONGNA~1", @"LONGNA~1\second.txt"], result.Failures.Select(f => f.Path));
                 Assert.All(result.Failures, f => Assert.Equal(Reason.NameTaken, f.Reason));

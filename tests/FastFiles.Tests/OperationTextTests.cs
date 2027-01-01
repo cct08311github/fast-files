@@ -320,11 +320,21 @@ public sealed class OperationTextTests
         using var stop = new CancellationTokenSource();
         var plan = engine.PrepareVerifiedMove(Request(OperationKind.Move, @"D:\山林"), default);
         // A source that cannot be removed stays beside its copy.
-        _disk.AtChange = point => point == ChangePoint.Delete ? new(FsKind.AccessDenied, 5) : default;
+        if (!cancel) _disk.AtChange = point => point == ChangePoint.Delete ? new(FsKind.AccessDenied, 5) : default;
         var result = engine.Execute(plan, Confirm(plan), cancel ? new StopOnReadBack(stop) : null, stop.Token);
-        Assert.Equal(Outcome.CopiedSourceKept, Assert.Single(result.Items).Outcome);
-        Assert.NotNull(_disk.Find(From + "\\" + Name));
-        Assert.NotNull(_disk.Find(@"D:\山林\樹種.txt"));
+        var item = Assert.Single(result.Items);
+        Assert.Equal(Outcome.CopiedSourceKept, item.Outcome);
+        Assert.Equal(cancel ? (Reason.ComparisonCancelled, 0) : (Reason.SourceRemovalUnavailable, 5),
+            (item.Reason, item.WindowsError));
+        Assert.Equal(cancel, stop.IsCancellationRequested);
+        Assert.Equal(cancel ? 0 : 1, _disk.Changes.Count(p => p == ChangePoint.Delete));
+        Assert.Null(item.Undo);
+        Assert.Null(item.TempLeft);
+        Assert.Equal(JournalStep.SourceKept, _journal.Records[^1].Step);
+        Assert.Equal(!cancel, _journal.Records[^1].ContentsVerified);
+        Assert.Equal("fir", _disk.Text(_disk.Find(From + "\\" + Name)!));
+        Assert.Equal("fir", _disk.Text(_disk.Find(@"D:\山林\樹種.txt")!));
+        Assert.Equal(0, _disk.OpenHandles);
         var text = OperationText.Item(plan, result, 0);
         Assert.Contains(cancel ? "核對已取消" : "無法安全移除來源", text);
         Assert.Contains("來源保留", text);

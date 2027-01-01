@@ -206,7 +206,7 @@ internal static class ZipText
 
     internal static string Source(ExtractPlan plan) => "來源　" + Place(Join(plan.Archive.Folder.FinalPath, plan.Archive.Name));
 
-    internal static string NewFolder(ExtractPlan plan) => "新資料夾　" + Place(Join(plan.TargetPath, plan.Name));
+    internal static string NewFolder(ExtractPlan plan) => "新資料夾　" + Place(Join(plan.DisplayFolder ?? plan.TargetPath, plan.Name));
 
     internal static string Amount(ExtractPlan plan, Func<long, string> size) =>
         (plan is { Refused: Reason.None, Files: 0, Folders: 0 } ? $"只建立新資料夾，0 個檔案，展開後 {size(plan.Bytes)}"
@@ -229,6 +229,12 @@ internal static class ZipText
     // Unpacking: what came of it.
 
     private static bool Whole(ExtractResult result) => result.Failures.Count == 0;
+
+    private static string ReasonText(Reason reason, int error, bool notRenamed) =>
+        notRenamed && (reason == Reason.InUse || reason == Reason.SystemError
+            && (error == 5 || (uint)error is NtStatus.AccessDenied or NtStatus.CannotDelete))
+            ? "無法改名。請關閉正在使用這些項目的程式，並確認有改名權限。"
+            : OperationText.ReasonText(reason);
 
     internal static string Title(ExtractResult result) => result.Outcome switch
     {
@@ -263,7 +269,7 @@ internal static class ZipText
         if (result.LeftOut.Count > 0) Add($"{result.LeftOut.Count:N0} 個項目沒有處理。");
         if (result.Reason != Reason.None && result.Outcome != ExtractOutcome.Cancelled)
             Add("原因：" + (result.Reason == Reason.NotSupported ? "目的地" + LocalOnly
-                : OperationText.ReasonText(result.Reason)) + Code(result.WindowsError));
+                : ReasonText(result.Reason, result.WindowsError, result.Outcome == ExtractOutcome.NotRenamed)) + Code(result.WindowsError));
         if (result.Location is { } location) Add("位置　" + Quoted(location));
         if (result.Outcome == ExtractOutcome.Unknown)
         {
@@ -361,7 +367,7 @@ internal static class ZipText
         PackOutcome.Complete => Whole(plan) ? "已建立 ZIP" : "已建立 ZIP，有項目未放入",
         PackOutcome.NotRenamed => "已建立，但無法改名",
         PackOutcome.Cancelled when result.Left is not null => "已取消建立 ZIP，請核對暫存檔",
-        PackOutcome.Failed when result.Left is not null => "建立 ZIP 失敗，請核對暫存檔",
+        PackOutcome.Refused or PackOutcome.Failed when result.Left is not null => "建立 ZIP 失敗，請核對暫存檔",
         PackOutcome.Cancelled => "已取消，沒有建立 ZIP",
         PackOutcome.Refused or PackOutcome.Failed => "未建立 ZIP",
         PackOutcome.Unknown => "結果無法確認",
@@ -383,7 +389,7 @@ internal static class ZipText
         if (result.Reason != Reason.None && result.Outcome != PackOutcome.Cancelled)
             Add("原因：" + (result.Reason == Reason.NotSupported
                 ? result.Item is null ? "來源與目的地" + LocalOnly : Encrypted
-                : OperationText.ReasonText(result.Reason)) + Code(result.WindowsError));
+                : ReasonText(result.Reason, result.WindowsError, result.Outcome == PackOutcome.NotRenamed)) + Code(result.WindowsError));
         if (result.Item is { } item) Add("出問題的項目　" + Quoted(item));
         if (result.Location is { } location) Add("位置　" + Quoted(location));
         else

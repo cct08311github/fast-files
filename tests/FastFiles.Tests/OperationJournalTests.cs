@@ -179,7 +179,7 @@ public sealed class OperationJournalTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public void ZipIntentStaysPendingWhenCancellationAfterCreationCannotBeRecorded(bool pack, bool failCleanup)
+    public void ZipIntentStaysPendingWhenCancellationAfterCreationCannotBeRecorded(bool pack, bool addedStream)
     {
         using var box = Sandbox.Create();
         FileJournalTests.CreateSettings(box.Root);
@@ -194,6 +194,7 @@ public sealed class OperationJournalTests
         var created = new List<(string Path, bool Folder, string State)>();
         disk.Added = node =>
         {
+            if (addedStream) node.Streams.Add(":note:$DATA", "other"u8.ToArray());
             created.Add((node.Path, node.IsFolder, disk.Snapshot()[node.Path]));
             stop.Cancel();
         };
@@ -203,7 +204,7 @@ public sealed class OperationJournalTests
         {
             var calls = new Faulty(disk, journal)
             {
-                Busy = call => call == "Journal Failed" || (failCleanup && call == "Delete"),
+                Busy = call => call == "Journal Failed",
             };
             var engine = new FileOperations(calls, calls);
             if (pack)
@@ -225,7 +226,7 @@ public sealed class OperationJournalTests
                 left = result.Left;
                 summary = ZipText.Summary(plan, result, n => n.ToString());
             }
-            Assert.Equal(["Journal Intended", pack ? "CreateFile" : "CreateFolder", "Delete", "Journal Failed"],
+            Assert.Equal(["Journal Intended", pack ? "CreateFile" : "CreateFolder", "Journal Failed"],
                 calls.Names.Where(n => n.StartsWith("Journal ") || n is "CreateFile" or "CreateFolder" or "Rename" or "Delete"));
         }
         Assert.Equal(0, disk.OpenHandles);
@@ -239,11 +240,12 @@ public sealed class OperationJournalTests
         var path = (pack ? PackRig.Out : ExtractRig.Out) + "\\" + intent.TempName;
         var temp = Assert.Single(created);
         Assert.Equal((path, !pack), (temp.Path, temp.Folder));
-        Assert.Equal(failCleanup ? path : null, left);
+        Assert.Equal(path, left);
         Assert.Contains("操作紀錄寫入失敗", summary);
-        Assert.Equal(failCleanup, summary.Contains(path, StringComparison.Ordinal));
-        if (failCleanup) expected.Add(path, temp.State);
+        Assert.Contains(path, summary);
+        expected.Add(path, temp.State);
         Assert.Equal(expected, disk.Snapshot());
+        if (addedStream) Assert.Equal("other"u8.ToArray(), disk.Find(path)!.Streams[":note:$DATA"]);
     }
 
     [Fact]

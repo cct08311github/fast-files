@@ -23,6 +23,11 @@ public sealed partial class FileOperations
         if (compared is null)
         {
             if (why == Reason.Cancelled) return Keep(Reason.ComparisonCancelled);
+            if (why == Reason.UnknownIdentity && (source.OnServer || target.OnServer))
+            {
+                CheckNames();
+                return Keep(why);
+            }
             throw Refuse(why);
         }
         using var proof = compared;

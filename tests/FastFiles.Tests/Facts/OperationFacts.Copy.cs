@@ -16,9 +16,9 @@ public sealed partial class OperationFacts
 
     [Theory]
     [InlineData(null)]
-    [InlineData("Open TempAttributes")]
-    [InlineData("Open ChangeFile")]
-    public void F161_ACancelledCopyPreservesANewStreamAtEitherCleanupOpen(string? before)
+    [InlineData("Journal TempComplete")]
+    [InlineData("Open Look")]
+    public void F161_ACancelledCopyKeepsAllStreamsBeforeAndAfterReleasingTheHandle(string? before)
     {
         var from = Box.Folder("from");
         var to = Box.Folder("to");
@@ -45,18 +45,15 @@ public sealed partial class OperationFacts
         var temp = _journal.Records[0].TempName!;
         Expect("new stream", before ?? "none", added ? "written" : "none", added == (before is not null));
         Expect("source", "intact", "read back", File.ReadAllText(source) == "seed" && File.ReadAllText(source + ":bud") == "green");
-        Expect("reported name", "matches what remains", item.TempLeft ?? "none", item.TempLeft == (before is null ? null : temp));
+        Expect("reported name", temp, item.TempLeft ?? "none", item.TempLeft == temp);
         var last = _journal.Records[^1].Step;
-        var expected = before is null ? JournalStep.Failed : JournalStep.TempComplete;
-        Expect("last record", expected.ToString(), last.ToString(), last == expected);
-        if (before is null) ExpectNames("cleaned up", to);
-        else
-        {
-            ExpectNames("only the temporary file", to, temp);
-            var path = Path.Combine(to, temp);
-            Expect("preserved data", "all three streams", "read back", Same(source, path)
-                && Same(source + ":bud", path + ":bud") && File.ReadAllBytes(path + ":late").AsSpan().SequenceEqual(new byte[] { 2, 5, 8 }));
-        }
+        Expect("last record", nameof(JournalStep.TempComplete), last.ToString(), last == JournalStep.TempComplete);
+        ExpectNames("only the temporary file", to, temp);
+        var kept = Path.Combine(to, temp);
+        Expect("preserved data", "both original streams", "read back", Same(source, kept) && Same(source + ":bud", kept + ":bud"));
+        if (added)
+            Expect("late data", "unchanged", "read back", File.ReadAllBytes(kept + ":late").AsSpan().SequenceEqual(new byte[] { 2, 5, 8 }));
+        Expect("removal attempted", "no", "checked calls", !calls.Names.Contains("Delete"));
     }
 
     [Theory]

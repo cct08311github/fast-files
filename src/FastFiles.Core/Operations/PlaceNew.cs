@@ -78,7 +78,7 @@ public sealed partial class FileOperations
                     }
                     var there = LookedAt(target, name);
                     if (there is not null && there.Id.IsSameAs(ours.Id)) return Done(name);
-                    if (there is null && error.Kind == FsKind.ConnectionLost)
+                    if (error.Kind == FsKind.ConnectionLost && there is not { Id.IsKnown: true })
                         return new(Placing.Unknown, Reason.ConnectionLost, error.Code);
                     return NotRenamed();
                 }

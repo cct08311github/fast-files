@@ -12,6 +12,8 @@ using FastFiles.Core.Archives;
 
 namespace FastFiles.App;
 
+internal enum ZipProbeStage { Setup, Read, Window, Contrast, Button }
+
 // Only the measurement executable. Exercise the actual virtualised list without changing Windows settings.
 internal sealed class ZipContrastProbeWindow : Window
 {
@@ -25,24 +27,32 @@ internal sealed class ZipContrastProbeWindow : Window
 
     private async Task Check()
     {
-        bool passed;
+        var passed = false;
+        var stage = ZipProbeStage.Setup;
+        var category = "Mismatch";
         var before = Look.HighContrast;
         try
         {
             Look.HighContrast = true;
-            passed = await ZipWindow.CheckContrast(this);
+            passed = await ZipWindow.CheckContrast(this, next => stage = next);
         }
-        catch (Exception) { passed = false; }
+        catch (Exception error) { category = error is ZipException ? nameof(ZipException) : DiagnosticLog.Category(error); }
         finally { Look.HighContrast = before; }
         using var output = Console.OpenStandardOutput();
         output.Write(passed ? "CHECKED"u8 : "FAILED"u8);
+        if (!passed)
+        {
+            // Keep the result pipe exact, even when no diagnostic stream is available.
+            try { Console.Error.WriteLine($"ZIP {stage} {category}"); }
+            catch (Exception) { /* Reporting must not prevent the window from closing. */ }
+        }
         Close();
     }
 }
 
 internal sealed partial class ZipWindow
 {
-    internal static async Task<bool> CheckContrast(Window owner)
+    internal static async Task<bool> CheckContrast(Window owner, Action<ZipProbeStage> stage)
     {
         using var bytes = new MemoryStream();
         using (var archive = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
@@ -50,16 +60,19 @@ internal sealed partial class ZipWindow
             foreach (var name in new[] { "a.txt", "b.pdf.cmd", "c.txt", "c.txt" }) archive.CreateEntry(name);
             for (var i = 0; i < RowsShown * 3; i++) archive.CreateEntry($"item{i:D2}.txt");
         }
+        stage(ZipProbeStage.Read);
         var reader = ZipReader.Open(bytes, TimeZoneInfo.Utc, default);
         var (view, _) = ZipView.Read(reader, ZipNameCoding.Automatic, true, default);
         if (view is null || view.Rows.Count != RowsShown * 3 + 4 || view.Rows[0].Name != "a.txt"
             || !ZipText.Disguised(view.Rows[1]) || view.MarkOf(view.Rows[2]) != ZipMark.Refused
             || view.Toggle(view.Rows[0]) != ZipChecking.Done) return false;
+        stage(ZipProbeStage.Window);
         var window = new ZipWindow("sample.zip", view, @"C:\Left", @"C:\Right", false, null);
         var list = window.Body.Children.OfType<ListBox>().Single();
         var shown = window.ShowDialog<ZipRequest?>(owner);
         try
         {
+            stage(ZipProbeStage.Contrast);
             foreach (var next in new[] { 0, 1, 2, view.Rows.Count - 1, 0, 1 })
             {
                 list.SelectedIndex = next;
@@ -77,6 +90,7 @@ internal sealed partial class ZipWindow
                 }
                 if (checkedRows < 2 || view.MarkOf(view.Rows[0]) != ZipMark.Checked) return false;
             }
+            stage(ZipProbeStage.Button);
             return await window.CheckRowPress(list, view);
         }
         finally

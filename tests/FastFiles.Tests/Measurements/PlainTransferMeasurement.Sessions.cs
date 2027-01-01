@@ -9,7 +9,6 @@ namespace FastFiles.Tests.Measurements;
 public sealed partial class PlainTransferMeasurement
 {
     private HashSet<string>? _thisMachine;
-    private readonly HashSet<string> _clients = new(StringComparer.OrdinalIgnoreCase);
 
     private static string Client(string name) => name.TrimStart('\\').Trim('[', ']').Split('%')[0];
 
@@ -30,7 +29,6 @@ public sealed partial class PlainTransferMeasurement
             for (var i = 0; i < read; i++)
             {
                 var client = new string(sessions[i].Client);
-                lock (_clients) _clients.Add(client);
                 if (!_thisMachine.Contains(Client(client))) continue;
                 // A session can be gone by now.
                 if (NetSessionDel(null, @"\\" + client.TrimStart('\\'), new string(sessions[i].User)) == 0) closed++;
@@ -82,7 +80,10 @@ public sealed partial class PlainTransferMeasurement
     private sealed class ShareStorm
     {
         public volatile bool Stop;
-        public int Renamed, Failed, Happened, OpenFailures, FlushFailures;
+        public readonly ShareClosures Closures = new();
+        public int Renamed, Failed, Happened, OpenFailures, FlushFailures, Unknown;
+        public string Target = "";
+        public int First, Confirmed;
         public Exception? Broken;
     }
 
@@ -91,56 +92,104 @@ public sealed partial class PlainTransferMeasurement
         IHeld? folder = null;
         try
         {
-            var target = Path.Combine(local, "target.bin");
-            var batch = PrepareStorm(local);
-            var generation = batch.First + 1;
+            Storm StartBatch()
+            {
+                var prepared = PrepareStorm(local);
+                counts.Target = Path.Combine(local, "target.bin");
+                counts.First = counts.Confirmed = prepared.First;
+                return prepared;
+            }
+
+            var batch = StartBatch();
+            int? next = batch.First + 1;
+            var opened = 0;
             var watch = Stopwatch.StartNew();
             while (!counts.Stop && watch.Elapsed < TimeSpan.FromMinutes(5))
             {
-                if (generation > batch.First + Temps)
+                if (next is null || next > batch.First + Temps)
                 {
                     folder?.Dispose();
                     folder = null;
-                    batch = PrepareStorm(local);
-                    generation = batch.First + 1;
+                    if (next.HasValue)
+                    {
+                        var final = Classify(counts.Target);
+                        if (final.Generation != counts.Confirmed)
+                        {
+                            var target = final.Target(counts.Confirmed, counts.First);
+                            Line(Name(mode), "I3 batch", "last rename not verified", target, "-", "-",
+                                $"confirmed {counts.Confirmed}" + Damage(counts.Target, target, counts.Confirmed, counts.First),
+                                unknown: true);
+                            counts.Unknown++;
+                            next = null;
+                        }
+                    }
+                    if (next is null)
+                    {
+                        // Leave both names alone when we could not determine what happened.
+                        if (counts.Unknown > 5) return;
+                        (local, seen) = Place.Folder($"i3-{mode}-restart-{counts.Unknown}");
+                    }
+                    batch = StartBatch();
+                    next = batch.First + 1;
                 }
-                if (folder is null && !_files.HoldFolder(seen, out folder).Ok)
+                if (folder is null)
                 {
-                    counts.OpenFailures++;
-                    Thread.Sleep(5);
-                    continue;
+                    opened = counts.Closures.Finished;
+                    if (!_files.HoldFolder(seen, out folder).Ok)
+                    {
+                        counts.OpenFailures++;
+                        Thread.Sleep(5);
+                        continue;
+                    }
                 }
-                var failed = RenameOnce(folder!, generation, mode, true, out var renamed);
-                if (failed is null)
+                var generation = next.Value;
+                if (RenameOnce(folder!, generation, mode, true, batch, counts.Closures) is not { } failure)
                 {
                     counts.Renamed++;
-                    generation++;
+                    counts.Confirmed = generation;
+                    next = generation + 1;
                     continue;
                 }
                 // Close everything before looking; the next round opens anew.
                 folder!.Dispose();
                 folder = null;
-                if (renamed)
+                var tempPath = Path.Combine(local, StormName(generation));
+                if (failure.Stage is not ("rename" or "flush"))
                 {
-                    counts.FlushFailures++;
-                    generation++;
+                    counts.OpenFailures++;
+                    // No rename was sent. A missing temp cannot become the next attempt.
+                    if (failure.Stage == "open guard" || Classify(tempPath).Generation == generation)
+                    {
+                        Thread.Sleep(5);
+                        continue;
+                    }
                 }
-                else if (!failed.StartsWith("rename ", StringComparison.Ordinal)) counts.OpenFailures++;
+                else if (failure.Stage == "flush") counts.FlushFailures++;
+                else counts.Failed++;
+
+                var confirmed = counts.Confirmed;
+                var result = ReadBack.Check(() => new(Classify(counts.Target), Classify(tempPath)), generation, confirmed);
+                var (renamed, following) = result.Resolve(generation, confirmed, failure.Stage);
+                next = following;
+                var column = result.Target.Target(generation, confirmed);
+                var disposition = renamed switch
+                {
+                    true when failure.Stage == "flush" => "renamed before the flush failed",
+                    true => "the answer was an error but the rename had happened",
+                    false => "not renamed",
+                    null => "unknown, end of batch",
+                };
+                Line(Name(mode), "I3 session closed during renames", failure.ToString(), column, result.Temp.Temp(generation), "-",
+                    $"{disposition}, attempted {generation}, confirmed {confirmed}" + Damage(counts.Target, column, generation, confirmed),
+                    TransferEvidence.Unsafe(column, "-", true, false), unknown: !renamed.HasValue);
+                if (renamed is null) counts.Unknown++;
                 else
                 {
-                    counts.Failed++;
-                    var found = Classify(target);
-                    var happened = found.Generation == generation;
-                    var column = TargetColumn(found, generation);
-                    var temp = TempColumn(local, StormName(generation));
-                    Line(Name(mode), "I3 session closed during renames", failed, column, temp, "-",
-                        (happened ? "the answer was an error but the rename had happened" : "not renamed")
-                        + Damage(target, generation, generation - 1),
-                        Unsafe(column, "-", true, false));
-                    if (happened)
+                    counts.Closures.Observe(failure, opened);
+                    if (renamed.Value)
                     {
-                        counts.Happened++;
-                        generation++;
+                        if (failure.Stage == "rename") counts.Happened++;
+                        counts.Confirmed = generation;
                     }
                 }
                 Thread.Sleep(5);
@@ -157,13 +206,14 @@ public sealed partial class PlainTransferMeasurement
         var worker = new Thread(() => RunShareStorm(counts, local, seen, mode)) { IsBackground = true };
         worker.Start();
         var random = new Random(11);
-        var closings = 0;
+        var events = counts.Closures;
         try
         {
-            for (var watch = Stopwatch.StartNew(); closings < 40 && watch.Elapsed < TimeSpan.FromMinutes(3) && worker.IsAlive;)
+            for (var watch = Stopwatch.StartNew(); events.Closed < 40 && watch.Elapsed < TimeSpan.FromMinutes(3) && worker.IsAlive;)
             {
                 Thread.Sleep(random.Next(5, 61));
-                if (CloseSessions() > 0) closings++;
+                var closed = CloseSessions(events.Begin);
+                events.End(closed > 0);
             }
         }
         finally
@@ -171,13 +221,18 @@ public sealed partial class PlainTransferMeasurement
             counts.Stop = true;
             Assert.True(worker.Join(60_000), "The renames over the share did not end.");
         }
-        Assert.True(counts.Broken is null, $"The renames broke: {counts.Broken}");
-        var target = TargetColumn(Classify(Path.Combine(local, "target.bin")), 0);
+        Assert.True(counts.Broken is null, $"The renames broke: {counts.Broken?.GetType().Name}");
+        var (closings, affected) = (events.Closed, events.Affected);
+        var final = Classify(counts.Target);
+        var target = final.Target(counts.Confirmed == counts.First ? 0 : counts.Confirmed, counts.First);
+        var verified = counts.Unknown == 0 && final.Generation == counts.Confirmed;
         Line(Name(mode), "I3 renames rounds", $"{closings} closings", target, "-", "-",
             $"renamed {counts.Renamed}, failed renames {counts.Failed}, of which had happened {counts.Happened}, "
-            + $"failed opens {counts.OpenFailures}, failed flushes {counts.FlushFailures}"
-            + Damage(Path.Combine(local, "target.bin"), 0, 0), Unsafe(target, "-", true, false));
-        Assert.True(closings >= 40, $"Only {closings} closings. Clients seen: {string.Join(' ', _clients)}");
+            + $"failed opens {counts.OpenFailures}, failed flushes {counts.FlushFailures}, affected {affected}, "
+            + $"unknown {counts.Unknown}" + Damage(counts.Target, target, counts.Confirmed, counts.First), !verified);
+        Assert.True(verified, "A share rename could not be verified.");
+        Assert.True(TransferEvidence.ShareMeasured(closings, counts.Renamed, affected),
+            $"Need 40 closings, successful and interrupted operations. Saw {closings}, {counts.Renamed}, {affected}.");
     }
 
     private void MovesOverShare(Mode mode)
@@ -229,7 +284,7 @@ public sealed partial class PlainTransferMeasurement
                         + (toShare ? ", onto the share" : ", off the share"), done,
                         $"round {round}, sessions closed {closed}, after delete and close: {done.Lookup}", move: true);
                 }
-            Assert.True(closedAtAll > 0, $"No session was closed. Clients seen: {string.Join(' ', _clients)}");
+            Assert.True(closedAtAll > 0, "No session was closed.");
         }
     }
 }

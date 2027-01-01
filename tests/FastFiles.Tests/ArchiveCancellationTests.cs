@@ -58,6 +58,7 @@ public sealed class ArchiveCancellationTests
             Assert.Contains("WriteStream", faulty.Names);
             Assert.DoesNotContain("Write", faulty.Names);
             Assert.DoesNotContain("Rename", faulty.Names);
+            Assert.DoesNotContain("Delete", faulty.Names);
             Assert.Equal([JournalStep.Intended, JournalStep.Failed], journal.Records.Select(r => r.Step));
             Assert.Equal(0, disk.OpenHandles);
         }
@@ -96,21 +97,22 @@ public sealed class ArchiveCancellationTests
         Assert.NotNull(result);
         Assert.Empty(result.Failures);
         Assert.Equal(cancel ? 0 : 1, rig.Waits.Count);
+        Assert.DoesNotContain("Delete", calls.Names);
+        var made = Assert.Single(rig.Made!.Children);
+        Assert.Equal("leaf", rig.Disk.Text(made));
+        Assert.Equal(ExtractRig.Mark, System.Text.Encoding.ASCII.GetString(made.Streams[ExtractRig.Stream]));
         if (cancel)
         {
             Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled, 1235), (result.Outcome, result.Reason, result.WindowsError));
-            Assert.Null(result.Left);
+            Assert.Equal(rig.Made.Path, result.Left);
             Assert.Null(result.Location);
-            Assert.Null(rig.Made);
             Assert.DoesNotContain("Rename", calls.Names);
         }
         else
         {
             Assert.Equal(ExtractOutcome.Complete, result.Outcome);
             Assert.Equal(rig.Made!.Path, result.Location);
-            var made = Assert.Single(rig.Made.Children);
-            Assert.Equal("leaf", rig.Disk.Text(made));
-            Assert.Equal(ExtractRig.Mark, System.Text.Encoding.ASCII.GetString(made.Streams[ExtractRig.Stream]));
+            Assert.Null(result.Left);
             Assert.Equal(2, calls.Names.Skip(calls.Names.IndexOf("CreateFile")).Count(c => c == "Open Read"));
             Assert.Equal(1, calls.Names.Count(c => c == "Rename"));
         }
@@ -150,8 +152,11 @@ public sealed class ArchiveCancellationTests
             Assert.DoesNotContain("Rename", calls.Names);
             Assert.Empty(rig.Waits);
             Assert.Null(result.Location);
-            Assert.Null(result.Left);
-            Assert.Null(rig.Made);
+            Assert.DoesNotContain("Delete", calls.Names);
+            Assert.Equal(rig.Made!.Path, result.Left);
+            var made = Assert.Single(rig.Made.Children);
+            Assert.Equal("leaf", rig.Disk.Text(made));
+            Assert.Equal(ExtractRig.Mark, System.Text.Encoding.ASCII.GetString(made.Streams[ExtractRig.Stream]));
             Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
             Assert.Equal(0, rig.Disk.OpenHandles);
             rig.Kept();
@@ -183,9 +188,14 @@ public sealed class ArchiveCancellationTests
             var calls = new Faulty(fresh.Disk, fresh.Journal, index + 1, Fault.DiskFull);
             var result = fresh.Extract(fresh.Engine(calls, calls))!;
             Assert.Equal((ExtractOutcome.Failed, Reason.DiskFull, 112), (result.Outcome, result.Reason, result.WindowsError));
-            Assert.Null(result.Left);
+            Assert.Equal(fresh.Made!.Path, result.Left);
             Assert.Null(result.Location);
-            Assert.Null(fresh.Made);
+            Assert.DoesNotContain("Delete", calls.Names);
+            var files = ExtractRig.Below(fresh.Made);
+            Assert.Equal(index == probe.Names.IndexOf("Flush") ? 1 : 2, files.Count);
+            Assert.Equal("leaf", fresh.Disk.Text(files["a.txt"]));
+            if (files.Count == 2) Assert.Empty(files["b.txt"].Data);
+            Assert.All(files.Values, file => Assert.Equal(marked, file.Streams.ContainsKey(ExtractRig.Stream)));
             Assert.DoesNotContain("Rename", calls.Names);
             Assert.Equal([JournalStep.Intended, JournalStep.Failed], fresh.Journal.Records.Select(r => r.Step));
             Assert.Equal(0, fresh.Disk.OpenHandles);
@@ -205,8 +215,18 @@ public sealed class ArchiveCancellationTests
         Assert.Equal((PackOutcome.Cancelled, Reason.Cancelled, 1235), (result.Outcome, result.Reason, result.WindowsError));
         Assert.Null(result.Item);
         Assert.Null(result.Location);
-        Assert.Null(result.Left);
-        Assert.Empty(rig.Made);
+        Assert.DoesNotContain(calls.Names, name => name is "Delete" or "Rename");
+        if (call == "CreateFile")
+        {
+            Assert.Null(result.Left);
+            Assert.Empty(rig.Made);
+        }
+        else
+        {
+            var temp = Assert.Single(rig.Made);
+            Assert.Equal(temp.Path, result.Left);
+            Assert.Empty(temp.Data);
+        }
         Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();
@@ -215,6 +235,7 @@ public sealed class ArchiveCancellationTests
     [Theory]
     [InlineData("CreateFolder")]
     [InlineData("Read")]
+    [InlineData("Read again")]
     [InlineData("Write")]
     [InlineData("SetBasic")]
     [InlineData("Flush")]
@@ -225,13 +246,36 @@ public sealed class ArchiveCancellationTests
         zip.Add("a.txt", new string('a', 200_000)).DosDate = 0x5821;
         var rig = new ExtractRig(zip);
         var calls = new Faulty(rig.Disk, rig.Journal);
-        calls.CancelCall = name => name == call && calls.Names.Contains("Journal Intended");
+        calls.CancelCall = name => call == "Read again"
+            ? name == "Read" && calls.Names.Contains("Write") && !calls.Names.Contains("Flush")
+            : name == call && calls.Names.Contains("Journal Intended");
         var result = rig.Extract(rig.Engine(calls, calls));
         Assert.NotNull(result);
         Assert.Equal((ExtractOutcome.Cancelled, Reason.Cancelled, 1235), (result.Outcome, result.Reason, result.WindowsError));
         Assert.Null(result.Location);
-        Assert.Null(result.Left);
-        Assert.Null(rig.Made);
+        Assert.DoesNotContain(calls.Names, name => name is "Delete" or "Rename");
+        if (call == "CreateFolder")
+        {
+            Assert.Null(result.Left);
+            Assert.Null(rig.Made);
+        }
+        else
+        {
+            Assert.Equal(rig.Made!.Path, result.Left);
+            if (call == "Read") Assert.Empty(rig.Made.Children);
+            else
+            {
+                var file = Assert.Single(rig.Made.Children);
+                Assert.Equal("a.txt", file.Name);
+                if (call == "Read again")
+                {
+                    Assert.InRange(file.Data.Length, 1, 199_999);
+                    Assert.Equal(new string('a', file.Data.Length), rig.Disk.Text(file));
+                    Assert.DoesNotContain("Flush", calls.Names);
+                }
+                else Assert.Equal(call == "Write" ? "" : new string('a', 200_000), rig.Disk.Text(file));
+            }
+        }
         Assert.Equal([JournalStep.Intended, JournalStep.Failed], rig.Journal.Records.Select(r => r.Step));
         Assert.Equal(0, rig.Disk.OpenHandles);
         rig.Kept();

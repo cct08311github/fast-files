@@ -60,11 +60,11 @@ internal sealed record PackResult(PackOutcome Outcome, Reason Reason, int Window
 {
     /// <summary>The path of the finished archive, only when it is known to be there.</summary>
     public string? Location { get; init; }
-    /// <summary>Where to check for the temporary file. Creation, cleanup or rename may be unconfirmed.</summary>
+    /// <summary>Where to check for the temporary file. Creation or rename may be unconfirmed.</summary>
     public string? Left { get; init; }
     /// <summary>The item at fault.</summary>
     public string? Item { get; init; }
-    /// <summary>Files processed before cleanup. This count does not say what remains.</summary>
+    /// <summary>Files processed. This count does not say whether a temporary archive is complete.</summary>
     public long Files { get; init; }
     /// <summary>Original sizes of the processed files.</summary>
     public long Bytes { get; init; }
@@ -419,8 +419,6 @@ public sealed partial class FileOperations
             using (made)
             {
                 PackResult stopped;
-                // Before placement, only a verified temporary file can be removed.
-                var whole = false;
                 try
                 {
                     var asked = _files.Stamp(made!, out var ours);
@@ -432,7 +430,6 @@ public sealed partial class FileOperations
                     Cancelled();
                     using var mark = engine.HoldZipMark(made!, _mark);
                     CheckReady();
-                    whole = true;
                     return Place(target, made!, ours, path, CheckReady);
 
                     void CheckReady()
@@ -466,7 +463,8 @@ public sealed partial class FileOperations
                 return stopped with
                 {
                     Item = stopped.Outcome == PackOutcome.Cancelled ? null : _item,
-                    Left = whole || !engine.RemoveZipOutput(made!, _mark).Ok ? path : null,
+                    // Another stream can be added even while we hold the main writer.
+                    Left = path,
                 };
             }
         }

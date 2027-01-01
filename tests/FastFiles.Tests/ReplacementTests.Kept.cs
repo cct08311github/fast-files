@@ -45,8 +45,8 @@ public sealed partial class ReplacementTests
         var result = Run(Plan(moving));
         Assert.Equal((Outcome.Refused, Reason.CannotKeepPermissions, 5), (result.Outcome, result.Reason, result.WindowsError));
         Assert.False(written);
-        Assert.Null(result.TempLeft);
-        Assert.Single(_disk.Find(_to)!.Children);
+        CheckTemporaryCopy(result, JournalStep.Intended, empty: true);
+        Assert.Equal(2, _disk.Find(_to)!.Children.Count);
         Assert.Empty(_disk.Changes);
         Originals();
     }
@@ -76,15 +76,17 @@ public sealed partial class ReplacementTests
         _disk.WhileCopying = () => written = true;
         var result = Run(Plan(moving));
         Assert.Equal(same, written);
-        Assert.Null(result.TempLeft);
-        Assert.Single(_disk.Find(_to)!.Children);
         if (same)
         {
+            Assert.Null(result.TempLeft);
+            Assert.Single(_disk.Find(_to)!.Children);
             Assert.Equal((Outcome.Done, Reason.None), (result.Outcome, result.Reason));
             Assert.Equal(_source.Data, _disk.Find(_final)!.Data);
             return;
         }
         Assert.Equal((Outcome.Refused, Reason.CannotKeepPermissions), (result.Outcome, result.Reason));
+        CheckTemporaryCopy(result, JournalStep.Intended, empty: true);
+        Assert.Equal(2, _disk.Find(_to)!.Children.Count);
         Originals();
     }
 
@@ -98,13 +100,21 @@ public sealed partial class ReplacementTests
         _disk.PrivateFails = new FsError(FsKind.Other, 1);
         var result = Run(Plan());
         Assert.Equal((Outcome.Refused, Reason.CannotKeepPermissions), (result.Outcome, result.Reason));
-        Assert.Single(_disk.Find(_to)!.Children);
+        CheckTemporaryCopy(result, JournalStep.Intended, empty: true);
+        Assert.Equal(2, _disk.Find(_to)!.Children.Count);
+        Assert.Same(_source, _disk.Find(Start));
+        Assert.Same(_old, _disk.Find(_final));
+        Assert.Equal("spring", _disk.Text(_source));
+        Assert.Equal("winter", _disk.Text(_old));
+        Assert.Equal(new byte[] { 2, 3, 5 }, _source.Streams[Bud]);
+        Assert.Equal(new byte[] { 7, 11 }, _old.Streams[Previous]);
         Assert.Empty(_disk.Changes);
     }
 
     [Theory]
     [InlineData("target", false)]
     [InlineData("target", true)]
+    [InlineData("source", false)]
     [InlineData("source", true)]
     public void WhetherAVolumeKeepsListsMustStillBeWhatItWasAtTheQuestion(string side, bool before)
     {
@@ -114,6 +124,8 @@ public sealed partial class ReplacementTests
         volume.KeepsPermissions = !before;
         var result = Run(plan);
         Assert.Equal((Outcome.Refused, Reason.CannotKeepPermissions), (result.Outcome, result.Reason));
+        Assert.Null(result.TempLeft);
+        Assert.Empty(_journal.Records);
         Assert.Empty(_disk.Changes);
         Assert.Same(_source, _disk.Find(Start));
         Assert.Same(_old, _disk.Find(_final));

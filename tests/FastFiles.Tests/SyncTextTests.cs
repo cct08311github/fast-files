@@ -144,7 +144,11 @@ public sealed class SyncTextTests
     public void TheSecondQuestionSaysWhatCannotBeTakenBack()
     {
         Assert.Equal("要覆寫 3 個檔案嗎？", SyncText.OverwriteQuestion(3));
-        Assert.Equal("其中 1 個目的地較新。\n原內容不能復原。", SyncText.OverwriteNotice(1));
-        Assert.Equal("原內容不能復原。", SyncText.OverwriteNotice(0));
+        var notice = SyncText.OverwriteNotice(0);
+        Assert.Contains("原內容不能復原", notice);
+        Assert.Contains("同名檔案", notice);
+        Assert.Contains("附加資料", notice);
+        Assert.DoesNotContain("較新", notice);
+        Assert.Equal("其中 1 個目的地較新。\n" + notice, SyncText.OverwriteNotice(1));
     }
 }

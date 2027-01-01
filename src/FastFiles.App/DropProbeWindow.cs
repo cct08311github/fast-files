@@ -182,6 +182,19 @@ internal sealed partial class PaneView
         if (_reading.Finish(_listing, Listing.Create([], _order, false, "離線。", Folder))) return false;
         await KeepAfterFailure(markEarlier: true);
         if (!says("離線。目前顯示的是上次的內容。無法拖出項目，請先重新整理。") || !Kept("ash")) return false;
+
+        // A small sort finishes immediately, before the read fails. It must already be an earlier snapshot.
+        _reading.Begin(false);
+        var fresh = Listing.Create(partial.Entries, _order, true, folder: Folder);
+        if (!_reading.Finish(_listing, fresh)) return false;
+        Accept(fresh, "ash", false);
+        if (!ReadyForFiles) return false;
+        _reading.Begin(false);
+        SetOrder(new(SortColumn.Name, true));
+        if (List.Listing.Complete || ReadyForFiles || List.Listing[0].Name != "oak") return false;
+        await ReadingFailed();
+        if (!says(warning) || !Kept("oak")) return false;
+
         _reading.Begin(false);
         var empty = Listing.Create([], _order, true, folder: Folder);
         if (!_reading.Finish(_listing, empty)) return false;

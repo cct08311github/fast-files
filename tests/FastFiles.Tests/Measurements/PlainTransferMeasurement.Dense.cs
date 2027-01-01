@@ -40,14 +40,10 @@ public sealed partial class PlainTransferMeasurement
                 var generation = storm.First + 1 + i;
                 Volatile.Write(ref storm.Attempted, generation);
                 var status = WindowsFiles.Rename(temps[i], null, "target.bin", rename);
-                if (!NtStatus.Ok(status)) storm.Failed = "rename " + Hex(status);
+                if (!NtStatus.Ok(status)) storm.Failed = new("rename", status, storm.Removing);
                 else if (flush && WindowsFiles.Flush(temps[i]) is var no && no != 0)
-                {
-                    storm.Failed = $"flush error {no}";
-                    storm.FailedInFlush = true;
-                }
+                    storm.Failed = new("flush", (uint)no, storm.Removing);
                 if (storm.Failed is null) Volatile.Write(ref storm.Confirmed, generation);
-                else storm.FailedBeforeRemoval = !storm.Removing;
             }
             storm.Took = Stopwatch.GetElapsedTime(began);
             if (!release.Wait(60_000)) throw new TimeoutException("The handles were never released.");
@@ -74,7 +70,8 @@ public sealed partial class PlainTransferMeasurement
                 // How long a whole batch takes when nothing is removed.
                 var (folder, _, storm) = PrepareRound(mode, scenario, $"i1-{mode}-{variant}-0", ref recreated);
                 using (var release = new ManualResetEventSlim(true)) RunDense(storm, folder, mode, flush, release);
-                Assert.True(storm.Broken is null && storm.Failed is null, $"The calibration failed: {storm.Failed} {storm.Broken}");
+                Assert.True(storm.Broken is null && storm.Failed is null,
+                    $"The calibration failed: {storm.Failed} {storm.Broken?.GetType().Name}");
                 var whole = storm.Took;
                 RemoveRound(mode, scenario, folder);
 
@@ -89,38 +86,37 @@ public sealed partial class PlainTransferMeasurement
                         var (current, path) = (storm, folder);
                         var worker = new Thread(() => RunDense(current, path, mode, flush, release)) { IsBackground = true };
                         var wait = whole * random.NextDouble();
-                        Place.Disk!.Detach(() =>
+                        var running = false;
+                        TransferEvidence.Finish(() => Place.Disk!.Detach(() =>
                         {
                             worker.Start();
+                            running = true;
                             var opening = Stopwatch.StartNew();
                             while (Volatile.Read(ref current.Began) == 0 && worker.IsAlive && opening.Elapsed < TimeSpan.FromSeconds(30))
                                 Thread.SpinWait(20);
                             var began = Volatile.Read(ref current.Began);
-                            Assert.True(began != 0, $"The renames did not start: {current.Broken}");
+                            Assert.True(began != 0, $"The renames did not start: {current.Broken?.GetType().Name}");
                             while (Stopwatch.GetElapsedTime(began) < wait) Thread.SpinWait(20);
                             current.Removing = true;
-                        });
-                        release.Set();
-                        Assert.True(worker.Join(30_000), "The renames did not end.");
+                        }), release.Set, () => Assert.True(!running || worker.Join(30_000), "The renames did not end."));
                     }
-                    Place.Disk!.Attach();
-                    Assert.True(storm.Broken is null, $"The renames broke: {storm.Broken}");
+                    Assert.True(storm.Broken is null, $"The renames broke: {storm.Broken?.GetType().Name}");
+                    if (!Returned(mode, scenario, rounds, ref recreated)) continue;
 
                     var left = Examine(folder, storm);
-                    if (storm.Failed is not null)
+                    if (storm.Failed is { } failure)
                     {
-                        if (storm.FailedBeforeRemoval) early++;
-                        else if (storm.FailedInFlush) inFlush++;
+                        if (!failure.Interrupted) early++;
+                        else if (failure.Stage == "flush") inFlush++;
                         else inRename++;
                     }
                     if (left.Behind) behind++;
                     if (left.Missing) missing++;
                     else if (!left.Whole) partial++;
                     if (left.Missing && left.Temp == "whole") withTemp++;
-                    var isUnsafe = Unsafe(left.Target, "-", true, false);
-                    if (isUnsafe || left.Behind || left.Missing)
-                        Line(Name(mode), scenario, storm.Failed ?? "ran to the end, not interrupted", left.Target, left.Temp, "-",
-                            $"round {rounds}, {left.Note}", isUnsafe);
+                    if (left.Unsafe || storm.Failed is { Interrupted: false })
+                        Line(Name(mode), scenario, storm.Result, left.Target, left.Temp, "-",
+                            $"round {rounds}, {left.Note}", left.Unsafe);
                     RemoveRound(mode, scenario, folder);
                 }
                 Line(Name(mode), scenario + " rounds", $"{rounds} rounds", "-", "-", "-",
@@ -128,6 +124,7 @@ public sealed partial class PlainTransferMeasurement
                     + $"{behind}, missing {missing}, missing with a whole temp {withTemp}, partial {partial}, volumes made anew "
                     + $"{recreated}, a whole batch took {whole.TotalMilliseconds:F1} ms"
                     + (inRename + inFlush < wanted ? $", NOT REACHED: {wanted} interrupted rounds" : ""));
+                Assert.True(TransferEvidence.Interrupted(inRename, inFlush), $"No {variant} round was interrupted.");
             }
     }
 }

@@ -276,6 +276,28 @@ public sealed class ZipTextTests
         Assert.EndsWith($"暫存資料夾留在「{path}」", ZipText.Summary(Plan(), extracted, Size));
     }
 
+    [Theory]
+    [InlineData(Reason.SystemError, unchecked((int)NtStatus.AccessDenied))]
+    [InlineData(Reason.SystemError, 5)]
+    [InlineData(Reason.InUse, unchecked((int)NtStatus.SharingViolation))]
+    [InlineData(Reason.InUse, 32)]
+    public void OnlyABlockedRenameExplainsHowToFreeTheVerifiedOutput(Reason reason, int code)
+    {
+        const string temp = @"C:\out\~ff-1.tmp";
+        var packed = new PackResult(PackOutcome.NotRenamed, reason, code) { Left = temp };
+        var extracted = new ExtractResult(ExtractOutcome.NotRenamed, reason, code) { Left = temp };
+        foreach (var summary in new[] { ZipText.Summary(Pack(), packed, Size), ZipText.Summary(Plan(), extracted, Size) })
+        {
+            Assert.Contains("關閉", summary);
+            Assert.Contains("權限", summary);
+            Assert.Contains($"0x{code:X8}", summary);
+            Assert.Contains(temp, summary);
+        }
+        var failed = extracted with { Outcome = ExtractOutcome.Failed };
+        Assert.DoesNotContain("關閉", ZipText.Summary(Plan(), failed, Size));
+        Assert.DoesNotContain("關閉", ZipText.Summary(Pack(), packed with { Outcome = PackOutcome.Unknown }, Size));
+    }
+
     private static Selection Chosen(string folder = @"C:\in")
     {
         var listing = Listing.Create([new("a", 0, 0, FileAttributes.Archive)], default, true, folder: folder);
@@ -323,6 +345,9 @@ public sealed class ZipTextTests
         Assert.Equal("已建立，但無法改名", ZipText.Title(Pack(), new(PackOutcome.NotRenamed, Reason.InUse, 0)));
         Assert.Equal("已取消，沒有建立 ZIP", ZipText.Title(Pack(), new(PackOutcome.Cancelled, Reason.Cancelled, 0)));
         Assert.Equal("未建立 ZIP", ZipText.Title(Pack(), new(PackOutcome.Refused, Reason.NameTaken, 0)));
+        var refused = new PackResult(PackOutcome.Refused, Reason.SourceChanged, 0) { Left = @"C:\out\~ff-2.tmp" };
+        Assert.Equal("建立 ZIP 失敗，請核對暫存檔", ZipText.Title(Pack(), refused));
+        Assert.Contains(@"暫存檔可能留在「C:\out\~ff-2.tmp」", ZipText.Summary(Pack(), refused, Size));
         Assert.Equal("未建立 ZIP", ZipText.Title(Pack(), new(PackOutcome.Failed, Reason.SourceChanged, 0)));
         Assert.Equal("結果無法確認", ZipText.Title(Pack(), new(PackOutcome.Unknown, Reason.None, 0)));
 

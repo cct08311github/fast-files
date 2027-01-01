@@ -174,7 +174,7 @@ Save-Screen 'folder-sync'
 Invoke-Choice $dialog SyncRun '建立 1 個資料夾、新增 2 個、覆寫 1 個'
 $dialog = Wait-Dialog '確認覆寫' SyncOverwriteQuestion
 if ((Read-Label $dialog SyncOverwriteQuestion) -cne '要覆寫 1 個檔案嗎？' -or
-    (Read-Label $dialog SyncOverwriteNotice) -cne '原內容不能復原。') { throw 'Unexpected second question.' }
+    (Read-Label $dialog SyncOverwriteNotice) -cne '原內容不能復原。核對後若有人換入同名檔案、改寫內容或變更附加資料，這些變更也可能被覆寫。') { throw 'Unexpected second question.' }
 Assert-SyncFiles
 $untouched.Remove($replaced)
 Invoke-Choice $dialog SyncOverwriteProceed '覆寫並同步'

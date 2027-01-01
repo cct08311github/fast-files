@@ -31,6 +31,57 @@ public sealed class ZipViewTests
     private static string[] Names(IEnumerable<ZipNode> nodes) => [.. nodes.Select(node => node.Name)];
     private static ZipNode At(ZipView view, string name) => view.Rows.Single(node => node.Name == name);
 
+    [Fact]
+    public void CheckedTotalsSurviveDisplayChangesAndAreReplacedOnlyWhenChecksChange()
+    {
+        var view = Sample();
+        var dir = At(view, "dir");
+        Assert.True(view.Enter(dir));
+        var one = At(view, "one.txt");
+        var locked = At(view, "locked.txt");
+        Assert.Equal(ZipChecking.Done, view.Toggle(one));
+        Assert.Equal((1L, 2L), view.SelectedTotals);
+        // The real tree is fixed. A sentinel on this private fixture reveals even a single extra traversal.
+        one.Size = 1000;
+        view.Filter = "one.txt";
+        Assert.Same(one, Assert.Single(view.Rows));
+        Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+        Assert.Equal((1L, 2L), view.SelectedTotals);
+        one.Size = 2;
+        Assert.True(view.Up());
+        Assert.Equal(ZipChecking.Done, view.Toggle(dir));
+        Assert.Equal((2L, 5L), view.SelectedTotals);
+
+        one.Size = 1000;
+        view.Filter = "missing";
+        Assert.Empty(view.Rows);
+        Assert.True(view.HasHiddenChecks);
+        Assert.Equal((2L, 5L), view.SelectedTotals);
+        view.Filter = "";
+        view.Sort(ZipSort.Size, true);
+        Assert.Contains(dir, view.Rows);
+        Assert.True(view.Enter(dir));
+        Assert.Equal(ZipChecking.NotAllowed, view.Toggle(locked));
+        Assert.Equal(ZipChecking.AncestorChecked, view.Toggle(one));
+        Assert.Equal(ZipChecking.AncestorChecked, view.CheckAllShown());
+        Assert.Equal((2L, 5L), view.SelectedTotals);
+        Assert.True(view.Up());
+        one.Size = 2;
+
+        Assert.Equal(ZipChecking.Done, view.Toggle(dir));
+        Assert.Equal((0L, 0L), view.SelectedTotals);
+        Assert.True(view.Enter(dir));
+        Assert.Equal(ZipChecking.Done, view.Toggle(one));
+        Assert.Equal((1L, 2L), view.SelectedTotals);
+        Assert.True(view.Up());
+        Assert.Equal(ZipChecking.Done, view.CheckAllShown());
+        Assert.Equal((6L, 15L), view.SelectedTotals);
+        Assert.Equal(ZipChecking.Done, view.Toggle(dir));
+        Assert.Equal((4L, 10L), view.SelectedTotals);
+        view.ClearChecks();
+        Assert.Equal((0L, 0L), view.SelectedTotals);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -47,6 +98,7 @@ public sealed class ZipViewTests
         Assert.True(first.OfferCoding);
         Assert.Equal(ZipChecking.Done, first.Toggle(At(first, "い.txt")));
         Assert.True(first.HasChecks);
+        Assert.Equal((1L, 1L), first.SelectedTotals);
         first.Filter = "absent";
         Assert.True(first.HasHiddenChecks);
         var (next, error) = first.ChangeCoding(reader, ZipNameCoding.Big5, default);
@@ -55,6 +107,7 @@ public sealed class ZipViewTests
         Assert.True(next.OfferCoding);
         Assert.Equal(toOther, next.ToOther);
         Assert.False(next.HasChecks);
+        Assert.Equal((0L, 0L), next.SelectedTotals);
         Assert.False(next.HasHiddenChecks);
         Assert.Equal(ZipNameCoding.Big5, next.Used);
         Assert.Equal(ZipNameCoding.Big5, next.Wanted);
@@ -467,5 +520,11 @@ public sealed class ZipViewSpeedTests(ITestOutputHelper output)
         Timed("below this folder", () => Assert.True(view.HasHiddenChecks));
         Timed("check folder", () => view.Toggle(folder));
         Assert.Same(folder, Assert.Single(view.Selected));
+        Timed("folder totals", () => Assert.Equal(ZipReader.MostEntries, view.SelectedTotals.Files));
+        Timed("repeat totals", () =>
+        {
+            for (var i = 0; i < 100; i++)
+                Assert.Equal(ZipReader.MostEntries, view.SelectedTotals.Files);
+        });
     }
 }

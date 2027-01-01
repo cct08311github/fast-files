@@ -9,6 +9,7 @@ internal sealed partial class FakeFiles
 {
     // A writable mapping may outlive the handle that created it.
     public HashSet<Body> WritableViews { get; } = [];
+    public HashSet<Body> ReadOnlyViews { get; } = [];
     public List<ChangePoint> Changes { get; } = [];
     /// <summary>An error before the change means nothing is done; after it, only the answer is wrong.</summary>
     public Func<ChangePoint, FsError>? AtChange;
@@ -37,7 +38,7 @@ internal sealed partial class FakeFiles
             return new(FsKind.Other, unchecked((int)0xC000_000D));
         if (Child(folder, name) is { } old && old != node)
         {
-            if (old.Attributes.HasFlag(FileAttributes.ReadOnly) || !posix && old.Open.Any(h => !h.Dead))
+            if (old.IsFolder || old.Attributes.HasFlag(FileAttributes.ReadOnly) || !posix && old.Open.Any(h => !h.Dead))
                 return Error(FsKind.AccessDenied);
             // The posix rename replaces an open file only when every handle that counts for sharing shares delete.
             if (old.Open.Any(h => !h.Dead && h.Access != Right.None && (h.Share & Right.Delete) == 0))
@@ -62,10 +63,11 @@ internal sealed partial class FakeFiles
         if (!handle.Access.HasFlag(Right.Delete)) return Error(FsKind.AccessDenied);
         var node = Of(item);
         if (node.IsFolder && node.Tag == 0 && node.Children.Count > 0) return Error(FsKind.NotEmpty);
-        if (node.Attributes.HasFlag(FileAttributes.ReadOnly) || WritableViews.Contains(node.Body))
+        if (node.Attributes.HasFlag(FileAttributes.ReadOnly) || WritableViews.Contains(node.Body) || ReadOnlyViews.Contains(node.Body))
             return Error(FsKind.AccessDenied);
         // Another program that reads the file keeps its name until it closes it.
-        if (node.Open.Any(h => !h.Dead && h != handle && h.ReaderOf != handle && h.Access != Right.None)) node.Pending = true;
+        if (node.Open.Any(h => !h.Dead && h != handle && h.ReaderOf != handle && h.Access != Right.None))
+            (node.Body.PendingNames ??= []).Add(node);
         else Remove(node);
         return watched ? Visit(ChangePoint.Deleted) : default;
     }

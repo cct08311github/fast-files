@@ -48,7 +48,7 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
 
     /// <summary>Unpacking: the reports count the bytes written.</summary>
     internal static OperationProgressWindow ForUnpack(long files, long bytes, Action cancel) =>
-        new("解壓縮進度", "正在解壓縮", 0, bytes, cancel, "取消時只清理確認未變動的檔案。若有保留，結果會列出位置。")
+        new("解壓縮進度", "正在解壓縮", 0, bytes, cancel, "取消時會保留已建立的暫存資料夾，結果會列出位置。")
         {
             _copying = "正在解壓縮", _files = files, _counts = { Text = $"共 {files:N0} 個檔案" },
         };
@@ -56,7 +56,7 @@ internal sealed class OperationProgressWindow : OperationWindow, IProgress<Opera
     /// <summary>Packing: what goes in is read once and then read back, so the reports count twice the bytes.</summary>
     internal static OperationProgressWindow ForPack(long files, long bytes, Action cancel) =>
         new("建立 ZIP 進度", "正在壓縮", 0, bytes > long.MaxValue / 2 ? 0 : 2 * bytes, cancel,
-            "取消時會嘗試移除未完成的 ZIP。若有保留，結果會列出位置。")
+            "取消時會保留已建立的暫存 ZIP，結果會列出位置。")
         {
             _copying = "正在壓縮", _comparing = "正在核對", _files = files, _counts = { Text = $"共 {files:N0} 個檔案" },
         };

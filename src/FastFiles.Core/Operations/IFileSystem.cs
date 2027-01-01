@@ -225,8 +225,10 @@ internal partial interface IFileSystem
 
     /// <summary>
     /// Lets only the owner of a new copy at it, before it has content: it is made in a folder whose list may let more
-    /// people in than the list of the file that it will replace. Success means that the list was read back and the
-    /// file can still be opened to rename and remove it. Where it cannot, the list it had is put back.
+    /// people in than the list of the file that it will replace. Read the list back and probe for rename and removal.
+    /// On failure try to restore the previous list only on the same, still empty copy with the expected private list.
+    /// AccessDenied permits the caller to check for an exact match only if opening for WRITE_DAC was denied or the
+    /// previous list was verified after a denied write or probe. A read failure always stops the copy.
     /// </summary>
     FsError MakePrivate(IHeld copy);
 

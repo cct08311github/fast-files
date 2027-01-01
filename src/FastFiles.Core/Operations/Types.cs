@@ -412,8 +412,8 @@ public sealed record ItemResult(int Number, Outcome Outcome, Reason Reason, int 
     public FolderRetention? Retention { get; init; }
 
     /// <summary>
-    /// The name of a temporary file in the target folder that could not be removed, or null. When the copy was seen
-    /// going somewhere else than the target folder, its full path there.
+    /// A possible temporary name left in the target folder, or null. If the copy was seen elsewhere,
+    /// the full path there. The name is for inspection only and may now refer to a different file.
     /// </summary>
     public string? TempLeft { get; init; }
 

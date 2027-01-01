@@ -239,12 +239,14 @@ public sealed partial class PlainTransferMeasurement
         return pair;
     }
 
-    private void Report(Pair pair, Mode mode, string scenario, Outcome done, string note = "", bool move = false)
+    private void Report(Pair pair, Mode mode, string scenario, Outcome done, string note = "", bool move = false,
+        Seen? observed = null)
     {
-        var target = TargetColumn(Classify(pair.To.Path), pair.New);
+        var target = (observed ?? Classify(pair.To.Path)).Target(pair.New, pair.Old);
         var source = move ? SourceColumn(pair.From.Path) : "-";
-        note += Damage(pair.To.Path, pair.New, pair.Old);
-        Line(Name(mode), scenario, done.Call, target, TempColumn(pair.To.Local, done.Temp), source, note,
-            Unsafe(target, source, pair.HadTarget, move));
+        var temp = TempColumn(pair.To.Local, done.Temp, pair.New);
+        note += Damage(pair.To.Path, target, pair.New, pair.Old);
+        Line(Name(mode), scenario, done.Call, target, temp, source, note,
+            temp == "other" || TransferEvidence.Unsafe(target, source, pair.HadTarget, move, done.Call == "ok"));
     }
 }

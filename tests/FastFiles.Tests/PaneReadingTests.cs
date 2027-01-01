@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using FastFiles.App;
 using FastFiles.Core;
 using Xunit;
@@ -225,6 +226,47 @@ public sealed class PaneReadingTests
         Assert.False(read.Ready(partial, Folder));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void ReorderingDuringARefreshNeverPublishesACompleteOldSnapshot(bool sortFirst, bool threw)
+    {
+        var read = new PaneReading();
+        var old = Listing.Create(Enumerable.Range(0, 1024).Select(i => new FileEntry($"row-{i}", i, 0, default)).ToArray(),
+            new(SortColumn.Name, false), true, folder: Folder);
+        var wanted = new SortOrder(SortColumn.Size, true);
+        Assert.Same(old, read.ForSort(old));
+        read.Begin(false);
+        // Capture the input before the large sort leaves the UI thread. Pick which result arrives first.
+        var input = read.ForSort(old);
+        var shown = old;
+        if (sortFirst) shown = PaneReading.InOrder(input, wanted);
+        if (threw) read.Fail("離線。", shown.Count);
+        else Assert.False(read.Finish(shown, Listing.Create([], wanted, false, "離線。", Folder)));
+        var previous = shown;
+        var fallback = PaneReading.InOrder(previous.AsEarlier(), wanted);
+        if (!sortFirst) shown = PaneReading.InOrder(input, wanted);
+        Assert.False(shown.Complete);
+        if (ReferenceEquals(previous, shown)) shown = fallback;
+        Assert.Equal(wanted, shown.Order);
+        Assert.Equal("row-1023", shown[0].Name);
+        Assert.False(shown.Complete);
+        Assert.True(old.Complete);
+        Assert.False(read.Ready(shown, Folder));
+        Assert.Equal(OpenTarget.Refused, read.Open(shown, false, shown[0]));
+        Assert.Equal("離線。目前顯示的是上次的內容。無法拖出項目，請先重新整理。", read.Warning(shown));
+        Assert.False(read.ForSort(old).Complete);
+        Assert.Same(shown, read.ForSort(shown));
+        read.Begin(false);
+        var fresh = Listing.Create([new("new", 1, 0, default)], wanted, true, folder: Folder);
+        Assert.True(read.Finish(shown, fresh));
+        Assert.True(read.Ready(fresh, Folder));
+        Assert.Same(fresh, read.ForSort(fresh));
+        Assert.Null(read.Warning(fresh));
+    }
+
     [Fact]
     public void FailureWithRowsShowsTheNewPartialContentAndItsOwnWarning()
     {
@@ -366,9 +408,23 @@ public sealed class PaneReadingTests
     public void PaneViewSourceWiresReadAllToTheSharedErrorHandler()
     {
         var source = Source.Method(File.ReadAllText(Path.Combine(Source.App, "PaneView.cs")), "async Task ReadAll()");
-        Assert.DoesNotContain("catch (OperationCanceledException", source, StringComparison.Ordinal);
-        Assert.Contains("catch (Exception e) { await PaneReading.HandleError(e, stop, " +
-            "static error => Program.Reports?.Report(DiagnosticStage.Interface, error), Current, ReadingFailed); }",
-            System.Text.RegularExpressions.Regex.Replace(source, @"\s+", " "), StringComparison.Ordinal);
+        Assert.True(Wired(source));
+        var renamed = Regex.Replace(source, @"\b(e|error|stop|Current)\b", "local_$1");
+        Assert.True(Wired(renamed.Replace("HandleError(", "HandleError (\n", StringComparison.Ordinal)));
+        Assert.False(Wired(source.Replace("ReadingFailed", "AnotherAction", StringComparison.Ordinal)));
+        Assert.False(Wired(source.Replace("DiagnosticStage.Interface", "DiagnosticStage.Unknown", StringComparison.Ordinal)));
+        Assert.False(Wired("catch ( OperationCanceledException ) { }" + source));
+
+        static bool Wired(string text)
+        {
+            var compact = Regex.Replace(Regex.Replace(text, @"//[^\r\n]*", ""), @"\s+", "");
+            var call = Regex.Match(compact,
+                @"catch\(Exception(?<caught>\w+)\)\{awaitPaneReading\.HandleError\(\k<caught>,(?<token>\w+)," +
+                @"static(?<report>\w+)=>Program\.Reports\?\.Report\(DiagnosticStage\.Interface,\k<report>\)," +
+                @"(?<current>\w+),ReadingFailed\);\}");
+            return call.Success && !compact.Contains("catch(OperationCanceledException", StringComparison.Ordinal)
+                && compact.Contains($",{call.Groups["token"].Value},Program.Reports)", StringComparison.Ordinal)
+                && compact.Contains($"if(!{call.Groups["current"].Value}())return;", StringComparison.Ordinal);
+        }
     }
 }

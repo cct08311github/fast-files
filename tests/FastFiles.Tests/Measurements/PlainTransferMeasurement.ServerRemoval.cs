@@ -24,35 +24,18 @@ public sealed partial class PlainTransferMeasurement
             {
                 rounds++;
                 var (local, seen, storm) = PrepareRound(mode, scenario, $"i4-{mode}-{rounds}", ref recreated);
-                using (var started = new ManualResetEventSlim())
-                {
-                    var worker = new Thread(() =>
-                    {
-                        RunStorm(storm, seen, mode, true, started);
-                        storm.FailedBeforeRemoval = storm.Failed is not null && !storm.Removing;
-                    }) { IsBackground = true };
-                    var wait = TimeSpan.FromMilliseconds(random.NextDouble() * 100);
-                    Place.Disk!.Detach(() =>
-                    {
-                        worker.Start();
-                        Assert.True(started.Wait(30_000), "The renames did not start.");
-                        for (var delay = Stopwatch.StartNew(); delay.Elapsed < wait;) Thread.SpinWait(100);
-                        storm.Removing = true;
-                    });
-                    Assert.True(worker.Join(90_000), "The renames did not end.");
-                }
-                Place.Disk!.Attach();
-                Assert.True(storm.Broken is null, $"The renames broke: {storm.Broken}");
+                InterruptRound(storm, seen, mode, true, TimeSpan.FromMilliseconds(random.NextDouble() * 100), 90_000);
+                if (!Returned(mode, scenario, rounds, ref recreated)) continue;
 
                 var left = Examine(local, storm);
-                if (storm.FailedBeforeRemoval) early++;
+                if (storm.Failed is { Interrupted: false }) early++;
                 else if (storm.Failed is not null) interrupted++;
                 if (left.Behind) behind++;
                 if (left.Missing) missing++;
                 else if (!left.Whole) partial++;
                 if (left.Missing && left.Temp == "whole") withTemp++;
-                Line(Name(mode), scenario, storm.Failed ?? "ran to the end, not interrupted", left.Target, left.Temp, "-",
-                    $"round {rounds}, {left.Note}", Unsafe(left.Target, "-", true, false));
+                Line(Name(mode), scenario, storm.Result, left.Target, left.Temp, "-",
+                    $"round {rounds}, {left.Note}", left.Unsafe);
                 RemoveRound(mode, scenario, local);
                 try
                 {
@@ -60,9 +43,8 @@ public sealed partial class PlainTransferMeasurement
                 }
                 catch (InvalidOperationException e)
                 {
-                    Line(Name(mode), scenario, "no share again, disk made anew", "-", "-", "-", $"round {rounds}: 0x{e.HResult:X8}");
-                    Assert.True(++recreated <= 5, "The share is lost again and again.");
-                    Place.Recreate();
+                    Line(Name(mode), scenario, "no share again", "-", "-", "-", $"round {rounds}: 0x{e.HResult:X8}");
+                    Recreate(ref recreated);
                 }
             }
             Line(Name(mode), scenario + " rounds", $"{rounds} rounds", "-", "-", "-",
