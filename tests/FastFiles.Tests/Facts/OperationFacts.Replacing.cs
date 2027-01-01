@@ -28,10 +28,19 @@ public sealed partial class OperationFacts
     public void F70_AMoveFromAnotherVolumeOverwritesAndRemovesTheSource(string kind) =>
         OverwriteFromThisDisk(kind, move: true);
 
-    private void OverwriteFromThisDisk(string kind, bool move)
+    [Theory]
+    [InlineData("ntfs")]
+    [InlineData("exfat")]
+    [InlineData("fat32")]
+    [InlineData("smb-ntfs")]
+    [InlineData("smb-exfat")]
+    public void F168_ACopyToAVhdxRequiresACheckableReplacement(string kind) =>
+        OverwriteFromThisDisk(kind, move: false, vhdx: true);
+
+    private void OverwriteFromThisDisk(string kind, bool move, bool vhdx = false)
     {
         var from = Box.Folder("from");
-        var (local, seen) = Storage(kind);
+        var (local, seen) = Storage(kind, vhdx);
         var data = Payload(69);
         File.WriteAllBytes(Path.Combine(from, Alder), data);
         File.WriteAllBytes(Path.Combine(local, Alder), [3, 5, 7]);

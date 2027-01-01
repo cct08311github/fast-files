@@ -59,8 +59,58 @@ public sealed class TransferEvidenceTests
     [InlineData(0, 0, false)]
     [InlineData(1, 0, true)]
     [InlineData(0, 1, true)]
-    public void EveryDenseModeNeedsAnInterruption(int renames, int flushes, bool expected) =>
-        Assert.Equal(expected, TransferEvidence.Interrupted(renames, flushes));
+    public void OtherVolumesStillNeedAnInterruption(int renames, int flushes, bool expected) =>
+        Assert.Equal(expected, Count(false, renames, flushes).Enough);
+
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(1, 0, false)]
+    [InlineData(41, 0, false)]
+    [InlineData(58, 1, false)]
+    [InlineData(60, 0, true)]
+    [InlineData(59, 1, true)]
+    [InlineData(0, 60, true)]
+    public void EachNtfsVariantNeedsSixtyInterruptions(int renames, int flushes, bool expected)
+    {
+        var measured = Count(true, renames, flushes);
+        Assert.Equal(renames, measured.Renames);
+        Assert.Equal(flushes, measured.Flushes);
+        Assert.Equal(expected, measured.Enough);
+        Assert.False(new DenseInterruptions(true).Enough);
+    }
+
+    private static DenseInterruptions Count(bool ntfs, int renames, int flushes)
+    {
+        var measured = new DenseInterruptions(ntfs);
+        for (var i = 0; i < renames; i++) Assert.True(measured.Record(new("rename", 0xC000026E, true), true));
+        for (var i = 0; i < flushes; i++) Assert.True(measured.Record(new("flush", 21, true), true));
+        return measured;
+    }
+
+    [Fact]
+    public void EarlierOrUnrelatedFailuresCannotCompleteTheMeasurement()
+    {
+        var measured = Count(true, 59, 0);
+        Assert.False(measured.Record(new("rename", 0xC000026E, false), true));
+        Assert.False(measured.Record(new("flush", 21, false), true));
+        Assert.False(measured.Record(new("open guard", 0xC000026E, true), true));
+        Assert.False(measured.Record(new("rename", 0xC0000022, true), true));
+        Assert.False(measured.Record(new("flush", 5, true), true));
+        Assert.False(measured.Record(new("rename", 0xC000026E, true), false));
+        Assert.False(measured.Record(new("flush", 21, true), false));
+        Assert.False(measured.Enough);
+        Assert.Equal(59, measured.Count);
+    }
+
+    [Fact]
+    public void TheVirtualDiskTypeMustMatchTheTestImage()
+    {
+        Assert.Equal(2u, TransferEvidence.DeviceId("disk-1.vhd"));
+        Assert.Equal(3u, TransferEvidence.DeviceId("disk-2.vhdx"));
+        Assert.Equal(3u, TransferEvidence.DeviceId("disk-3.VHDX"));
+        Assert.Throws<InvalidOperationException>(() => TransferEvidence.DeviceId("disk-4.vhdx.tmp"));
+        Assert.Throws<InvalidOperationException>(() => TransferEvidence.DeviceId("disk-5"));
+    }
 
     [Theory]
     [InlineData(39, 10, 1, false)]

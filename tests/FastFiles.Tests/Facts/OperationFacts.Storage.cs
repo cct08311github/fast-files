@@ -9,12 +9,12 @@ public sealed partial class OperationFacts
     private const string Alder = "alder.bin";
 
     // A folder on a disposable disk, or with "smb-" the same folder reached through a share of that disk.
-    private (string Local, string Seen) Storage(string kind)
+    private (string Local, string Seen) Storage(string kind, bool vhdx = false)
     {
         var share = kind.StartsWith("smb-", StringComparison.Ordinal);
         var system = share ? kind[4..] : kind;
         // ReFS needs a larger disk; the file only grows with what is written.
-        var disk = Keep(new TestDisk(Box, system, system == "refs" ? 5120 : 256));
+        var disk = Keep(new TestDisk(Box, system, system == "refs" ? 5120 : 256, vhdx: vhdx));
         var local = Directory.CreateDirectory(Path.Combine(disk.Root, "there")).FullName;
         return (local, share ? Share(disk.Root).Of(local) : local);
     }
