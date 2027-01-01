@@ -1,10 +1,11 @@
-## 尚未發佈
+## 0.2.0.1　覆寫、搬移與 ZIP 修正
 
+- 覆寫前會再次核對原檔內容，發現變動時拒絕覆寫。即使長度與修改時間相同，也會核對。單向同步從掃描時開始比對。
 - 共用磁碟涉及覆寫或跨磁碟移動時會先提醒。無法取得兩端的檔案編號時，不覆寫也不移除來源。
 - 取消或失敗後，已建立的暫存檔或 ZIP 暫存資料夾會保留供核對，可能占用額外空間。
 - 修正資料夾讀取失敗後重新排序的狀態、ZIP 勾選統計與進度顯示。
 
-> 0.2.0.0 發佈時，全版程式碼與安全審查仍未完成。覆寫與移動請先用副本試過，重要檔案另外保留一份。
+> 覆寫前請另存重要檔案。搬移失敗時請先核對來源、目的地和提示中保留的檔案。
 
 FastFiles 是 Windows（x64）用的雙窗格檔案管理程式。不連外網，不需要安裝或系統管理員權限。
 
@@ -18,15 +19,15 @@ FastFiles 是 Windows（x64）用的雙窗格檔案管理程式。不連外網�
 
 ## 怎麼用
 
-下載 `FastFiles-0.2.0.0-win-x64.zip`，解壓縮到本機磁碟後執行 `FastFiles.exe`。`FastFiles.Shell.exe` 要放在同一個資料夾。操作方式見裡面的「使用說明.txt」。
+下載 `FastFiles-0.2.0.1-win-x64.zip`，解壓縮到本機磁碟後執行 `FastFiles.exe`。`FastFiles.Shell.exe` 要放在同一個資料夾。操作方式見裡面的「使用說明.txt」。
 
 更新時先「完全結束」舊的 FastFiles，再換成新版。設定與畫面記錄在 `%LocalAppData%\FastFiles`，不受影響。
 
 ## 核對下載
 
 ```powershell
-Get-FileHash FastFiles-0.2.0.0-win-x64.zip -Algorithm SHA256   # 和 .sha256 檔的值相同
-gh attestation verify FastFiles-0.2.0.0-win-x64.zip --repo cct08311github/fast-files
+Get-FileHash FastFiles-0.2.0.1-win-x64.zip -Algorithm SHA256   # 和 .sha256 檔的值相同
+gh attestation verify FastFiles-0.2.0.1-win-x64.zip --repo cct08311github/fast-files
 ```
 
 程式沒有數位簽章，Windows 可能會顯示警告。
@@ -38,4 +39,7 @@ gh attestation verify FastFiles-0.2.0.0-win-x64.zip --repo cct08311github/fast-f
 - 複製資料夾，以及跨磁碟移動資料夾，還沒開放。同步、批次改名與 ZIP 只支援本機的 NTFS 磁碟。
 - 伺服器上的 exFAT、ReFS，或沒有提供檔案編號的 NAS，不開放覆寫，可以略過或保留兩者。
 - 不支援有密碼的 ZIP。
-- 還沒在實體檔案伺服器、USB 磁碟和操作途中斷電的情況下驗證。
+- 已在 Windows 測試環境驗證虛擬磁碟斷接及 SMB 共用資料夾中斷時的檔案保全。實體檔案伺服器、USB 磁碟和整機斷電仍未驗證。
+- [實機待驗項目](https://github.com/cct08311github/fast-files/issues/22)包含實體 USB 拔除、不同品牌 NAS、外接 NTFS 磁碟辨識與同步、伺服器搜尋與清單速度、防毒軟體對效能的影響、Outlook 拖放、注音及倉頡輸入。同步覆寫要求兩端均為 Windows 辨識的本機固定 NTFS 磁碟。
+- 測試環境無法確認檔案總管壓縮中文檔名和 tar.exe 解壓中文檔名都能完整保留原名。跨工具使用 ZIP 時，請在刪除原檔前核對檔名和內容。
+- 這次保留獨立程式碼複核、安全檢查和必要驗收。依本次限時授權，未完成的自動全版及差異審查列為豁免，後續由 [#16](https://github.com/cct08311github/fast-files/issues/16) 追蹤。

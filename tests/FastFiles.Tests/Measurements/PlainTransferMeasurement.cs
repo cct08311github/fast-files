@@ -79,7 +79,10 @@ public sealed partial class PlainTransferMeasurement : IDisposable
             else
             {
                 // ReFS needs a larger disk; the file only grows with what is written.
-                _disk = new TestDisk(Box, fileSystem, fileSystem == "refs" ? 5120 : 256);
+                var vhdx = Name is "ntfs" or "exfat" or "fat32";
+                _disk = new TestDisk(Box, fileSystem, fileSystem == "refs" ? 5120 : 256, vhdx: vhdx);
+                if (vhdx && TransferEvidence.DeviceId(_disk.Image) != 3)
+                    throw new InvalidOperationException("Expected a new VHDX for the transfer measurement.");
                 Local = _disk.Root;
                 Disk = new VirtualDisk(_disk.Image, _disk.Root);
             }
@@ -178,7 +181,8 @@ public sealed partial class PlainTransferMeasurement : IDisposable
     {
         var status = PosixStatus();
         Line("posix", "support", Hex(status), "-", "-", "-",
-            (NtStatus.Ok(status) ? "posix rename works here" : "posix rename is not available here") + "; " + Identity());
+            (NtStatus.Ok(status) ? "posix rename works here" : "posix rename is not available here") + "; " + Identity()
+            + (Place.Disk is null ? "" : $"; image: {Place.Disk.Format}"));
     }
 
     /// <summary>The file system as the path that is used reports it, and whether a file there has a known id.</summary>

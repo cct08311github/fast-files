@@ -16,7 +16,7 @@ public sealed partial class PlainTransferMeasurement
     /// </summary>
     private void RunDense(Storm storm, string folder, Mode mode, bool flush, ManualResetEventSlim release)
     {
-        var temps = new List<SafeFileHandle>(Temps);
+        var temps = new List<SafeFileHandle>(storm.FileCount);
         IHeld? held = null;
         try
         {
@@ -24,7 +24,7 @@ public sealed partial class PlainTransferMeasurement
             if (!error.Ok) throw new IOException($"Could not hold the folder: 0x{error.Code:X8}");
             const uint finish = Native.FileWriteData | Native.FileWriteAttributes | Native.FileReadAttributes | Native.Delete;
             var share = mode == Mode.Classic ? Native.ShareRead : Native.ShareRead | Native.ShareDelete;
-            for (var i = 1; i <= Temps; i++)
+            for (var i = 1; i <= storm.FileCount; i++)
             {
                 var status = WindowsFiles.Open(Of(held!), StormName(storm.First + i), finish, share, out var temp,
                     options: Native.WriteThrough);
@@ -34,7 +34,7 @@ public sealed partial class PlainTransferMeasurement
             var rename = mode == Mode.Classic ? RenameMode.Replace : RenameMode.ReplaceOpen;
             var began = Stopwatch.GetTimestamp();
             Volatile.Write(ref storm.Began, began);
-            for (var i = 0; i < Temps && storm.Failed is null; i++)
+            for (var i = 0; i < storm.FileCount && storm.Failed is null; i++)
             {
                 if (mode == Mode.Classic && i > 0) temps[i - 1].Dispose();
                 var generation = storm.First + 1 + i;
@@ -57,35 +57,45 @@ public sealed partial class PlainTransferMeasurement
     }
 
     /// <summary>The I1 variants "dense-flush" and "dense".</summary>
-    private void DenseStorms()
+    private List<string> DenseStorms()
     {
-        const int wanted = 60, most = 200;
+        const int wanted = DenseInterruptions.Wanted;
+        var ntfs = _env == "ntfs";
+        // On NTFS, removing a disk can take longer than 150 consecutive renames.
+        // Keep a longer queue of flushed files and leave time for detach to reach the disk.
+        var fileCount = ntfs ? Temps * 8 : Temps;
+        var most = ntfs ? 400 : 200;
+        var limit = TimeSpan.FromMinutes(ntfs ? 6 : 5);
+        var gaps = new List<string>();
         var random = new Random(17);
-        foreach (var mode in Modes())
+        var modes = Modes();
+        if (ntfs && !modes.Contains(Mode.Posix)) gaps.Add("NTFS POSIX measurements are missing.");
+        foreach (var mode in modes)
             foreach (var (variant, flush) in new[] { ("dense-flush", true), ("dense", false) })
             {
                 var scenario = "I1 " + variant;
                 var recreated = 0;
 
                 // How long a whole batch takes when nothing is removed.
-                var (folder, _, storm) = PrepareRound(mode, scenario, $"i1-{mode}-{variant}-0", ref recreated);
+                var (folder, _, storm) = PrepareRound(mode, scenario, $"i1-{mode}-{variant}-0", ref recreated, fileCount);
                 using (var release = new ManualResetEventSlim(true)) RunDense(storm, folder, mode, flush, release);
                 Assert.True(storm.Broken is null && storm.Failed is null,
                     $"The calibration failed: {storm.Failed} {storm.Broken?.GetType().Name}");
                 var whole = storm.Took;
                 RemoveRound(mode, scenario, folder);
 
-                var (rounds, inRename, inFlush, early, behind, missing, withTemp, partial) = (0, 0, 0, 0, 0, 0, 0, 0);
+                var hits = new DenseInterruptions(ntfs);
+                var (rounds, early, excluded, behind, missing, withTemp, partial) = (0, 0, 0, 0, 0, 0, 0);
                 for (var watch = Stopwatch.StartNew();
-                    inRename + inFlush < wanted && rounds < most && watch.Elapsed < TimeSpan.FromMinutes(5);)
+                    hits.Count < wanted && rounds < most && watch.Elapsed < limit;)
                 {
                     rounds++;
-                    (folder, _, storm) = PrepareRound(mode, scenario, $"i1-{mode}-{variant}-{rounds}", ref recreated);
+                    (folder, _, storm) = PrepareRound(mode, scenario, $"i1-{mode}-{variant}-{rounds}", ref recreated, fileCount);
                     using (var release = new ManualResetEventSlim())
                     {
                         var (current, path) = (storm, folder);
                         var worker = new Thread(() => RunDense(current, path, mode, flush, release)) { IsBackground = true };
-                        var wait = whole * random.NextDouble();
+                        var wait = whole * (random.NextDouble() * (ntfs ? 0.25 : 1));
                         var running = false;
                         TransferEvidence.Finish(() => Place.Disk!.Detach(() =>
                         {
@@ -103,28 +113,27 @@ public sealed partial class PlainTransferMeasurement
                     Assert.True(storm.Broken is null, $"The renames broke: {storm.Broken?.GetType().Name}");
                     if (!Returned(mode, scenario, rounds, ref recreated)) continue;
 
-                    var left = Examine(folder, storm);
-                    if (storm.Failed is { } failure)
-                    {
-                        if (!failure.Interrupted) early++;
-                        else if (failure.Stage == "flush") inFlush++;
-                        else inRename++;
-                    }
+                    var left = Examine(folder, storm, verifyRename: ntfs);
+                    var rejected = storm.Failed is { } failure && !hits.Record(failure, !left.Unsafe);
+                    if (storm.Failed is { Interrupted: false }) early++;
+                    else if (rejected) excluded++;
                     if (left.Behind) behind++;
                     if (left.Missing) missing++;
                     else if (!left.Whole) partial++;
                     if (left.Missing && left.Temp == "whole") withTemp++;
-                    if (left.Unsafe || storm.Failed is { Interrupted: false })
+                    if (left.Unsafe || rejected)
                         Line(Name(mode), scenario, storm.Result, left.Target, left.Temp, "-",
-                            $"round {rounds}, {left.Note}", left.Unsafe);
+                            $"round {rounds}, {left.Note}" + (rejected ? ", interruption excluded" : ""), left.Unsafe);
                     RemoveRound(mode, scenario, folder);
                 }
                 Line(Name(mode), scenario + " rounds", $"{rounds} rounds", "-", "-", "-",
-                    $"interrupted in rename {inRename}, in flush {inFlush}, failed before the removal {early}, behind the confirmed "
+                    $"interrupted in rename {hits.Renames}, in flush {hits.Flushes}, failed before the removal {early}, behind the confirmed "
                     + $"{behind}, missing {missing}, missing with a whole temp {withTemp}, partial {partial}, volumes made anew "
                     + $"{recreated}, a whole batch took {whole.TotalMilliseconds:F1} ms"
-                    + (inRename + inFlush < wanted ? $", NOT REACHED: {wanted} interrupted rounds" : ""));
-                Assert.True(TransferEvidence.Interrupted(inRename, inFlush), $"No {variant} round was interrupted.");
+                    + $", files {fileCount}, excluded after removal began {excluded}, effective {hits.Count}/{wanted}"
+                    + (hits.Count < wanted ? $", NOT REACHED: {wanted} interrupted rounds" : ""));
+                if (!hits.Enough) gaps.Add($"{Name(mode)} {variant}: {hits.Count} interrupted rounds, need {(ntfs ? wanted : 1)}.");
             }
+        return gaps;
     }
 }

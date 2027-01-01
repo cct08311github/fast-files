@@ -117,9 +117,35 @@ internal sealed class Verification
     }
 }
 
+/// <summary>One counter for one mode and flush policy on one disk in one measurement.</summary>
+internal sealed class DenseInterruptions(bool ntfs)
+{
+    public const int Wanted = 60;
+    public int Renames { get; private set; }
+    public int Flushes { get; private set; }
+    public int Count => Renames + Flushes;
+    public bool Enough => Count >= (ntfs ? Wanted : 1);
+
+    public bool Record(TransferFailure failure, bool intact)
+    {
+        if (!failure.Interrupted || ntfs && !intact) return false;
+        // Rename reports an NTSTATUS, Flush reports a Win32 error. Count only the NTFS
+        // removal outcomes seen on the test disk (volume dismounted or device not ready).
+        if (failure.Stage == "rename" && (!ntfs || failure.Code == 0xC000026E)) Renames++;
+        else if (failure.Stage == "flush" && (!ntfs || failure.Code == 21)) Flushes++;
+        else return false;
+        return true;
+    }
+}
+
 internal static class TransferEvidence
 {
-    public static bool Interrupted(int renames, int flushes) => renames > 0 || flushes > 0;
+    public static uint DeviceId(string image) => Path.GetExtension(image).ToLowerInvariant() switch
+    {
+        ".vhd" => 2,
+        ".vhdx" => 3,
+        _ => throw new InvalidOperationException("The test disk must be a VHD or VHDX."),
+    };
 
     public static bool ShareMeasured(int closings, int renamed, int affected) =>
         closings >= 40 && renamed > 0 && affected > 0;

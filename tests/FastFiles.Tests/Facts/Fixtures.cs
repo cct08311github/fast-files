@@ -132,10 +132,10 @@ internal sealed class TestDisk : IDisposable
 {
     private readonly string _file, _script;
 
-    public TestDisk(Sandbox box, string fileSystem, int megabytes, bool direct = false)
+    public TestDisk(Sandbox box, string fileSystem, int megabytes, bool direct = false, bool vhdx = false)
     {
         var id = Guid.NewGuid().ToString("N")[..8];
-        _file = Path.Combine(box.Root, $"disk-{id}.vhd");
+        _file = Path.Combine(box.Root, $"disk-{id}." + (vhdx ? "vhdx" : "vhd"));
         _script = Path.Combine(box.Root, $"diskpart-{id}.txt");
         Root = box.Folder("mount-" + id);
         try

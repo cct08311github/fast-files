@@ -1,6 +1,13 @@
 # FastFiles 交接
 
-**接力棒**　進行中（送審凍結），Codex，2027-01-01。[#6 登記 8270116655](https://github.com/cct08311github/fast-files/issues/6#issuecomment-8270116655)。從 `main` 的 `9deed21` 開出 `codex/6-release-fixes`，處理現版仍存在的問題。凍結後只在 PR 記錄結果。未通過由原負責人解凍處理。確認本批 PR 合併及修補完工後，從 `main` 可接手。#6 保持開放，`codex/zip` 的回收實驗不納入。
+**接力棒**　進行中（送審凍結），Codex，2027-01-02 +08:00。[#22 登記 8282726364](https://github.com/cct08311github/fast-files/issues/22#issuecomment-8282726364)。從已合併 #25 的主線 `e474d50` 開出 `codex/22-storage-acceptance`。凍結後的最終結果只補記在本票的 PR。未通過由 Codex 處理，修改前解除本次凍結。PR 合併且這批工作完工後，從 `main` 接手，其他分支與任務不變。
+
+**0.2.0.1 本批驗收**　沿用 #6 已整合的檔案操作修正，本次只補驗收及發佈資料，不改正式程式邏輯或工作流程。下方「下一步」第 8、9 項的實機及審查安排，本次依以下核准範圍辦理。歷史結果保留。
+
+- [f732b70 完整量測](https://github.com/cct08311github/fast-files/actions/runs/53152499543)的 NTFS 四組密集中斷各取得 60 次有效樣本，未發現落後最後一次確認、檔案遺失或內容不完整。只在 ReFS 的舊式取代對照看到不完整的目的檔，該路徑不供正式程式在 ReFS 使用。詳見[量測限制](transfer-measurements.md)。
+- [cdbb88f 補驗](https://github.com/cct08311github/fast-files/actions/runs/53158045140)的 Windows 主測試 5,573 項通過、15 項分開量測。169 組 531 案，4,270 筆相符、547 筆觀察。F166 至 F169 涵蓋 VHDX 和 SMB 中斷、確認後改寫、無法辨識時拒絕覆寫及實際 8.3 撞名。macOS Debug、Release 與 Linux ARM64 各 5,041 項通過、547 項限 Windows。更版後要重驗封裝、資料保全、權限、同步衝突及中斷量測。
+- #22 保留 USB 實體拔除、NAS 品牌、外接 NTFS 辨識與同步、伺服器效能、防毒影響、Outlook 拖放、注音與倉頡。檔案總管壓縮及 tar.exe 解壓中文名稱的相容性未確認，整機斷電也未驗證。
+- 本批限時豁免至臺北時間 2027-01-03 16:00，僅涵蓋全版與差異 ai-review，未審範圍不列通過。保留 #16、獨立 Code Review、安全檢查及其餘必要驗收，逐提交核實後才合併發佈。
 
 **0.2.0.0（2026-12-31）：** 使用者決定先發佈，全版審查與下面的驗收在發佈後補做，待辦在 [#16 到 #22](https://github.com/cct08311github/fast-files/issues)。只限這一次，之後的版本仍要先審完、先問使用者。以下「不可發佈」的舊敘述以這段為準。版本號規則見 [release.md](release.md#版本號)。
 

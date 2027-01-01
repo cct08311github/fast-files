@@ -16,11 +16,11 @@ internal sealed unsafe partial class VirtualDisk
 {
     private const string Marker = "volume.marker";
     private readonly string _image, _mount;
+    private readonly uint _deviceId;
 
     public VirtualDisk(string image, string mount)
     {
-        if (!Path.GetExtension(image).Equals(".vhd", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The test disk must be a VHD.");
+        _deviceId = TransferEvidence.DeviceId(image);
         (_image, _mount) = (image, mount);
         var name = stackalloc char[60];
         if (!GetVolumeNameForVolumeMountPointW(mount + @"\", name, 60))
@@ -31,6 +31,8 @@ internal sealed unsafe partial class VirtualDisk
 
     /// <summary>\\?\Volume{...}\ with the last backslash.</summary>
     public string VolumeName { get; }
+
+    public string Format => Path.GetExtension(_image)[1..];
 
     public bool Detached { get; private set; }
 
@@ -89,8 +91,8 @@ internal sealed unsafe partial class VirtualDisk
 
     private SafeFileHandle Open()
     {
-        // VIRTUAL_STORAGE_TYPE: a VHD of Microsoft. Access: attach to read and write, detach, ask.
-        var kind = new StorageType { DeviceId = 2, VendorId = new Guid("EC984AEC-A0F9-47E9-901F-71415A66345B") };
+        // VIRTUAL_STORAGE_TYPE: Microsoft VHD or VHDX. Access: attach to read and write, detach, ask.
+        var kind = new StorageType { DeviceId = _deviceId, VendorId = new Guid("EC984AEC-A0F9-47E9-901F-71415A66345B") };
         const uint access = 0x0002_0000 | 0x0004_0000 | 0x0008_0000;
         var error = OpenVirtualDisk(&kind, _image, access, 0, null, out var disk);
         if (error != 0) disk.Dispose();

@@ -473,6 +473,84 @@ public sealed class ZipFacts : WindowsFacts
         Expect("content of the long one", "long", text, text == "long");
     }
 
+    // Extraction requires local NTFS. Never change the host's short-name policy.
+    [Fact]
+    public void F169_UnpackingARealAliasCollisionProtectsTheLongNameAndChineseEntry()
+    {
+        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"
+            || Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
+        {
+            const string reason = "The temporary NTFS volume is configured only on a GitHub-hosted runner.";
+            Note("not run", reason);
+            Assert.Skip(reason);
+        }
+        const string longName = "a rather long file name.txt";
+        const string chinese = "會議紀錄 (一).txt";
+        var disk = Keep(new TestDisk(Box, "ntfs", 256, direct: true, vhdx: true));
+        var drive = disk.Drive!;
+        Assert.Matches(@"^[G-Z]:\\$", drive);
+        var check = Directory.CreateDirectory(Path.Combine(disk.Root, "check")).FullName;
+        var first = Box.File(check, longName);
+        var initialAlias = Path.GetFileName(Other.ShortPath(first));
+        Assert.NotEmpty(initialAlias);
+        if (initialAlias.Equals(longName, StringComparison.OrdinalIgnoreCase))
+        {
+            // Only set the on-disk flag of the newly formatted VHDX. Fail if the host policy
+            // does not allow per-volume flags. The global form of this command has no drive.
+            var local = Hold(check);
+            var byLetter = Hold(Path.Combine(drive, "check"));
+            Assert.True(Stamp(local).Id.IsSameAs(Stamp(byLetter).Id));
+            Assert.Equal(0, WindowsFiles.FileSystemName(byLetter, out var type));
+            Assert.Equal("NTFS", type, ignoreCase: true);
+            Assert.Equal("fftest", new DriveInfo(drive).VolumeLabel, ignoreCase: true);
+            Run.Within(Stop, 30_000, "fsutil.exe", ["8dot3name", "set", drive[..2], "0"]);
+        }
+        var probe = Directory.CreateDirectory(Path.Combine(disk.Root, "probe")).FullName;
+        var destination = Directory.CreateDirectory(Path.Combine(disk.Root, "target")).FullName;
+        var longPath = Box.File(probe, longName, "kept");
+        var alias = Path.GetFileName(Other.ShortPath(longPath));
+        Assert.False(string.IsNullOrEmpty(alias) || alias.Equals(longName, StringComparison.OrdinalIgnoreCase));
+        var shortPath = Path.Combine(probe, alias);
+        ExpectText("a real alias resolves to the probe", shortPath, "kept");
+        Assert.Single(Directory.GetFiles(probe));
+
+        // F135 cannot exercise an actual alias on a host volume without short names.
+        IFileSystem files = new WindowsFileSystem();
+        var held = files.HoldFolder(probe, out var folder);
+        Assert.True(held.Ok, $"Could not hold the probe folder: {held}");
+        using (folder)
+        {
+            var fileError = files.CreateFile(folder!, alias, out var newFile);
+            newFile?.Dispose();
+            Expect("create file through alias", "NameTaken", $"{fileError.Kind}", fileError.Kind == FsKind.NameTaken);
+            var folderError = files.CreateFolder(folder!, alias, out var newFolder);
+            newFolder?.Dispose();
+            Expect("create folder through alias", "NameTaken", $"{folderError.Kind}", folderError.Kind == FsKind.NameTaken);
+        }
+        Assert.Equal(longPath, Assert.Single(Directory.GetFileSystemEntries(probe)));
+        ExpectText("alias after both refusals", shortPath, "kept");
+
+        var zip = new ZipBytes();
+        zip.Add(longName, "first");
+        zip.Add(alias, "must not replace the first file");
+        zip.Add(chinese, "資料保全");
+        var from = Box.Folder("in");
+        var archive = Zip(from, "collision.zip", zip);
+        var original = File.ReadAllBytes(archive);
+        var result = Unpack(Engine(), from, "collision.zip", destination).Result;
+        var failed = result.Failures is [{ } failure] && failure.Path == alias && failure.Reason == Reason.NameTaken;
+        Expect("alias collision reported", "Partial, NameTaken", Describe(result),
+            result.Outcome == ExtractOutcome.Partial && failed && result.LeftOut.Count == 0);
+        Assert.NotNull(result.Location);
+        var made = result.Location!;
+        Assert.Equal(2, Directory.GetFiles(made).Length);
+        ExpectText("original content", Path.Combine(made, longName), "first");
+        ExpectText("the same content by alias", Path.Combine(made, alias), "first");
+        ExpectText("Chinese file name and content", Path.Combine(made, chinese), "資料保全");
+        Assert.Equal(original, File.ReadAllBytes(archive));
+        ExpectText("unchanged probe", longPath, "kept");
+    }
+
     private sealed class Progress(Action<OperationProgress> act) : IProgress<OperationProgress>
     {
         public Progress(Action act) : this(_ => act()) { }

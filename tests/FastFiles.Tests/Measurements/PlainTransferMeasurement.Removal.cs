@@ -12,6 +12,7 @@ public sealed partial class PlainTransferMeasurement
 
     private sealed class Storm
     {
+        public required int FileCount { get; init; }
         public int First, Confirmed, Attempted;
         public TransferFailure? Failed;
         public Exception? Broken;
@@ -26,7 +27,8 @@ public sealed partial class PlainTransferMeasurement
     }
 
     /// <summary>A new folder with the files of a storm, all on the disk; a new disk when the old one is of no more use.</summary>
-    private (string Local, string Seen, Storm Storm) PrepareRound(Mode mode, string scenario, string name, ref int recreated)
+    private (string Local, string Seen, Storm Storm) PrepareRound(Mode mode, string scenario, string name, ref int recreated,
+        int fileCount = Temps)
     {
         try { return Prepare(name); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -39,7 +41,7 @@ public sealed partial class PlainTransferMeasurement
         (string, string, Storm) Prepare(string folder)
         {
             var (local, seen) = Place.Folder(folder);
-            var storm = PrepareStorm(local);
+            var storm = PrepareStorm(local, fileCount);
             Place.Disk!.Flush();
             return (local, seen, storm);
         }
@@ -83,12 +85,13 @@ public sealed partial class PlainTransferMeasurement
     /// <summary>What the target holds after the disk is back.</summary>
     private sealed record Left(string Target, string Temp, string Note, bool Whole, bool Behind, bool Missing, bool Unsafe);
 
-    private static Left Examine(string folder, Storm storm)
+    private static Left Examine(string folder, Storm storm, bool verifyRename = false)
     {
         var path = Path.Combine(folder, "target.bin");
         var seen = Classify(path);
         var behind = seen.Whole && seen.Generation < storm.Confirmed;
-        var temp = TempColumn(folder, StormName(storm.Attempted), storm.Attempted);
+        var staged = Classify(Path.Combine(folder, StormName(storm.Attempted)));
+        var temp = staged.Temp(storm.Attempted);
         var target = seen.Target(storm.Attempted == storm.First ? 0 : storm.Attempted, storm.Confirmed);
         var note = $"target generation {(seen.Whole ? seen.Generation - storm.First : -1)}, confirmed "
             + $"{storm.Confirmed - storm.First}, attempted {storm.Attempted - storm.First}"
@@ -97,19 +100,25 @@ public sealed partial class PlainTransferMeasurement
             + Damage(path, target, storm.Attempted, storm.Confirmed);
         var unsafeResult = TransferEvidence.Unsafe(target, "-", true, false, storm.Failed is null)
             || target == "other" || temp == "other" || TransferEvidence.Unverified(temp);
+        if (verifyRename && storm.Failed is { Stage: "rename" or "flush" } failure
+            && new ReadBack(seen, staged).Resolve(storm.Attempted, storm.Confirmed, failure.Stage).Renamed is null)
+        {
+            unsafeResult = true;
+            note += ", the target and temp do not establish the outcome";
+        }
         return new(target, temp, note, seen.Whole, behind, seen.What == "missing", unsafeResult);
     }
 
     private static string StormName(int generation) => $"storm-{generation}.tmp";
 
     /// <summary>Makes the target and the whole, flushed temps of the generations after it.</summary>
-    private Storm PrepareStorm(string folder)
+    private Storm PrepareStorm(string folder, int fileCount = Temps)
     {
         var random = new Random(_generation);
-        var storm = new Storm { First = NextGeneration() };
+        var storm = new Storm { First = NextGeneration(), FileCount = fileCount };
         storm.Confirmed = storm.Attempted = storm.First;
         Content.Write(Path.Combine(folder, "target.bin"), storm.First, 8192);
-        for (var i = 0; i < Temps; i++)
+        for (var i = 0; i < storm.FileCount; i++)
         {
             var generation = NextGeneration();
             Content.Write(Path.Combine(folder, StormName(generation)), generation, random.Next(4096, 65_537));
@@ -153,7 +162,7 @@ public sealed partial class PlainTransferMeasurement
                     return;
                 }
                 started.Set();
-                for (var generation = storm.First + 1; generation <= storm.First + Temps; generation++)
+                for (var generation = storm.First + 1; generation <= storm.First + storm.FileCount; generation++)
                 {
                     Volatile.Write(ref storm.Attempted, generation);
                     storm.Failed = RenameOnce(held!, generation, mode, flush, storm);
@@ -184,7 +193,11 @@ public sealed partial class PlainTransferMeasurement
 
     private void NeedsDisk(string scenario)
     {
-        if (Place.IsVhd) return;
+        if (Place.IsVhd)
+        {
+            Assert.True(Place.OwnsDisk, "Removal requires a disk owned by the test.");
+            return;
+        }
         Line("-", scenario, "not run: needs a virtual disk", "-", "-", "-", "");
         Assert.Skip("Needs a virtual disk.");
     }
@@ -194,13 +207,15 @@ public sealed partial class PlainTransferMeasurement
     {
         NeedsDisk("I1 removal during renames");
         var random = new Random(7);
+        var fileCount = _env == "ntfs" ? Temps * 4 : Temps;
         foreach (var mode in Modes())
             foreach (var (variant, flush, rounds) in new[] { ("flush", true, 40), ("noflush", false, 20) })
             {
                 var (interrupted, early, behind, missing, partial, recreated) = (0, 0, 0, 0, 0, 0);
                 for (var round = 1; round <= rounds; round++)
                 {
-                    var (folder, _, storm) = PrepareRound(mode, $"I1 {variant}", $"i1-{mode}-{variant}-{round}", ref recreated);
+                    var (folder, _, storm) = PrepareRound(mode, $"I1 {variant}", $"i1-{mode}-{variant}-{round}", ref recreated,
+                        fileCount);
 
                     InterruptRound(storm, folder, mode, flush, TimeSpan.FromMilliseconds(random.NextDouble() * 40), 30_000);
                     if (!Returned(mode, $"I1 {variant}", round, ref recreated)) continue;
@@ -220,8 +235,10 @@ public sealed partial class PlainTransferMeasurement
                     + $"missing {missing}, partial {partial}, volumes made anew {recreated}");
                 Assert.True(interrupted > 0, "No round was interrupted.");
             }
-        DenseStorms();
+        var gaps = DenseStorms();
         CheckDisk();
+        Assert.Empty(gaps);
+        if (_env == "ntfs") Assert.Equal(0, _unsafe);
     }
 
     private void CheckDisk()

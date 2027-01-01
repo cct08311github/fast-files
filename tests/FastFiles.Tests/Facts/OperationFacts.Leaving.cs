@@ -279,9 +279,20 @@ public sealed partial class OperationFacts
     [InlineData("exfat")]
     [InlineData("smb-ntfs")]
     public void F82_ATargetChangedAfterTheQuestionIsNotOverwritten(string kind)
+        => RefuseChangedTarget(kind, vhdx: false);
+
+    [Theory]
+    [InlineData("ntfs")]
+    [InlineData("exfat")]
+    [InlineData("fat32")]
+    [InlineData("smb-ntfs")]
+    public void F167_ChangingTheConfirmedDestinationOnAVhdxKeepsBothFiles(string kind)
+        => RefuseChangedTarget(kind, vhdx: true);
+
+    private void RefuseChangedTarget(string kind, bool vhdx)
     {
         var from = Box.Folder("from");
-        var (local, seen) = Storage(kind);
+        var (local, seen) = Storage(kind, vhdx);
         var data = Payload(82);
         var target = Path.Combine(local, Alder);
         File.WriteAllBytes(Path.Combine(from, Alder), data);
