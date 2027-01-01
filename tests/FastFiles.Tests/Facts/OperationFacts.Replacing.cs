@@ -469,9 +469,13 @@ public sealed partial class OperationFacts
         }
         else
         {
+            // A share of exFAT has no file id. Refuse before opening the same file for replacement.
             Assert.Equal(Reason.None, planned.Refused);
-            Assert.True(planned.Conflict is { MayOverwrite: false, WhyNot: Reason.InUse });
-            ExpectResult(item, Outcome.Refused, Reason.InUse);
+            Expect("source id on the share", "unknown", $"{planned.Source.Id.IsKnown}", !planned.Source.Id.IsKnown);
+            Expect("overwrite", "not offered, UnknownIdentity",
+                $"{planned.Conflict?.MayOverwrite}, {planned.Conflict?.WhyNot}",
+                planned.Conflict is { MayOverwrite: false, WhyNot: Reason.UnknownIdentity });
+            ExpectResult(item, Outcome.Refused, Reason.UnknownIdentity);
         }
         Assert.Null(item.Undo);
         Assert.Null(item.TempLeft);

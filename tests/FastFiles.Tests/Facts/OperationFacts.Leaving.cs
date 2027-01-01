@@ -286,6 +286,16 @@ public sealed partial class OperationFacts
         var target = Path.Combine(local, Alder);
         File.WriteAllBytes(Path.Combine(from, Alder), data);
         File.WriteAllBytes(target, [3, 5, 7]);
+        if (kind == "ntfs")
+        {
+            // R7 measures the underlying calls. Also check the actual move after a same-size edit.
+            var (_, changed) = Transfer(Moving(from, seen, Alder), ConflictChoice.Overwrite,
+                between: () => File.WriteAllBytes(target, [4, 6, 8]));
+            ExpectResult(changed, Outcome.Refused, Reason.TargetChanged);
+            ExpectContent("same-size edit", target, [4, 6, 8]);
+            ExpectContent("source after same-size edit", Path.Combine(from, Alder), data);
+            ExpectNames("no temporary file after same-size edit", local, Alder);
+        }
         var (_, item) = Transfer(Moving(from, seen, Alder), ConflictChoice.Overwrite,
             between: () => File.WriteAllBytes(target, [9, 9, 9, 9, 9]));
         ExpectResult(item, Outcome.Refused, Reason.TargetChanged);
