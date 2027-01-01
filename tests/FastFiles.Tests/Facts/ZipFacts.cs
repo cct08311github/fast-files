@@ -514,6 +514,22 @@ public sealed class ZipFacts : WindowsFacts
         ExpectText("a real alias resolves to the probe", shortPath, "kept");
         Assert.Single(Directory.GetFiles(probe));
 
+        // F135 cannot exercise an actual alias on a host volume without short names.
+        IFileSystem files = new WindowsFileSystem();
+        var held = files.HoldFolder(probe, out var folder);
+        Assert.True(held.Ok, $"Could not hold the probe folder: {held}");
+        using (folder)
+        {
+            var fileError = files.CreateFile(folder!, alias, out var newFile);
+            newFile?.Dispose();
+            Expect("create file through alias", "NameTaken", $"{fileError.Kind}", fileError.Kind == FsKind.NameTaken);
+            var folderError = files.CreateFolder(folder!, alias, out var newFolder);
+            newFolder?.Dispose();
+            Expect("create folder through alias", "NameTaken", $"{folderError.Kind}", folderError.Kind == FsKind.NameTaken);
+        }
+        Assert.Equal(longPath, Assert.Single(Directory.GetFileSystemEntries(probe)));
+        ExpectText("alias after both refusals", shortPath, "kept");
+
         var zip = new ZipBytes();
         zip.Add(longName, "first");
         zip.Add(alias, "must not replace the first file");
