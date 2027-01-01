@@ -30,16 +30,17 @@ public sealed partial class OperationFacts
         var local = Box.Folder("steps");
         var share = Share(Box.Root);
         var from = Directory.CreateDirectory(Path.Combine(local, "from")).FullName;
-        var to = Directory.CreateDirectory(Path.Combine(local, "to")).FullName;
-        var request = () => Copying(fromShare ? share.Of(from) : from, toShare ? share.Of(to) : to, "a.bin");
-        var (source, copy) = (Path.Combine(from, "a.bin"), Path.Combine(to, "a.bin"));
+        var source = Path.Combine(from, "a.bin");
+        var attempt = 0;
         foreach (var size in new[] { 64, 256 })
         {
             WriteRandom(source, (long)size << 20, size);
             // Never; after the first bytes are reported; shortly after the start, from a thread of its own.
             foreach (var when in new[] { "never", "after the first bytes", "from another thread", "from another thread at the first bytes" })
             {
-                var plan = Plan(request());
+                // An interrupted copy may stay on disk. Give each attempt its own empty destination.
+                var to = Box.Folder("steps", $"to-{++attempt}");
+                var plan = Plan(Copying(fromShare ? share.Of(from) : from, toShare ? share.Of(to) : to, "a.bin"));
                 using var stop = new CancellationTokenSource();
                 var time = Stopwatch.StartNew();
                 var reports = new List<(long Bytes, TimeSpan At)>();
@@ -112,9 +113,24 @@ public sealed partial class OperationFacts
                 if (item.Outcome == Outcome.Cancelled || cancelling > 0)
                     Expect($"{what}: cancellation is terminal", "once and last", $"{cancelling}, last {phases.LastOrDefault()}",
                         cancelling == 1 && phases[^1] == OperationPhase.Cancelling);
-                // No temporary file and no anchor stay, and the final name is there only for a copy that is done.
-                ExpectNames($"{what}: target afterwards", to, item.Outcome == Outcome.Done ? ["a.bin"] : []);
-                File.Delete(copy);
+                var length = new FileInfo(source).Length;
+                Expect($"{what}: source length", $"{(long)size << 20}", $"{length}", length == (long)size << 20);
+                // Only the finished copy may take the final name. A stopped copy can leave no file
+                // or just the temporary name reported to the user and still pending in the journal.
+                if (item.TempLeft is { } left)
+                {
+                    var last = _journal.Records.LastOrDefault(r => r.Operation == plan.Id && r.Number == item.Number);
+                    Expect($"{what}: reported remainder", "cancelled, pending temporary name", $"{left}, {last?.Step}",
+                        cancelled && last is { Step: JournalStep.Intended or JournalStep.TempComplete }
+                        && last.TempName == left && left.StartsWith("~ff-", StringComparison.Ordinal)
+                        && left.EndsWith(".tmp", StringComparison.Ordinal) && left.Length == 40
+                        && Guid.TryParseExact(left.AsSpan(4, 32), "N", out _));
+                    ExpectNames($"{what}: target afterwards", to, left);
+                }
+                else
+                {
+                    ExpectNames($"{what}: target afterwards", to, done ? ["a.bin"] : []);
+                }
             }
             File.Delete(source);
         }
