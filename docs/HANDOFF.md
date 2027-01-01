@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒**　可接手，2026-12-31。`claude/project-thread-weyth2` 的內容（到 `473b125`）已用 squash 併入 `main`，從最新的 `main` 開新分支接續，不要再從舊分支提交。`codex/zip` 的回收實驗未完成，沒有併入。見 [#6](https://github.com/cct08311github/fast-files/issues/6)、[#13](https://github.com/cct08311github/fast-files/issues/13)。
+**接力棒**　進行中，Codex，2027-01-01 09:29 +08:00。[#6 登記 8270116655](https://github.com/cct08311github/fast-files/issues/6#issuecomment-8270116655)。從 `main` 的 `9deed21` 開出 `codex/6-release-fixes`，處理現版仍存在的問題。舊分支已整合，`codex/zip` 的回收實驗不納入。
 
 **0.2.0.0（2026-12-31）：** 使用者決定先發佈，全版審查與下面的驗收在發佈後補做，待辦在 [#16 到 #22](https://github.com/cct08311github/fast-files/issues)。只限這一次，之後的版本仍要先審完、先問使用者。以下「不可發佈」的舊敘述以這段為準。版本號規則見 [release.md](release.md#版本號)。
 
