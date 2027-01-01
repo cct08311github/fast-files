@@ -255,6 +255,7 @@ public sealed class SyncRunTests
 
     [Theory]
     [InlineData("content", Reason.TargetChanged)]
+    [InlineData("same stamp", Reason.TargetChanged)]
     [InlineData("another file", Reason.TargetChanged)]
     [InlineData("attributes", Reason.TargetChanged)]
     [InlineData("change time", Reason.TargetChanged)]
@@ -272,6 +273,7 @@ public sealed class SyncRunTests
         switch (what)
         {
             case "content": target.Data = "xyz"u8.ToArray(); target.Changed = rig.Disk.Now(); break;
+            case "same stamp": target.Data[0] ^= 1; break;
             case "another file": target.Id += 1000; break;
             case "attributes": target.Attributes |= FileAttributes.Hidden; break;
             case "change time": target.Changed++; break;
@@ -289,6 +291,72 @@ public sealed class SyncRunTests
         Assert.False(result.Whole);
         OnlyTheAsked(rig, scan, [Row(scan, "add")], before);
         AsTold(rig, scan, result, before);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Theory]
+    [InlineData(SyncDirection.LeftToRight, "bytes")]
+    [InlineData(SyncDirection.RightToLeft, "bytes")]
+    [InlineData(SyncDirection.RightToLeft, "name")]
+    [InlineData(SyncDirection.LeftToRight, "boundary")]
+    [InlineData(SyncDirection.LeftToRight, "empty")]
+    public void OnlyTheOldStreamsSeenInTheScanMayBeReplaced(SyncDirection direction, string change)
+    {
+        const string first = ":a:$DATA", last = ":z:$DATA";
+        var rig = new SyncRig();
+        var toRight = direction == SyncDirection.LeftToRight;
+        var source = rig.Disk.AddFile(toRight ? A : B, "one", "new");
+        var target = rig.Disk.AddFile(toRight ? B : A, "one", "old");
+        target.Streams[last] = [3];
+        target.Streams[first] = [1, 2];
+        var scan = rig.Scan(direction, readAll: true);
+        var row = Assert.Single(scan.Rows);
+        Assert.Equal((SyncKind.Replace, toRight), (row.Kind, row.ToRight));
+        Assert.Equal(0, rig.Disk.OpenHandles);
+        switch (change)
+        {
+            case "bytes": target.Streams[first][0] ^= 1; break;
+            case "name": target.Streams[":b:$DATA"] = target.Streams[first]; target.Streams.Remove(first); break;
+            case "boundary": target.Streams[first] = [1]; target.Streams[last] = [2, 3]; break;
+            case "empty": target.Streams[":empty:$DATA"] = []; break;
+        }
+        Assert.True(rig.Disk.LookAt(target.Path, out var now).Ok);
+        Assert.Equal(row.Target, now);
+        var before = rig.Disk.Snapshot();
+        var result = Assert.Single(rig.Sync(scan).Items);
+        Assert.Equal((SyncOutcome.NotDone, Reason.TargetChanged), (result.Outcome, result.Reason));
+        Assert.Equal(before, rig.Disk.Snapshot());
+        Assert.Same(source, rig.Node(source.Path));
+        Assert.Same(target, rig.Node(target.Path));
+        Assert.Empty(rig.Log.Records);
+        Assert.Empty(rig.Disk.Changes);
+        Assert.Equal(0, rig.Disk.OpenHandles);
+    }
+
+    [Fact]
+    public void ASecondPlanAlsoChecksTheTargetAsSeenInTheScan()
+    {
+        var rig = Two();
+        var target = rig.Node(B + @"\change");
+        var scan = rig.Scan();
+        rig.Disk.AddFile(B, "add", "appeared"); // Drop this item and prepare the rest again.
+        var changed = false;
+        var calls = new Faulty(rig.Disk, new SyncRig.Untouched());
+        calls.OpeningContent = (file, key) =>
+        {
+            if (changed || key.Length != 0 || file is not FakeFiles.Handle guard || guard.Node != target) return;
+            guard.OnClose += () => { target.Data[0] ^= 1; changed = true; };
+        };
+        var result = rig.Run.RunSync(scan, SyncRig.Runnable(scan), new(calls, calls), null, default);
+        Assert.True(changed);
+        Assert.Equal(Reason.NameTaken, result.Items.Single(i => i.Row == Row(scan, "add")).Reason);
+        var item = result.Items.Single(i => i.Row == Row(scan, "change"));
+        Assert.Equal((SyncOutcome.NotDone, Reason.TargetChanged), (item.Outcome, item.Reason));
+        Assert.Equal("nld", rig.Disk.Text(rig.Node(B + @"\change")));
+        Assert.Equal("new content", rig.Disk.Text(rig.Node(A + @"\change")));
+        Assert.Equal("appeared", rig.Disk.Text(rig.Node(B + @"\add")));
+        Assert.Empty(rig.Log.Records);
+        Assert.Empty(rig.Disk.Changes);
         Assert.Equal(0, rig.Disk.OpenHandles);
     }
 

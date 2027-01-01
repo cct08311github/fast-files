@@ -31,6 +31,8 @@ public sealed record SyncRow(int Folder, string Name, SyncKind Kind, bool ToRigh
     /// <summary>Both are there only for files whose contents were found to differ.</summary>
     public ItemStamp? Source { get; init; }
     public ItemStamp? Target { get; init; }
+    /// <summary>Only a one-way replacement needs to bind the old contents to the scanned row.</summary>
+    internal ImmutableArray<byte> TargetDigest { get; init; }
     public Reason WhyNot { get; init; }
     public bool TargetNewer { get; init; }
     /// <summary>The place in the listing of the source side, for <see cref="SyncKind.Add"/> and <see cref="SyncKind.Replace"/>.</summary>

@@ -248,13 +248,20 @@ internal sealed class TransferFaultChecks(List<string> calls)
 
     // The comparison reads the copy stamp and both stream lists, then ends by
     // checking both lists again. Its result has a reason but no system error.
-    // The next CheckHandle group checks the proof just before replacement or removal.
+    // The final CheckHandle group checks the proof just before replacement or removal.
     private Reason? ComparisonFailure(int start, int index, Reason reason)
     {
         var begin = calls.IndexOf("Streams", start) - 1;
         var firstCheck = calls.IndexOf("CheckHandle", begin);
         var end = calls.IndexOf("Streams", calls.IndexOf("Streams", firstCheck) + 1);
         var proof = calls.IndexOf("CheckHandle", end);
+        if (start == _prepared)
+        {
+            // The replacement fixture first rechecks the old main stream and :previous, then the
+            // old stamp. These are file queries, so a failure still carries the original system code.
+            Assert.Equal(["CheckHandle", "CheckHandle", "Stamp"], calls.GetRange(proof, 3));
+            proof = calls.IndexOf("CheckHandle", proof + 3);
+        }
         var action = start == _prepared ? _publish : _delete;
         Assert.True(start < begin && begin < firstCheck && firstCheck < end && end < proof && proof < action);
         if (index >= proof) return Reason.VerificationLost;

@@ -319,6 +319,7 @@ public sealed record PlannedItem(int Number, string RelativePath, ItemStamp Sour
     internal ImmutableArray<NamedStream> TransferStreams { get; init; } = [];
     internal long TransferBytes { get; init; }
     internal ImmutableArray<NamedStream> ReplacedStreams { get; init; }
+    internal ImmutableArray<byte> ReplacedDigest { get; init; }
     internal AccessList? SourceAccess { get; init; }
     internal AccessList? ReplacedAccess { get; init; }
 }

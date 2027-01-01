@@ -21,6 +21,7 @@ public sealed partial class FileOperations
         var number = planned.Number;
         if (!Replacing(run, planned) || request.Items!.RestoreName is not null || run.Answers.Names.ContainsKey(number)
             || planned.ReplacedStreams.IsDefault || planned.TransferStreams.IsDefault
+            || planned.ReplacedDigest.IsDefaultOrEmpty
             || !SafeNames.IsReachable(destination) || !OnlyCase(name, destination)
             || run.KeptPermissions.Contains(number) && !run.Answers.ConfirmsFor(number, Confirmed.KeepsOldPermissions))
             throw Refuse(Reason.NotConfirmed);
@@ -67,6 +68,10 @@ public sealed partial class FileOperations
                 throw Refuse(Reason.SameFile);
             if (sourceRights && _files.ReadAccess(source.Held) is null
                 || targetRights && _files.ReadAccess(target.Held) is null) throw Refuse(Reason.CannotKeepPermissions);
+            // A mapped edit while the question was on screen may have kept every timestamp and length.
+            using var readers = new OldContents(_files, guard, destination, conflict.Target, planned.ReplacedStreams, run.Stop);
+            if (!readers.Digest().AsSpan().SequenceEqual(planned.ReplacedDigest.AsSpan())) throw Refuse(Reason.TargetChanged);
+            CheckInput(guard, true);
             // The list of the old file as it is now, byte for byte. The new file must have it in the end.
             wanted = temp.Wanted = targetRights ? ExactAccess(guard) : null;
             Anchored(run, target);
@@ -107,6 +112,7 @@ public sealed partial class FileOperations
                     CheckAccess(guard, Reason.CannotKeepPermissions);
                 }
                 CheckFolders();
+                readers.CheckHeld();
                 CheckInput(guard, true);
                 CheckInput(item, false);
                 CheckName(target, temp.Name, prepared, Reason.TargetChanged);
@@ -117,6 +123,7 @@ public sealed partial class FileOperations
                 // The rename must not run into our own readers of the copy. Its own handle stays.
                 proof.ReleaseReaders();
             }
+            readers.Dispose();
             // Local ReFS can replace an open file. Before dropping the guard that denies delete,
             // open its main stream by handle, still denying writes but allowing the POSIX rename.
             IContent? reader = null;

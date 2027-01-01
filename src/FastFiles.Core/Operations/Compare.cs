@@ -213,13 +213,12 @@ internal class ReplaceProof : IDisposable
             Action<int> count, CancellationToken stop, IncrementalHash? digest)
         {
             if (size < 0) return Reason.ContentsDiffer;
-            var length = size >= Chunk ? Chunk : Math.Max(Sector, ((int)size + Sector - 1) / Sector * Sector);
-            var one = Aligned(length);
-            var other = Aligned(length);
+            var one = ReadBuffer(size);
+            var other = ReadBuffer(size);
             for (long at = 0; at < size;)
             {
                 if (stop.IsCancellationRequested) return Reason.Cancelled;
-                var want = (int)Math.Min(size - at, length);
+                var want = (int)Math.Min(size - at, one.Length);
                 var error = Fill(first, at, one, want, firstPast, out var read);
                 if (!error.Ok) return Of(error);
                 error = Fill(second, at, other, want, secondPast, out var found);
@@ -239,24 +238,34 @@ internal class ReplaceProof : IDisposable
         // Past the cache, start on the last sector boundary. An aligned or empty stream must give zero bytes.
         private static Reason End(IContent content, long size, Memory<byte> buffer, bool past)
         {
+            var error = CheckEnd(content, size, buffer, past, out var complete);
+            return !error.Ok ? Of(error) : complete ? Reason.None : Reason.ContentsDiffer;
+        }
+
+        internal static FsError CheckEnd(IContent content, long size, Memory<byte> buffer, bool past, out bool complete)
+        {
+            complete = false;
             var tail = past ? size % Sector : 0;
             var error = content.Read(size - tail, buffer.Span[..Sector], out var read);
-            if (!error.Ok) return Of(error);
-            if (read != tail) return Reason.ContentsDiffer;
+            if (!error.Ok || read != tail) return error;
             // A short, unbuffered read may happen to stop exactly at the expected end. Check the length
             // on the very stream we read, independently of the file's list of streams.
-            if (tail == 0) return Reason.None;
-            error = content.CheckHandle(out var actual);
-            if (!error.Ok) return Of(error);
-            return actual == size ? Reason.None : Reason.ContentsDiffer;
+            if (tail != 0)
+            {
+                error = content.CheckHandle(out var actual);
+                if (!error.Ok || actual != size) return error;
+            }
+            complete = true;
+            return default;
         }
 
         // A read may give less than was asked. Past the cache the next one has to start on a sector again, so what lies
         // between is read once more; a read that brings nothing new ends it, and the block counts as too short.
-        private static FsError Fill(IContent content, long at, Memory<byte> into, int want, bool past, out int got)
+        internal static FsError Fill(IContent content, long at, Memory<byte> into, int want, bool past, out int got,
+            CancellationToken stop = default)
         {
             got = 0;
-            while (got < want)
+            while (got < want && !stop.IsCancellationRequested)
             {
                 var from = past ? got / Sector * Sector : got;
                 var error = content.Read(at + from, into.Span[from..], out var read);
@@ -268,8 +277,9 @@ internal class ReplaceProof : IDisposable
         }
 
         // Reading past the cache takes only a buffer whose address is a multiple of the sector size.
-        private static Memory<byte> Aligned(int length)
+        internal static Memory<byte> ReadBuffer(long size)
         {
+            var length = size >= Chunk ? Chunk : Math.Max(Sector, ((int)size + Sector - 1) / Sector * Sector);
             var all = GC.AllocateUninitializedArray<byte>(length + Sector, pinned: true);
             var skip = (int)(-Marshal.UnsafeAddrOfPinnedArrayElement(all, 0) & (Sector - 1));
             return all.AsMemory(skip, length);

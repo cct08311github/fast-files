@@ -111,6 +111,7 @@ public sealed partial class OperationFacts
                 WrongFirstBit = (file, stream) =>
                 {
                     var renamed = Files.FinalPath(file, out var at).Ok
+                        && _journal.Records.LastOrDefault()?.Step == JournalStep.Committed
                         && at.EndsWith(@"\" + existing, StringComparison.Ordinal);
                     var now = when == AtReplacement.WrongMain
                         ? stream.Length == 0 && at.EndsWith(".tmp", StringComparison.Ordinal) : stream == bud && renamed;

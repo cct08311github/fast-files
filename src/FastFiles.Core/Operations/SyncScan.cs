@@ -460,38 +460,62 @@ public sealed partial class FileOperations
             }
             public bool PathMatches() => input.PathMatches();
             public bool Read(long offset, Span<byte> into, out int read) => input.Read(offset, into, out read);
-            public void Dispose() => input.Dispose();
+            // CompareListed borrows these inputs. The scanner holds both through the decision
+            // and the old-file read, then disposes them even if comparison or reading fails.
+            public void Dispose() { }
         }
 
         private void Compare(int number, Side left, Side right, List<(int Place, int Left, int Right)> compare,
             List<Entry?> entries)
         {
-            var seen = new (FileComparison.Observation Pair, bool Changed)[compare.Count];
+            var toRight = options.Direction != SyncDirection.RightToLeft;
+            var (from, to) = toRight ? (left, right) : (right, left);
+            var seen = new (FileComparison.Observation Pair, bool Changed, Reason Why, ImmutableArray<byte> Digest)[compare.Count];
             bool Inspect(Func<string, string, FileComparison.IInput?> acquire)
             {
+                var remaining = limits.Runnable - _runnable;
+                var prior = 0;
                 for (var n = 0; n < compare.Count; n++)
                 {
                     stop.ThrowIfCancellationRequested();
                     var a = left.Listing[compare[n].Left];
                     var b = right.Listing[compare[n].Right];
-                    Watched? first = null, second = null;
-                    FileComparison.IInput? Watch(string path, string name)
-                    {
-                        var isFirst = first is null;
-                        var input = acquire(path, name);
-                        if (input is null) return null;
-                        var watched = new Watched(input, isFirst ? a : b);
-                        if (isFirst) first = watched;
-                        else second = watched;
-                        return watched;
-                    }
                     try
                     {
-                        var pair = FileComparison.CompareListed(left.Listing, a, right.Listing, b, stop, null, Watch,
-                            sizesDecide: true);
-                        seen[n] = (pair, first is { Changed: true } || second is { Changed: true });
+                        using var one = acquire(left.Listing.Folder!, a.Name);
+                        if (one is null) continue;
+                        stop.ThrowIfCancellationRequested();
+                        using var two = acquire(right.Listing.Folder!, b.Name);
+                        if (two is null) continue;
+                        var first = new Watched(one, a);
+                        var second = new Watched(two, b);
+                        var pair = FileComparison.CompareListed(left.Listing, a, right.Listing, b, stop, null,
+                            (folder, _) => folder == left.Listing.Folder ? first : second, sizesDecide: true);
+                        var why = Reason.None;
+                        ImmutableArray<byte> digest = default;
+                        if (pair.Comparison.Kind == ComparisonKind.Different && options.Direction != SyncDirection.Both)
+                        {
+                            var source = toRight ? pair.Left! : pair.Right!;
+                            var target = toRight ? pair.Right! : pair.Left!;
+                            why = WhyNotReplaced(from.Held, source, to.Held, target);
+                            // Keep takes the rows in listing order. Reserve space for any earlier
+                            // additions and folders too, without reading old files past its limit.
+                            while (remaining > 0 && prior < compare[n].Place)
+                                if (entries[prior++]?.Row.CanRun == true) remaining--;
+                            if (why == Reason.None && remaining > 0)
+                            {
+                                try { digest = TargetDigest(to.Held, a.Name, target); }
+                                catch (Halt halt)
+                                {
+                                    stop.ThrowIfCancellationRequested();
+                                    why = halt.Reason;
+                                }
+                            }
+                        }
+                        seen[n] = (pair, first.Changed || second.Changed, why, digest);
                     }
                     catch (Exception e) when (FileComparison.Unreadable(e)) { seen[n] = default; }
+                    if (!seen[n].Digest.IsDefault) remaining--;
                 }
                 return true;
             }
@@ -502,9 +526,8 @@ public sealed partial class FileOperations
             {
                 var (place, i, _) = compare[n];
                 var name = left.Listing[i].Name;
-                var toRight = options.Direction != SyncDirection.RightToLeft;
                 var row = new SyncRow(number, name, SyncKind.Unverified, toRight);
-                var (pair, changed) = ran ? seen[n] : default;
+                var (pair, changed, why, digest) = ran ? seen[n] : default;
                 switch (pair.Comparison.Kind)
                 {
                     case ComparisonKind.SameFile: entries[place] = new(row with { Kind = SyncKind.SameFile }); break;
@@ -520,11 +543,15 @@ public sealed partial class FileOperations
                         if (options.Direction == SyncDirection.Both) row = row with { Kind = SyncKind.Different };
                         else
                         {
-                            var (from, to) = toRight ? (left, right) : (right, left);
-                            var why = WhyNotReplaced(from.Held, source, to.Held, target);
                             row = row with
                             {
-                                Kind = why == Reason.None ? SyncKind.Replace : SyncKind.NotReplaceable,
+                                Kind = why switch
+                                {
+                                    Reason.None => SyncKind.Replace,
+                                    Reason.TargetChanged => SyncKind.ChangedWhileReading,
+                                    _ => SyncKind.NotReplaceable,
+                                },
+                                TargetDigest = digest,
                                 WhyNot = why, SourceIndex = toRight ? compare[n].Left : compare[n].Right,
                             };
                         }
@@ -534,6 +561,37 @@ public sealed partial class FileOperations
                         entries[place] = new(row with { Kind = changed ? SyncKind.ChangedWhileReading : SyncKind.Unverified });
                         break;
                 }
+            }
+        }
+
+        // The comparison still excludes writes and renames. Open for reading only, relative to the
+        // held folder, and check the same object before and after reading all its streams.
+        private ImmutableArray<byte> TargetDigest(Folder folder, string name, ItemStamp expected)
+        {
+            stop.ThrowIfCancellationRequested();
+            var error = engine._files.Open(folder.Held, name, Use.Read, out var file);
+            using var guard = file;
+            if (!error.Ok) throw Fail(error, name, false, Reason.TargetChanged);
+            if (guard is null) throw Refuse(Reason.TargetChanged);
+            Verify();
+            var streams = engine.StreamsOf(guard, name, false);
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var stream in streams)
+            {
+                stop.ThrowIfCancellationRequested();
+                CheckReplacementStreamName(stream.Name, names);
+            }
+            using var readers = new OldContents(engine._files, guard, name, expected, streams, stop);
+            var digest = readers.Digest();
+            if (!SameStreams(streams, engine.StreamsOf(guard, name, false))) throw Refuse(Reason.TargetChanged);
+            Verify();
+            return digest;
+
+            void Verify()
+            {
+                if (!guard.KeepsWritersOut || !SameTransferStamp(expected, engine.Read(guard, name, false, Reason.TargetChanged))
+                    || engine.ReplacementPath(guard, name, false, Reason.TargetChanged) != ChildPath(folder, name))
+                    throw Refuse(Reason.TargetChanged);
             }
         }
 

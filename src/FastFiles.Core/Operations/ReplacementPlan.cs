@@ -59,6 +59,7 @@ public sealed partial class FileOperations
                 }
                 catch (Halt halt)
                 {
+                    stop.ThrowIfCancellationRequested();
                     if (halt.Code != 0 && halt.Outcome is Outcome.Failed or Outcome.Unknown)
                         _reports?.Report(DiagnosticStage.Planning, code: halt.Code);
                     // A refusal to replace must not take away Skip or Keep Both.
@@ -163,6 +164,8 @@ public sealed partial class FileOperations
         var previous = CheckStreams(destination, existing, target.OnServer, old.Size, out _);
         if (plan.AcrossVolumes && (item.TransferBytes != bytes || !SameStreams(item.TransferStreams, streams)))
             throw Refuse(Reason.SourceChanged);
+        using var readers = new OldContents(_files, destination, existing, old, previous, stop);
+        var digest = readers.Digest();
         if (!SameStreams(previous, StreamsOf(destination, existing, target.OnServer))
             || !SameStreams(streams, StreamsOf(original, listed.Name, source.OnServer))) throw Refuse(Reason.CannotKeepStreams);
         if (targetRights && !wanted!.SameAs(_files.ReadAccess(destination))
@@ -174,7 +177,7 @@ public sealed partial class FileOperations
         {
             Conflict = conflict with { MayOverwrite = true, WhyNot = Reason.None, TargetKeepsNoPermissions = !targetRights },
             TransferStreams = [.. streams], TransferBytes = bytes, ReplacedStreams = [.. previous],
-            SourceAccess = own, ReplacedAccess = wanted,
+            ReplacedDigest = digest, SourceAccess = own, ReplacedAccess = wanted,
         };
 
         void Verify(IHeld file, Folder parent, string name, ItemStamp expected, Reason gone)
@@ -195,8 +198,7 @@ public sealed partial class FileOperations
             {
                 stop.ThrowIfCancellationRequested();
                 var key = stream.Name;
-                if (key.Length <= 7 || key[0] != ':' || !key.EndsWith(":$DATA", StringComparison.Ordinal)
-                    || !SafeNames.IsOneName(key[1..^6]) || !SafeNames.IsWellFormedUtf16(key) || !names.Add(key)) throw Refuse(Reason.CannotKeepStreams);
+                CheckReplacementStreamName(key, names);
                 // A writer of a named stream can coexist with the guard on the main stream.
                 var error = _files.OpenContent(file, key, false, true, out var content);
                 using (content)

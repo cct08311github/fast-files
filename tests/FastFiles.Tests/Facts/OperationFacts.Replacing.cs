@@ -179,7 +179,7 @@ public sealed partial class OperationFacts
         var guardedDelete = -1;
         calls.OpeningContent = (_, _) =>
         {
-            if (guardedWrite != -1) return;
+            if (guardedWrite != -1 || _journal.Records.LastOrDefault()?.Step != JournalStep.TempComplete) return;
             guardedWrite = Other.TryOpen(target, Native.FileWriteData);
             guardedDelete = Other.TryOpen(target, Native.Delete);
         };

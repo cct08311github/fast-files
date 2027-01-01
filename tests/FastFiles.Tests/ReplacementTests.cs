@@ -169,7 +169,7 @@ public sealed partial class ReplacementTests
         {
             WrongFirstBit = (file, stream) =>
             {
-                if (file is not FakeFiles.Handle handle || handle.Node == _source || stream != (namedStream ? Bud : "")
+                if (file is not FakeFiles.Handle handle || handle.Node == _source || handle.Node == _old || stream != (namedStream ? Bud : "")
                     || _disk.Changes.Contains(ChangePoint.Replaced) != afterRename) return false;
                 injected++;
                 return true;
@@ -441,7 +441,7 @@ public sealed partial class ReplacementTests
         files.OpeningContent = (file, stream) =>
         {
             var guard = (FakeFiles.Handle)file;
-            if (guard.Node != _old || stream.Length != 0) return;
+            if (guard.Node != _old || stream.Length != 0 || _journal.Records.LastOrDefault()?.Step != JournalStep.TempComplete) return;
             opening++;
             overlap = guard.KeepsWritersOut && guard.Use == Use.ReadForMove;
             if (condition == "busy") files.Busy = call => call == "OpenContent";
