@@ -1,6 +1,6 @@
 # FastFiles 交接
 
-**接力棒**　進行中（送審凍結），Codex，2027-01-01。[#6 登記 8270116655](https://github.com/cct08311github/fast-files/issues/6#issuecomment-8270116655)。從 `main` 的 `9deed21` 開出 `codex/6-release-fixes`，處理現版仍存在的問題。凍結後只在 PR 記錄結果。未通過由原負責人解凍處理。確認本批 PR 合併及修補完工後，從 `main` 可接手。#6 保持開放，`codex/zip` 的回收實驗不納入。
+**接力棒**　進行中，Codex，2027-01-01 22:05 +08:00。[#22 登記 8282726364](https://github.com/cct08311github/fast-files/issues/22#issuecomment-8282726364)。從已合併 #25 的主線 `e474d50` 開出 `codex/22-storage-acceptance`。#6 此批整合已完工。只補現有檔案操作驗收，保留其他分支及實機待驗項目。通過本次必驗條件前不發佈。
 
 **0.2.0.0（2026-12-31）：** 使用者決定先發佈，全版審查與下面的驗收在發佈後補做，待辦在 [#16 到 #22](https://github.com/cct08311github/fast-files/issues)。只限這一次，之後的版本仍要先審完、先問使用者。以下「不可發佈」的舊敘述以這段為準。版本號規則見 [release.md](release.md#版本號)。
 
